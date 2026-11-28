@@ -1507,56 +1507,54 @@ export class TaskQueueService {
     }
 
     const manager = getSourceManager()
-    const provider = manager.getProvider(task.sourceId)
-    if (!provider) {
-      throw new Error(`Provider not found for source: ${task.sourceId}`)
-    }
+    await manager.withSourceOperation(task.sourceId, async provider => {
 
-    let result: ScanResult
+      let result: ScanResult
 
-    // Route to provider-specific music scanning method
-    if (provider.providerType === 'plex') {
-      const plexProvider = provider as PlexProvider
-      result = await plexProvider.scanMusicLibrary(task.libraryId, onProgress)
-    } else if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
-      const jellyfinProvider = provider as JellyfinEmbyBase
-      result = await jellyfinProvider.scanMusicLibrary(task.libraryId, onProgress)
-    } else if (provider.providerType === 'kodi') {
-      const kodiProvider = provider as KodiProvider
-      result = await kodiProvider.scanMusicLibrary(onProgress)
-    } else if (provider.providerType === 'kodi-local') {
-      const kodiLocalProvider = provider as KodiLocalProvider
-      result = await kodiLocalProvider.scanMusicLibrary(onProgress)
-    } else if (provider.providerType === 'local' || provider.providerType === 'mediamonkey') {
-      // Local folder / MediaMonkey providers route music through scanLibrary
-      result = await provider.scanLibrary(task.libraryId, { onProgress })
-    } else {
-      throw new Error(`Music scanning not supported for provider type: ${provider.providerType}`)
-    }
+      // Route to provider-specific music scanning method
+      if (provider.providerType === 'plex') {
+        const plexProvider = provider as PlexProvider
+        result = await plexProvider.scanMusicLibrary(task.libraryId, onProgress)
+      } else if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
+        const jellyfinProvider = provider as JellyfinEmbyBase
+        result = await jellyfinProvider.scanMusicLibrary(task.libraryId, onProgress)
+      } else if (provider.providerType === 'kodi') {
+        const kodiProvider = provider as KodiProvider
+        result = await kodiProvider.scanMusicLibrary(onProgress)
+      } else if (provider.providerType === 'kodi-local') {
+        const kodiLocalProvider = provider as KodiLocalProvider
+        result = await kodiLocalProvider.scanMusicLibrary(onProgress)
+      } else if (provider.providerType === 'local' || provider.providerType === 'mediamonkey') {
+        // Local folder / MediaMonkey providers route music through scanLibrary
+        result = await provider.scanLibrary(task.libraryId, { onProgress })
+      } else {
+        throw new Error(`Music scanning not supported for provider type: ${provider.providerType}`)
+      }
 
-    task.result = {
-      itemsScanned: result.itemsScanned,
-      itemsAdded: result.itemsAdded,
-      itemsUpdated: result.itemsUpdated,
-      itemsRemoved: result.itemsRemoved,
-    }
+      task.result = {
+        itemsScanned: result.itemsScanned,
+        itemsAdded: result.itemsAdded,
+        itemsUpdated: result.itemsUpdated,
+        itemsRemoved: result.itemsRemoved,
+      }
 
-    if (this.cancelRequested || result.cancelled) return
+      if (this.cancelRequested || result.cancelled) return
 
-    if (!result.success && result.errors?.length > 0) {
-      throw new Error(result.errors.join(', '))
-    }
+      if (!result.success && result.errors?.length > 0) {
+        throw new Error(result.errors.join(', '))
+      }
 
-    // Analyze quality for all albums after scan
-    const db = getDatabase()
-    console.log(`[TaskQueue] Analyzing music quality for source ${task.sourceId}...`)
-    await analyzeAlbumQuality(db, task.sourceId, (current, total) => onProgress({
-      current,
-      total,
-      phase: 'music quality analysis',
-      currentItem: `Album ${current} of ${total}`,
+      // Analyze quality for all albums after scan
+      const db = getDatabase()
+      console.log(`[TaskQueue] Analyzing music quality for source ${task.sourceId}...`)
+      await analyzeAlbumQuality(db, task.sourceId, (current, total) => onProgress({
+        current,
+        total,
+        phase: 'music quality analysis',
+        currentItem: `Album ${current} of ${total}`,
     }))
     console.log(`[TaskQueue] Music quality analysis complete`)
+    })
   }
 
   // ============================================================================
