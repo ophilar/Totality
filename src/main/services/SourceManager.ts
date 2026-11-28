@@ -250,46 +250,52 @@ export class SourceManager {
   /**
    * Add a new media source
    */
-  async addSource(config: SourceConfig): Promise<MediaSource> {
-    await this.initialize()
-
-    const db = getDatabase()
+  async addSource(config: SourceConfig, authenticatedProvider?: MediaProvider): Promise<MediaSource> {
     const sourceId = config.sourceId || this.generateSourceId(config.sourceType)
+    return this.withSourceMutation(sourceId, async () => {
+      const db = getDatabase()
+      if (this.providers.has(sourceId) || await db.getMediaSourceById(sourceId)) {
+        throw new Error(`Source already exists: ${sourceId}`)
+      }
+      if (authenticatedProvider && (authenticatedProvider.sourceId !== sourceId || authenticatedProvider.providerType !== config.sourceType)) {
+        throw new Error('Authenticated provider does not match source identity')
+      }
 
-    // Create the provider instance
-    const provider = createProvider(config.sourceType, {
-      ...config,
-      sourceId,
+      // Create the provider instance
+      const provider = authenticatedProvider ?? createProvider(config.sourceType, {
+        ...config,
+        sourceId,
+      })
+
+      // Store in database
+      const sourceRecord: Omit<MediaSource, 'id' | 'created_at' | 'updated_at'> = {
+        source_id: sourceId,
+        source_type: config.sourceType,
+        display_name: config.displayName,
+        connection_config: JSON.stringify(config.connectionConfig),
+        is_enabled: config.isEnabled !== false,
+      }
+
+      await db.upsertMediaSource(sourceRecord)
+
+      // Add to active providers
+      await this.installProvider(sourceId, provider)
+
+      // Return the full source record
+      const source = await db.getMediaSourceById(sourceId)
+      if (!source) {
+        throw new Error('Failed to retrieve created source')
+      }
+
+      console.log(`[SourceManager] Added source: ${config.displayName} (${sourceId})`)
+      try {
+        db.createNotification({ type: 'info', title: 'Source added', message: `${config.displayName} (${config.sourceType})`, sourceId, sourceName: config.displayName })
+        emitNotificationCreated()
+      } catch (error) {
+        getLoggingService().warn('[SourceManager]', `Source ${config.displayName} was added, but its notification could not be created:`, error)
+      }
+      return source
     })
-
-    // Store in database
-    const sourceRecord: Omit<MediaSource, 'id' | 'created_at' | 'updated_at'> = {
-      source_id: sourceId,
-      source_type: config.sourceType,
-      display_name: config.displayName,
-      connection_config: JSON.stringify(config.connectionConfig),
-      is_enabled: config.isEnabled !== false,
-    }
-
-    await db.upsertMediaSource(sourceRecord)
-
-    // Add to active providers
-    this.installProvider(sourceId, provider)
-
-    // Return the full source record
-    const source = await db.getMediaSourceById(sourceId)
-    if (!source) {
-      throw new Error('Failed to retrieve created source')
-    }
-
-    console.log(`[SourceManager] Added source: ${config.displayName} (${sourceId})`)
-    try {
-      db.createNotification({ type: 'info', title: 'Source added', message: `${config.displayName} (${config.sourceType})`, sourceId, sourceName: config.displayName })
-      emitNotificationCreated()
-    } catch (error) {
-      getLoggingService().warn('[SourceManager]', `Source ${config.displayName} was added, but its notification could not be created:`, error)
-    }
-    return source
   }
 
   /**
@@ -334,7 +340,7 @@ export class SourceManager {
         }
       }
       await db.upsertMediaSource(updatedSource)
-      if (replacement) this.installProvider(sourceId, replacement)
+      if (replacement) await this.installProvider(sourceId, replacement)
       if (replacement || updatedSource.is_enabled !== existing.is_enabled) {
         const monitoring = getLiveMonitoringService()
         monitoring.removeSource(sourceId)
@@ -354,16 +360,17 @@ export class SourceManager {
       const source = await db.getMediaSourceById(sourceId)
       const sourceName = source?.display_name || sourceId
 
-      // 1. Stop live monitoring for this source
-      getLiveMonitoringService().removeSource(sourceId)
-
-      // 2. Cancel and remove any queued tasks for this source
+      // Cancel queued tasks before deleting their source. The mutation gate
+      // prevents new applicable tasks or scans from starting.
       getTaskQueueService().removeTasksForSource(sourceId)
 
-      // Preserve the active provider until deletion is durably committed.
+      // Preserve the active provider and monitoring until deletion is durable.
       await db.deleteMediaSource(sourceId)
+      getLiveMonitoringService().removeSource(sourceId)
+      const retired = this.providers.get(sourceId)
       this.providers.delete(sourceId)
       this.getLibrariesPromises.delete(sourceId)
+      if (retired) await this.retireProvider(retired)
 
       // 5. Clean up cached artwork files
       await this.cleanupArtworkCache(sourceId)
@@ -468,11 +475,26 @@ export class SourceManager {
    */
   async testConnection(sourceId: string): Promise<ConnectionTestResult> {
     await this.initialize()
-
     const provider = this.providers.get(sourceId)
-    if (!provider) {
-      return { success: false, error: `Source not found: ${sourceId}` }
+    if (!provider) return { success: false, error: `Source not found: ${sourceId}` }
+
+    // A password-based authentication may persist new credentials and replace
+    // the provider. Keep that entire path exclusive.
+    try {
+      if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
+        return await this.withSourceMutation(sourceId, async () => {
+          const current = this.providers.get(sourceId)
+          if (!current) throw new Error(`Source not found: ${sourceId}`)
+          return this.testProviderConnection(sourceId, current)
+        })
+      }
+      return await this.withSourceOperation(sourceId, current => this.testProviderConnection(sourceId, current))
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
     }
+  }
+
+  private async testProviderConnection(sourceId: string, provider: MediaProvider): Promise<ConnectionTestResult> {
 
     // For Plex sources, check if a server is selected before testing connection
     if (provider.providerType === 'plex') {
@@ -524,7 +546,14 @@ export class SourceManager {
 
       console.log(`[SourceManager] Authenticating ${provider.providerType} with username/password`)
 
-      const authResult = await provider.authenticate({
+      const candidate = createProvider(source.source_type, {
+        sourceId,
+        sourceType: source.source_type,
+        displayName: source.display_name,
+        connectionConfig: config,
+        isEnabled: source.is_enabled,
+      })
+      const authResult = await candidate.authenticate({
         serverUrl: config.serverUrl,
         username: config.username,
         password: config.password,
@@ -543,6 +572,7 @@ export class SourceManager {
       }
 
       await db.upsertMediaSource({
+        ...source,
         source_id: sourceId,
         source_type: source.source_type,
         display_name: source.display_name,
@@ -550,15 +580,8 @@ export class SourceManager {
         is_enabled: source.is_enabled,
       })
 
-      // Recreate provider with new credentials
-      const newProvider = createProvider(source.source_type, {
-        sourceId,
-        sourceType: source.source_type as ProviderType,
-        displayName: source.display_name,
-        connectionConfig: updatedConfig,
-        isEnabled: source.is_enabled,
-      })
-      this.installProvider(sourceId, newProvider)
+      // Authentication initialized the candidate; publish only after persistence.
+      await this.installProvider(sourceId, candidate)
 
       console.log(`[SourceManager] ${provider.providerType} authenticated and credentials saved`)
       return null // Auth succeeded
@@ -637,10 +660,7 @@ export class SourceManager {
       ...config,
       sourceId: provider.sourceId,
       connectionConfig: { token },
-    })
-
-    // Update provider in map
-    this.installProvider(source.source_id, provider)
+    }, provider)
 
     return { source, servers }
   }
@@ -652,43 +672,45 @@ export class SourceManager {
     sourceId: string,
     serverId: string
   ): Promise<{ success: boolean; libraries?: MediaLibrary[] }> {
-    const provider = this.getPlexProvider(sourceId)
-    if (!provider) {
-      throw new Error(`Plex source not found: ${sourceId}`)
-    }
-
-    const success = await provider.selectServer(serverId)
-    if (!success) {
-      return { success: false }
-    }
-
-    this.getLibrariesPromises.delete(sourceId)
-    // Get libraries and their server-side locations
-    const { libraries, paths: libraryPaths, errors: pathErrors } = await provider.getLibrariesWithPaths()
-    for (const error of pathErrors) {
-      getLoggingService().warn('[SourceManager]', `Could not load Plex library path for ${sourceId}:`, error)
-    }
-
-    // Update connection config and display name with selected server
-    const server = provider.getSelectedServer()
-    if (server) {
-      const db = getDatabase()
-      const source = await db.getMediaSourceById(sourceId)
-      if (source) {
-        const config = JSON.parse(source.connection_config)
-        config.serverId = server.machineIdentifier
-        config.serverUrl = server.uri
-        config.plexLibraryPaths = libraryPaths
-
-        await db.upsertMediaSource({
-          ...source,
-          display_name: server.name || source.display_name, // Use actual server name
-          connection_config: JSON.stringify(config),
-        })
+    return this.withSourceMutation(sourceId, async () => {
+      const provider = this.getPlexProvider(sourceId)
+      if (!provider) {
+        throw new Error(`Plex source not found: ${sourceId}`)
       }
-    }
 
-    return { success: true, libraries }
+      const success = await provider.selectServer(serverId)
+      if (!success) {
+        return { success: false }
+      }
+
+      this.getLibrariesPromises.delete(sourceId)
+      // Get libraries and their server-side locations
+      const { libraries, paths: libraryPaths, errors: pathErrors } = await provider.getLibrariesWithPaths()
+      for (const error of pathErrors) {
+        getLoggingService().warn('[SourceManager]', `Could not load Plex library path for ${sourceId}:`, error)
+      }
+
+      // Update connection config and display name with selected server
+      const server = provider.getSelectedServer()
+      if (server) {
+        const db = getDatabase()
+        const source = await db.getMediaSourceById(sourceId)
+        if (source) {
+          const config = JSON.parse(source.connection_config)
+          config.serverId = server.machineIdentifier
+          config.serverUrl = server.uri
+          config.plexLibraryPaths = libraryPaths
+
+          await db.upsertMediaSource({
+            ...source,
+            display_name: server.name || source.display_name, // Use actual server name
+            connection_config: JSON.stringify(config),
+          })
+        }
+      }
+
+      return { success: true, libraries }
+    })
   }
 
   private async refreshPlexLibraryPaths(
@@ -714,16 +736,17 @@ export class SourceManager {
    * Get Plex servers for a source
    */
   async plexGetServers(sourceId: string): Promise<ServerInstance[]> {
-    const provider = this.getPlexProvider(sourceId)
-    if (!provider) {
-      throw new Error(`Plex source not found: ${sourceId}`)
-    }
+    return this.withSourceOperation(sourceId, async provider => {
+      if (provider.providerType !== 'plex') {
+        throw new Error(`Plex source not found: ${sourceId}`)
+      }
 
-    if (!provider.discoverServers) {
-      throw new Error('Provider does not support server discovery')
-    }
+      if (!provider.discoverServers) {
+        throw new Error('Provider does not support server discovery')
+      }
 
-    return provider.discoverServers()
+      return provider.discoverServers()
+    })
   }
 
   // ============================================================================
@@ -1072,35 +1095,31 @@ export class SourceManager {
    * Libraries are enriched with scan timestamps from the database
    */
   async getLibraries(sourceId: string): Promise<MediaLibrary[]> {
-    await this.initialize()
+    return this.withSourceOperation(sourceId, async provider => {
 
-    const provider = this.providers.get(sourceId)
-    if (!provider) {
-      throw new Error(`Source not found: ${sourceId}`)
-    }
-
-    // For Plex sources, check if a server is selected before trying to get libraries
-    if (provider.providerType === 'plex') {
-      const plexProvider = provider as PlexProvider
-      if (!plexProvider.hasSelectedServer()) {
-        console.log(`[SourceManager] Plex source ${sourceId} has no server selected, returning empty libraries`)
-        return []
+      // For Plex sources, check if a server is selected before trying to get libraries
+      if (provider.providerType === 'plex') {
+        const plexProvider = provider as PlexProvider
+        if (!plexProvider.hasSelectedServer()) {
+          console.log(`[SourceManager] Plex source ${sourceId} has no server selected, returning empty libraries`)
+          return []
+        }
       }
-    }
 
-    // Deduplicate concurrent calls for the same source
-    const existing = this.getLibrariesPromises.get(sourceId)
-    if (existing) {
-      return existing
-    }
+      // Deduplicate concurrent calls for the same source
+      const existing = this.getLibrariesPromises.get(sourceId)
+      if (existing) {
+        return existing
+      }
 
-    const promise = this.fetchLibraries(sourceId, provider)
-    this.getLibrariesPromises.set(sourceId, promise)
-    try {
-      return await promise
-    } finally {
-      if (this.getLibrariesPromises.get(sourceId) === promise) this.getLibrariesPromises.delete(sourceId)
-    }
+      const promise = this.fetchLibraries(sourceId, provider)
+      this.getLibrariesPromises.set(sourceId, promise)
+      try {
+        return await promise
+      } finally {
+        if (this.getLibrariesPromises.get(sourceId) === promise) this.getLibrariesPromises.delete(sourceId)
+      }
+    })
   }
 
   private async fetchLibraries(sourceId: string, provider: MediaProvider): Promise<MediaLibrary[]> {
@@ -1193,9 +1212,21 @@ export class SourceManager {
     }
   }
 
-  private installProvider(sourceId: string, provider: MediaProvider): void {
+  private async retireProvider(provider: MediaProvider): Promise<void> {
+    try {
+      await provider.disconnect()
+    } catch (error) {
+      // Persistence is already committed. Surface disposal failure without
+      // reinstating stale credentials or a deleted source.
+      getLoggingService().warn('[SourceManager]', `Could not dispose retired provider ${provider.sourceId}:`, error)
+    }
+  }
+
+  private async installProvider(sourceId: string, provider: MediaProvider): Promise<void> {
+    const retired = this.providers.get(sourceId)
     this.getLibrariesPromises.delete(sourceId)
     this.providers.set(sourceId, provider)
+    if (retired && retired !== provider) await this.retireProvider(retired)
   }
 
   /**
@@ -1223,7 +1254,7 @@ export class SourceManager {
       if (provider.providerType === 'plex' && credentials.serverId && credentials.token && !await provider.selectServer?.(credentials.serverId)) {
         throw new Error('Could not restore selected Plex server while reloading source')
       }
-      this.installProvider(sourceId, provider)
+      await this.installProvider(sourceId, provider)
 
       console.log(`[SourceManager] Reloaded provider: ${sourceId}`)
     })
