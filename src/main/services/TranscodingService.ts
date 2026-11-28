@@ -17,7 +17,7 @@ import { GpuDetector, type GpuInfo } from '@main/services/utils/GpuDetector'
 import { TranscodeCommandFactory } from './transcoding/TranscodeCommandFactory'
 import type { TranscodeOptions } from './transcoding/types'
 import { validateHdrTranscode } from './transcoding/HdrTranscodingPolicy'
-import { buildTranscodingCapabilities, ENCODER_PROBES, getHardwareEncoder, TranscodingCapabilities } from './TranscodingCapabilities'
+import { buildTranscodingCapabilities, ENCODER_PROBES, getHardwareEncoder, resolveSelectedGpuId, TranscodingCapabilities } from './TranscodingCapabilities'
 import type { FileAnalysisResult } from './MediaFileAnalyzer'
 import type { StreamSelectionPolicy } from './transcoding/StreamSelectionPlan'
 import { buildStreamSelectionPlan, getPlannedAudioStreams, type PlannedAudioStream } from './transcoding/StreamSelectionPlan'
@@ -401,6 +401,7 @@ export interface ShowTranscodePreflight {
   queuedAt?: string
   queuedMediaItemIds?: number[]
   queuedTaskIds?: string[]
+  queuedAttempts?: Record<number, { taskId: string; status: string }>
 }
 
 interface TranscodingCapabilitiesCacheRecord {
@@ -1558,12 +1559,16 @@ export class TranscodingService {
           const state = getTaskQueueService().getQueueState()
           const activeTasks = [state.currentTask, ...state.queue].filter((task): task is NonNullable<typeof task> => task !== null)
           const activeMediaItemIds = new Set(activeTasks.filter(task => task.batchId === preflight!.result.batchId).map(task => task.mediaItemId).filter((id): id is number => id !== undefined))
-          const latestTaskByMediaItemId = new Map<number, (typeof state.completedTasks)[number]>()
-          for (const task of [...state.completedTasks].filter(task => task.batchId === preflight!.result.batchId).sort((left, right) => right.createdAt.localeCompare(left.createdAt))) {
-            if (task.mediaItemId !== undefined && !latestTaskByMediaItemId.has(task.mediaItemId)) latestTaskByMediaItemId.set(task.mediaItemId, task)
+          // Old reviews can recover available outcomes from persisted history;
+          // new admissions retain their own latest outcomes independently of retention.
+          const legacyAttempts = new Map<number, string>()
+          if ((preflight.result.queuedMediaItemIds ?? []).some(id => !preflight.result.queuedAttempts?.[id])) {
+            for (const task of getDatabase().getTaskHistory(-1)) {
+              if (task.batchId === preflight.result.batchId && task.mediaItemId != null && !legacyAttempts.has(task.mediaItemId)) legacyAttempts.set(task.mediaItemId, task.status)
+            }
           }
-          return new Set((preflight!.result.queuedMediaItemIds ?? []).filter(mediaItemId =>
-            !activeMediaItemIds.has(mediaItemId) && ['failed', 'cancelled'].includes(latestTaskByMediaItemId.get(mediaItemId)?.status ?? '')
+          return new Set((preflight.result.queuedMediaItemIds ?? []).filter(mediaItemId =>
+            !activeMediaItemIds.has(mediaItemId) && ['failed', 'cancelled'].includes(preflight.result.queuedAttempts?.[mediaItemId]?.status ?? legacyAttempts.get(mediaItemId) ?? '')
           ))
         })()
       : undefined
@@ -1618,6 +1623,7 @@ export class TranscodingService {
         queuedAt: new Date().toISOString(),
         queuedMediaItemIds: [...new Set([...(preflight.result.queuedMediaItemIds ?? []), ...queueableEpisodes.map(episode => episode.mediaItemId)])],
         queuedTaskIds: [...new Set([...(preflight.result.queuedTaskIds ?? []), ...taskIds])],
+        queuedAttempts: { ...preflight.result.queuedAttempts, ...Object.fromEntries(queueableEpisodes.map((episode, index) => [episode.mediaItemId, { taskId: taskIds[index], status: 'queued' }])) },
       } }),
     })
     getLoggingService().info('[TVOptimization]', `Queue completed: preflight=${preflightId}, batch=${preflight.result.batchId}, queuedMediaItems=${queueableEpisodes.length}`)
@@ -1702,7 +1708,7 @@ export class TranscodingService {
       delete result.approvedAt
       delete result.approvalFingerprint
     }
-    await getDatabase().setSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, JSON.stringify({ ...preflight, result }))
+    getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected: JSON.stringify(preflight), value: JSON.stringify({ ...preflight, result }) })
     getLoggingService().info('[TVOptimization]', 'Sample group approval updated', {
       event: approved ? 'sample-group.approved' : 'sample-group.approval-revoked',
       preflightId,
@@ -1955,9 +1961,7 @@ export class TranscodingService {
       ])
       const gpus = await this.resolveGpuEncoderDevices(detectedGpus)
       const persistedSelection = await getDatabase().getSetting('selected_transcoding_gpu_id')
-      const selectedGpuId = persistedSelection && gpus.some(gpu => gpu.id === persistedSelection)
-        ? persistedSelection
-        : null
+      const selectedGpuId = resolveSelectedGpuId(gpus, persistedSelection)
       const fingerprint = await this.getCapabilitiesFingerprint(availability.ffmpeg, gpus)
       if (!options.refresh) {
         const cachedSnapshot = await getDatabase().getSetting(TranscodingService.CAPABILITIES_CACHE_KEY)
@@ -3133,15 +3137,16 @@ export class TranscodingService {
   async discardShowPreflight(preflightId: string): Promise<void> {
     if (getTaskQueueService().getTasks().some(task => (task.options as { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload?.preflightId === preflightId)) throw new Error('Cannot discard a review with queued or running optimization jobs')
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
-    if (raw) {
-      const preflight = JSON.parse(raw) as { result: ShowTranscodePreflight }
-      for (const episode of preflight.result.episodes) if (episode.samplePaths) for (const sample of episode.samplePaths) if (!this.isCachedSamplePath(sample)) await fs.rm(sample, { force: true })
-    }
     const root = path.resolve(app.getPath('userData'), 'transcoding-samples')
     const directory = path.resolve(root, preflightId)
     if (path.dirname(directory) !== root) throw new Error('Invalid preflight sample directory')
+    if (getTaskQueueService().getTasks().some(task => (task.options as { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload?.preflightId === preflightId)) throw new Error('Cannot discard a review with queued or running optimization jobs')
+    if (raw) {
+      const preflight = JSON.parse(raw) as { result: ShowTranscodePreflight }
+      getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected: raw, value: null })
+      for (const episode of preflight.result.episodes) if (episode.samplePaths) for (const sample of episode.samplePaths) if (!this.isCachedSamplePath(sample)) await fs.rm(sample, { force: true })
+    }
     await fs.rm(directory, { recursive: true, force: true })
-    await getDatabase().deleteSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     getLoggingService().info('[TVOptimization]', `Preflight discarded: preflight=${preflightId}`)
   }
 
@@ -3232,12 +3237,13 @@ export class TranscodingService {
 
   async approveShowTranscode(preflightId: string): Promise<ShowTranscodePreflight> {
     let preflight = await this.requireSavedReview(preflightId)
+    const expected = JSON.stringify(preflight)
     if ((preflight.result.measurementVersion !== MEASUREMENT_VERSION || preflight.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION) && preflight.result.episodes.some(episode => episode.params?.measuredCandidate)) throw new Error('Measurement or search policy changed; run preflight again before approving this plan')
     preflight = { ...preflight, result: this.withCurrentSampleApprovals(preflight.result) }
     this.assertSampleApprovals(preflight.result)
     const approved = { ...preflight.result, userApproved: true, approvedAt: new Date().toISOString(), approvalFingerprint: this.preflightFingerprint(preflight.result) }
     getLoggingService().info('[TVOptimization]', `Preflight approved: preflight=${preflightId}, batch=${approved.batchId}, sampleRequiredEpisodes=${approved.episodes.filter(episode => episode.compatible && episode.decisionStatus === 'sample_required').length}`)
-    await getDatabase().setSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, JSON.stringify({ ...preflight, result: approved }))
+    getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected, value: JSON.stringify({ ...preflight, result: approved }) })
     return approved
   }
 
