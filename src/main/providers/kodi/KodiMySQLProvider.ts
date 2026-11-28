@@ -248,6 +248,7 @@ export class KodiMySQLProvider implements MediaProvider {
   readonly sourceId: string
 
   private mysqlConfig: KodiMySQLConfig | null = null
+  private disconnected = false
   private videoDatabaseName: string = ''
   private musicDatabaseName: string = ''
   private databaseVersion: number = 0
@@ -286,7 +287,7 @@ export class KodiMySQLProvider implements MediaProvider {
 
   async authenticate(credentials: ProviderCredentials): Promise<AuthResult> {
     try {
-      this.mysqlConfig = {
+      const candidate: KodiMySQLConfig = {
         host: credentials.host || '',
         port: credentials.port || 3306,
         username: credentials.username || '',
@@ -298,7 +299,7 @@ export class KodiMySQLProvider implements MediaProvider {
 
       // Test connection and detect databases
       const connectionService = getKodiMySQLConnectionService()
-      const testResult = await connectionService.testConnection(this.mysqlConfig)
+      const testResult = await connectionService.testConnection(candidate)
 
       if (!testResult.success) {
         return {
@@ -308,11 +309,10 @@ export class KodiMySQLProvider implements MediaProvider {
       }
 
       // Use detected database names or provided ones
-      this.videoDatabaseName = credentials.videoDatabaseName || testResult.videoDatabaseName || ''
-      this.musicDatabaseName = credentials.musicDatabaseName || testResult.musicDatabaseName || ''
-      this.databaseVersion = testResult.videoDatabaseVersion || 0
+      const videoDatabaseName = credentials.videoDatabaseName || testResult.videoDatabaseName || ''
+      const musicDatabaseName = credentials.musicDatabaseName || testResult.musicDatabaseName || ''
 
-      if (!this.videoDatabaseName) {
+      if (!videoDatabaseName) {
         return {
           success: false,
           error: 'No Kodi video database found on server',
@@ -320,11 +320,16 @@ export class KodiMySQLProvider implements MediaProvider {
       }
 
       // Store updated config with detected databases
-      this.mysqlConfig.videoDatabaseName = this.videoDatabaseName
-      this.mysqlConfig.musicDatabaseName = this.musicDatabaseName
+      candidate.videoDatabaseName = videoDatabaseName
+      candidate.musicDatabaseName = musicDatabaseName
 
-      // Create connection pool
-      await connectionService.createPool(this.mysqlConfig)
+      // Publish configuration only after the connection has been verified.
+      await connectionService.createPool(candidate)
+      this.mysqlConfig = candidate
+      this.videoDatabaseName = videoDatabaseName
+      this.musicDatabaseName = musicDatabaseName
+      this.databaseVersion = testResult.videoDatabaseVersion || 0
+      this.disconnected = false
 
       return {
         success: true,
@@ -340,11 +345,12 @@ export class KodiMySQLProvider implements MediaProvider {
   }
 
   async isAuthenticated(): Promise<boolean> {
-    if (!this.mysqlConfig || !this.videoDatabaseName) return false
+    if (this.disconnected || !this.mysqlConfig || !this.videoDatabaseName) return false
     return (await this.testConnection()).success
   }
 
   async disconnect(): Promise<void> {
+    this.disconnected = true
     if (this.mysqlConfig) {
       const connectionService = getKodiMySQLConnectionService()
       await connectionService.closePool(this.mysqlConfig)
@@ -383,6 +389,7 @@ export class KodiMySQLProvider implements MediaProvider {
   // ============================================================================
 
   private async query<T>(database: string, sql: string, params?: (string | number | null | boolean)[]): Promise<T[]> {
+    if (this.disconnected) throw new Error('Kodi MySQL provider has been disconnected')
     if (!this.mysqlConfig?.host || !this.mysqlConfig.username) {
       throw new Error('MySQL configuration not set')
     }
