@@ -6924,15 +6924,23 @@ export class BetterSQLiteService {
     this.compareAndSetOptimizationReview({ key, expected: row.value, value: JSON.stringify(review) })
   }
 
+  private clearFinishedPreflight(task: { type: string; status: string; preflightRequestId?: string }): void {
+    if (task.type !== 'optimization-preflight' || !task.preflightRequestId || !['completed', 'cancelled'].includes(task.status)) return
+    const prefix = `transcoding.preflightCheckpoint.${task.preflightRequestId}.`
+    this.db!.prepare('DELETE FROM settings WHERE key = ? OR substr(key, 1, ?) = ?')
+      .run(`transcoding.backgroundPreflight.${task.preflightRequestId}`, prefix.length, prefix)
+  }
+
   savePendingTasks(tasks: Array<{
     taskId: string; type: string; label: string
     sourceId?: string; libraryId?: string; artistId?: number; createdAt: string; payload?: unknown
-  }>, paused: boolean, terminalHistory: (Parameters<BetterSQLiteService['saveTaskHistory']>[0] & { preflightId?: string })[] = [], review?: QueueReviewUpdate): void {
+  }>, paused: boolean, terminalHistory: (Parameters<BetterSQLiteService['saveTaskHistory']>[0] & { preflightId?: string; preflightRequestId?: string })[] = [], review?: QueueReviewUpdate): void {
     if (!this.db) throw new Error('Database not initialized')
     const save = this.db.transaction(() => {
       for (const task of terminalHistory) {
         this.saveTaskHistory(task)
         this.recordOptimizationAttempt(task)
+        this.clearFinishedPreflight(task)
       }
       if (review) this.compareAndSetOptimizationReview(review)
       this.db!.prepare('DELETE FROM pending_tasks').run()
