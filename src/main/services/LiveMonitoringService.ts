@@ -1190,7 +1190,7 @@ export class LiveMonitoringService {
    * Routes to the correct scan method based on provider type.
    */
   private async scanMusicLibrary(sourceId: string, libraryId: string, sourceType: ProviderType): Promise<ScanResult> {
-    return getSourceManager().withSourceOperation(sourceId, async provider => {
+    return getSourceManager().withSourceScan(sourceId, async provider => {
       if (provider.providerType !== sourceType) throw new Error('Media source changed before music scan')
       return scanProviderMusic(provider, libraryId)
     })

@@ -55,7 +55,7 @@ export function registerMusicHandlers(): void {
     }
 
     try {
-      return await manager.withSourceOperation(validSourceId, async provider => {
+      return await manager.withSourceScan(validSourceId, async provider => {
         const libraries = await provider.getLibraries()
         const library = libraries.find(lib => lib.id === validLibraryId)
         const result = await scanProviderMusic(provider, validLibraryId, progressCallback)
