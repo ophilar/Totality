@@ -5,7 +5,7 @@ describe('Kodi MySQL pool identity and lifecycle', () => {
   const base: KodiMySQLConfig = { host: 'localhost', port: 3306, username: 'test', password: 'old' }
   type FakePool = { end: () => Promise<void> }
   const service = getKodiMySQLConnectionService()
-  const internal = service as unknown as { getPoolKey(config: KodiMySQLConfig): string; pools: Map<string, FakePool> }
+  const internal = service as unknown as { getPoolKey(config: KodiMySQLConfig, owner?: string): string; pools: Map<string, FakePool> }
 
   it('includes credentials and effective transport configuration in connection identity', () => {
     const key = internal.getPoolKey(base)
@@ -15,6 +15,11 @@ describe('Kodi MySQL pool identity and lifecycle', () => {
     expect(internal.getPoolKey({ ...base, connectionTimeout: 20000 })).not.toBe(key)
     expect(internal.getPoolKey({ ...base, ssl: false, connectionTimeout: 10000 })).toBe(key)
     expect(internal.getPoolKey({ ...base, videoDatabaseName: 'MyVideos121' })).toBe(key)
+  })
+
+  it('separates otherwise identical connections by provider owner', () => {
+    expect(internal.getPoolKey(base, 'first')).not.toBe(internal.getPoolKey(base, 'second'))
+    expect(internal.getPoolKey(base, 'first')).not.toBe(internal.getPoolKey(base))
   })
 
   it('removes a closing pool before awaiting disposal and retains a replacement', async () => {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
  * KodiMySQLProvider
@@ -248,6 +249,7 @@ export class KodiMySQLProvider implements MediaProvider {
   readonly sourceId: string
 
   private mysqlConfig: KodiMySQLConfig | null = null
+  private readonly poolOwner = randomUUID()
   private disconnected = false
   private videoDatabaseName: string = ''
   private musicDatabaseName: string = ''
@@ -324,7 +326,8 @@ export class KodiMySQLProvider implements MediaProvider {
       candidate.musicDatabaseName = musicDatabaseName
 
       // Publish configuration only after the connection has been verified.
-      await connectionService.createPool(candidate)
+      // The tested connection was temporary; only actual queries allocate a pool.
+      if (this.mysqlConfig) await connectionService.closePool(this.mysqlConfig, this.poolOwner)
       this.mysqlConfig = candidate
       this.videoDatabaseName = videoDatabaseName
       this.musicDatabaseName = musicDatabaseName
@@ -353,7 +356,7 @@ export class KodiMySQLProvider implements MediaProvider {
     this.disconnected = true
     if (this.mysqlConfig) {
       const connectionService = getKodiMySQLConnectionService()
-      await connectionService.closePool(this.mysqlConfig)
+      await connectionService.closePool(this.mysqlConfig, this.poolOwner)
     }
   }
 
@@ -397,7 +400,7 @@ export class KodiMySQLProvider implements MediaProvider {
     // The connection service owns pool identity and lifetime. Restored providers
     // acquire the current pool lazily, just like newly authenticated providers.
     const connectionService = getKodiMySQLConnectionService()
-    const pool = await connectionService.createPool(this.mysqlConfig)
+    const pool = await connectionService.createPool(this.mysqlConfig, this.poolOwner)
     return connectionService.query<T>(pool, database, sql, params)
   }
 
