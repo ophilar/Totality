@@ -267,7 +267,7 @@ export class SourceManager {
     await db.upsertMediaSource(sourceRecord)
 
     // Add to active providers
-    this.providers.set(sourceId, provider)
+    this.installProvider(sourceId, provider)
 
     // Return the full source record
     const source = await db.getMediaSourceById(sourceId)
@@ -299,6 +299,7 @@ export class SourceManager {
     }
 
     const updatedSource: Omit<MediaSource, 'id' | 'created_at' | 'updated_at'> = {
+      ...existing,
       source_id: sourceId,
       source_type: updates.sourceType || existing.source_type,
       display_name: updates.displayName || existing.display_name,
@@ -308,20 +309,26 @@ export class SourceManager {
       is_enabled: updates.isEnabled !== undefined ? updates.isEnabled : existing.is_enabled,
     }
 
-    await db.upsertMediaSource(updatedSource)
-
-    // If connection config changed, recreate provider
-    if (updates.connectionConfig) {
-      const config: SourceConfig = {
+    // Construct the replacement before persistence so invalid configuration
+    // cannot leave the database and active provider describing different sources.
+    const replacement = updates.connectionConfig || updatedSource.source_type !== existing.source_type || !this.providers.has(sourceId)
+      ? createProvider(updatedSource.source_type, {
         sourceId,
         sourceType: updatedSource.source_type,
         displayName: updatedSource.display_name,
-        connectionConfig: updates.connectionConfig,
+        connectionConfig: JSON.parse(updatedSource.connection_config),
         isEnabled: updatedSource.is_enabled,
+      })
+      : undefined
+
+    if (replacement?.providerType === 'plex') {
+      const config = JSON.parse(updatedSource.connection_config)
+      if (config.serverId && config.token && !await replacement.selectServer?.(config.serverId)) {
+        throw new Error('Could not restore selected Plex server for updated source')
       }
-      const provider = createProvider(updatedSource.source_type, config)
-      this.providers.set(sourceId, provider)
     }
+    await db.upsertMediaSource(updatedSource)
+    if (replacement) this.installProvider(sourceId, replacement)
 
     console.log(`[SourceManager] Updated source: ${sourceId}`)
   }
@@ -342,11 +349,10 @@ export class SourceManager {
     // 2. Cancel and remove any queued tasks for this source
     getTaskQueueService().removeTasksForSource(sourceId)
 
-    // 3. Remove from providers map
-    this.providers.delete(sourceId)
-
-    // 4. Remove from database (includes notifications cleanup)
+    // Preserve the active provider until deletion is durably committed.
     await db.deleteMediaSource(sourceId)
+    this.providers.delete(sourceId)
+    this.getLibrariesPromises.delete(sourceId)
 
     // 5. Clean up cached artwork files
     await this.cleanupArtworkCache(sourceId)
@@ -364,7 +370,12 @@ export class SourceManager {
    * Clean up cached artwork files for a deleted source
    */
   private async cleanupArtworkCache(sourceId: string): Promise<void> {
-    const artworkPath = path.join(app.getPath('userData'), 'artwork', sourceId)
+    const root = path.resolve(app.getPath('userData'), 'artwork')
+    const artworkPath = path.resolve(root, sourceId)
+    if (path.dirname(artworkPath) !== root || /[\\/]/.test(sourceId)) {
+      console.error('[SourceManager] Refusing artwork cleanup outside the source directory')
+      return
+    }
     try {
       await fs.rm(artworkPath, { recursive: true, force: true })
       console.log(`[SourceManager] Cleaned up artwork cache for ${sourceId}`)
@@ -530,7 +541,7 @@ export class SourceManager {
         connectionConfig: updatedConfig,
         isEnabled: source.is_enabled,
       })
-      this.providers.set(sourceId, newProvider)
+      this.installProvider(sourceId, newProvider)
 
       console.log(`[SourceManager] ${provider.providerType} authenticated and credentials saved`)
       return null // Auth succeeded
@@ -612,7 +623,7 @@ export class SourceManager {
     })
 
     // Update provider in map
-    this.providers.set(source.source_id, provider)
+    this.installProvider(source.source_id, provider)
 
     return { source, servers }
   }
@@ -634,6 +645,7 @@ export class SourceManager {
       return { success: false }
     }
 
+    this.getLibrariesPromises.delete(sourceId)
     // Get libraries and their server-side locations
     const { libraries, paths: libraryPaths, errors: pathErrors } = await provider.getLibrariesWithPaths()
     for (const error of pathErrors) {
@@ -1064,13 +1076,14 @@ export class SourceManager {
     try {
       return await promise
     } finally {
-      this.getLibrariesPromises.delete(sourceId)
+      if (this.getLibrariesPromises.get(sourceId) === promise) this.getLibrariesPromises.delete(sourceId)
     }
   }
 
   private async fetchLibraries(sourceId: string, provider: MediaProvider): Promise<MediaLibrary[]> {
     console.log(`[SourceManager] Getting libraries for ${sourceId} (${provider.providerType})`)
     const libraries = await provider.getLibraries()
+    if (this.providers.get(sourceId) !== provider) throw new Error('Media source changed while loading libraries')
 
     // Enrich libraries with scan timestamps from database
     const db = getDatabase()
@@ -1079,7 +1092,7 @@ export class SourceManager {
     return libraries.map(lib => ({
       ...lib,
       scannedAt: scanTimes.get(lib.id)?.lastScanAt || lib.scannedAt,
-      itemCount: scanTimes.get(lib.id)?.itemsScanned || lib.itemCount,
+      itemCount: scanTimes.get(lib.id)?.itemsScanned ?? lib.itemCount,
     }))
   }
 
@@ -1123,6 +1136,11 @@ export class SourceManager {
     return getSupportedProviders()
   }
 
+  private installProvider(sourceId: string, provider: MediaProvider): void {
+    this.getLibrariesPromises.delete(sourceId)
+    this.providers.set(sourceId, provider)
+  }
+
   /**
    * Reload a provider (e.g., after config change)
    */
@@ -1145,7 +1163,11 @@ export class SourceManager {
     }
 
     const provider = createProvider(source.source_type, config)
-    this.providers.set(sourceId, provider)
+    const credentials = JSON.parse(source.connection_config)
+    if (provider.providerType === 'plex' && credentials.serverId && credentials.token && !await provider.selectServer?.(credentials.serverId)) {
+      throw new Error('Could not restore selected Plex server while reloading source')
+    }
+    this.installProvider(sourceId, provider)
 
     console.log(`[SourceManager] Reloaded provider: ${sourceId}`)
   }
