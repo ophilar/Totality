@@ -9,11 +9,7 @@ import { getDatabase } from '../database/getDatabase'
 import { createIpcHandler, createIpcHandlerWithEvent, createValidatedIpcHandler } from './utils/createHandler'
 import { getMusicBrainzService, MusicBrainzReleaseDataNotFoundError } from '../services/MusicBrainzService'
 import { getSourceManager } from '../services/SourceManager'
-import { PlexProvider } from '../providers/plex/PlexProvider'
-import { LocalFolderProvider } from '../providers/local/LocalFolderProvider'
-import { JellyfinEmbyBase } from '../providers/jellyfin-emby/JellyfinEmbyBase'
-import { KodiProvider } from '../providers/kodi/KodiProvider'
-import { KodiLocalProvider } from '../providers/kodi/KodiLocalProvider'
+import { scanProviderMusic } from '../providers/utils/scanProviderMusic'
 import type { MusicTrack } from '../types/database'
 import { safeSend, getWindowFromEvent } from './utils/safeSend'
 import { createProgressUpdater } from './utils/progressUpdater'
@@ -60,54 +56,9 @@ export function registerMusicHandlers(): void {
 
     try {
       return await manager.withSourceOperation(validSourceId, async provider => {
-        let result
-
-        // Get library info first (for timestamp recording)
         const libraries = await provider.getLibraries()
         const library = libraries.find(lib => lib.id === validLibraryId)
-
-        if (provider.providerType === 'plex') {
-          // Plex provider
-          const plexProvider = provider as PlexProvider
-          console.log(`[music:scanLibrary] Plex provider - has selected server: ${plexProvider.hasSelectedServer()}`)
-
-          if (!plexProvider.hasSelectedServer()) {
-            throw new Error('Plex provider has no selected server. Please reconnect to your Plex server.')
-          }
-
-          result = await plexProvider.scanMusicLibrary(validLibraryId, progressCallback)
-        } else if (provider.providerType === 'local') {
-          // Local folder provider
-          const localProvider = provider as LocalFolderProvider
-          console.log(`[music:scanLibrary] Local folder provider`)
-
-          // Local folder uses scanLibrary which routes to scanMusicLibrary internally
-          result = await localProvider.scanLibrary(validLibraryId, { onProgress: progressCallback })
-        } else if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
-          // Jellyfin/Emby provider
-          const jellyfinProvider = provider as JellyfinEmbyBase
-          console.log(`[music:scanLibrary] ${provider.providerType} provider`)
-
-          result = await jellyfinProvider.scanMusicLibrary(validLibraryId, progressCallback)
-        } else if (provider.providerType === 'kodi') {
-          // Kodi JSON-RPC provider
-          const kodiProvider = provider as KodiProvider
-          console.log(`[music:scanLibrary] Kodi JSON-RPC provider`)
-
-          result = await kodiProvider.scanMusicLibrary(progressCallback)
-        } else if (provider.providerType === 'kodi-local') {
-          // Kodi-Local SQLite provider
-          const kodiLocalProvider = provider as KodiLocalProvider
-          console.log(`[music:scanLibrary] Kodi-Local provider`)
-
-          result = await kodiLocalProvider.scanMusicLibrary(progressCallback)
-        } else if (provider.providerType === 'mediamonkey') {
-          // MediaMonkey SQLite provider
-          console.log(`[music:scanLibrary] MediaMonkey provider`)
-          result = await provider.scanLibrary('music', { onProgress: progressCallback })
-        } else {
-          throw new Error(`Music scanning is not supported for provider type: ${provider.providerType}`)
-        }
+        const result = await scanProviderMusic(provider, validLibraryId, progressCallback)
 
         console.log(`[music:scanLibrary] Scan result:`, JSON.stringify(result, null, 2))
 
@@ -606,25 +557,9 @@ export function registerMusicHandlers(): void {
         throw new Error(`Source not found: ${validSourceId}`)
       }
 
-      // Call cancelMusicScan on the appropriate provider
-      if (provider.providerType === 'plex') {
-        const plexProvider = provider as PlexProvider
-        plexProvider.cancelMusicScan()
-      } else if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
-        const jellyfinProvider = provider as JellyfinEmbyBase
-        jellyfinProvider.cancelMusicScan()
-      } else if (provider.providerType === 'kodi') {
-        const kodiProvider = provider as KodiProvider
-        kodiProvider.cancelMusicScan()
-      } else if (provider.providerType === 'kodi-local') {
-        const kodiLocalProvider = provider as KodiLocalProvider
-        kodiLocalProvider.cancelMusicScan()
-      } else if (provider.providerType === 'mediamonkey') {
-        const mmProvider = provider as import('../providers/mediamonkey/MediaMonkeyProvider').MediaMonkeyProvider
-        mmProvider.cancelScan()
-      } else {
-        throw new Error(`Music scan cancellation is not supported for provider type: ${provider.providerType}`)
-      }
+      if (provider.cancelMusicScan) provider.cancelMusicScan()
+      else if (provider.cancelScan) provider.cancelScan()
+      else throw new Error(`Music scan cancellation is not supported for provider type: ${provider.providerType}`)
 
       return { success: true }
     } catch (error: unknown) {

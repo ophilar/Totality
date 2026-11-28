@@ -78,6 +78,7 @@ vi.mock('../../src/main/services/TaskQueueService', () => ({
   getTaskQueueService: vi.fn(() => ({
     removeTasksForSource: vi.fn(),
     getQueueState: vi.fn(() => ({ currentTask: null })),
+    notifySourceMutationComplete: vi.fn(),
   })),
 }))
 
