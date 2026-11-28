@@ -430,10 +430,15 @@ export class SourceManager {
    * Toggle source enabled status
    */
   async toggleSource(sourceId: string, enabled: boolean): Promise<void> {
-    await this.initialize()
-
-    const db = getDatabase()
-    await db.toggleMediaSource(sourceId, enabled)
+    return this.withSourceMutation(sourceId, async () => {
+      const db = getDatabase()
+      const source = await db.getMediaSourceById(sourceId)
+      if (!source) throw new Error(`Source not found: ${sourceId}`)
+      await db.toggleMediaSource(sourceId, enabled)
+      const monitoring = getLiveMonitoringService()
+      monitoring.removeSource(sourceId)
+      if (enabled) monitoring.addSource(sourceId, source.source_type, source.connection_config)
+    })
   }
 
   // ============================================================================
