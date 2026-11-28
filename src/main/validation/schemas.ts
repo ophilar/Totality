@@ -568,7 +568,7 @@ export const CancelTranscodeSchema = z.tuple([
 
 export const PreflightShowTranscodeSchema = z.tuple([
   z.object({
-    requestId: z.string().min(1).max(100),
+    requestId: z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/, 'Invalid preflight request identity'),
     mediaItemId: z.number().int().positive().optional(),
     seasonNumber: z.number().int().nonnegative().optional(),
     representativeMediaItemId: z.number().int().positive().optional(),

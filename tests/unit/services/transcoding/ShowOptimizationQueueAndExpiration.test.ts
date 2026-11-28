@@ -122,6 +122,14 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     expect(mockDb.getSetting).not.toHaveBeenCalled()
   })
 
+  it('rejects request identities that cannot form valid preflight directories before queue admission', () => {
+    const request = { mediaItemId: 101, sourceId: 'src1', options: { outputMode: 'copy' } }
+    for (const requestId of ['../outside', 'nested/path', 'nested\\path', 'with space', 'invalid:identity']) {
+      expect(PreflightShowTranscodeSchema.safeParse([{ ...request, requestId }]).success).toBe(false)
+    }
+    expect(PreflightShowTranscodeSchema.safeParse([{ ...request, requestId: 'review_123-456' }]).success).toBe(true)
+  })
+
   it('throws when show preflight is not found', async () => {
     const transcodingService = getTranscodingService()
     mockDb.getSetting.mockResolvedValue(null)
