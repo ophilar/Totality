@@ -218,6 +218,17 @@ describe('BetterSQLiteService — Settings', () => {
     await expect(service.getSetting('to_delete')).resolves.toBeNull()
   })
 
+  it('retains the newest task histories when timestamps tie', () => {
+    const count = 501
+    for (let i = 0; i < count; i++) {
+      service.saveTaskHistory({ taskId: `task-${i}`, type: 'transcode', label: 'Test', status: 'completed', createdAt: '2026-01-01T00:00:00Z' })
+    }
+    const history = service.getTaskHistory(-1)
+    expect(history).toHaveLength(count - 1)
+    expect(history[0].taskId).toBe(`task-${count - 1}`)
+    expect(history.some(task => task.taskId === 'task-0')).toBe(false)
+  })
+
   it('matches setting prefixes literally, including case, percent and underscore', async () => {
     await service.setSetting('prefix_%_a', 'expected')
     await service.setSetting('prefix_AB_a', 'unrelated')

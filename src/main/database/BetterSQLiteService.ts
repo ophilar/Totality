@@ -228,7 +228,7 @@ export class BetterSQLiteService {
     if (c <= BetterSQLiteService.MAX_TASK_HISTORY) return
     this.db.prepare(`
       DELETE FROM task_history
-      WHERE id NOT IN (SELECT id FROM task_history ORDER BY recorded_at DESC LIMIT ?)
+      WHERE id NOT IN (SELECT id FROM task_history ORDER BY recorded_at DESC, id DESC LIMIT ?)
     `).run(BetterSQLiteService.MAX_TASK_HISTORY)
   }
 
@@ -238,7 +238,7 @@ export class BetterSQLiteService {
     if (c <= BetterSQLiteService.MAX_ACTIVITY_LOG) return
     this.db.prepare(`
       DELETE FROM activity_log
-      WHERE id NOT IN (SELECT id FROM activity_log ORDER BY created_at DESC LIMIT ?)
+      WHERE id NOT IN (SELECT id FROM activity_log ORDER BY created_at DESC, id DESC LIMIT ?)
     `).run(BetterSQLiteService.MAX_ACTIVITY_LOG)
   }
 
@@ -6345,7 +6345,7 @@ export class BetterSQLiteService {
       sql += ' AND is_read = 0'
     }
 
-    sql += ' ORDER BY created_at DESC LIMIT ? OFFSET ?'
+    sql += ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?'
     params.push(limit, offset)
 
     const stmt = this.db.prepare(sql)

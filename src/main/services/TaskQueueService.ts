@@ -83,6 +83,7 @@ export class TaskQueueService {
   private queue: QueuedTask[] = []
   private currentTask: QueuedTask | null = null
   private pendingTerminalTask: QueuedTask | null = null
+  private recoveryFailed = false
   private isPaused = false
   private isProcessing = false
   private mainWindow: BrowserWindow | null = null
@@ -537,37 +538,16 @@ export class TaskQueueService {
     const now = new Date().toISOString()
     try {
       if (this.pendingTerminalTask) this.commitPendingTerminalTask()
-      const db = getDatabase()
-      if (this.currentTask) {
-        db.saveTaskHistory({
-          taskId: this.currentTask.id, type: this.currentTask.type, label: this.currentTask.label,
-          sourceId: this.currentTask.sourceId, libraryId: this.currentTask.libraryId,
-          mediaItemId: this.currentTask.mediaItemId, batchId: this.currentTask.batchId,
-          status: 'interrupted', createdAt: this.currentTask.createdAt,
-          startedAt: this.currentTask.startedAt, completedAt: now,
-        })
-        db.saveActivityLogEntry({
+      const interrupted = [...(this.currentTask ? [this.currentTask] : []), ...this.queue]
+        .map(task => ({ ...task, status: 'interrupted' as const, completedAt: now }))
+      this.saveQueueSnapshot(this.queue, this.currentTask, interrupted)
+      for (const task of interrupted) {
+        getDatabase().saveActivityLogEntry({
           entryType: 'task-interrupted',
-          message: `Interrupted (app quit): ${this.currentTask.label}`,
-          taskId: this.currentTask.id, taskType: this.currentTask.type,
-        })
-      }
-
-      for (const task of this.queue) {
-        db.saveTaskHistory({
-          taskId: task.id, type: task.type, label: task.label,
-          sourceId: task.sourceId, libraryId: task.libraryId,
-          mediaItemId: task.mediaItemId, batchId: task.batchId,
-          status: 'interrupted', createdAt: task.createdAt, completedAt: now,
-        })
-        db.saveActivityLogEntry({
-          entryType: 'task-interrupted',
-          message: `Interrupted (app quit, was queued): ${task.label}`,
+          message: `Interrupted (app quit${task.id === this.currentTask?.id ? '' : ', was queued'}): ${task.label}`,
           taskId: task.id, taskType: task.type,
         })
       }
-
-      await this.persistPendingQueue()
     } catch (err) {
       console.error('[TaskQueue] Failed to persist interrupted tasks:', getErrorMessage(err))
       throw err
@@ -579,16 +559,20 @@ export class TaskQueueService {
    * Called once on startup after loadPersistedHistory().
    */
   async restorePendingQueue(): Promise<void> {
+    if (this.currentTask || this.queue.length) throw new Error('Cannot restore pending tasks into an active queue')
     try {
+      this.recoveryFailed = false
       const db = getDatabase()
       this.isPaused = await db.getSetting(SETTING_KEYS.task_queue_paused_on_shutdown) === 'true'
       const pending = db.getPendingTasks()
       if (pending.length === 0) return
       const restoredTasks: QueuedTask[] = []
+      const failedTasks: QueuedTask[] = []
       for (const row of pending) {
         try {
           const savedTask = row.payloadJson ? JSON.parse(row.payloadJson) as QueuedTask : undefined
-          if (row.type === 'transcode' && !savedTask?.options) throw new Error('Persisted optimization plan is unavailable')
+          if (savedTask && (savedTask.id !== row.taskId || savedTask.type !== row.type)) throw new Error('Persisted task identity does not match its queue record')
+          if ((row.type === 'transcode' || row.type === 'optimization-preflight') && !savedTask?.options) throw new Error('Persisted optimization plan is unavailable')
           restoredTasks.push({
             ...(savedTask ?? {
               type: row.type as TaskType,
@@ -607,28 +591,32 @@ export class TaskQueueService {
         } catch (error) {
           const message = `Could not resume interrupted task: ${getErrorMessage(error)}`
           console.error(`[TaskQueue] ${row.label}: ${message}`)
-          db.saveTaskHistory({
-            taskId: row.taskId, type: row.type, label: row.label, sourceId: row.sourceId ?? undefined,
+          failedTasks.push({
+            id: row.taskId, type: row.type as TaskType, label: row.label, sourceId: row.sourceId ?? undefined,
             libraryId: row.libraryId ?? undefined, status: 'failed', error: message,
             createdAt: row.createdAt, completedAt: new Date().toISOString(),
           })
-          db.saveActivityLogEntry({ entryType: 'task-failed', message: `${row.label}: ${message}`, taskId: row.taskId, taskType: row.type as TaskType })
         }
       }
 
-      this.queue.push(...restoredTasks)
-      await this.persistPendingQueue()
-      const restored = restoredTasks.length
-      if (restored > 0) {
-        this.emitQueueUpdate()
+      this.saveQueueSnapshot(restoredTasks, null, failedTasks)
+      this.queue = restoredTasks
+      for (const task of failedTasks) {
+        this.recordCompletedTask(task)
+        this.addTaskHistoryEntry(task, 'task-failed', `${task.label}: ${task.error}`)
+      }
+      this.publishQueueState()
+      if (restoredTasks.length > 0) {
+        console.log(`[TaskQueue] Restored ${restoredTasks.length} task(s) from previous session`)
         if (!this.isPaused) this.processNext()
       }
-
-      if (restored > 0) {
-        console.log(`[TaskQueue] Restored ${restored} task(s) from previous session`)
-      }
     } catch (err) {
+      // Startup/shutdown must not overwrite the last durable snapshot after a
+      // recovery failure. Propagate the failure to the application lifecycle.
+      this.recoveryFailed = true
+      this.isPaused = true
       console.error('[TaskQueue] Failed to restore pending queue:', getErrorMessage(err))
+      throw err
     }
   }
 
@@ -1662,6 +1650,7 @@ export class TaskQueueService {
   }
 
   private saveQueueSnapshot(queue: QueuedTask[], current: QueuedTask | null, terminal: QueuedTask[] = [], review?: QueueReviewUpdate, paused = this.isPaused): void {
+    if (this.recoveryFailed) throw new Error('Pending task recovery failed; the persisted queue must be recovered before writing')
     const tasks = [...(current ? [current] : []), ...queue]
     getDatabase().savePendingTasks(tasks.map(task => ({
       taskId: task.id, type: task.type, label: task.label,

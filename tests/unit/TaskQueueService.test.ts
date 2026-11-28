@@ -518,6 +518,25 @@ describe('TaskQueueService', () => {
       expect(service.getQueueState().queue).toEqual([])
     })
 
+    it('preserves the durable queue when recovery fails and blocks subsequent writes', async () => {
+      const id = service.addTask({ type: 'media-analysis', label: 'Pending analysis', options: { completedMediaItemIds: [1] } })
+      const before = getDatabase().getPendingTasks()
+      database.exec("CREATE TRIGGER reject_restore BEFORE INSERT ON pending_tasks BEGIN SELECT RAISE(ABORT, 'restore rejected'); END")
+      const restored = new TaskQueueService()
+      try {
+        await expect(restored.restorePendingQueue()).rejects.toThrow('restore rejected')
+        expect(restored.getQueueState()).toMatchObject({ isPaused: true, queue: [] })
+        expect(getDatabase().getPendingTasks()).toEqual(before)
+        expect(() => restored.addTask({ type: 'quality-analysis', label: 'New task' })).toThrow('Pending task recovery failed')
+        await expect(restored.persistInterruptedTasks()).rejects.toThrow('Pending task recovery failed')
+        expect(getDatabase().getPendingTasks()).toEqual(before)
+      } finally {
+        database.exec('DROP TRIGGER reject_restore')
+      }
+      await restored.restorePendingQueue()
+      expect(restored.getQueueState().queue.map(task => task.id)).toEqual([id])
+    })
+
     it('restores saved file checkpoints and skips completed files', async () => {
       database.exec(`INSERT INTO media_items (id, plex_id, title, type, file_path, file_size_bytes, duration_ms,
         resolution, width, height, video_codec, video_bitrate_kbps, audio_codec, audio_channels, audio_bitrate_kbps)
