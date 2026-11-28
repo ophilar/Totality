@@ -24,7 +24,7 @@ describe('restored Kodi MySQL provider', () => {
       { id: 'movies', name: 'Movies', type: 'movie', itemCount: 2 },
       { id: 'tvshows', name: 'TV Shows', type: 'show', itemCount: 2 },
     ])
-    expect(createPool).toHaveBeenCalledWith(expect.objectContaining({ username: 'kodi', videoDatabaseName: 'MyVideos121' }))
+    expect(createPool).toHaveBeenCalledWith(expect.objectContaining({ username: 'kodi', videoDatabaseName: 'MyVideos121' }), expect.any(String))
     expect(query).toHaveBeenCalledTimes(2)
   })
   it('reports connection failure rather than returning an apparently empty library', async () => {
@@ -37,7 +37,7 @@ describe('restored Kodi MySQL provider', () => {
     expect(await instance.authenticate({ host: 'other', username: 'other', password: 'invalid' })).toMatchObject({ success: false })
     expect(instance.getConnectionConfig()).toMatchObject({ host: 'localhost', username: 'kodi', videoDatabaseName: 'MyVideos121' })
     await instance.getLibraries()
-    expect(createPool).toHaveBeenCalledWith(expect.objectContaining({ host: 'localhost', username: 'kodi' }))
+    expect(createPool).toHaveBeenCalledWith(expect.objectContaining({ host: 'localhost', username: 'kodi' }), expect.any(String))
   })
   it('keeps a disconnected provider inactive until explicitly authenticated again', async () => {
     const instance = provider()
@@ -48,6 +48,18 @@ describe('restored Kodi MySQL provider', () => {
     testConnection.mockResolvedValue({ success: true, videoDatabaseName: 'MyVideos121' })
     expect(await instance.authenticate({ host: 'localhost', username: 'kodi', password: 'secret' })).toMatchObject({ success: true })
     expect(await instance.isAuthenticated()).toBe(true)
+  })
+  it('isolates pool ownership for independent provider instances with identical credentials', async () => {
+    const first = provider()
+    const second = provider()
+    await first.getLibraries()
+    await second.getLibraries()
+    const firstOwner = createPool.mock.calls[0][1]
+    const secondOwner = createPool.mock.calls[2][1]
+    expect(firstOwner).not.toBe(secondOwner)
+    await first.disconnect()
+    expect(closePool).toHaveBeenCalledWith(expect.any(Object), firstOwner)
+    expect(closePool).not.toHaveBeenCalledWith(expect.any(Object), secondOwner)
   })
   it('uses current connection evidence to determine authentication', async () => {
     expect(await provider().isAuthenticated()).toBe(true)
