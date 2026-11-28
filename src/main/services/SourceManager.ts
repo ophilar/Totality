@@ -45,6 +45,8 @@ export type AggregateProgressCallback = (
 export class SourceManager {
   private providers: Map<string, MediaProvider> = new Map()
   private readonly activeSourceOperations = new Map<string, number>()
+  private readonly scanningSources = new Set<string>()
+  private manualScanSource: string | undefined
   private initPromise: Promise<void> | null = null
   private scanCancelled: boolean = false
   private isScanning: boolean = false
@@ -83,9 +85,9 @@ export class SourceManager {
     if (!this.isScanning) return
     console.log('[SourceManager] Stopping scan...')
     this.scanCancelled = true
-    for (const provider of this.providers.values()) {
-      provider.cancelScan?.()
-      provider.cancelMusicScan?.()
+    if (this.manualScanSource) {
+      const provider = this.providers.get(this.manualScanSource)
+      provider?.cancelScan?.()
     }
   }
 
@@ -718,14 +720,12 @@ export class SourceManager {
     libraryId: string,
     onProgress?: ProgressCallback
   ): Promise<ScanResult> {
-    return this.withSourceOperation(sourceId, async () => {
-      const provider = this.providers.get(sourceId)
-      if (!provider) {
-        throw new Error(`Source not found: ${sourceId}`)
-      }
+    return this.withSourceScan(sourceId, async provider => {
+      if (this.isScanning) throw new Error('A manual scan is already in progress')
 
       // Set scanning state
       this.isScanning = true
+      this.manualScanSource = sourceId
       this.scanCancelled = false
 
       try {
@@ -734,13 +734,14 @@ export class SourceManager {
         const library = libraries.find(lib => lib.id === libraryId)
 
         // Wrap progress callback to check for cancellation
-        const wrappedProgress: ProgressCallback | undefined = onProgress ? (progress) => {
+        const wrappedProgress: ProgressCallback = (progress) => {
           if (this.scanCancelled) {
             throw new Error('Scan cancelled by user')
           }
-          onProgress(progress)
-        } : undefined
+          onProgress?.(progress)
+        }
 
+        if (this.scanCancelled) throw new Error('Scan cancelled by user')
         console.log(`[SourceManager] Starting scan: provider=${provider.providerType}, sourceId=${sourceId}, libraryId=${libraryId}`)
         const result = await provider.scanLibrary(libraryId, { onProgress: wrappedProgress })
         console.log(`[SourceManager] Scan result: itemsScanned=${result.itemsScanned}, itemsAdded=${result.itemsAdded}, itemsUpdated=${result.itemsUpdated}, itemsRemoved=${result.itemsRemoved}, success=${result.success}, errors=${result.errors.length}`)
@@ -755,6 +756,7 @@ export class SourceManager {
         if (this.scanCancelled) {
           return {
             success: false,
+            cancelled: true,
             itemsScanned: result.itemsScanned,
             itemsAdded: result.itemsAdded,
             itemsUpdated: result.itemsUpdated,
@@ -779,6 +781,7 @@ export class SourceManager {
 
         return result
       } finally {
+        this.manualScanSource = undefined
         this.isScanning = false
         this.scanCancelled = false
       }
@@ -791,14 +794,14 @@ export class SourceManager {
   async scanAllSources(onProgress?: AggregateProgressCallback): Promise<Map<string, ScanResult>> {
     await this.initialize()
 
-    // Set scanning state
+    if (this.isScanning) throw new Error('A manual scan is already in progress')
     this.isScanning = true
     this.scanCancelled = false
 
     const results = new Map<string, ScanResult>()
-    const enabledSources = await this.getEnabledSources()
 
     try {
+      const enabledSources = await this.getEnabledSources()
       for (const source of enabledSources) {
         // Check for cancellation before each source
         if (this.scanCancelled) {
@@ -822,8 +825,9 @@ export class SourceManager {
         }
 
         try {
-          await this.withSourceOperation(source.source_id, async current => {
+          await this.withSourceScan(source.source_id, async current => {
             if (current !== provider) throw new Error('Media source changed before scan')
+            this.manualScanSource = source.source_id
             // Get libraries for this source
             const libraries = await provider.getLibraries()
             const db = getDatabase()
@@ -864,6 +868,9 @@ export class SourceManager {
                 result.errors.length > 0 ? `Errors:\n${result.errors.join('\n')}` : undefined)
 
               results.set(`${source.source_id}:${library.id}`, result)
+              if (result.success && !result.cancelled && !this.scanCancelled) {
+                await db.updateLibraryScanTime(source.source_id, library.id, library.name, library.type, result.itemsScanned)
+              }
             }
           })
         } catch (error) {
@@ -886,6 +893,7 @@ export class SourceManager {
 
       return results
     } finally {
+      this.manualScanSource = undefined
       this.isScanning = false
       this.scanCancelled = false
     }
@@ -904,23 +912,11 @@ export class SourceManager {
     libraryId: string,
     onProgress?: ProgressCallback
   ): Promise<ScanResult> {
-    return this.withSourceOperation(sourceId, async () => {
+    return this.withSourceScan(sourceId, async provider => {
       const db = getDatabase()
       const lastScanTime = db.getLibraryScanTime(sourceId, libraryId)
-
-      // If never scanned, do full scan
-      if (!lastScanTime) {
-        console.log(`[SourceManager] No previous scan for ${sourceId}:${libraryId}, doing full scan`)
-        return this.scanLibrary(sourceId, libraryId, onProgress)
-      }
-
-      const sinceTimestamp = new Date(lastScanTime)
-      console.log(`[SourceManager] Incremental scan for ${sourceId}:${libraryId} since ${sinceTimestamp.toISOString()}`)
-
-      const provider = this.providers.get(sourceId)
-      if (!provider) {
-        throw new Error(`Source not found: ${sourceId}`)
-      }
+      // No prior timestamp means a full scan under the same source lease.
+      const sinceTimestamp = lastScanTime ? new Date(lastScanTime) : undefined
 
       // Get library info for updating scan timestamp
       const libraries = await provider.getLibraries()
@@ -956,12 +952,7 @@ export class SourceManager {
     filePaths: string[],
     onProgress?: ProgressCallback
   ): Promise<ScanResult> {
-    return this.withSourceOperation(sourceId, async () => {
-      const provider = this.providers.get(sourceId)
-      if (!provider) {
-        throw new Error(`Source not found: ${sourceId}`)
-      }
-
+    return this.withSourceScan(sourceId, async provider => {
       console.log(`[SourceManager] Targeted scan of ${filePaths.length} files for ${sourceId}:${libraryId}`)
 
       const result = await provider.scanLibrary(libraryId, {
@@ -993,7 +984,7 @@ export class SourceManager {
       if (!provider) continue
 
       try {
-        await this.withSourceOperation(source.source_id, async current => {
+        await this.withSourceScan(source.source_id, async current => {
           if (current !== provider) throw new Error('Media source changed before scan')
           const libraries = await provider.getLibraries()
 
@@ -1148,6 +1139,19 @@ export class SourceManager {
       if (remaining === 0) this.activeSourceOperations.delete(sourceId)
       else this.activeSourceOperations.set(sourceId, remaining)
     }
+  }
+
+  /** A provider has mutable scan/cancellation state; permit only one scan at a time. */
+  async withSourceScan<T>(sourceId: string, operation: (provider: MediaProvider) => Promise<T>): Promise<T> {
+    return this.withSourceOperation(sourceId, async provider => {
+      if (this.scanningSources.has(sourceId)) throw new Error('A scan is already in progress for this source')
+      this.scanningSources.add(sourceId)
+      try {
+        return await operation(provider)
+      } finally {
+        this.scanningSources.delete(sourceId)
+      }
+    })
   }
 
   /** Exclusive provider work (e.g. external metadata writes) shares mutation admission. */
