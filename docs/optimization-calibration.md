@@ -268,3 +268,8 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R1 checkpoint — scan admission and cancellation
 
 - Every manager-owned full, incremental, targeted and aggregate scan and each direct, queued or monitored music scan uses one per-source scan admission guard. Independent sources remain eligible for independent background scans; the existing manual-scan control has exclusive ownership of its cancellation flag. Manual cancellation no longer broadcasts to unrelated providers, and progress cancellation is checked even without a UI callback. Aggregate scans record successful library timestamps; first incremental scans use the same lease rather than reentering the manual scan path. Regression coverage added for overlapping and independent sources. Runtime verification remains blocked: current git ls-remote reports github.com DNS resolution failure, npm registry lookup also fails, local Node v22.16.0/npm 10.9.2. No CI dispatch.
+
+
+### R6 checkpoint — startup reconciliation and durable resumable transitions
+
+- Hold execution while restoring pending tasks, reconciling background preflight records, and admitting recovery analysis. This avoids completing restored work before legacy reconciliation has deduplicated its persisted record. Pause/yield requeue transactions now precede in-memory publication, and failed persistence retains a pending transition with the queue paused until retry. Queue mutations cannot bypass the pending transition. Shutdown persistence retries outstanding transitions. Added regression cases for startup ordering and requeue persistence failure. Source-reconciled; runtime tests remain pending.

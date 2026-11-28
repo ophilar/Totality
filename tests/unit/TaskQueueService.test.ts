@@ -518,6 +518,46 @@ describe('TaskQueueService', () => {
       expect(service.getQueueState().queue).toEqual([])
     })
 
+    it('holds restored tasks until startup reconciliation finishes', async () => {
+      const id = service.addTask({ type: 'quality-analysis', label: 'Refresh quality' })
+      const restored = new TaskQueueService()
+      let reconcileFinished = false
+      const internal = restored as unknown as { executeTask(task: unknown): Promise<void> }
+      const execute = vi.spyOn(internal, 'executeTask').mockImplementation(async () => {
+        expect(reconcileFinished).toBe(true)
+      })
+      await restored.loadPersistedHistory(async () => {
+        restored.resumeQueue()
+        expect(restored.getQueueState().currentTask).toBeNull()
+        expect(restored.getQueueState().queue.map(task => task.id)).toEqual([id])
+        expect(execute).not.toHaveBeenCalled()
+        reconcileFinished = true
+      })
+      await restored.waitForTask(id)
+      expect(execute).toHaveBeenCalledOnce()
+      service = restored
+    })
+
+    it('retains an uncommitted yielded task and retries without re-execution', async () => {
+      const id = service.addTask({ type: 'media-analysis', label: 'Measure files' })
+      const internal = service as unknown as {
+        executeTask(task: unknown): Promise<void>
+        taskYieldRequested: boolean
+      }
+      vi.spyOn(internal, 'executeTask').mockImplementationOnce(async () => {
+        internal.taskYieldRequested = true
+        database.exec("CREATE TRIGGER reject_requeue BEFORE INSERT ON pending_tasks BEGIN SELECT RAISE(ABORT, 'requeue rejected'); END")
+      }).mockResolvedValue(undefined)
+      service.resumeQueue()
+      await vi.waitFor(() => expect(service.getQueueState().isPaused).toBe(true))
+      expect(service.getQueueState().currentTask?.id).toBe(id)
+      expect(getDatabase().getPendingTasks().map(task => task.taskId)).toEqual([id])
+      database.exec('DROP TRIGGER reject_requeue')
+      service.resumeQueue()
+      expect((await service.waitForTask(id)).status).toBe('completed')
+      expect(getDatabase().getPendingTasks()).toEqual([])
+    })
+
     it('preserves the durable queue when recovery fails and blocks subsequent writes', async () => {
       const id = service.addTask({ type: 'media-analysis', label: 'Pending analysis', options: { completedMediaItemIds: [1] } })
       const before = getDatabase().getPendingTasks()
