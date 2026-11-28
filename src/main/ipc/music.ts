@@ -59,74 +59,76 @@ export function registerMusicHandlers(): void {
     }
 
     try {
-      let result
+      return await manager.withSourceOperation(validSourceId, async provider => {
+        let result
 
-      // Get library info first (for timestamp recording)
-      const libraries = await provider.getLibraries()
-      const library = libraries.find(lib => lib.id === validLibraryId)
+        // Get library info first (for timestamp recording)
+        const libraries = await provider.getLibraries()
+        const library = libraries.find(lib => lib.id === validLibraryId)
 
-      if (provider.providerType === 'plex') {
-        // Plex provider
-        const plexProvider = provider as PlexProvider
-        console.log(`[music:scanLibrary] Plex provider - has selected server: ${plexProvider.hasSelectedServer()}`)
+        if (provider.providerType === 'plex') {
+          // Plex provider
+          const plexProvider = provider as PlexProvider
+          console.log(`[music:scanLibrary] Plex provider - has selected server: ${plexProvider.hasSelectedServer()}`)
 
-        if (!plexProvider.hasSelectedServer()) {
-          throw new Error('Plex provider has no selected server. Please reconnect to your Plex server.')
+          if (!plexProvider.hasSelectedServer()) {
+            throw new Error('Plex provider has no selected server. Please reconnect to your Plex server.')
+          }
+
+          result = await plexProvider.scanMusicLibrary(validLibraryId, progressCallback)
+        } else if (provider.providerType === 'local') {
+          // Local folder provider
+          const localProvider = provider as LocalFolderProvider
+          console.log(`[music:scanLibrary] Local folder provider`)
+
+          // Local folder uses scanLibrary which routes to scanMusicLibrary internally
+          result = await localProvider.scanLibrary(validLibraryId, { onProgress: progressCallback })
+        } else if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
+          // Jellyfin/Emby provider
+          const jellyfinProvider = provider as JellyfinEmbyBase
+          console.log(`[music:scanLibrary] ${provider.providerType} provider`)
+
+          result = await jellyfinProvider.scanMusicLibrary(validLibraryId, progressCallback)
+        } else if (provider.providerType === 'kodi') {
+          // Kodi JSON-RPC provider
+          const kodiProvider = provider as KodiProvider
+          console.log(`[music:scanLibrary] Kodi JSON-RPC provider`)
+
+          result = await kodiProvider.scanMusicLibrary(progressCallback)
+        } else if (provider.providerType === 'kodi-local') {
+          // Kodi-Local SQLite provider
+          const kodiLocalProvider = provider as KodiLocalProvider
+          console.log(`[music:scanLibrary] Kodi-Local provider`)
+
+          result = await kodiLocalProvider.scanMusicLibrary(progressCallback)
+        } else if (provider.providerType === 'mediamonkey') {
+          // MediaMonkey SQLite provider
+          console.log(`[music:scanLibrary] MediaMonkey provider`)
+          result = await provider.scanLibrary('music', { onProgress: progressCallback })
+        } else {
+          throw new Error(`Music scanning is not supported for provider type: ${provider.providerType}`)
         }
 
-        result = await plexProvider.scanMusicLibrary(validLibraryId, progressCallback)
-      } else if (provider.providerType === 'local') {
-        // Local folder provider
-        const localProvider = provider as LocalFolderProvider
-        console.log(`[music:scanLibrary] Local folder provider`)
+        console.log(`[music:scanLibrary] Scan result:`, JSON.stringify(result, null, 2))
 
-        // Local folder uses scanLibrary which routes to scanMusicLibrary internally
-        result = await localProvider.scanLibrary(validLibraryId, { onProgress: progressCallback })
-      } else if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
-        // Jellyfin/Emby provider
-        const jellyfinProvider = provider as JellyfinEmbyBase
-        console.log(`[music:scanLibrary] ${provider.providerType} provider`)
+        // Analyze quality for all albums
+        const db = getDatabase()
+        await analyzeAlbumQuality(db, validSourceId)
 
-        result = await jellyfinProvider.scanMusicLibrary(validLibraryId, progressCallback)
-      } else if (provider.providerType === 'kodi') {
-        // Kodi JSON-RPC provider
-        const kodiProvider = provider as KodiProvider
-        console.log(`[music:scanLibrary] Kodi JSON-RPC provider`)
+        // Update library scan timestamp if successful
+        if (result.success && library) {
+          await db.updateLibraryScanTime(
+            validSourceId,
+            validLibraryId,
+            library.name,
+            library.type,
+            result.itemsScanned
+          )
+          console.log(`[music:scanLibrary] Updated scan timestamp for library ${library.name}`)
+        }
 
-        result = await kodiProvider.scanMusicLibrary(progressCallback)
-      } else if (provider.providerType === 'kodi-local') {
-        // Kodi-Local SQLite provider
-        const kodiLocalProvider = provider as KodiLocalProvider
-        console.log(`[music:scanLibrary] Kodi-Local provider`)
-
-        result = await kodiLocalProvider.scanMusicLibrary(progressCallback)
-      } else if (provider.providerType === 'mediamonkey') {
-        // MediaMonkey SQLite provider
-        console.log(`[music:scanLibrary] MediaMonkey provider`)
-        result = await provider.scanLibrary('music', { onProgress: progressCallback })
-      } else {
-        throw new Error(`Music scanning is not supported for provider type: ${provider.providerType}`)
-      }
-
-      console.log(`[music:scanLibrary] Scan result:`, JSON.stringify(result, null, 2))
-
-      // Analyze quality for all albums
-      const db = getDatabase()
-      await analyzeAlbumQuality(db, validSourceId)
-
-      // Update library scan timestamp if successful
-      if (result.success && library) {
-        await db.updateLibraryScanTime(
-          validSourceId,
-          validLibraryId,
-          library.name,
-          library.type,
-          result.itemsScanned
-        )
-        console.log(`[music:scanLibrary] Updated scan timestamp for library ${library.name}`)
-      }
-
-      return result
+        return result
+      })
     } catch (error: unknown) {
       console.error('[music:scanLibrary] Error:', error)
       throw error

@@ -77,6 +77,7 @@ vi.mock('../../src/main/services/LiveMonitoringService', () => ({
 vi.mock('../../src/main/services/TaskQueueService', () => ({
   getTaskQueueService: vi.fn(() => ({
     removeTasksForSource: vi.fn(),
+    getQueueState: vi.fn(() => ({ currentTask: null })),
   })),
 }))
 
@@ -159,6 +160,21 @@ describe('SourceManager', () => {
   describe('source CRUD', () => {
     beforeEach(async () => {
       await manager.initialize()
+    })
+
+    it('blocks source replacement and deletion during an active operation, then releases the guard', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Source', connectionConfig: { folderPath: '/media' } })
+      let release!: () => void
+      const operation = manager.withSourceOperation(source.source_id, async () => {
+        await new Promise<void>(resolve => { release = resolve })
+      })
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+      await expect(manager.updateSource(source.source_id, { displayName: 'Changed' })).rejects.toThrow('Media source is busy')
+      await expect(manager.removeSource(source.source_id)).rejects.toThrow('Media source is busy')
+      release()
+      await operation
+      await manager.updateSource(source.source_id, { displayName: 'Changed' })
+      expect(await manager.getSource(source.source_id)).toMatchObject({ display_name: 'Changed' })
     })
 
     it('preserves scan and connection timestamps during source edits', async () => {
