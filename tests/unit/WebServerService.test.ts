@@ -627,8 +627,10 @@ describe('web operation ownership', () => {
     const server = new WebServerService(new Map())
     const bridge = server as unknown as { createRpcEvent: (ws: unknown) => { sender: WebContents } }
     const registry = new OperationRequestRegistry()
-    const socketA = connection()
-    const socketB = connection()
+    const socketA = Object.assign(connection(), { sessionToken: 'session-a' })
+    const socketB = Object.assign(connection(), { sessionToken: 'session-b' })
+    const sessions = (server as unknown as { sessions: Map<string, unknown> }).sessions
+    for (const token of ['session-a', 'session-b']) sessions.set(token, { expiresAt: Date.now() + 60000, ip: '127.0.0.1', pinFingerprint: 'test' })
     const a = bridge.createRpcEvent(socketA).sender
     const b = bridge.createRpcEvent(socketB).sender
     expect(a.id).toBeLessThan(0)
@@ -644,6 +646,9 @@ describe('web operation ownership', () => {
     expect(second.signal.aborted).toBe(false)
     expect(registry.getSnapshot(a.id).operations).toEqual([])
     expect(registry.getSnapshot(b.id).operations).toHaveLength(1)
+    sessions.delete('session-b')
+    b.send('private-event', 'secret')
+    expect(socketB.send).not.toHaveBeenCalled()
     first.dispose()
     second.dispose()
   })

@@ -674,17 +674,12 @@ export function registerSourceHandlers(): void {
   createIpcHandler(IPC_CHANNELS.kodiGetCollections, async (sourceId: unknown) => {
     try {
       const validSourceId = validateInput(SourceIdSchema, sourceId, 'kodi:getCollections')
-      const provider = manager.getProvider(validSourceId)
-      if (!provider) {
-        throw new Error(`Source not found: ${sourceId}`)
-      }
-
-      if (provider.providerType !== 'kodi-local') {
-        throw new Error('This operation is only supported for Kodi local sources')
-      }
-
-      const kodiProvider = provider as KodiLocalProvider
-      return await kodiProvider.getCollections()
+      return await manager.withSourceOperation(validSourceId, async provider => {
+        if (provider.providerType !== 'kodi-local') {
+          throw new Error('This operation is only supported for Kodi local sources')
+        }
+        return (provider as KodiLocalProvider).getCollections()
+      })
     } catch (error: unknown) {
       console.error('Error getting Kodi collections:', error)
       throw error

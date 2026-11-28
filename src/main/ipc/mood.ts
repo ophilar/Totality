@@ -116,13 +116,11 @@ export function registerMoodHandlers() {
     const { sourceOfTruthId, targetSourceId, trackIds, mode = 'overwrite', field = 'mood' } = args
     const result = { synced: 0, failed: 0, cacheFailed: 0, skipped: 0, errors: [] as string[] }
 
-    const comparison = await getMoodSyncService().getComparison(sourceOfTruthId, field)
+    if (sourceOfTruthId === targetSourceId) throw new Error('Source of truth and target must be distinct')
     const manager = getSourceManager()
-      const provider = manager.getProvider(targetSourceId)
-
-      if (!provider) {
-        throw new Error(`Target provider not found: ${targetSourceId}`)
-      }
+    return manager.withSourceOperation(sourceOfTruthId, () =>
+      manager.withExclusiveSourceOperation(targetSourceId, async provider => {
+      const comparison = await getMoodSyncService().getComparison(sourceOfTruthId, field)
 
       // Filter to only tracks targeting this source with mismatches
       const tracksToSync = comparison.flatMap(c =>
@@ -274,5 +272,6 @@ export function registerMoodHandlers() {
 
       safeSend(mainWindow, IPC_CHANNELS.libraryUpdated, { type: 'music' })
       return result
+      }))
   })
 }

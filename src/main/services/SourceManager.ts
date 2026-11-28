@@ -1150,6 +1150,15 @@ export class SourceManager {
     }
   }
 
+  /** Exclusive provider work (e.g. external metadata writes) shares mutation admission. */
+  async withExclusiveSourceOperation<T>(sourceId: string, operation: (provider: MediaProvider) => Promise<T>): Promise<T> {
+    return this.withSourceMutation(sourceId, async () => {
+      const provider = this.providers.get(sourceId)
+      if (!provider) throw new Error(`Source not found: ${sourceId}`)
+      return operation(provider)
+    })
+  }
+
   private async withSourceMutation<T>(sourceId: string, operation: () => Promise<T>): Promise<T> {
     await this.initialize()
     if (sourceMutations.has(sourceId) || this.activeSourceOperations.has(sourceId)) {

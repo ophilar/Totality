@@ -251,3 +251,8 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R1 checkpoint — atomic Plex selection and startup cancellation
 
 - Select and validate the requested Plex server using a separate candidate provider, fetch library paths, persist the complete source configuration, and only then publish the provider and retire the predecessor. Failed candidates are disposed without changing the active source. Plex connection probes require a successful HTTP status; all failed probes now report an unreachable server rather than choosing the first failed connection. Startup selection uses a propagated AbortSignal deadline so late work cannot change a selected server or write stale configuration. Existing server discovery and library path extraction remain available. Regression cases cover successful publication and failed candidate preservation; integrated test execution is pending.
+
+
+### R1 checkpoint — direct metadata writes and browser session ownership
+
+- Mood/genre synchronization now holds source-of-truth read ownership and exclusive target ownership across external writes and local cache updates. Kodi collection reads participate in source operation protection. Browser PIN authentication consumes the database's already decrypted setting once; session validation also checks the current IP allowlist. A socket cannot switch authentication identity while retaining its operation owner; private events and completed RPC results require the original live session. Regression assertions updated. Source-level reconciliation only; integrated test execution remains pending.
