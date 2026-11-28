@@ -100,7 +100,7 @@ Reset database: `del "%APPDATA%\totality\totality-v2.db"`
 
 Services use singleton pattern via `getXxxService()` getter functions (see Singleton Services pattern below). Key services with non-obvious behavior:
 
-- **BetterSQLiteService** (`getDatabase()`): SQLite via better-sqlite3 with typed `DatabaseServiceInterface`. Sole database backend — sql.js was removed.
+- **BetterSQLiteService** (`getDatabase()`): SQLite via better-sqlite3 with typed `DatabaseServiceInterface`. Sole application database backend; SQL.js remains for external Kodi Local and MediaMonkey database reads.
 - **SourceManager** (`getSourceManager()`): Orchestrates all provider lifecycles, scanning, connection testing
 - **QualityAnalyzer** (`getQualityAnalyzer()`): Tier-based scoring with codec efficiency multipliers
 - **LoggingService** (`getLoggingService()`): Intercepts console globally, sanitizes sensitive data, verbose mode via `verbose()` method

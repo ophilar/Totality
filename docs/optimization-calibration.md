@@ -281,3 +281,7 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 
 - Introduced one process-local cleanup gate shared by optimization artifact operations and all queue admission paths. While cleanup owns the gate, calibration, preflight and transcode admissions and approval changes are rejected; ordinary tasks remain available. The gate is released in cleanup's finally block. Added regression coverage for cleanup-time admission. No removal of measured workflows or coverage.
 - Fresh executable-checkout retry: Node v22.16.0/npm 10.9.2; git returned Could not resolve host: github.com; npm registry returned EAI_AGAIN. Full runtime verification and benchmark gates remain open. No CI dispatch.
+
+### R3/R6 checkpoint — conflicting optimization admission identities
+
+- Preflight admission validates all active identities before deduplicating equivalent scopes: a reused request, review or batch identity cannot select a different request or conflicting identifiers. Calibration deduplication preserves identical codec coverage and explicitly rejects incompatible concurrent requests. Existing scope deduplication remains intact. Added queue regressions for identity collision and calibration coverage. Source reconciliation only; integrated verification remains pending under R0.

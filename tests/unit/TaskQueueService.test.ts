@@ -318,6 +318,21 @@ describe('TaskQueueService', () => {
       expect(duplicate).toBe(first)
       expect(otherSeason).not.toBe(first)
     })
+
+    it('rejects conflicting active preflight identities even when another task matches the requested scope', () => {
+      const request = { sourceId: 'plex', libraryId: 'shows', seriesIdentityKey: 'show:42' }
+      const first = service.addTask({ type: 'optimization-preflight', label: 'First', options: { requestId: 'first', preflightId: 'review-first', batchId: 'batch-first', request: { ...request, seasonNumber: 1 } } })
+      const second = service.addTask({ type: 'optimization-preflight', label: 'Second', options: { requestId: 'second', preflightId: 'review-second', batchId: 'batch-second', request: { ...request, seasonNumber: 2 } } })
+      expect(() => service.addTask({ type: 'optimization-preflight', label: 'Conflicting', options: { requestId: 'second', preflightId: 'review-second', batchId: 'batch-second', request: { ...request, seasonNumber: 1 } } })).toThrow('Optimization preflight identity is already assigned')
+      expect(service.getQueueState().queue.map(task => task.id)).toEqual([first, second])
+    })
+
+    it('deduplicates equivalent calibration coverage and rejects conflicting coverage', () => {
+      const first = service.addTask({ type: 'optimization-calibration', label: 'HEVC', options: { requestId: 'first', includeAv1: false } })
+      expect(service.addTask({ type: 'optimization-calibration', label: 'Same coverage', options: { requestId: 'second', includeAv1: false } })).toBe(first)
+      expect(() => service.addTask({ type: 'optimization-calibration', label: 'HEVC and AV1', options: { requestId: 'third', includeAv1: true } })).toThrow('different codec coverage')
+      expect(service.getQueueState().queue.map(task => task.id)).toEqual([first])
+    })
   })
 
   it('fails a library scan when the provider returns an unsuccessful result without errors', async () => {

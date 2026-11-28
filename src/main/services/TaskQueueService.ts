@@ -129,9 +129,23 @@ export class TaskQueueService {
     // Check for duplicate: same type + sourceId + libraryId already queued or running
     const isDuplicate = (t: QueuedTask) => {
       if (definition.type === 'optimization-preflight') {
-        const current = definition.options as { request?: ShowTranscodeRequest } | undefined
-        const existing = t.options as { request?: ShowTranscodeRequest } | undefined
-        return t.type === definition.type && JSON.stringify(current?.request) === JSON.stringify(existing?.request)
+        if (t.type !== definition.type) return false
+        type PreflightIdentity = { requestId?: string; preflightId?: string; batchId?: string; request?: ShowTranscodeRequest }
+        const current = definition.options as PreflightIdentity | undefined
+        const existing = t.options as PreflightIdentity | undefined
+        const sameRequest = JSON.stringify(current?.request) === JSON.stringify(existing?.request)
+        const identityFields = ['requestId', 'preflightId', 'batchId'] as const
+        const sharesIdentity = identityFields.some(key => current?.[key] !== undefined && current[key] === existing?.[key])
+        if (sharesIdentity && (!sameRequest || identityFields.some(key => current?.[key] !== existing?.[key]))) {
+          throw new Error('Optimization preflight identity is already assigned to a different request')
+        }
+        return sameRequest
+      }
+      if (definition.type === 'optimization-calibration' && t.type === definition.type) {
+        const current = definition.options as { includeAv1?: boolean } | undefined
+        const existing = t.options as { includeAv1?: boolean } | undefined
+        if (current?.includeAv1 !== existing?.includeAv1) throw new Error('An optimization calibration with different codec coverage is already queued or running')
+        return true
       }
       if (definition.type === 'transcode' && definition.mediaItemId !== undefined) {
         return t.type === 'transcode' && t.mediaItemId === definition.mediaItemId
@@ -143,14 +157,17 @@ export class TaskQueueService {
       )
     }
 
+    // Inspect every active optimization identity before returning a scope match.
+    const duplicates = this.getTasks().filter(isDuplicate)
+
     // Check running task
-    if (this.currentTask && isDuplicate(this.currentTask)) {
+    if (this.currentTask && duplicates.includes(this.currentTask)) {
       console.log(`[TaskQueue] Duplicate task already running: ${definition.label} (${this.currentTask.id})`)
       return this.currentTask.id
     }
 
     // Check queued tasks
-    const existing = this.queue.find(isDuplicate)
+    const existing = this.queue.find(task => duplicates.includes(task))
     if (existing) {
       console.log(`[TaskQueue] Duplicate task already queued: ${definition.label} (${existing.id})`)
       return existing.id
