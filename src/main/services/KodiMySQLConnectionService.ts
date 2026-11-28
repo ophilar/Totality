@@ -263,7 +263,7 @@ class KodiMySQLConnectionService {
 
     try {
       // Switch to the target database
-      await connection.query(`USE \`${database}\``)
+      await connection.query(`USE \`${database.replaceAll('`', '``')}\``)
 
       // Execute the query
       const [rows] = await connection.query(sql, params)
