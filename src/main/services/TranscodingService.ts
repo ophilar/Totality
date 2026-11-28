@@ -760,6 +760,19 @@ export class TranscodingService {
     this.activePreflights++
     try {
     operation?.signal.throwIfAborted()
+    // A crash after review publication but before queue completion must not
+    // remeasure or replace an already published and potentially approved plan.
+    if (operation?.preflightId && !operation.calibration && !operation.parameterPreview) {
+      const saved = await this.getShowPreflight(operation.preflightId)
+      operation.signal.throwIfAborted()
+      if (saved) {
+        if (saved.result.batchId !== operation.batchId || JSON.stringify(saved.request) !== JSON.stringify(request)) {
+          throw new Error('Saved optimization review does not match the recovering request')
+        }
+        operation.beginCommit()
+        return saved.result
+      }
+    }
     if (!request.sourceId.trim()) throw new Error('Source ID is required')
     if (request.mediaItemId === undefined && (!request.seriesTitle?.trim() || !request.seriesIdentityKey?.trim() || !request.libraryId?.trim())) throw new Error('TV series identity and library are required')
     const profileId = request.options.targetProfileId === undefined
@@ -1512,11 +1525,9 @@ export class TranscodingService {
       const priorApprovals = priorReview.result.sampleGroupApprovalFingerprints ?? {}
       result.sampleGroupApprovalFingerprints = Object.fromEntries([...this.getSampleGroupFingerprints(result)].filter(([groupId, fingerprint]) => priorApprovals[groupId] === fingerprint))
     }
-    getLoggingService().info('[TVOptimization]', `Preflight completed: preflight=${preflightId}, batch=${batchId}, series=${request.seriesIdentityKey ?? 'episode'}, episodes=${episodes.length}, samplingGroupsSelected=${samplingGroups.size}, unclassifiedProfiles=${unclassifiedSamplingProfiles}, measuredSampleRepresentatives=${results.filter(episode => episode.samplingRole === 'measured').length}, projectedEpisodes=${results.filter(episode => episode.samplingRole === 'projected').length}, insufficientEvidence=${results.filter(episode => episode.decisionStatus === 'insufficient_evidence').length}, compatible=${results.filter(episode => episode.compatible).length}, actionable=${results.filter(episode => episode.compatible && episode.operations.length > 0).length}, savingsBytes=${planMetrics.totalEstimatedSavingsBytes ?? 'unknown'}, coverage=${planMetrics.coverage}`)
     await operation?.waitUntilRunning()
       operation?.signal.throwIfAborted()
     operation?.beginCommit()
-    await getDatabase().setSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, JSON.stringify({ request, result }))
     const measuredResults = results.filter(plan => plan.sourceAnalysis && (plan.samplingRole || plan.decisionStatus === 'quality_threshold_unmet' || plan.decisionStatus === 'measurement_failed' || plan.decisionStatus === 'incompatible'))
     for (const plan of measuredResults) {
       const analysis = plan.sourceAnalysis!
@@ -1525,6 +1536,8 @@ export class TranscodingService {
       await getDatabase().media.upsertQualityScore(await getQualityAnalyzer().analyzeMediaItem(item, analysis))
     }
     if (measuredResults.length) getStatsCacheService().invalidate()
+    await getDatabase().setSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, JSON.stringify({ request, result }))
+    getLoggingService().info('[TVOptimization]', `Preflight completed: preflight=${preflightId}, batch=${batchId}, series=${request.seriesIdentityKey ?? 'episode'}, episodes=${episodes.length}, samplingGroupsSelected=${samplingGroups.size}, unclassifiedProfiles=${unclassifiedSamplingProfiles}, measuredSampleRepresentatives=${results.filter(episode => episode.samplingRole === 'measured').length}, projectedEpisodes=${results.filter(episode => episode.samplingRole === 'projected').length}, insufficientEvidence=${results.filter(episode => episode.decisionStatus === 'insufficient_evidence').length}, compatible=${results.filter(episode => episode.compatible).length}, actionable=${results.filter(episode => episode.compatible && episode.operations.length > 0).length}, savingsBytes=${planMetrics.totalEstimatedSavingsBytes ?? 'unknown'}, coverage=${planMetrics.coverage}`)
     return result
     } finally {
       try {
@@ -1663,6 +1676,10 @@ export class TranscodingService {
   private async requireSavedReview(preflightId: string): Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight }> {
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     if (!raw) throw new Error('Show transcode preflight was not found')
+    return this.parseSavedReview(raw, preflightId)
+  }
+
+  private parseSavedReview(raw: string, preflightId: string): { request: ShowTranscodeRequest; result: ShowTranscodePreflight } {
     const review = JSON.parse(raw) as { request: ShowTranscodeRequest; result: ShowTranscodePreflight }
     if (review.result.preflightId !== preflightId) throw new Error('Saved review identity does not match the requested preflight')
     return review
@@ -1671,7 +1688,7 @@ export class TranscodingService {
   async getShowPreflight(preflightId: string): Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight } | undefined> {
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     if (!raw) return undefined
-    const preflight = JSON.parse(raw) as { request: ShowTranscodeRequest; result: ShowTranscodePreflight }
+    const preflight = this.parseSavedReview(raw, preflightId)
     return { ...preflight, result: this.withCurrentSampleApprovals(preflight.result) }
   }
 
@@ -1752,7 +1769,7 @@ export class TranscodingService {
     const matches = Object.entries(savedPreflights)
       .flatMap(([key, raw]) => {
         try {
-          const preflight = JSON.parse(raw) as { request: ShowTranscodeRequest; result: ShowTranscodePreflight }
+          const preflight = this.parseSavedReview(raw, key.slice(SHOW_PREFLIGHT_SETTING_PREFIX.length))
           const request = preflight.request
           return request.sourceId === identity.sourceId && request.libraryId === identity.libraryId &&
             request.seriesIdentityKey === identity.seriesIdentityKey && request.mediaItemId === identity.mediaItemId &&
@@ -3182,8 +3199,7 @@ export class TranscodingService {
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     this.assertReviewDiscardable(preflightId)
     if (!raw) return
-    const preflight = JSON.parse(raw) as { result: ShowTranscodePreflight }
-    if (preflight.result.preflightId !== preflightId) throw new Error('Saved review identity does not match the requested preflight')
+    this.parseSavedReview(raw, preflightId)
     getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected: raw, value: null })
     // Cache entries have their own retention authority. Remove only the directory
     // owned by this review, never arbitrary paths from a persisted record.
