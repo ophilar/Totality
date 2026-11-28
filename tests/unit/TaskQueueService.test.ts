@@ -199,6 +199,26 @@ describe('TaskQueueService', () => {
       expect(getDatabase().getPendingTasks()).toEqual([])
     })
 
+    it('retains the latest reviewed cancellation independently of task history and rejects stale review updates', async () => {
+      const db = getDatabase()
+      const key = 'transcoding.preflight.retry'
+      const initial = JSON.stringify({ result: { preflightId: 'retry', batchId: 'batch-7', queuedTaskIds: [] } })
+      await db.setSetting(key, initial)
+      const [id] = service.addTasks([{ type: 'transcode', mediaItemId: 7, batchId: 'batch-7', label: 'Film', options: { queuePayload: { preflightId: 'retry' } } }], {
+        key, expected: initial,
+        buildValue: ids => JSON.stringify({ result: { preflightId: 'retry', batchId: 'batch-7', queuedTaskIds: ids, queuedAttempts: { 7: { taskId: ids[0], status: 'queued' } } } }),
+      })
+      const admitted = (await db.getSetting(key))!
+      database.exec("CREATE TRIGGER reject_history BEFORE INSERT ON task_history BEGIN SELECT RAISE(ABORT, 'history rejected'); END")
+      expect(() => service.removeTask(id)).toThrow('history rejected')
+      expect(await db.getSetting(key)).toBe(admitted)
+      database.exec('DROP TRIGGER reject_history')
+      expect(service.removeTask(id)).toBe(true)
+      expect(() => db.compareAndSetOptimizationReview({ key, expected: admitted, value: null })).toThrow('review changed')
+      db.clearTaskHistory()
+      expect(JSON.parse((await db.getSetting(key))!).result.queuedAttempts[7]).toEqual({ taskId: id, status: 'cancelled' })
+    })
+
     it('retains cancelled optimization batch and media identity after restoring history', async () => {
       const id = service.addTask({ type: 'transcode', mediaItemId: 7, batchId: 'batch-7', label: 'Film' })
       service.removeTask(id)

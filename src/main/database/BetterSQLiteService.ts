@@ -8,7 +8,7 @@
  * - WAL mode for concurrent reads during writes
  * - Direct object results (no rowsToObjects conversion)
  *
- * Feature flag: Set 'use_better_sqlite3' to 'true' in settings to enable.
+ * This is the application database backend, not an optional feature flag.
  */
 
 import Database from 'better-sqlite3'
