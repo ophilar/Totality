@@ -1527,9 +1527,12 @@ export class TranscodingService {
     if (measuredResults.length) getStatsCacheService().invalidate()
     return result
     } finally {
-      this.activePreflights--
-      if (operation?.calibration && operation.preflightId) await fs.rm(this.transientSampleDirectory(operation.preflightId), { recursive: true, force: true })
-      if (this.activePreflights === 0) void this.pruneMeasuredSamples()
+      try {
+        if (operation?.calibration && operation.preflightId) await fs.rm(this.transientSampleDirectory(operation.preflightId), { recursive: true, force: true })
+      } finally {
+        this.activePreflights--
+        if (this.activePreflights === 0) void this.pruneMeasuredSamples()
+      }
     }
   }
 

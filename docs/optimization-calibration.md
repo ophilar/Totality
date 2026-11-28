@@ -285,3 +285,7 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R3/R6 checkpoint — conflicting optimization admission identities
 
 - Preflight admission validates all active identities before deduplicating equivalent scopes: a reused request, review or batch identity cannot select a different request or conflicting identifiers. Calibration deduplication preserves identical codec coverage and explicitly rejects incompatible concurrent requests. Existing scope deduplication remains intact. Added queue regressions for identity collision and calibration coverage. Source reconciliation only; integrated verification remains pending under R0.
+
+### R3/R6 checkpoint — preflight path validation and finalization ownership
+
+- Reject preflight request identities that cannot produce valid transient directories at the shared validation boundary, before admitting durable work. Added schema regression cases. Calibration retains active preflight ownership through asynchronous transient-directory removal and releases ownership even when that removal fails, preventing cleanup or retention from observing a prematurely inactive preflight. Source-reconciled; application regressions and integrated acceptance remain pending. Fresh R0 probe: Node v22.16.0/npm 10.9.2; git remote and npm registry DNS failures persist. No CI dispatch.
