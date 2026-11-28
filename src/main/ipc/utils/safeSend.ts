@@ -6,10 +6,11 @@
  */
 
 import { BrowserWindow } from 'electron'
+import { getWebServerService } from '../../services/WebServerService'
 
 /**
- * Safely send a message to a BrowserWindow's webContents.
- * Returns false if the window or webContents is no longer valid.
+ * Deliver one event independently to the desktop window and authenticated web clients.
+ * The return value reports desktop delivery, as before.
  *
  * @param win The target BrowserWindow (may be null)
  * @param channel The IPC channel name
@@ -21,17 +22,17 @@ import { BrowserWindow } from 'electron'
  * safeSend(win, 'sources:scanProgress', { current: 5, total: 100 })
  */
 export function safeSend(win: BrowserWindow | null, channel: string, ...args: unknown[]): boolean {
+  let desktopDelivered = false
   try {
     if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
       win.webContents.send(channel, ...args)
-      return true
+      desktopDelivered = true
     }
   } catch (error) {
     console.debug(`[IPC] Failed to send ${channel} to the Electron window`, error)
   }
   // Also broadcast to web clients
   try {
-    const { getWebServerService } = require('../../services/WebServerService')
     const webServer = getWebServerService()
     if (webServer?.isRunning()) {
       webServer.broadcastEvent(channel, ...args)
@@ -40,7 +41,7 @@ export function safeSend(win: BrowserWindow | null, channel: string, ...args: un
     process.stderr.write(`[IPC] Failed to broadcast ${channel} to web clients: ${error instanceof Error ? error.message : String(error)}\n`)
   }
 
-  return false
+  return desktopDelivered
 }
 
 /**

@@ -1311,9 +1311,7 @@ export class LiveMonitoringService {
   }
 
   private sendToRenderer(channel: string, data: unknown): void {
-    if (this.mainWindow) {
-      safeSend(this.mainWindow, channel, data)
-    }
+    safeSend(this.mainWindow, channel, data)
   }
 
   /**

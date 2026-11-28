@@ -17,7 +17,6 @@ import { getErrorMessage } from './utils/errorUtils'
 import { BrowserWindow } from 'electron'
 import { safeSend } from '../ipc/utils/safeSend'
 import { emitNotificationCreated } from '../ipc/utils/notificationEmitter'
-import { getWebServerService } from './WebServerService'
 import { getSourceManager } from './SourceManager'
 import { getSeriesCompletenessService } from './SeriesCompletenessService'
 import { getMovieCollectionService } from './MovieCollectionService'
@@ -1266,9 +1265,7 @@ export class TaskQueueService {
       task.mediaItemId,
       task.options || {},
       (p) => {
-        if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-          safeSend(this.mainWindow, IPC_CHANNELS.transcodingProgress, { mediaItemId: task.mediaItemId, ...p })
-        }
+        safeSend(this.mainWindow, IPC_CHANNELS.transcodingProgress, { mediaItemId: task.mediaItemId, ...p })
         onProgress({
           current: Math.round(p.percent),
           total: 100,
@@ -1583,10 +1580,7 @@ export class TaskQueueService {
    * Called after completeness tasks complete to refresh MediaBrowser
    */
   private sendLibraryUpdated(type: 'media' | 'music' = 'media'): void {
-    const win = BrowserWindow.getAllWindows()[0]
-    if (win) {
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type })
-    }
+    safeSend(BrowserWindow.getAllWindows()[0] ?? null, IPC_CHANNELS.libraryUpdated, { type })
   }
 
   private generateId(): string {
@@ -1952,8 +1946,7 @@ export class TaskQueueService {
   }
 
   private sendToRenderer(channel: string, data: unknown): void {
-    if (this.mainWindow) safeSend(this.mainWindow, channel, data)
-    getWebServerService()?.broadcastEvent(channel, data)
+    safeSend(this.mainWindow, channel, data)
   }
 }
 

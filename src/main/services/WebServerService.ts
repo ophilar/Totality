@@ -398,8 +398,13 @@ export class WebServerService {
     const message = JSON.stringify({ type: 'event', channel, args })
     for (const client of this.wss.clients) {
       const ws = client as AuthenticatedWebSocket
-      if (ws.readyState === WebSocket.OPEN && ws.sessionToken && this.sessions.has(ws.sessionToken)) {
+      const session = ws.sessionToken ? this.sessions.get(ws.sessionToken) : undefined
+      if (ws.readyState !== WebSocket.OPEN || !session || session.expiresAt <= Date.now() || session.ip !== ws.clientIp) continue
+      try {
         ws.send(message)
+      } catch (error) {
+        // A failed socket must not interrupt delivery to the other clients.
+        process.stderr.write(`[WebServer] Event delivery failed: ${error instanceof Error ? error.message : String(error)}\n`)
       }
     }
   }
