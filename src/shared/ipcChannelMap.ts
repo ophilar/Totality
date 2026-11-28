@@ -1,4 +1,5 @@
 import { IPC_CHANNELS } from './ipcChannels'
+import { CREDENTIAL_SETTING_KEYS, SETTING_KEYS } from './settingKeys'
 /**
  * IPC Channel Map
  *
@@ -396,14 +397,17 @@ export const WEB_DENIED_CHANNELS = new Set<string>([
 ])
 
 /** Settings keys that web clients must NOT read via db:getSetting */
-export const WEB_SENSITIVE_SETTINGS = new Set([
-  'plex_token',
-  'tmdb_api_key',
-'musicbrainz_api_token',
-  'web_access_pin',
-  'web_access_enabled',
-  'web_access_port',
-  'web_access_session_timeout',
-  'web_access_ip_allowlist',
+export const WEB_SENSITIVE_SETTINGS: ReadonlySet<string> = new Set([
+  ...CREDENTIAL_SETTING_KEYS,
+  SETTING_KEYS.web_access_enabled,
+  SETTING_KEYS.web_access_port,
+  SETTING_KEYS.web_access_session_timeout,
+  SETTING_KEYS.web_access_ip_allowlist,
   'web_sessions',
+])
+
+/** Remote clients cannot change their own authentication or transport policy. */
+export const WEB_PROTECTED_SETTINGS: ReadonlySet<string> = new Set([
+  ...WEB_SENSITIVE_SETTINGS,
+  SETTING_KEYS.web_access_https,
 ])

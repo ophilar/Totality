@@ -410,43 +410,47 @@ describe('RPC rate limiting', () => {
 // Protected settings
 // ============================================================================
 
-describe('protected settings', () => {
-  const PROTECTED_SETTINGS = new Set([
+describe('protected settings at the production RPC boundary', () => {
+  const protectedKeys = [
     'web_access_pin', 'web_access_enabled', 'web_access_port',
-    'web_access_session_timeout', 'gemini_api_key', 'tmdb_api_key',
-    'musicbrainz_api_token', 'plex_token', 'web_access_ip_allowlist',
-  ])
+    'web_access_session_timeout', 'web_access_ip_allowlist', 'web_access_https',
+    'web_sessions', 'tmdb_api_key', 'musicbrainz_api_token', 'plex_token',
+  ]
+  function setup() {
+    const write = vi.fn(async () => true)
+    const read = vi.fn(async () => 'private-value')
+    const readAll = vi.fn(async () => Object.fromEntries(protectedKeys.map(key => [key, 'private-value'])))
+    const service = new WebServerService(new Map<string, Function>([
+      ['db:setSetting', write], ['db:getSetting', read], ['db:getAllSettings', readAll],
+    ]))
+    const send = vi.fn()
+    const rpc = async (channel: string, args: unknown[]) => {
+      await (service as unknown as { handleRpc: (ws: unknown, msg: unknown) => Promise<void> }).handleRpc(
+        { send, readyState: 1 }, { id: 1, type: 'rpc', channel, args },
+      )
+      return JSON.parse(send.mock.calls.at(-1)![0])
+    }
+    return { write, read, rpc }
+  }
 
-  const WEB_SENSITIVE_SETTINGS = new Set([
-    'plex_token', 'tmdb_api_key', 'gemini_api_key',
-    'musicbrainz_api_token', 'web_access_pin',
-    'web_access_enabled', 'web_access_port', 'web_access_session_timeout',
-  ])
-
-  it('blocks modification of all protected settings', () => {
-    const protectedKeys = [
-      'web_access_pin', 'web_access_enabled', 'web_access_port',
-      'gemini_api_key', 'tmdb_api_key', 'plex_token',
-    ]
+  it('rejects remote changes to credentials and all web security settings before invoking the handler', async () => {
+    const { write, rpc } = setup()
     for (const key of protectedKeys) {
-      expect(PROTECTED_SETTINGS.has(key)).toBe(true)
+      expect(await rpc('db:setSetting', [key, 'replacement'])).toMatchObject({ error: 'Cannot modify this setting from web' })
     }
+    expect(write).not.toHaveBeenCalled()
+    expect(await rpc('db:setSetting', ['quality_video_weight', '1'])).toMatchObject({ result: true })
+    expect(write).toHaveBeenCalledTimes(1)
   })
 
-  it('marks sensitive settings for read masking', () => {
-    const sensitiveKeys = [
-      'plex_token', 'tmdb_api_key', 'gemini_api_key',
-      'web_access_pin',
-    ]
-    for (const key of sensitiveKeys) {
-      expect(WEB_SENSITIVE_SETTINGS.has(key)).toBe(true)
+  it('masks sensitive individual and bulk reads through the same production policy', async () => {
+    const { rpc } = setup()
+    for (const key of protectedKeys.filter(key => key !== 'web_access_https')) {
+      expect(await rpc('db:getSetting', [key])).toMatchObject({ result: '__set__' })
     }
-  })
-
-  it('allows modification of non-protected settings', () => {
-    expect(PROTECTED_SETTINGS.has('quality_video_weight')).toBe(false)
-    expect(PROTECTED_SETTINGS.has('dashboard_upgrade_sort')).toBe(false)
-    expect(PROTECTED_SETTINGS.has('exclude_empty_seasons')).toBe(false)
+    const result = (await rpc('db:getAllSettings', [])).result
+    for (const key of protectedKeys.filter(key => key !== 'web_access_https')) expect(result[key]).toBe('')
+    expect(result.web_access_https).toBe('private-value')
   })
 })
 
