@@ -13,6 +13,7 @@
  */
 
 import { safeStorage } from 'electron'
+import { CREDENTIAL_SETTING_KEYS } from '../../shared/settingKeys'
 
 // Fields that should be encrypted in connection configs
 const SENSITIVE_CONFIG_FIELDS = [
@@ -21,14 +22,6 @@ const SENSITIVE_CONFIG_FIELDS = [
   'apiKey',
   'password',
   'secret',
-]
-
-// Settings keys that should be encrypted
-const SENSITIVE_SETTINGS_KEYS = [
-  'plex_token',
-  'tmdb_api_key',
-  'musicbrainz_api_token',
-  'web_access_pin',
 ]
 
 // Prefix to identify encrypted values
@@ -160,7 +153,7 @@ export class CredentialEncryptionService {
    * Check if a settings key should be encrypted
    */
   isSensitiveSetting(key: string): boolean {
-    return SENSITIVE_SETTINGS_KEYS.includes(key)
+    return CREDENTIAL_SETTING_KEYS.has(key)
   }
 
   /**
@@ -233,7 +226,7 @@ export class CredentialEncryptionService {
 
     // Migrate sensitive settings
     const settings = await getSettings()
-    for (const key of SENSITIVE_SETTINGS_KEYS) {
+    for (const key of CREDENTIAL_SETTING_KEYS) {
       const value = settings[key]
       if (value && !this.isEncrypted(value)) {
         try {

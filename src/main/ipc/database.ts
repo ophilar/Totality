@@ -12,7 +12,7 @@ import { safeSend } from './utils/safeSend'
 import fs from 'fs/promises'
 import type { MediaItem } from '../types/database'
 import { validateInput, PositiveIntSchema, NonEmptyStringSchema, SettingKeySchema, SettingValueSchema, MediaItemFiltersSchema, TVShowFiltersSchema, MediaItemSchema, QualityScoreSchema, NfsMappingsSchema, ExportCSVOptionsSchema, AddExclusionSchema, OptionalSourceIdSchema, FilePathSchema, LetterOffsetSchema } from '../validation/schemas'
-import { SETTING_KEYS } from '../../shared/settingKeys'
+import { SETTING_KEYS, CREDENTIAL_SETTING_KEYS } from '../../shared/settingKeys'
 
 import { operationRequestRegistry } from './utils/OperationRequestRegistry'
 import { createIpcHandler, createIpcHandlerWithEvent, createValidatedIpcHandlerWithEvent } from './utils/createHandler'
@@ -223,13 +223,11 @@ export function registerDatabaseHandlers() {
     }
   })
 
-  const sensitiveSettingKeys = new Set(['plex_token', 'tmdb_api_key', 'musicbrainz_api_token'])
-
   createIpcHandlerWithEvent(IPC_CHANNELS.dbSetSetting, async (event, key: unknown, value: unknown) => {
     try {
       const validKey = validateInput(SettingKeySchema, key, 'db:setSetting')
       const validValue = validateInput(SettingValueSchema, value, 'db:setSetting')
-      console.log('[IPC db:setSetting]', validKey, sensitiveSettingKeys.has(validKey) ? '(redacted)' : validValue)
+      console.log('[IPC db:setSetting]', validKey, CREDENTIAL_SETTING_KEYS.has(validKey) || validKey === 'web_sessions' ? '(redacted)' : validValue)
       const previousValue = validKey === SETTING_KEYS.optimization_default_target_profile_id || validKey.startsWith('quality_')
         ? await db.getSetting(validKey)
         : null
