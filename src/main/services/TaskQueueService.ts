@@ -82,6 +82,7 @@ export type {
 export class TaskQueueService {
   private queue: QueuedTask[] = []
   private currentTask: QueuedTask | null = null
+  private pendingTerminalTask: QueuedTask | null = null
   private isPaused = false
   private isProcessing = false
   private mainWindow: BrowserWindow | null = null
@@ -206,24 +207,35 @@ export class TaskQueueService {
     const index = this.queue.findIndex(t => t.id === taskId)
     if (index === -1) return false
 
-    const [removed] = this.queue.splice(index, 1)
-    this.recordQueuedCancellation(removed)
+    this.cancelQueuedTasks([this.queue[index]])
     console.log(`[TaskQueue] Removed task: ${taskId}`)
     this.emitQueueUpdate()
     return true
   }
 
-  private recordQueuedCancellation(task: QueuedTask): void {
-    task.status = 'cancelled'
-    task.completedAt = new Date().toISOString()
-    this.recordCompletedTask(task)
-    this.addTaskHistoryEntry(task, 'task-cancelled', `Cancelled: ${task.label}`)
-    if (task.type === 'optimization-preflight') {
-      const payload = task.options as { requestId: string }
-      getDatabase().deleteSetting(`transcoding.backgroundPreflight.${payload.requestId}`)
+  private cancelQueuedTasks(tasks: QueuedTask[]): void {
+    if (!tasks.length) return
+    if (this.pendingTerminalTask) this.commitPendingTerminalTask()
+    const ids = new Set(tasks.map(task => task.id))
+    const remaining = this.queue.filter(task => !ids.has(task.id))
+    const completedAt = new Date().toISOString()
+    const cancelled: QueuedTask[] = tasks.map(task => ({ ...task, status: 'cancelled', completedAt }))
+    this.saveQueueSnapshot(remaining, this.currentTask, cancelled)
+    this.queue = remaining
+    for (const task of cancelled) {
+      this.recordCompletedTask(task)
+      this.addTaskHistoryEntry(task, 'task-cancelled', `Cancelled: ${task.label}`)
+      if (task.type === 'optimization-preflight') {
+        const payload = task.options as { requestId: string }
+        try {
+          getDatabase().deleteSetting(`transcoding.backgroundPreflight.${payload.requestId}`)
+        } catch (error) {
+          console.error('[TaskQueue] Failed to clear cancelled preflight record:', getErrorMessage(error))
+        }
+      }
+      this.resolveTaskCompletion(task)
+      this.emitTaskComplete(task)
     }
-    this.resolveTaskCompletion(task)
-    this.emitTaskComplete(task)
   }
 
   waitForTask(taskId: string): Promise<QueuedTask> {
@@ -254,8 +266,7 @@ export class TaskQueueService {
    * Clear all queued tasks (not the current running task)
    */
   clearQueue(): void {
-    const cancelled = this.queue.splice(0)
-    for (const task of cancelled) this.recordQueuedCancellation(task)
+    this.cancelQueuedTasks(this.queue)
     console.log(`[TaskQueue] Queue cleared`)
     this.emitQueueUpdate()
 
@@ -294,6 +305,7 @@ export class TaskQueueService {
    * Resume the queue
    */
   resumeQueue(): void {
+    if (this.pendingTerminalTask) this.commitPendingTerminalTask()
     this.isPaused = false
     console.log(`[TaskQueue] Queue resumed`)
     this.emitQueueUpdate()
@@ -304,7 +316,7 @@ export class TaskQueueService {
    * Cancel the current running task
    */
   cancelCurrentTask(): void {
-    if (!this.currentTask || this.cancelRequested) return
+    if (!this.currentTask || this.cancelRequested || this.pendingTerminalTask) return
     if (this.taskCommitStarted) {
       console.info(`[TaskQueue] ${this.currentTask.label} is publishing its verified result; cancellation is closed`)
       return
@@ -511,6 +523,7 @@ export class TaskQueueService {
 
     const now = new Date().toISOString()
     try {
+      if (this.pendingTerminalTask) this.commitPendingTerminalTask()
       const db = getDatabase()
       if (this.currentTask) {
         db.saveTaskHistory({
@@ -617,9 +630,7 @@ export class TaskQueueService {
     }
 
     // Remove queued tasks for this source
-    const cancelled = this.queue.filter(task => task.sourceId === sourceId)
-    this.queue = this.queue.filter(task => task.sourceId !== sourceId)
-    for (const task of cancelled) this.recordQueuedCancellation(task)
+    this.cancelQueuedTasks(this.queue.filter(task => task.sourceId === sourceId))
 
     // Remove from completed tasks history
     this.completedTasks = this.completedTasks.filter(task => task.sourceId !== sourceId)
@@ -639,7 +650,7 @@ export class TaskQueueService {
    */
   private async processNext(): Promise<void> {
     // Don't start if paused, already processing, or queue is empty
-    if (this.shuttingDown || this.isPaused || this.isProcessing || this.queue.length === 0) {
+    if (this.shuttingDown || this.isPaused || this.isProcessing || this.pendingTerminalTask || this.queue.length === 0) {
       // If queue is empty and we paused monitoring, resume after a brief delay
       // to allow post-scan operations (auto-completeness, quality analysis) to finish
       if (this.queue.length === 0 && this.monitoringWasPausedByUs) {
@@ -758,43 +769,41 @@ export class TaskQueueService {
 
     task.completedAt = new Date().toISOString()
 
-    this.recordCompletedTask(task)
-    if (task.status === 'interrupted') {
-      this.queue.unshift({ ...task, status: 'queued', progress: undefined, completedAt: undefined, error: undefined })
-    }
-    this.currentTask = null
-    this.isProcessing = false
-    this.cancelRequested = false
-    this.taskPauseRequested = false
-    this.currentTaskAbortController = undefined
+    this.pendingTerminalTask = task
     try {
-      await this.persistPendingQueue()
+      this.commitPendingTerminalTask()
+    } catch (error) {
+      // Keep the finished task in memory and stop execution until its result can
+      // be persisted. Do not retry the operation or advertise a durable result.
+      this.isPaused = true
+      console.error('[TaskQueue] Terminal queue transaction failed; queue paused:', getErrorMessage(error))
     } finally {
+      this.isProcessing = false
       for (const resolve of this.processingIdleWaiters.splice(0)) resolve()
-      this.emitQueueUpdate()
-      this.emitTaskComplete(task)
-      this.resolveTaskCompletion(task)
+      this.publishQueueState()
       setImmediate(() => this.processNext())
     }
   }
 
-  private recordCompletedTask(task: QueuedTask): void {
-    // Persist completed task to database
-    try {
-      const db = getDatabase()
-      db.saveTaskHistory({
-        taskId: task.id, type: task.type, label: task.label,
-        sourceId: task.sourceId, libraryId: task.libraryId,
-        mediaItemId: task.mediaItemId, batchId: task.batchId,
-        status: task.status, error: task.error,
-        result: task.result as Record<string, unknown> | undefined,
-        createdAt: task.createdAt, startedAt: task.startedAt,
-        completedAt: task.completedAt,
-      })
-    } catch (err) {
-      console.error('[TaskQueue] Failed to persist task history:', getErrorMessage(err))
-    }
+  private commitPendingTerminalTask(): void {
+    const task = this.pendingTerminalTask
+    if (!task) return
+    const remaining: QueuedTask[] = task.status === 'interrupted'
+      ? [{ ...task, status: 'queued', progress: undefined, completedAt: undefined, error: undefined }, ...this.queue]
+      : this.queue
+    this.saveQueueSnapshot(remaining, null, [task])
+    this.queue = remaining
+    this.currentTask = null
+    this.pendingTerminalTask = null
+    this.cancelRequested = false
+    this.taskPauseRequested = false
+    this.currentTaskAbortController = undefined
+    this.recordCompletedTask(task)
+    this.emitTaskComplete(task)
+    this.resolveTaskCompletion(task)
+  }
 
+  private recordCompletedTask(task: QueuedTask): void {
     // Add to completed tasks
     this.completedTasks.unshift(task)
     if (this.completedTasks.length > TaskQueueService.MAX_COMPLETED_TASKS) {
@@ -1617,7 +1626,11 @@ export class TaskQueueService {
   // ============================================================================
 
   private emitQueueUpdate(): void {
-    void this.persistPendingQueue().catch(error => console.error('[TaskQueue] Failed to persist pending queue:', getErrorMessage(error)))
+    if (!this.pendingTerminalTask) void this.persistPendingQueue().catch(error => console.error('[TaskQueue] Failed to persist pending queue:', getErrorMessage(error)))
+    this.publishQueueState()
+  }
+
+  private publishQueueState(): void {
     this.sendToRenderer('taskQueue:updated', this.getQueueState())
     for (const listener of this.stateChangeListeners) {
       try { listener() } catch { /* ignore */ }
@@ -1629,12 +1642,25 @@ export class TaskQueueService {
   }
 
   private async persistPendingQueue(): Promise<void> {
-    const tasks = [...(this.currentTask ? [this.currentTask] : []), ...this.queue]
+    if (this.pendingTerminalTask) {
+      this.commitPendingTerminalTask()
+      return
+    }
+    this.saveQueueSnapshot(this.queue, this.currentTask)
+  }
+
+  private saveQueueSnapshot(queue: QueuedTask[], current: QueuedTask | null, terminal: QueuedTask[] = []): void {
+    const tasks = [...(current ? [current] : []), ...queue]
     getDatabase().savePendingTasks(tasks.map(task => ({
       taskId: task.id, type: task.type, label: task.label,
       sourceId: task.sourceId, libraryId: task.libraryId, artistId: task.artistId,
       createdAt: task.createdAt, payload: task,
-    })), this.isPaused)
+    })), this.isPaused, terminal.map(task => ({
+      taskId: task.id, type: task.type, label: task.label,
+      sourceId: task.sourceId, libraryId: task.libraryId, mediaItemId: task.mediaItemId, batchId: task.batchId,
+      status: task.status, error: task.error, result: task.result as Record<string, unknown> | undefined,
+      createdAt: task.createdAt, startedAt: task.startedAt, completedAt: task.completedAt,
+    })))
   }
 
   /**
