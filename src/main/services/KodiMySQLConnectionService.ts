@@ -83,9 +83,9 @@ class KodiMySQLConnectionService {
   /**
    * Create a connection pool for the given config
    */
-  async createPool(config: KodiMySQLConfig): Promise<Pool> {
+  async createPool(config: KodiMySQLConfig, owner?: string): Promise<Pool> {
     this.ensureAvailable()
-    const poolKey = this.getPoolKey(config)
+    const poolKey = this.getPoolKey(config, owner)
 
     // Return existing pool if available
     if (this.pools.has(poolKey)) {
@@ -93,15 +93,10 @@ class KodiMySQLConnectionService {
     }
 
     const pool = mysql!.createPool({
-      host: config.host,
-      port: config.port || 3306,
-      user: config.username,
-      password: config.password,
+      ...this.connectionOptions(config),
       waitForConnections: true,
       connectionLimit: 5,
       queueLimit: 0,
-      connectTimeout: config.connectionTimeout || 10000,
-      ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
     })
 
     this.pools.set(poolKey, pool)
@@ -111,8 +106,8 @@ class KodiMySQLConnectionService {
   /**
    * Close and remove a connection pool
    */
-  async closePool(config: KodiMySQLConfig): Promise<void> {
-    const poolKey = this.getPoolKey(config)
+  async closePool(config: KodiMySQLConfig, owner?: string): Promise<void> {
+    const poolKey = this.getPoolKey(config, owner)
     const pool = this.pools.get(poolKey)
 
     if (pool) {
@@ -150,14 +145,7 @@ class KodiMySQLConnectionService {
 
     try {
       // Create temporary connection (not pooled) for testing
-      connection = await mysql!.createConnection({
-        host: config.host,
-        port: config.port || 3306,
-        user: config.username,
-        password: config.password,
-        connectTimeout: config.connectionTimeout || 10000,
-        ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
-      })
+      connection = await mysql!.createConnection(this.connectionOptions(config))
 
       // Get server version
       const [versionRows] = await connection.query('SELECT VERSION() as version')
@@ -240,13 +228,12 @@ class KodiMySQLConnectionService {
    * Detect available Kodi databases
    */
   async detectDatabases(config: KodiMySQLConfig): Promise<DetectedDatabases> {
-    const pool = await this.createPool(config)
-    const connection = await pool.getConnection()
-
+    this.ensureAvailable()
+    const connection = await mysql!.createConnection(this.connectionOptions(config))
     try {
       return await this.detectDatabasesWithConnection(connection, config.databasePrefix)
     } finally {
-      connection.release()
+      await connection.end()
     }
   }
 
@@ -307,11 +294,22 @@ class KodiMySQLConnectionService {
   /**
    * Generate a unique key for the pool map
    */
-  private getPoolKey(config: KodiMySQLConfig): string {
+  private connectionOptions(config: KodiMySQLConfig) {
+    return {
+      host: config.host,
+      port: config.port || 3306,
+      user: config.username,
+      password: config.password,
+      connectTimeout: config.connectionTimeout || 10000,
+      ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
+    }
+  }
+
+  private getPoolKey(config: KodiMySQLConfig, owner?: string): string {
     // Match the effective connection parameters, not merely the endpoint.
     // Keep credentials out of the map's visible keys.
     return createHash('sha256').update(JSON.stringify([
-      config.host, config.port || 3306, config.username, config.password,
+      owner ?? null, config.host, config.port || 3306, config.username, config.password,
       Boolean(config.ssl), config.connectionTimeout || 10000,
     ])).digest('hex')
   }
