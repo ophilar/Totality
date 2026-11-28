@@ -335,6 +335,11 @@ export class SourceManager {
       }
       await db.upsertMediaSource(updatedSource)
       if (replacement) this.installProvider(sourceId, replacement)
+      if (replacement || updatedSource.is_enabled !== existing.is_enabled) {
+        const monitoring = getLiveMonitoringService()
+        monitoring.removeSource(sourceId)
+        if (updatedSource.is_enabled) monitoring.addSource(sourceId, updatedSource.source_type, updatedSource.connection_config)
+      }
 
       console.log(`[SourceManager] Updated source: ${sourceId}`)
     })
