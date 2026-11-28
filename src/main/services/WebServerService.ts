@@ -182,6 +182,10 @@ export class WebServerService {
 
   private persistSessions(): Promise<void> {
     const persist = async () => {
+      if (this.sessions.size === 0) {
+        await getDatabase().deleteSetting('web_sessions')
+        return
+      }
       const serialized = JSON.stringify(Array.from(this.sessions.entries()))
       const encrypted = await getCredentialEncryptionService().encrypt(serialized)
       await getDatabase().setSetting('web_sessions', encrypted)
