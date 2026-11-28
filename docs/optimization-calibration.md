@@ -233,3 +233,8 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 
 - dd8936f: source mutation guards cover manager-owned scans, direct/queued/monitored music scans and collection imports; source update, reload and deletion are refused while a tracked operation or applicable background task is active. Guards release on success and failure.
 - Current change: centralized music scan dispatch for all eight provider types, restoring the existing Kodi MySQL music scanner to direct, queued and monitored paths. Music cancellation uses the provider's existing declared capabilities. The queue checks the same process-wide mutation gate before starting a task and retries scheduling when the gate releases. Regression cases authored for source mutation, dispatch and task admission. No provider capability removed. This is a conservative busy gate, not a full provider retirement/drain protocol. Live-monitoring post-scan writes, direct operations outside the tracked paths, and actual pool disposal need further reconciliation before source retirement can be accepted. Full runtime tests still outstanding.
+
+
+### R1 checkpoint — monitoring generation and complete source operation ownership
+
+- Live monitoring now owns the source operation through post-scan notifications, wishlist completion and completeness analysis. Poll timeouts report slow scans without starting a second scan before the first settles. A generation token invalidates retired/replaced watchers, delayed callbacks and poll rescheduling, including stop/start cycles. Configuration changes refresh the affected source's monitoring subscription. Source tests are pending; this change retains the conservative busy gate rather than introducing destructive cancellation.
