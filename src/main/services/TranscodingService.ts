@@ -275,7 +275,7 @@ function plannedNonVideoBytesPerSecond(analysis: FileAnalysisResult, options: Tr
   return totalBytes / durationSeconds
 }
 
-function getOptimizationQualityChoices(
+export function getOptimizationQualityChoices(
   sourceSize: number,
   sourceDurationSeconds: number,
   nonVideoBytesPerSecond: number,
@@ -799,6 +799,7 @@ export class TranscodingService {
       sampleAttemptedEpisodeLabel?: string
       sampleAttemptedPlan?: ShowTranscodePreflight['episodes'][number]
       representative?: { plan: ShowTranscodePreflight['episodes'][number]; profileKey?: string }
+      representativeMeasurement?: CachedMeasurement
     }
 
     const inspectEpisode = async (episode: typeof episodes[number]): Promise<PreparedEpisode> => {
@@ -910,7 +911,7 @@ export class TranscodingService {
         publishPreflightProgress(episode, 'Planning streams and target compatibility')
         const actualSamplingProfileKey = getPreflightSamplingProfileKey(episode, request.options, analysis)
         const representativePlan = samplingState.representative
-        const reusableRepresentativePlan = !request.remeasure && representativePlan && actualSamplingProfileKey !== undefined && representativePlan.profileKey === actualSamplingProfileKey &&
+        let reusableRepresentativePlan = !request.remeasure && !operation?.calibration && representativePlan && actualSamplingProfileKey !== undefined && representativePlan.profileKey === actualSamplingProfileKey &&
           representativePlan.plan.compatible &&
           representativePlan.plan.decisionStatus === 'sample_required' &&
           representativePlan.plan.params?.measuredCandidate &&
@@ -978,6 +979,17 @@ export class TranscodingService {
         if (shouldEncode) {
           options.maxOutputBytes = stat.size
           if (targetProfile && request.options.playbackPolicy !== 'allow-transcoding' && request.options.targetProfileMode !== 'advisory') options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
+        }
+        if (shouldEncode && reusableRepresentativePlan) {
+          // The measured video transform and output container must match even
+          // when the request-level sampling profile happens to be identical.
+          const videoContext = (value: TranscodeOptions) => {
+            const { audio: ignoredAudio, changes: ignoredChanges, ...video } = value.targetConversion ?? {}
+            return JSON.stringify([value.targetCodec, value.targetContainer, video])
+          }
+          if (!reusableRepresentativePlan.options || videoContext(options) !== videoContext(reusableRepresentativePlan.options)) {
+            reusableRepresentativePlan = undefined
+          }
         }
         if (shouldEncode && samplingState.sampleAttemptedEpisodeLabel && !reusableRepresentativePlan) {
           const representativePlan = samplingState.sampleAttemptedPlan
@@ -1088,6 +1100,16 @@ export class TranscodingService {
           if (shouldEncode) {
             if (reusableRepresentativePlan) {
               publishPreflightProgress(episode, `Using measured settings from ${reusableRepresentativePlan.label}`)
+              const reference = reusableRepresentativePlan.sourceAnalysis?.optimizationMeasurement
+              if (!reference || !reusableRepresentativePlan.sourceSha256) throw new Error('Representative review has no measured source identity')
+              samplingState.representativeMeasurement ??= await this.getCachedMeasurement(
+                reference.cacheKey,
+                reusableRepresentativePlan.sourceSha256,
+                path.join(app.getPath('userData'), 'transcoding-samples', 'cache', reference.cacheKey),
+                (options.measurementSamplePositions ?? APP_CONFIG.transcoding.samplePositions).length,
+              )
+              cachedMeasurement = samplingState.representativeMeasurement
+              if (!cachedMeasurement?.complete) throw new Error('Representative candidate catalogue is missing or incomplete; review it again')
               Object.assign(options, reusableRepresentativePlan.measuredParameters)
             } else {
               samplingState.sampleAttemptedEpisodeLabel = label
@@ -1196,12 +1218,12 @@ export class TranscodingService {
             params.measuredCandidate = reusableRepresentativePlan
               ? { ...reusableRepresentativePlan.params!.measuredCandidate!, samplePaths: undefined }
               : (options as TranscodeOptions & { measuredCandidate?: MeasuredCandidate }).measuredCandidate
-            const samplePaths = params.measuredCandidate!.samplePaths ?? []
+            const samplePaths = reusableRepresentativePlan?.samplePaths ?? params.measuredCandidate!.samplePaths ?? []
             const cachedCandidateIndex = cachedMeasurement?.candidates.findIndex(candidate => candidateEncodingKey(candidate) === candidateEncodingKey(params.measuredCandidate!) && JSON.stringify(candidate.samplePaths) === JSON.stringify(samplePaths)) ?? -1
-            if (!operation?.calibration && !reusableRepresentativePlan && (!cachedMeasurement?.complete || cachedCandidateIndex < 0 || !samplePaths.length || cachedMeasurement.sampleHashes[cachedCandidateIndex]?.length !== samplePaths.length)) {
+            if (!operation?.calibration && (!cachedMeasurement?.complete || cachedCandidateIndex < 0 || !samplePaths.length || cachedMeasurement.sampleHashes[cachedCandidateIndex]?.length !== samplePaths.length)) {
               throw new Error('Selected sample has no complete cached measurement identity')
             }
-            if (samplePaths.length) verifiedSampleHashes = []
+            if (samplePaths.length && !reusableRepresentativePlan) verifiedSampleHashes = []
             for (let sampleIndex = 0; sampleIndex < samplePaths.length; sampleIndex++) {
               const samplePath = samplePaths[sampleIndex]
               await operation?.waitUntilRunning()
@@ -1210,9 +1232,10 @@ export class TranscodingService {
               const sampleIdentity = fileIdentity(await fs.stat(samplePath))
               const sampleHash = await sourceHasher.hashStable(samplePath, sampleIdentity)
               if (!operation?.calibration && cachedMeasurement?.sampleHashes[cachedCandidateIndex]?.[sampleIndex] !== sampleHash) throw new Error('Selected sample bytes no longer match measured evidence')
+              if (reusableRepresentativePlan && reusableRepresentativePlan.sampleHashes?.[sampleIndex] !== sampleHash) throw new Error('Representative sample bytes no longer match the reviewed evidence')
               const sample = await getMediaFileAnalyzer().analyzeCompleteFile(samplePath, { scanBitrate: true, detectVolume: false, signal: operation?.signal })
               if (!matchesFileIdentity(sampleIdentity, await fs.stat(samplePath))) throw new Error('Selected sample changed during playback validation')
-              verifiedSampleHashes!.push(sampleHash)
+              verifiedSampleHashes?.push(sampleHash)
               this.verifyPlannedVideo(sample, options)
               if (targetProfile) {
                 targetCompatibility = evaluatePlaybackTarget(targetProfile, this.withPlannedSampleStreams(analysis, sample, options))
@@ -1242,15 +1265,21 @@ export class TranscodingService {
               params.measuredCandidate!.sampledDurationSeconds,
             )
           : undefined
+        if (!reusableRepresentativePlan && cachedMeasurement?.complete) samplingState.representativeMeasurement = cachedMeasurement
+        const qualityChoices = shouldEncode
+          ? getOptimizationQualityChoices(stat.size, analysis.durationMs! / 1000, plannedNonVideoBytesPerSecond(analysis, options), cachedMeasurement, request.options.qualityProfile)
+          : undefined
         if (shouldEncode && measuredPlanSavingsBytes !== undefined && measuredPlanSavingsBytes <= 0) {
           return {
             mediaItemId, label, compatible: playbackCompatible, audioPlan, hdrFormat: analysis.video.hdrFormat || 'SDR',
             samplingGroupKey,
             sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, sourceSha256, sourceAnalysis: analysis, sourceCambiMean: reusableRepresentativePlan ? undefined : params.measuredCandidate?.sourceCambiMean, sourceSelfVmaf: reusableRepresentativePlan ? undefined : params.measuredCandidate?.sourceSelfVmaf, targetProfile,
-            qualityChoices: reusableRepresentativePlan?.qualityChoices ?? getOptimizationQualityChoices(stat.size, analysis.durationMs! / 1000, plannedNonVideoBytesPerSecond(analysis, options), cachedMeasurement, request.options.qualityProfile),
+            qualityChoices,
             options, params, operations: [], decisionStatus: 'no_savings', estimatedSavingsBytes: 0,
-            evidenceStatus: 'estimated', confidence: 'medium', savingsCoverage: 'complete', savingsBasis: 'video_sample_encode',
+            evidenceStatus: 'estimated', confidence: 'medium', savingsCoverage: reusableRepresentativePlan ? 'partial' : 'complete', savingsBasis: reusableRepresentativePlan ? 'representative_video_sample_projection' : 'video_sample_encode',
             samplingRole: reusableRepresentativePlan ? 'projected' : 'measured',
+            sampleRepresentativeMediaItemId: reusableRepresentativePlan?.mediaItemId,
+            sampleRepresentativeLabel: reusableRepresentativePlan?.label,
             samplePaths: params.measuredCandidate?.samplePaths,
             sampleHashes: verifiedSampleHashes,
             reason: 'The tested encodes that meet the selected quality requirement do not project storage savings. Other encoders or settings may differ.',
@@ -1294,7 +1323,7 @@ export class TranscodingService {
           decisionStatus: shouldEncode ? 'sample_required' : 'actionable', evidenceStatus, savingsCoverage: reusableRepresentativePlan ? 'partial' : savingsBreakdown.coverage, confidence: evidenceStatus === 'measured' ? 'high' : evidenceStatus === 'estimated' ? 'medium' : 'none',
           samplingGroupKey,
           estimatedSavingsBytes: savingsBreakdown.totalEstimatedSavingsBytes,
-          qualityChoices: reusableRepresentativePlan?.qualityChoices ?? getOptimizationQualityChoices(stat.size, analysis.durationMs! / 1000, plannedNonVideoBytesPerSecond(analysis, options), cachedMeasurement, request.options.qualityProfile),
+          qualityChoices,
           savingsBasis, sourceTier: advice.sourceTier, adviceReason: preserveDynamicHdr && !shouldEncode
             ? playbackCompatible ? 'Dynamic HDR source video is preserved; only the container or selected streams are remuxed.' : 'Dynamic HDR source video is preserved, but the selected playback policy is not satisfied by the source and allowed remux operations.'
             : shouldEncode
@@ -1358,7 +1387,7 @@ export class TranscodingService {
         let plan: ShowTranscodePreflight['episodes'][number] | undefined
         if (prepared.status === 'ready' && episode.id && operation?.loadEpisodeCheckpoint) {
           const saved = await operation.loadEpisodeCheckpoint(episode.id)
-          if (saved && saved.optionsFingerprint === optionsFingerprint && saved.capabilityFingerprint === capabilityFingerprint && saved.plan.sourceSha256 &&
+          if (saved && saved.plan.samplingRole !== 'projected' && saved.optionsFingerprint === optionsFingerprint && saved.capabilityFingerprint === capabilityFingerprint && saved.plan.sourceSha256 &&
             saved.plan.sourceSize === prepared.stat.size && saved.plan.sourceMtimeMs === prepared.stat.mtimeMs &&
             matchesFileIdentity(saved.plan.sourceAnalysis?.fileAnalysisFingerprint, prepared.stat) &&
             JSON.stringify(saved.plan.targetProfile) === JSON.stringify(targetProfile)) {
@@ -1612,7 +1641,11 @@ export class TranscodingService {
   private getReviewedSampleGroup(result: ShowTranscodePreflight, episode: ShowTranscodePreflight['episodes'][number]) {
     const representativeId = episode.sampleRepresentativeMediaItemId ?? episode.mediaItemId
     const representative = result.episodes.find(plan => plan.mediaItemId === representativeId)
-    if (!representative?.params?.measuredCandidate || !representative.samplePaths?.length || representative.sampleHashes?.length !== representative.samplePaths.length || representative.sampleHashes.some(hash => !hash)) return undefined
+    if (!representative?.compatible || representative.decisionStatus !== 'sample_required' || representative.samplingRole !== 'measured' ||
+        !representative.params?.measuredCandidate || !episode.params?.measuredCandidate ||
+        !representative.samplePaths?.length || representative.sampleHashes?.length !== representative.samplePaths.length || representative.sampleHashes.some(hash => !hash)) return undefined
+    if (episode.mediaItemId !== representativeId && (episode.samplingRole !== 'projected' || !episode.samplingGroupKey || episode.samplingGroupKey !== representative.samplingGroupKey ||
+        JSON.stringify({ ...episode.params.measuredCandidate, samplePaths: undefined }) !== JSON.stringify({ ...representative.params.measuredCandidate, samplePaths: undefined }))) return undefined
     return { representative, id: JSON.stringify([representativeId, representative.sampleHashes]) }
   }
 
