@@ -147,6 +147,29 @@ describe('TaskQueueService', () => {
       expect(await getDatabase().getSetting('task_queue_paused_on_shutdown')).toBe('true')
     })
 
+    it('rolls back terminal history if saving the pending snapshot fails', () => {
+      const id = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'A' })
+      const circular: Record<string, unknown> = {}
+      circular.self = circular
+      expect(() => getDatabase().savePendingTasks([{ taskId: 'invalid', type: 'source-scan', label: 'Invalid', createdAt: new Date().toISOString(), payload: circular }], false, [{ taskId: id, type: 'source-scan', label: 'A', status: 'cancelled', createdAt: new Date().toISOString() }])).toThrow()
+      expect(getDatabase().getTaskHistory().some(task => task.taskId === id)).toBe(false)
+      expect(getDatabase().getPendingTasks().map(task => task.taskId)).toEqual([id])
+    })
+
+    it('keeps the queued task when terminal cancellation cannot be committed', async () => {
+      const id = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'A' })
+      database.exec("CREATE TRIGGER reject_history BEFORE INSERT ON task_history BEGIN SELECT RAISE(ABORT, 'history rejected'); END")
+      expect(() => service.removeTask(id)).toThrow('history rejected')
+      expect(service.getQueueState().queue.map(task => task.id)).toEqual([id])
+      expect(getDatabase().getPendingTasks().map(task => task.taskId)).toEqual([id])
+      expect(getDatabase().getTaskHistory().some(task => task.taskId === id)).toBe(false)
+      database.exec('DROP TRIGGER reject_history')
+      const waiter = service.waitForTask(id)
+      expect(service.removeTask(id)).toBe(true)
+      expect((await waiter).status).toBe('cancelled')
+      expect(getDatabase().getPendingTasks()).toEqual([])
+    })
+
     it('retains cancelled optimization batch and media identity after restoring history', async () => {
       const id = service.addTask({ type: 'transcode', mediaItemId: 7, batchId: 'batch-7', label: 'Film' })
       service.removeTask(id)

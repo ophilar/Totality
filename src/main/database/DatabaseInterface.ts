@@ -255,7 +255,7 @@ export interface DatabaseServiceInterface {
   clearTaskHistory(): void
   clearActivityLog(entryType?: string): void
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  savePendingTasks(tasks: any[], paused: boolean): void
+  savePendingTasks(tasks: any[], paused: boolean, terminalHistory?: Parameters<DatabaseServiceInterface['saveTaskHistory']>[0][]): void
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getPendingTasks(): any[]
   clearPendingTasks(): void
