@@ -11,6 +11,10 @@ import { fileURLToPath } from 'node:url'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../../src/main/services/MeasuredOptimizationPolicy'
 
 const configuredSettings = new Map<string, string>()
+const mockCapabilityFingerprint = vi.fn(async () => 'current-capability')
+vi.mock('../../src/main/services/TranscodingService', () => ({
+  getTranscodingService: () => ({ getCurrentCapabilityFingerprint: mockCapabilityFingerprint }),
+}))
 const mockGetSetting = vi.fn((key: string) => configuredSettings.get(key) ?? null)
 const mockGetSettingsByPrefix = vi.fn(() => ({} as Record<string, string>))
 const mockGetPlaybackTargetProfile = vi.fn<() => Promise<PlaybackTargetProfile | null>>(async () => null)
@@ -37,6 +41,7 @@ describe('QualityAnalyzer', () => {
     configuredSettings.clear()
     mockGetSettingsByPrefix.mockReturnValue({})
     mockGetPlaybackTargetProfile.mockResolvedValue(null)
+    mockCapabilityFingerprint.mockResolvedValue('current-capability')
     analyzer = new QualityAnalyzer()
   })
 
@@ -44,23 +49,35 @@ describe('QualityAnalyzer', () => {
     const filePath = fileURLToPath(import.meta.url)
     const source = await stat(filePath)
     const measurement = { preflightId: 'reviewed-measured-plan', cacheKey: 'measured-plan', qualityProfile: 'balanced', targetCodec: 'hevc', nonVideoBytesPerSecond: 0, samplingRole: 'measured', sourceSize: source.size, sourceMtimeMs: source.mtimeMs }
+    let subtitleTracks: Array<{ index: number; codec: string; language: string; isDefault: boolean; isForced: boolean }> = []
     const trustedAnalysis = () => JSON.stringify({
       success: true, filePath, durationMs: 60_000,
       fileAnalysisFingerprint: { size: source.size, mtimeMs: source.mtimeMs, ctimeMs: source.ctimeMs, ino: source.ino },
-      audioTracks: [], subtitleTracks: [],
+      audioTracks: [], subtitleTracks,
       optimizationMeasurement: measurement,
     })
     const item = createMediaItem({ file_path: filePath, file_size_bytes: source.size, duration_ms: 60_000, deep_analysis: trustedAnalysis() })
     const candidate = { encoder: 'qsv_h265', quality: 18, preset: 'medium', outputBytes: source.size - 100, sampledDurationSeconds: 60, vmafMean: 95, vmafP5: 92, cambiMean: 0 }
     const sourceSha256 = 'a'.repeat(64)
     const cached = { version: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, cacheKey: measurement.cacheKey, sourceSha256, complete: true, candidates: [candidate] }
-    const saveReview = (targetProfile?: unknown) => configuredSettings.set(`transcoding.preflight.${measurement.preflightId}`, JSON.stringify({ request: { sourceId: item.source_id, libraryId: item.library_id, options: {} }, result: { preflightId: measurement.preflightId, measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, episodes: [{ mediaItemId: item.id, sourceSha256, sourceAnalysis: JSON.parse(trustedAnalysis()), targetProfile }] } }))
+    const saveReview = (targetProfile?: unknown) => configuredSettings.set(`transcoding.preflight.${measurement.preflightId}`, JSON.stringify({ request: { sourceId: item.source_id, libraryId: item.library_id, options: {} }, result: { preflightId: measurement.preflightId, measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, capabilityFingerprint: 'current-capability', episodes: [{ mediaItemId: item.id, sourceSha256, sourceAnalysis: JSON.parse(trustedAnalysis()), targetProfile }] } }))
     saveReview()
     configuredSettings.set('transcoding.measurement.measured-plan', JSON.stringify(cached))
     const score = await analyzer.analyzeMediaItem(item)
     expect(score.estimated_savings_bytes).toBe(100)
     expect(score.savings_basis).toBe('video_sample_encode')
     expect(score.evidence_status).toBe('estimated')
+    mockCapabilityFingerprint.mockResolvedValue('changed-capability')
+    expect((await analyzer.analyzeMediaItem(item)).savings_basis).not.toBe('video_sample_encode')
+    mockCapabilityFingerprint.mockResolvedValue('current-capability')
+    subtitleTracks = [{ index: 1, codec: 'srt', language: 'fra', isDefault: false, isForced: false }]
+    item.deep_analysis = trustedAnalysis()
+    saveReview()
+    configuredSettings.set('subtitle_preferred_languages', 'eng')
+    expect((await analyzer.analyzeMediaItem(item)).savings_basis).not.toBe('video_sample_encode')
+    configuredSettings.delete('subtitle_preferred_languages')
+    subtitleTracks = []
+    item.deep_analysis = trustedAnalysis()
 
     measurement.qualityProfile = 'transparent'
     item.deep_analysis = trustedAnalysis()

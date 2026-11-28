@@ -14,7 +14,7 @@ import { PathUtils } from '@main/services/utils/PathUtils'
 import { buildOptimizationDecision } from './OptimizationDecisionService'
 import { selectBestAudioTrack } from '@main/providers/utils/ProviderUtils'
 import { reconcileAnalyzedAudioTracks, mapAudioTracksForOptimization } from '@main/services/utils/audioTrackUtils'
-import { buildStreamSelectionPlan } from './transcoding/StreamSelectionPlan'
+import { buildStreamSelectionPlan, selectSubtitleStreamIndexes } from './transcoding/StreamSelectionPlan'
 import { normalizeVideoCodec } from '@main/services/MediaNormalizer'
 import { getVideoResolutionTier } from './VideoResolutionTier'
 import { AudioCodecRanker } from './AudioCodecRanker'
@@ -401,6 +401,13 @@ export class QualityAnalyzer {
         JSON.stringify(episode.sourceAnalysis.optimizationMeasurement) !== JSON.stringify(measurement)) return undefined
     if (episode.targetProfile && JSON.stringify(await db.playbackTargetProfiles.get(episode.targetProfile.id)) !== JSON.stringify(episode.targetProfile)) return undefined
     if (request.options.targetProfileId === undefined && (await db.getSetting(SETTING_KEYS.optimization_default_target_profile_id) || null) !== (episode.targetProfile?.id ?? null)) return undefined
+    if (!result.capabilityFingerprint || result.capabilityFingerprint !== await (await import('./TranscodingService')).getTranscodingService().getCurrentCapabilityFingerprint()) return undefined
+    const reviewedSelection = episode.options?.streamSelection
+    const subtitleTracks = episode.sourceAnalysis.subtitleTracks
+    const currentWhitelist = await this.getSubtitleLanguageWhitelist()
+    const selectedSubtitles = (whitelist: readonly string[]) => whitelist.length ? selectSubtitleStreamIndexes(subtitleTracks, whitelist) : subtitleTracks.map(track => track.index)
+    if (JSON.stringify(selectedSubtitles(currentWhitelist)) !== JSON.stringify(selectedSubtitles(reviewedSelection?.subtitleLanguageWhitelist ?? []))) return undefined
+    if (reviewedSelection?.audio === 'original-and-protected' && normalizeLanguage(reviewedSelection.originalLanguage) !== normalizeLanguage(mediaItem.original_language)) return undefined
     if (measurement.samplingRole === 'measured') {
       if (episode.sampleRepresentativeMediaItemId !== undefined && episode.sampleRepresentativeMediaItemId !== mediaItem.id) return undefined
       return episode.sourceSha256
