@@ -18,17 +18,14 @@ import { BrowserWindow } from 'electron'
 import { safeSend } from '../ipc/utils/safeSend'
 import { emitNotificationCreated } from '../ipc/utils/notificationEmitter'
 import { getSourceManager } from './SourceManager'
+import { blocksSourceTask } from './utils/sourceMutationGate'
 import { getSeriesCompletenessService } from './SeriesCompletenessService'
 import { getMovieCollectionService } from './MovieCollectionService'
 import { getMusicBrainzService, MusicBrainzReleaseDataNotFoundError } from './MusicBrainzService'
 import { getDatabase } from '../database/getDatabase'
 import type { QueueReviewUpdate } from '../database/DatabaseInterface'
 import { getLiveMonitoringService } from './LiveMonitoringService'
-import { PlexProvider } from '../providers/plex/PlexProvider'
-import { JellyfinEmbyBase } from '../providers/jellyfin-emby/JellyfinEmbyBase'
-import { KodiProvider } from '../providers/kodi/KodiProvider'
-import { KodiLocalProvider } from '../providers/kodi/KodiLocalProvider'
-import type { ScanResult } from '../providers/base/MediaProvider'
+import { scanProviderMusic } from '../providers/utils/scanProviderMusic'
 import { getWishlistCompletionService } from './WishlistCompletionService'
 import { getTMDBService } from './TMDBService'
 import { getTranscodingService } from './TranscodingService'
@@ -649,6 +646,10 @@ export class TaskQueueService {
   /**
    * Process the next task in the queue
    */
+  notifySourceMutationComplete(): void {
+    void this.processNext()
+  }
+
   private async processNext(): Promise<void> {
     // Don't start if paused, already processing, or queue is empty
     if (this.shuttingDown || this.isPaused || this.isProcessing || this.pendingTerminalTask || this.queue.length === 0) {
@@ -665,6 +666,7 @@ export class TaskQueueService {
       return
     }
 
+    if (blocksSourceTask(this.queue[0].sourceId)) return
     const task: QueuedTask = { ...this.queue[0], status: 'running', startedAt: new Date().toISOString() }
     const remaining = this.queue.slice(1)
     try {
@@ -1507,29 +1509,9 @@ export class TaskQueueService {
     }
 
     const manager = getSourceManager()
-    await manager.withSourceOperation(task.sourceId, async provider => {
-
-      let result: ScanResult
-
-      // Route to provider-specific music scanning method
-      if (provider.providerType === 'plex') {
-        const plexProvider = provider as PlexProvider
-        result = await plexProvider.scanMusicLibrary(task.libraryId, onProgress)
-      } else if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
-        const jellyfinProvider = provider as JellyfinEmbyBase
-        result = await jellyfinProvider.scanMusicLibrary(task.libraryId, onProgress)
-      } else if (provider.providerType === 'kodi') {
-        const kodiProvider = provider as KodiProvider
-        result = await kodiProvider.scanMusicLibrary(onProgress)
-      } else if (provider.providerType === 'kodi-local') {
-        const kodiLocalProvider = provider as KodiLocalProvider
-        result = await kodiLocalProvider.scanMusicLibrary(onProgress)
-      } else if (provider.providerType === 'local' || provider.providerType === 'mediamonkey') {
-        // Local folder / MediaMonkey providers route music through scanLibrary
-        result = await provider.scanLibrary(task.libraryId, { onProgress })
-      } else {
-        throw new Error(`Music scanning not supported for provider type: ${provider.providerType}`)
-      }
+    const { sourceId, libraryId } = task
+    await manager.withSourceOperation(sourceId, async provider => {
+      const result = await scanProviderMusic(provider, libraryId, onProgress)
 
       task.result = {
         itemsScanned: result.itemsScanned,
@@ -1552,8 +1534,8 @@ export class TaskQueueService {
         total,
         phase: 'music quality analysis',
         currentItem: `Album ${current} of ${total}`,
-    }))
-    console.log(`[TaskQueue] Music quality analysis complete`)
+      }))
+      console.log('[TaskQueue] Music quality analysis complete')
     })
   }
 
