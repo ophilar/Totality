@@ -105,6 +105,7 @@ export function isNetworkPath(filePath: string): boolean {
 export class LiveMonitoringService {
   private config: MonitoringConfig = { ...DEFAULT_MONITORING_CONFIG }
   private isActive = false
+  private startupGeneration: symbol | undefined
   private isPausedByTaskQueue = false // Track if paused by task queue (vs user manually stopping)
   private mainWindow: BrowserWindow | null = null
 
@@ -248,10 +249,13 @@ export class LiveMonitoringService {
 
     console.log('[LiveMonitoring] Starting...')
     this.isActive = true
+    const generation = Symbol('monitoring-start')
+    this.startupGeneration = generation
 
     // Get all enabled sources
     const db = getDatabase()
     const sources = await db.getEnabledMediaSources()
+    if (this.startupGeneration !== generation || !this.isActive) return
 
     await Promise.all(sources.map(source => this.startMonitoringSource(source.source_id, source.source_type as ProviderType, source.connection_config)))
 
@@ -262,6 +266,7 @@ export class LiveMonitoringService {
    * Stop all monitoring
    */
   stop(): void {
+    this.startupGeneration = undefined
     if (this.startupTimer) {
       clearTimeout(this.startupTimer)
       this.startupTimer = null

@@ -238,3 +238,5 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R1 checkpoint — monitoring generation and complete source operation ownership
 
 - Live monitoring now owns the source operation through post-scan notifications, wishlist completion and completeness analysis. Poll timeouts report slow scans without starting a second scan before the first settles. A generation token invalidates retired/replaced watchers, delayed callbacks and poll rescheduling, including stop/start cycles. Configuration changes refresh the affected source's monitoring subscription. Source tests are pending; this change retains the conservative busy gate rather than introducing destructive cancellation.
+
+- Follow-up: startup epoch guards prevent an earlier asynchronous monitoring start from installing subscriptions after stop/restart. Source enable/disable operations use the same mutation gate and refresh monitoring. Added focused tests for retired and overdue polls; test execution remains unverified.

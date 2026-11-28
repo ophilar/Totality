@@ -19,11 +19,13 @@ vi.mock('../../src/main/database/getDatabase', () => ({
     getSetting: vi.fn(() => null),
     setSetting: vi.fn(),
     getMediaSources: vi.fn(() => []),
+    getMediaSourceById: vi.fn(() => ({ display_name: 'Test source' })),
   })),
 }))
 vi.mock('../../src/main/services/SourceManager', () => ({
   getSourceManager: vi.fn(() => ({
     getProviders: vi.fn(() => []),
+    isManualScanInProgress: vi.fn(() => false),
   })),
 }))
 vi.mock('../../src/main/services/LoggingService', () => ({
@@ -49,7 +51,8 @@ vi.mock('../../src/main/ipc/utils/notificationEmitter', () => ({
   emitNotificationCreated: vi.fn(),
 }))
 
-import { isNetworkPath } from '@main/services/LiveMonitoringService'
+import { isNetworkPath, LiveMonitoringService } from '@main/services/LiveMonitoringService'
+import type { ProviderType } from '@main/providers/base/MediaProvider'
 
 describe('LiveMonitoringService', () => {
   // ==========================================================================
@@ -87,5 +90,65 @@ describe('LiveMonitoringService', () => {
     it('returns false for relative path', () => {
       expect(isNetworkPath('./movies/file.mkv')).toBe(false)
     })
+  })
+})
+
+
+describe('monitoring subscription lifetime', () => {
+  function setup() {
+    const service = new LiveMonitoringService()
+    const internals = service as unknown as {
+      isActive: boolean
+      monitoringGenerations: Map<string, symbol>
+      pollingTimers: Map<string, ReturnType<typeof setTimeout>>
+      pollSource(sourceId: string, type: ProviderType, generation: symbol): Promise<void>
+      checkSource(sourceId: string): Promise<unknown[]>
+      emitDebugEvent(type: string, message: string): void
+    }
+    internals.isActive = true
+    const generation = Symbol('source')
+    internals.monitoringGenerations.set('source', generation)
+    vi.spyOn(internals, 'emitDebugEvent').mockImplementation(() => {})
+    return { service, internals, generation }
+  }
+
+  it('does not reschedule an in-flight poll after source removal', async () => {
+    vi.useFakeTimers()
+    const { service, internals, generation } = setup()
+    let finish!: (value: unknown[]) => void
+    const check = vi.spyOn(internals, 'checkSource').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    try {
+      const pending = internals.pollSource('source', 'plex', generation)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(check).toHaveBeenCalledOnce()
+      service.removeSource('source')
+      finish([])
+      await pending
+      expect(internals.pollingTimers.size).toBe(0)
+      await internals.pollSource('source', 'plex', generation)
+      expect(check).toHaveBeenCalledOnce()
+    } finally {
+      service.removeSource('source')
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an overdue poll active until the underlying operation finishes', async () => {
+    vi.useFakeTimers()
+    const { service, internals, generation } = setup()
+    let finish!: (value: unknown[]) => void
+    const check = vi.spyOn(internals, 'checkSource').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    try {
+      const pending = internals.pollSource('source', 'plex', generation)
+      await vi.advanceTimersByTimeAsync(120_001)
+      expect(check).toHaveBeenCalledOnce()
+      expect(internals.pollingTimers.size).toBe(0)
+      finish([])
+      await pending
+      expect(internals.pollingTimers.has('source')).toBe(true)
+    } finally {
+      service.removeSource('source')
+      vi.useRealTimers()
+    }
   })
 })
