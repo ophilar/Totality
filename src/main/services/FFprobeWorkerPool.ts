@@ -59,7 +59,7 @@ export class FFprobeWorkerPool {
   private workerScriptPath: string
   private isShuttingDown = false
 
-  constructor(workerScriptPath = path.join(__dirname, 'ffprobe-worker.cjs')) {
+  constructor(workerScriptPath = path.join(__dirname, '..', 'workers', 'ffprobe-worker.cjs')) {
     // Default to CPU cores - 1, minimum 1, maximum 8
     this.maxWorkers = Math.min(4, Math.max(1, os.cpus().length - 1))
     this.workerScriptPath = workerScriptPath

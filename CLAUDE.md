@@ -10,7 +10,7 @@ Totality is an Electron desktop application that analyzes media library quality 
 
 ```bash
 npm run electron:dev     # Start Vite + Electron together (recommended for development)
-npm run build            # Generate icon, run tests/typecheck, build renderer, package via scripts/package-electron.cjs
+npm run build            # Generate icon, run verify (portable/native tests, types, lint), build and package
 npm run lint             # Run oxlint with React plugin; deny warnings
 npm run typecheck        # Run TypeScript compiler in no-emit mode
 npm run preview          # Preview Vite production build
@@ -32,7 +32,7 @@ DevTools open automatically in development mode (docked to bottom).
 
 **Note:** `npm run dev` and `npm run electron:dev` are equivalent—both run Vite, which automatically starts Electron via `vite-plugin-electron`.
 
-**Build Output:** `dist/` (renderer), `dist-electron/` (main + preload), and packaging artifacts managed by `scripts/package-electron.cjs`.
+**Build Output:** `dist/` (renderer), `dist-electron/` (main, preload, independent FFprobe workers), and packaging artifacts managed by `scripts/package-electron.cjs`.
 
 ## Versioning & Releases
 
