@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import fs from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { getTranscodingService } from '../../../../src/main/services/TranscodingService'
+import { getOptimizationQualityChoices, getTranscodingService } from '../../../../src/main/services/TranscodingService'
 import { PreflightShowTranscodeSchema } from '../../../../src/main/validation/schemas'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../../../../src/main/services/MeasuredOptimizationPolicy'
 
@@ -167,11 +167,19 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     await expect(service.approveShowTranscode('sample-review')).resolves.toMatchObject({ userApproved: true, approvedSampleGroupIds: [groupId] })
   })
 
+  it('projects quality choices using the member duration, size and retained-stream rate', () => {
+    const candidate = { encoder: 'qsv_h265', preset: 'medium', quality: 18, outputBytes: 100, sampledDurationSeconds: 10, vmafMean: 99, vmafP5: 99, cambiMean: 0 }
+    const cache = { version: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, cacheKey: 'representative', sourceSha256: 'hash', complete: true, candidates: [candidate], sampleHashes: [[]], partialSamples: [], partialSampleHashes: [] }
+    expect(getOptimizationQualityChoices(1000, 20, 5, cache, 'balanced').find(choice => choice.profile === 'balanced')).toMatchObject({ status: 'available', estimatedSavingsBytes: 700 })
+    expect(getOptimizationQualityChoices(2000, 40, 20, cache, 'balanced').find(choice => choice.profile === 'balanced')).toMatchObject({ status: 'available', estimatedSavingsBytes: 800 })
+    expect(getOptimizationQualityChoices(100, 20, 0, cache, 'balanced').find(choice => choice.profile === 'balanced')).toMatchObject({ status: 'no_positive_savings' })
+  })
+
   it('binds representative approval to projected members and rejects orphaned projections', async () => {
     const service = getTranscodingService()
     const candidate = { encoder: 'qsv_h265', preset: 'medium', quality: 18, outputBytes: 100, sampledDurationSeconds: 30, vmafMean: 96, vmafP5: 93, cambiMean: 0 }
-    const representative = { mediaItemId: 101, compatible: true, decisionStatus: 'sample_required', samplePaths: ['sample.mkv'], sampleHashes: ['sample-hash'], params: { measuredCandidate: candidate } }
-    const projected = { mediaItemId: 102, compatible: true, decisionStatus: 'sample_required', sampleRepresentativeMediaItemId: 101, sourceSha256: 'projected-source', params: { measuredCandidate: candidate } }
+    const representative = { mediaItemId: 101, compatible: true, decisionStatus: 'sample_required', samplingRole: 'measured', samplingGroupKey: 'profile-1', samplePaths: ['sample.mkv'], sampleHashes: ['sample-hash'], params: { measuredCandidate: candidate } }
+    const projected = { mediaItemId: 102, compatible: true, decisionStatus: 'sample_required', samplingRole: 'projected', samplingGroupKey: 'profile-1', sampleRepresentativeMediaItemId: 101, sourceSha256: 'projected-source', params: { measuredCandidate: candidate } }
     const review = { request: { sourceId: 'src1' }, result: { preflightId: 'projection-review', batchId: 'projection-batch', measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, episodes: [representative, projected] } }
     mockDb.getSetting.mockResolvedValue(JSON.stringify(review))
     await service.setShowSampleApproval('projection-review', JSON.stringify([101, ['sample-hash']]), true)
