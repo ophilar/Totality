@@ -227,13 +227,18 @@ export class SourceManager {
   /**
    * Run a promise with a timeout. Rejects if the promise doesn't resolve within the given ms.
    */
-  private withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
-    return Promise.race([
-      promise,
-      new Promise<T>((_resolve, reject) =>
-        setTimeout(() => reject(new Error(timeoutMessage)), ms)
-      ),
-    ])
+  private async withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<T>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(timeoutMessage)), ms)
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }
 
   // ============================================================================
