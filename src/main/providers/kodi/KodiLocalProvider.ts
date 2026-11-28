@@ -16,7 +16,7 @@ import { getErrorMessage } from '../../services/utils/errorUtils'
  */
 
 import type { Database } from 'sql.js'
-import { loadSqlJs, querySqlJs } from '../utils/SqlJsDatabase'
+import { loadSqlJs, querySqlJs, SqlJsReadSnapshot } from '../utils/SqlJsDatabase'
 import * as fs from 'fs'
 import * as path from 'node:path'
 import { getDatabase } from '../../database/getDatabase'
@@ -103,10 +103,12 @@ export class KodiLocalProvider implements MediaProvider {
   private _config: SourceConfig
   private databasePath: string = ''
   private databaseVersion: number = 0
-  private db: Database | null = null
+  private readonly videoSnapshot = new SqlJsReadSnapshot()
+  private get db(): Database | null { return this.videoSnapshot.current }
   // Music database support
   private musicDatabasePath: string = ''
-  private musicDb: Database | null = null
+  private readonly musicSnapshot = new SqlJsReadSnapshot()
+  private get musicDb(): Database | null { return this.musicSnapshot.current }
 
   getMusicDatabasePath(): string { return this.musicDatabasePath }
   private musicScanCancelled = false
@@ -152,7 +154,8 @@ export class KodiLocalProvider implements MediaProvider {
    */
   private async openDatabase(): Promise<void> {
     if (this.db) {
-      return // Already open
+      this.videoSnapshot.acquire(() => { throw new Error('Video snapshot unexpectedly unavailable') })
+      return
     }
 
     if (!this.databasePath) {
@@ -164,13 +167,13 @@ export class KodiLocalProvider implements MediaProvider {
     }
 
     const SQL = await loadSqlJs()
-    if (this.db) return
 
     try {
-      // Read database file as buffer
-      const dbBuffer = fs.readFileSync(this.databasePath)
-      this.db = new SQL.Database(dbBuffer)
-      console.debug(`[KodiLocalProvider] Database opened: ${path.basename(this.databasePath)}`)
+      this.videoSnapshot.acquire(() => {
+        const database = new SQL.Database(fs.readFileSync(this.databasePath))
+        console.debug(`[KodiLocalProvider] Database opened: ${path.basename(this.databasePath)}`)
+        return database
+      })
     } catch (error: unknown) {
       throw new Error(`Failed to open database: ${getErrorMessage(error)}`)
     }
@@ -180,11 +183,7 @@ export class KodiLocalProvider implements MediaProvider {
    * Close the database connection
    */
   private closeDatabase(): void {
-    if (this.db) {
-      this.db.close()
-      this.db = null
-      console.debug('[KodiLocalProvider] Database closed')
-    }
+    this.videoSnapshot.release()
   }
 
   /**
@@ -264,8 +263,8 @@ export class KodiLocalProvider implements MediaProvider {
   }
 
   async disconnect(): Promise<void> {
-    this.closeDatabase()
-    this.closeMusicDatabase()
+    // Readers own their snapshot until their operation exits.
+    this.cancelScan()
   }
 
   // ============================================================================
@@ -437,9 +436,11 @@ export class KodiLocalProvider implements MediaProvider {
     }
 
     const startTime = Date.now()
+    let acquired = false
 
     try {
       await this.openDatabase()
+      acquired = true
 
       // Test by counting movies
       const movieCount = this.query<{ count: number }>(QUERY_MOVIE_COUNT)
@@ -448,8 +449,6 @@ export class KodiLocalProvider implements MediaProvider {
       const movies = movieCount[0]?.count || 0
       const episodes = episodeCount[0]?.count || 0
 
-      this.closeDatabase()
-
       return {
         success: true,
         serverName: `Kodi Local Database (${movies} movies, ${episodes} episodes)`,
@@ -457,11 +456,12 @@ export class KodiLocalProvider implements MediaProvider {
         latencyMs: Date.now() - startTime,
       }
     } catch (error: unknown) {
-      this.closeDatabase()
       return {
         success: false,
         error: getErrorMessage(error) || 'Connection test failed',
       }
+    } finally {
+      if (acquired) this.closeDatabase()
     }
   }
 
@@ -489,19 +489,16 @@ export class KodiLocalProvider implements MediaProvider {
 
     // Check video database
     if (this.databasePath) {
-      const videoWasAlreadyOpen = !!this.db
+      let acquired = false
       try {
         await this.openDatabase()
+        acquired = true
 
         if (!this.db) {
           console.log('[KodiLocalProvider] Video database not ready yet')
         } else {
           const movieCount = this.query<{ count: number }>(QUERY_MOVIE_COUNT)
           const episodeCount = this.query<{ count: number }>(QUERY_EPISODE_COUNT)
-
-          if (!videoWasAlreadyOpen) {
-            this.closeDatabase()
-          }
 
           const movies = movieCount[0]?.count || 0
           const episodes = episodeCount[0]?.count || 0
@@ -523,23 +520,18 @@ export class KodiLocalProvider implements MediaProvider {
           })
         }
       } catch (error: unknown) {
-        if (!videoWasAlreadyOpen) {
-          this.closeDatabase()
-        }
         console.log('[KodiLocalProvider] Could not read video libraries:', getErrorMessage(error))
+      } finally {
+        if (acquired) this.closeDatabase()
       }
     }
 
     // Check music database
-    const musicWasAlreadyOpen = !!this.musicDb
+    let musicAcquired = false
     try {
-      const musicDbAvailable = await this.openMusicDatabase()
-      if (musicDbAvailable) {
+      musicAcquired = await this.openMusicDatabase()
+      if (musicAcquired) {
         const songCount = this.queryMusicDb<{ count: number }>(QUERY_MUSIC_SONG_COUNT)
-        if (!musicWasAlreadyOpen) {
-          this.closeMusicDatabase()
-        }
-
         const songs = songCount[0]?.count || 0
 
         // Always add Music library if music database exists
@@ -551,10 +543,9 @@ export class KodiLocalProvider implements MediaProvider {
         })
       }
     } catch (error: unknown) {
-      if (!musicWasAlreadyOpen) {
-        this.closeMusicDatabase()
-      }
       console.log('[KodiLocalProvider] Music library not available:', getErrorMessage(error))
+    } finally {
+      if (musicAcquired) this.closeMusicDatabase()
     }
 
     return libraries
@@ -1492,7 +1483,8 @@ export class KodiLocalProvider implements MediaProvider {
    */
   private async openMusicDatabase(): Promise<boolean> {
     if (this.musicDb) {
-      return true // Already open
+      this.musicSnapshot.acquire(() => { throw new Error('Music snapshot unexpectedly unavailable') })
+      return true
     }
 
     // Try to find the music database path from the video database path
@@ -1532,12 +1524,13 @@ export class KodiLocalProvider implements MediaProvider {
     }
 
     const SQL = await loadSqlJs()
-    if (this.musicDb) return true
 
     try {
-      const dbBuffer = fs.readFileSync(this.musicDatabasePath)
-      this.musicDb = new SQL.Database(dbBuffer)
-      console.debug(`[KodiLocalProvider] Music database opened: ${path.basename(this.musicDatabasePath)}`)
+      this.musicSnapshot.acquire(() => {
+        const database = new SQL.Database(fs.readFileSync(this.musicDatabasePath))
+        console.debug(`[KodiLocalProvider] Music database opened: ${path.basename(this.musicDatabasePath)}`)
+        return database
+      })
       return true
     } catch (error: unknown) {
       console.error(`[KodiLocalProvider] Failed to open music database: ${getErrorMessage(error)}`)
@@ -1549,11 +1542,7 @@ export class KodiLocalProvider implements MediaProvider {
    * Close the music database connection
    */
   private closeMusicDatabase(): void {
-    if (this.musicDb) {
-      this.musicDb.close()
-      this.musicDb = null
-      console.debug('[KodiLocalProvider] Music database closed')
-    }
+    this.musicSnapshot.release()
   }
 
   /**
@@ -1745,9 +1734,10 @@ export class KodiLocalProvider implements MediaProvider {
       cancelled: false,
     }
 
+    let acquired = false
     try {
-      const musicDbAvailable = await this.openMusicDatabase()
-      if (!musicDbAvailable) {
+      acquired = await this.openMusicDatabase()
+      if (!acquired) {
         result.errors.push('Music database not available')
         result.durationMs = Date.now() - startTime
         return result
@@ -1838,7 +1828,6 @@ export class KodiLocalProvider implements MediaProvider {
           console.log(`[KodiLocalProvider ${this.sourceId}] Music scan cancelled at artist ${processed}/${totalArtists}`)
           result.cancelled = true
           result.durationMs = Date.now() - startTime
-          this.closeMusicDatabase()
           return result
         }
 
@@ -1861,7 +1850,6 @@ export class KodiLocalProvider implements MediaProvider {
               console.log(`[KodiLocalProvider ${this.sourceId}] Music scan cancelled during album processing`)
               result.cancelled = true
               result.durationMs = Date.now() - startTime
-              this.closeMusicDatabase()
               return result
             }
             artistTrackCount += trackCount
@@ -1907,7 +1895,6 @@ export class KodiLocalProvider implements MediaProvider {
           console.log(`[KodiLocalProvider ${this.sourceId}] Music scan cancelled at compilation ${compilationProcessed}/${totalCompilations}`)
           result.cancelled = true
           result.durationMs = Date.now() - startTime
-          this.closeMusicDatabase()
           return result
         }
 
@@ -1918,7 +1905,6 @@ export class KodiLocalProvider implements MediaProvider {
             console.log(`[KodiLocalProvider ${this.sourceId}] Music scan cancelled during compilation processing`)
             result.cancelled = true
             result.durationMs = Date.now() - startTime
-            this.closeMusicDatabase()
             return result
           }
 
@@ -1948,8 +1934,6 @@ export class KodiLocalProvider implements MediaProvider {
         result.errors.push(`Failed to fetch Kodi music genres: ${getErrorMessage(genreError)}`)
       }
 
-      this.closeMusicDatabase()
-
       result.success = result.errors.length === 0
       result.durationMs = Date.now() - startTime
 
@@ -1957,11 +1941,12 @@ export class KodiLocalProvider implements MediaProvider {
 
       return result
     } catch (error: unknown) {
-      this.closeMusicDatabase()
       console.error(`[KodiLocalProvider ${this.sourceId}] Music scan failed:`, error)
       result.errors.push(getErrorMessage(error))
       result.durationMs = Date.now() - startTime
       return result
+    } finally {
+      if (acquired) this.closeMusicDatabase()
     }
   }
 
