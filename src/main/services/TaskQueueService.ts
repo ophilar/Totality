@@ -1676,6 +1676,7 @@ export class TaskQueueService {
       taskId: task.id, type: task.type, label: task.label,
       sourceId: task.sourceId, libraryId: task.libraryId, mediaItemId: task.mediaItemId, batchId: task.batchId,
       status: task.status, error: task.error, result: task.result as Record<string, unknown> | undefined,
+      preflightId: (task.options as { queuePayload?: { preflightId?: string } } | undefined)?.queuePayload?.preflightId,
       createdAt: task.createdAt, startedAt: task.startedAt, completedAt: task.completedAt,
     })), review)
   }

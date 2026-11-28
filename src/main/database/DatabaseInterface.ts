@@ -18,7 +18,7 @@ import type {
 export interface QueueReviewUpdate {
   key: string
   expected: string
-  value: string
+  value: string | null
 }
 
 export interface DatabaseServiceInterface {
@@ -265,6 +265,7 @@ export interface DatabaseServiceInterface {
   savePendingTasks(tasks: any[], paused: boolean, terminalHistory?: Parameters<DatabaseServiceInterface['saveTaskHistory']>[0][], review?: QueueReviewUpdate): void
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getPendingTasks(): any[]
+  compareAndSetOptimizationReview(update: QueueReviewUpdate): void
   clearPendingTasks(): void
 
   // --- Person Completeness ---

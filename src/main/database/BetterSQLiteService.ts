@@ -17,6 +17,8 @@ import * as path from 'node:path'
 import { app } from 'electron'
 import { DATABASE_SCHEMA, PROVIDER_TYPES_SQL } from './schema'
 import type { QueueReviewUpdate } from './DatabaseInterface'
+import type { ShowTranscodePreflight } from '../services/TranscodingService'
+import { SHOW_PREFLIGHT_SETTING_PREFIX } from '../services/MeasuredOptimizationPolicy'
 import { getCredentialEncryptionService } from '../services/CredentialEncryptionService'
 import { getErrorMessage } from '../services/utils/errorUtils'
 import { getVideoResolutionRank, getVideoResolutionTier } from '../services/VideoResolutionTier'
@@ -6899,19 +6901,40 @@ export class BetterSQLiteService {
   // Pending task queue persistence
   // ============================================================================
 
+  compareAndSetOptimizationReview(update: QueueReviewUpdate): void {
+    if (!this.db) throw new Error('Database not initialized')
+    if (!update.key.startsWith(SHOW_PREFLIGHT_SETTING_PREFIX)) throw new Error('Invalid optimization review key')
+    const changed = update.value === null
+      ? this.db.prepare('DELETE FROM settings WHERE key = ? AND value = ?').run(update.key, update.expected)
+      : this.db.prepare("UPDATE settings SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?").run(update.value, update.key, update.expected)
+    if (changed.changes !== 1) throw new Error('Saved optimization review changed; reopen the review')
+  }
+
+  private recordOptimizationAttempt(task: Parameters<BetterSQLiteService['saveTaskHistory']>[0] & { preflightId?: string }): void {
+    if (task.type !== 'transcode' || !task.preflightId || task.mediaItemId === undefined || !task.batchId || task.status === 'interrupted') return
+    const key = `${SHOW_PREFLIGHT_SETTING_PREFIX}${task.preflightId}`
+    const row = this.db!.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
+    if (!row) return
+    const review = JSON.parse(row.value) as { result: ShowTranscodePreflight }
+    if (review.result.preflightId !== task.preflightId || review.result.batchId !== task.batchId) throw new Error('Optimization terminal result does not match its saved review')
+    const attempt = review.result.queuedAttempts?.[task.mediaItemId]
+    if (attempt && attempt.taskId !== task.taskId) return
+    if (!attempt && !review.result.queuedTaskIds?.includes(task.taskId)) return
+    review.result.queuedAttempts = { ...review.result.queuedAttempts, [task.mediaItemId]: { taskId: task.taskId, status: task.status } }
+    this.compareAndSetOptimizationReview({ key, expected: row.value, value: JSON.stringify(review) })
+  }
+
   savePendingTasks(tasks: Array<{
     taskId: string; type: string; label: string
     sourceId?: string; libraryId?: string; artistId?: number; createdAt: string; payload?: unknown
-  }>, paused: boolean, terminalHistory: Parameters<BetterSQLiteService['saveTaskHistory']>[0][] = [], review?: QueueReviewUpdate): void {
+  }>, paused: boolean, terminalHistory: (Parameters<BetterSQLiteService['saveTaskHistory']>[0] & { preflightId?: string })[] = [], review?: QueueReviewUpdate): void {
     if (!this.db) throw new Error('Database not initialized')
     const save = this.db.transaction(() => {
-      for (const task of terminalHistory) this.saveTaskHistory(task)
-      if (review) {
-        // Preflight records are non-sensitive JSON. Require the exact reviewed
-        // state to still exist before committing any part of the admission.
-        const updated = this.db!.prepare("UPDATE settings SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?").run(review.value, review.key, review.expected)
-        if (updated.changes !== 1) throw new Error('Saved optimization review changed during admission; reopen the review')
+      for (const task of terminalHistory) {
+        this.saveTaskHistory(task)
+        this.recordOptimizationAttempt(task)
       }
+      if (review) this.compareAndSetOptimizationReview(review)
       this.db!.prepare('DELETE FROM pending_tasks').run()
       // The paused flag is non-sensitive queue metadata, not a credential.
       this.db!.prepare(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(SETTING_KEYS.task_queue_paused_on_shutdown, String(paused))
