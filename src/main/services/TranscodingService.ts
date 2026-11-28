@@ -260,6 +260,21 @@ export interface OptimizationQualityChoice {
   alternatives?: Array<Pick<MeasuredCandidate, 'encoder' | 'preset' | 'quality' | 'outputBytes' | 'sampledDurationSeconds' | 'vmafMean' | 'vmafP5' | 'cambiMean' | 'encodingDurationMs' | 'sourceSelfVmaf' | 'sourceCambiMean'>>
 }
 
+function getVideoTransformation(options: TranscodeOptions) {
+  const plan = options.targetConversion
+  return plan && {
+    width: plan.width,
+    height: plan.height,
+    bitDepth: plan.bitDepth,
+    profile: plan.profile,
+    level: plan.level,
+    hdrFormat: plan.hdrFormat,
+    videoFilter: plan.videoFilter,
+    inputArgs: plan.inputArgs,
+    maximumVideoBitrate: plan.maximumVideoBitrate,
+  }
+}
+
 function plannedNonVideoBytesPerSecond(analysis: FileAnalysisResult, options: TranscodeOptions): number {
   const plan = buildStreamSelectionPlan(analysis, options)
   const conversions = options.targetConversion?.audio ?? options.audioConversions ?? []
@@ -760,7 +775,6 @@ export class TranscodingService {
     const needsHardwareSnapshot = request.options.optimizationMode !== 'remux_only'
     const activeCalibration = operation?.calibration || request.options.optimizationMode === 'remux_only' ? [] : await this.loadOptimizationCalibration()
     const calibrationFingerprint = createHash('sha256').update(JSON.stringify(activeCalibration)).digest('hex')
-    const optionsFingerprint = createHash('sha256').update(JSON.stringify({ measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, calibrationFingerprint, qualityGates: APP_CONFIG.transcoding.qualityGates, sampleQualityDomains: APP_CONFIG.transcoding.sampleQualityDomains, samplePositions: APP_CONFIG.transcoding.samplePositions, sampleDurationSeconds: APP_CONFIG.transcoding.sampleDurationSeconds, options: request.options, representativeMediaItemId: request.representativeMediaItemId, representativeMediaItemIds: request.representativeMediaItemIds, selectedMediaItemIds: request.selectedMediaItemIds })).digest('hex')
     const queuedMediaIds = new Set((await getTaskQueueService().getTasks()).filter(task => task.type === TaskType.Transcode && ['queued', 'running'].includes(task.status)).map(task => task.mediaItemId).filter((id): id is number => id !== undefined))
     const sourceHasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
     // The hash is reused only inside this preflight, keyed by complete file identity.
@@ -841,9 +855,12 @@ export class TranscodingService {
       for (const result of results) preparedEpisodes.push((result as PromiseFulfilledResult<PreparedEpisode>).value)
       operation?.signal?.throwIfAborted()
     }
-    const capabilityFingerprint = needsHardwareSnapshot && preparedEpisodes.some(prepared => prepared.status === 'ready')
-      ? this.getCapabilitySnapshotFingerprint(await this.getCapabilities())
+    const capabilities = needsHardwareSnapshot && preparedEpisodes.some(prepared => prepared.status === 'ready')
+      ? await this.getCapabilities({ verifyEnvironment: true })
       : undefined
+    const capabilityFingerprint = capabilities ? this.getCapabilitySnapshotFingerprint(capabilities) : undefined
+    const resolvedGpuId = request.options.gpuId ?? ((request.options.encoderPolicy === 'hardware' || request.options.encoderPolicy === 'compare') ? capabilities?.selectedGpuId ?? undefined : undefined)
+    const optionsFingerprint = createHash('sha256').update(JSON.stringify({ measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, calibrationFingerprint, qualityGates: APP_CONFIG.transcoding.qualityGates, sampleQualityDomains: APP_CONFIG.transcoding.sampleQualityDomains, samplePositions: APP_CONFIG.transcoding.samplePositions, sampleDurationSeconds: APP_CONFIG.transcoding.sampleDurationSeconds, options: { ...request.options, gpuId: resolvedGpuId }, representativeMediaItemId: request.representativeMediaItemId, representativeMediaItemIds: request.representativeMediaItemIds, selectedMediaItemIds: request.selectedMediaItemIds })).digest('hex')
 
     const samplingGroups = new Map<string, PreparedEpisode[]>()
     let unclassifiedSamplingProfiles = 0
@@ -971,7 +988,7 @@ export class TranscodingService {
         const preserveDynamicHdr = ['Dolby Vision', 'HDR10+'].includes(analysis.video.hdrFormat ?? '')
         const preserveCompatibleHevc = normalizeVideoCodec(analysis.video.codec) === 'HEVC' && normalizeVideoCodec(request.options.targetCodec) === 'HEVC' && playbackCompatible
         const shouldEncode = request.options.optimizationMode === 'transcode' || (request.options.optimizationMode === 'smart' && !preserveDynamicHdr && !preserveCompatibleHevc && (advice.action === 'video_transcode' || !playbackCompatible && request.options.playbackPolicy === 'direct-play'))
-        const options: TranscodeOptions = { ...request.options, targetProfileId: targetProfile?.id, targetContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv', optimizationMode: shouldEncode ? 'transcode' : 'remux_only', audioConversions: shouldEncode && targetProfile ? undefined : plannedAudioConversions, encoderPolicy: request.options.encoderPolicy, useGpu: shouldEncode && request.options.encoderPolicy !== 'software', gpuId: shouldEncode && request.options.encoderPolicy !== 'software' ? request.options.gpuId : undefined }
+        const options: TranscodeOptions = { ...request.options, targetProfileId: targetProfile?.id, targetContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv', optimizationMode: shouldEncode ? 'transcode' : 'remux_only', audioConversions: shouldEncode && targetProfile ? undefined : plannedAudioConversions, encoderPolicy: request.options.encoderPolicy, useGpu: shouldEncode && request.options.encoderPolicy !== 'software', gpuId: shouldEncode && request.options.encoderPolicy !== 'software' ? resolvedGpuId : undefined }
         if (!shouldEncode && !streamsChanged && !containerChanged && plannedAudioConversions.length === 0) {
           const compatible = playbackCompatible
           return { mediaItemId, label, compatible, audioPlan, reason: compatible ? undefined : 'Retained streams do not satisfy the selected playback profile', hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, operations: [], decisionStatus: compatible ? 'already_optimized' : 'incompatible', targetCompatibility: sourceCompatibility, sourceTier: advice.sourceTier, adviceReason: preserveCompatibleHevc ? 'Compatible H.265 video is preserved; no same-codec recompression was measured.' : advice.reason }
@@ -983,10 +1000,7 @@ export class TranscodingService {
         if (shouldEncode && reusableRepresentativePlan) {
           // The measured video transform and output container must match even
           // when the request-level sampling profile happens to be identical.
-          const videoContext = (value: TranscodeOptions) => {
-            const { audio: ignoredAudio, changes: ignoredChanges, ...video } = value.targetConversion ?? {}
-            return JSON.stringify([value.targetCodec, value.targetContainer, video])
-          }
+          const videoContext = (value: TranscodeOptions) => JSON.stringify([value.targetCodec, value.targetContainer, getVideoTransformation(value)])
           if (!reusableRepresentativePlan.options || videoContext(options) !== videoContext(reusableRepresentativePlan.options)) {
             reusableRepresentativePlan = undefined
           }
@@ -1040,17 +1054,7 @@ export class TranscodingService {
           targetContainer: options.targetContainer,
           streamSelection: options.streamSelection,
           audioConversions: options.targetConversion?.audio ?? options.audioConversions,
-          videoTransformation: options.targetConversion && {
-            width: options.targetConversion.width,
-            height: options.targetConversion.height,
-            bitDepth: options.targetConversion.bitDepth,
-            profile: options.targetConversion.profile,
-            level: options.targetConversion.level,
-            hdrFormat: options.targetConversion.hdrFormat,
-            videoFilter: options.targetConversion.videoFilter,
-            inputArgs: options.targetConversion.inputArgs,
-            maximumVideoBitrate: options.targetConversion.maximumVideoBitrate,
-          },
+          videoTransformation: getVideoTransformation(options),
         }
         const measurementFingerprint = shouldEncode
           ? await this.measuredOptimizationService.getMeasurementFingerprint()
@@ -1485,6 +1489,7 @@ export class TranscodingService {
             : 'mixed_sample_projection'
           : 'planned_operations',
     }
+    if (capabilityFingerprint && capabilityFingerprint !== await this.getCurrentCapabilityFingerprint({ verifyEnvironment: true })) throw new Error('Transcoding capabilities changed during preflight; review it again')
     if (operation?.calibration || operation?.parameterPreview) return result
     const priorReview = await this.findLatestShowPreflight({ sourceId: request.sourceId, libraryId: request.libraryId, seriesIdentityKey: request.seriesIdentityKey, seriesTitle: request.seriesTitle, mediaItemId: request.mediaItemId, seasonNumber: request.seasonNumber })
     if (priorReview) {
@@ -1564,7 +1569,7 @@ export class TranscodingService {
       : undefined
     if (retryableMediaItemIds?.size === 0) return { batchId: preflight.result.batchId, queuedMediaItemIds: [], queuedTaskIds: [] }
     if (preflight.result.capabilityFingerprint) {
-      const currentFingerprint = this.getCapabilitySnapshotFingerprint(await this.getCapabilities())
+      const currentFingerprint = await this.getCurrentCapabilityFingerprint({ verifyEnvironment: true })
       if (currentFingerprint !== preflight.result.capabilityFingerprint) throw new Error('Hardware capabilities changed after review; run preflight again')
     }
     this.assertSampleApprovals(preflight.result)
@@ -1751,7 +1756,7 @@ export class TranscodingService {
         continue
       }
       if (preflight.result.capabilityFingerprint) {
-        capabilityFingerprint ??= this.getCapabilitySnapshotFingerprint(await this.getCapabilities())
+        capabilityFingerprint ??= await this.getCurrentCapabilityFingerprint({ verifyEnvironment: true })
         if (preflight.result.capabilityFingerprint !== capabilityFingerprint) {
           getLoggingService().info('[TVOptimization]', `Saved preflight does not match current encoder capabilities: preflight=${preflight.result.preflightId}`)
           continue
@@ -1939,14 +1944,14 @@ export class TranscodingService {
     return { ffmpeg: ffmpegAvailable }
   }
 
-  async getCapabilities(options: { refresh?: boolean } = {}): Promise<TranscodingCapabilities> {
+  async getCapabilities(options: { refresh?: boolean; verifyEnvironment?: boolean } = {}): Promise<TranscodingCapabilities> {
     const cacheFresh = Date.now() - this.capabilitiesCachedAt < 10 * 60 * 1000
-    if (this.capabilitiesPromise && !options.refresh && cacheFresh) return this.capabilitiesPromise
+    if (this.capabilitiesPromise && !options.refresh && !options.verifyEnvironment && cacheFresh) return this.capabilitiesPromise
     this.capabilitiesCachedAt = Date.now()
-    this.capabilitiesPromise = (async () => {
+    const promise = (async () => {
       const [availability, detectedGpus] = await Promise.all([
         this.checkAvailability(),
-        GpuDetector.detectGpus({ refresh: options.refresh || !cacheFresh })
+        GpuDetector.detectGpus({ refresh: options.refresh || options.verifyEnvironment || !cacheFresh })
       ])
       const gpus = await this.resolveGpuEncoderDevices(detectedGpus)
       const persistedSelection = await getDatabase().getSetting('selected_transcoding_gpu_id')
@@ -1977,10 +1982,16 @@ export class TranscodingService {
       getLoggingService().info('[TranscodingService]', `Hardware snapshot captured at ${capabilities.detectedAt}: ${gpus.length} GPU(s), device encoders=${JSON.stringify(capabilities.deviceEncoders)}`)
       return { ...capabilities, snapshotFingerprint: fingerprint }
     })().catch(error => {
-      this.capabilitiesPromise = null
+      if (this.capabilitiesPromise === promise) this.capabilitiesPromise = null
       throw error
     })
-    return this.capabilitiesPromise
+    this.capabilitiesPromise = promise
+    return promise
+  }
+
+  /** Shared applicability check; consumers may explicitly recheck the environment. */
+  async getCurrentCapabilityFingerprint(options: { verifyEnvironment?: boolean } = {}): Promise<string> {
+    return this.getCapabilitySnapshotFingerprint(await this.getCapabilities(options))
   }
 
   private async getCapabilitiesFingerprint(ffmpegAvailable: boolean, gpus: GpuInfo[]): Promise<string> {
@@ -2430,7 +2441,7 @@ export class TranscodingService {
       if (queuePayload?.sourceSha256 && sourceSha256 !== queuePayload.sourceSha256) throw new Error('Source file contents changed after show preflight')
       if (queuePayload?.targetProfile && JSON.stringify(await db.playbackTargetProfiles.get(queuePayload.targetProfile.id)) !== JSON.stringify(queuePayload.targetProfile)) throw new Error('Playback profile changed after approval')
       if (queuePayload?.capabilityFingerprint) {
-        const currentFingerprint = this.getCapabilitySnapshotFingerprint(await this.getCapabilities())
+        const currentFingerprint = await this.getCurrentCapabilityFingerprint({ verifyEnvironment: true })
         if (currentFingerprint !== queuePayload.capabilityFingerprint) throw new Error('Hardware capabilities changed after review; run preflight again')
       }
       if (queuePayload) {

@@ -130,7 +130,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
         preflightId: 'sample-review', batchId: 'batch-sample', measurementVersion: MEASUREMENT_VERSION,
         searchVersion: OPTIMIZATION_SEARCH_VERSION,
         episodes: [{
-          mediaItemId: 101, label: 'Film', decisionStatus: 'sample_required', compatible: true,
+          mediaItemId: 101, label: 'Film', decisionStatus: 'sample_required', compatible: true, samplingRole: 'measured',
           sourceSha256: 'source-hash', sampleRepresentativeMediaItemId: 101, samplePaths: ['sample.mkv'], sampleHashes: ['sample-hash'],
           params: { encoder: 'qsv_h265', crf: 14, preset: 'medium', measuredCandidate: { encoder: 'qsv_h265', quality: 14, preset: 'medium', outputBytes: 100, sampledDurationSeconds: 30, vmafMean: 96, vmafP5: 93, cambiMean: 1 } },
           options: { optimizationMode: 'transcode' }, operations: [], changes: [],
@@ -154,7 +154,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
       result: {
         preflightId: 'sample-review', batchId: 'batch-sample', measurementVersion: MEASUREMENT_VERSION,
         searchVersion: OPTIMIZATION_SEARCH_VERSION,
-        episodes: [{ mediaItemId: 101, decisionStatus: 'sample_required', compatible: true, sampleRepresentativeMediaItemId: 101, samplePaths: ['sample.mkv'], sampleHashes: ['sample-hash'], sourceSha256: 'source-hash', params: { measuredCandidate: { encoder: 'qsv_h265', quality: 14, preset: 'medium', outputBytes: 100, sampledDurationSeconds: 30, vmafMean: 96, vmafP5: 93, cambiMean: 1 } } }],
+        episodes: [{ mediaItemId: 101, decisionStatus: 'sample_required', compatible: true, samplingRole: 'measured', sampleRepresentativeMediaItemId: 101, samplePaths: ['sample.mkv'], sampleHashes: ['sample-hash'], sourceSha256: 'source-hash', params: { measuredCandidate: { encoder: 'qsv_h265', quality: 14, preset: 'medium', outputBytes: 100, sampledDurationSeconds: 30, vmafMean: 96, vmafP5: 93, cambiMean: 1 } } }],
       },
     }
     mockDb.getSetting.mockResolvedValue(JSON.stringify(preflight))
