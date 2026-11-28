@@ -235,9 +235,7 @@ class LoggingService {
     }
 
     // Emit to renderer
-    if (this.mainWindow) {
-      safeSend(this.mainWindow, IPC_CHANNELS.logsNew, entry)
-    }
+    safeSend(this.mainWindow, IPC_CHANNELS.logsNew, entry)
 
     // Append to file buffer
     this.appendToFileBuffer(entry)
