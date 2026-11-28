@@ -247,7 +247,7 @@ export class PlexProvider implements MediaProvider {
     }
   }
 
-  async selectServer(serverId: string): Promise<boolean> {
+  async selectServer(serverId: string, signal?: AbortSignal): Promise<boolean> {
     if (!this.authToken) {
       throw new Error('Not authenticated')
     }
@@ -255,7 +255,7 @@ export class PlexProvider implements MediaProvider {
     try {
       const resourceList2 = await fetchJSON<PlexResource[]>(
         buildUrl(`${PLEX_API_URL}/resources`, { includeHttps: 1, includeRelay: 1 }),
-        { headers: { ...this.defaultHeaders, 'X-Plex-Token': this.authToken }, timeoutMs: 30_000 }
+        { headers: { ...this.defaultHeaders, 'X-Plex-Token': this.authToken }, timeoutMs: 30_000, signal }
       )
 
       const resources: PlexResource[] = Array.isArray(resourceList2) ? resourceList2 : []
@@ -276,18 +276,22 @@ export class PlexProvider implements MediaProvider {
       ]
 
       // Find a reachable connection by testing each with a short timeout
-      let workingConnection = sorted[0]
+      let workingConnection: (typeof sorted)[number] | undefined
       for (const conn of sorted) {
         try {
-          await fetchWithTimeout(
+          signal?.throwIfAborted()
+          const response = await fetchWithTimeout(
             `${conn.uri}/identity`,
-            { headers: { ...this.defaultHeaders, 'X-Plex-Token': server.accessToken || '' } },
+            { headers: { ...this.defaultHeaders, 'X-Plex-Token': server.accessToken || '' }, signal },
             5000
           )
+          if (!response.ok) throw new Error(`Identity request failed: HTTP ${response.status}`)
+          signal?.throwIfAborted()
           workingConnection = conn
           console.log(`[PlexProvider] Connected via ${conn.local ? 'local' : conn.relay ? 'relay' : 'remote'} (${conn.protocol})`)
           break
         } catch {
+          signal?.throwIfAborted()
           console.debug(`[PlexProvider] Connection failed: ${conn.local ? 'local' : conn.relay ? 'relay' : 'remote'} (${conn.protocol}), trying next...`)
         }
       }
@@ -296,6 +300,7 @@ export class PlexProvider implements MediaProvider {
         throw new Error('No reachable connection found for server')
       }
 
+      signal?.throwIfAborted()
       this.selectedServer = {
         name: server.name,
         host: server.publicAddress || '',
