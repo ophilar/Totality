@@ -1152,32 +1152,30 @@ export class LiveMonitoringService {
    */
   private async scanMusicLibrary(sourceId: string, libraryId: string, sourceType: ProviderType): Promise<ScanResult> {
     const sourceManager = getSourceManager()
-    const provider = sourceManager.getProvider(sourceId)
-    if (!provider) {
-      return { success: false, itemsScanned: 0, itemsAdded: 0, itemsUpdated: 0, itemsRemoved: 0, errors: ['Provider not found'], durationMs: 0 }
-    }
+    return sourceManager.withSourceOperation(sourceId, async provider => {
 
-    if (sourceType === 'plex') {
-      if (provider instanceof PlexProvider) {
-        return provider.scanMusicLibrary(libraryId)
+      if (sourceType === 'plex') {
+        if (provider instanceof PlexProvider) {
+          return provider.scanMusicLibrary(libraryId)
+        }
+      } else if (sourceType === 'jellyfin' || sourceType === 'emby') {
+        if (provider instanceof JellyfinEmbyBase) {
+          return provider.scanMusicLibrary(libraryId)
+        }
+      } else if (sourceType === 'kodi') {
+        if (provider instanceof KodiProvider) {
+          return provider.scanMusicLibrary()
+        }
+      } else if (sourceType === 'kodi-local') {
+        if (provider instanceof KodiLocalProvider) {
+          return provider.scanMusicLibrary()
+        }
+      } else if (sourceType === 'local' || sourceType === 'mediamonkey') {
+        return provider.scanLibrary(libraryId)
       }
-    } else if (sourceType === 'jellyfin' || sourceType === 'emby') {
-      if (provider instanceof JellyfinEmbyBase) {
-        return provider.scanMusicLibrary(libraryId)
-      }
-    } else if (sourceType === 'kodi') {
-      if (provider instanceof KodiProvider) {
-        return provider.scanMusicLibrary()
-      }
-    } else if (sourceType === 'kodi-local') {
-      if (provider instanceof KodiLocalProvider) {
-        return provider.scanMusicLibrary()
-      }
-    } else if (sourceType === 'local' || sourceType === 'mediamonkey') {
-      return provider.scanLibrary(libraryId)
-    }
 
-    return { success: false, itemsScanned: 0, itemsAdded: 0, itemsUpdated: 0, itemsRemoved: 0, errors: [`Music scanning not supported for ${sourceType}`], durationMs: 0 }
+      return { success: false, itemsScanned: 0, itemsAdded: 0, itemsUpdated: 0, itemsRemoved: 0, errors: [`Music scanning not supported for ${sourceType}`], durationMs: 0 }
+    })
   }
 
   /**

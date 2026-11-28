@@ -652,8 +652,11 @@ export function registerSourceHandlers(): void {
     try {
       // Import collections
       const kodiProvider = provider as KodiLocalProvider
-      const result = await kodiProvider.importCollections((progress: { current: number; total: number; currentItem: string }) => {
-        onProgress(progress)
+      const result = await manager.withSourceOperation(validSourceId, async current => {
+        if (current !== kodiProvider) throw new Error('Media source changed before collection import')
+        return kodiProvider.importCollections((progress: { current: number; total: number; currentItem: string }) => {
+          onProgress(progress)
+        })
       })
 
       return result
