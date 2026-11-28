@@ -104,8 +104,6 @@ export class KodiLocalProvider implements MediaProvider {
   private databasePath: string = ''
   private databaseVersion: number = 0
   private db: Database | null = null
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-
   // Music database support
   private musicDatabasePath: string = ''
   private musicDb: Database | null = null
