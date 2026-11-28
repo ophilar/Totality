@@ -138,6 +138,44 @@ describe('TaskQueueService', () => {
       database.exec('DROP TRIGGER reject_second')
     })
 
+    it('keeps the previous ordering when persistence rejects a reorder', () => {
+      const first = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'A' })
+      const second = service.addTask({ type: 'source-scan', sourceId: 'b', label: 'B' })
+      database.exec("CREATE TRIGGER reject_reorder BEFORE INSERT ON pending_tasks BEGIN SELECT RAISE(ABORT, 'snapshot rejected'); END")
+      expect(() => service.reorderQueue([second, first])).toThrow('snapshot rejected')
+      expect(service.getQueueState().queue.map(task => task.id)).toEqual([first, second])
+      expect(getDatabase().getPendingTasks().map(task => task.taskId)).toEqual([first, second])
+      database.exec('DROP TRIGGER reject_reorder')
+    })
+
+    it('does not execute a task whose running snapshot cannot be persisted', () => {
+      const id = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'A' })
+      database.exec("CREATE TRIGGER reject_start BEFORE INSERT ON pending_tasks WHEN json_extract(NEW.payload_json, '$.status') = 'running' BEGIN SELECT RAISE(ABORT, 'start rejected'); END")
+      service.resumeQueue()
+      expect(service.getQueueState()).toMatchObject({ currentTask: null, isPaused: true, queue: [{ id, status: 'queued' }] })
+      expect(JSON.parse(getDatabase().getPendingTasks()[0].payloadJson!).status).toBe('queued')
+      database.exec('DROP TRIGGER reject_start')
+    })
+
+    it('commits preflight checkpoint cleanup with cancellation and preserves it on rollback', async () => {
+      const db = getDatabase()
+      const requestId = 'request_%'
+      const background = `transcoding.backgroundPreflight.${requestId}`
+      const checkpoint = `transcoding.preflightCheckpoint.${requestId}.7`
+      const unrelated = 'transcoding.preflightCheckpoint.request_AB.7'
+      for (const key of [background, checkpoint, unrelated]) await db.setSetting(key, 'saved')
+      const id = service.addTask({ type: 'optimization-preflight', label: 'Review', options: { requestId } })
+      database.exec("CREATE TRIGGER reject_history BEFORE INSERT ON task_history BEGIN SELECT RAISE(ABORT, 'history rejected'); END")
+      expect(() => service.removeTask(id)).toThrow('history rejected')
+      expect(await db.getSetting(background)).toBe('saved')
+      expect(await db.getSetting(checkpoint)).toBe('saved')
+      database.exec('DROP TRIGGER reject_history')
+      expect(service.removeTask(id)).toBe(true)
+      expect(await db.getSetting(background)).toBeNull()
+      expect(await db.getSetting(checkpoint)).toBeNull()
+      expect(await db.getSetting(unrelated)).toBe('saved')
+    })
+
     it('preserves every queued task when a reorder contains duplicate or missing IDs', () => {
       const first = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'A' })
       const second = service.addTask({ type: 'source-scan', sourceId: 'b', label: 'B' })

@@ -226,7 +226,7 @@ export class TaskQueueService {
 
     this.cancelQueuedTasks([this.queue[index]])
     console.log(`[TaskQueue] Removed task: ${taskId}`)
-    this.emitQueueUpdate()
+    this.publishQueueState()
     return true
   }
 
@@ -242,14 +242,6 @@ export class TaskQueueService {
     for (const task of cancelled) {
       this.recordCompletedTask(task)
       this.addTaskHistoryEntry(task, 'task-cancelled', `Cancelled: ${task.label}`)
-      if (task.type === 'optimization-preflight') {
-        const payload = task.options as { requestId: string }
-        try {
-          getDatabase().deleteSetting(`transcoding.backgroundPreflight.${payload.requestId}`)
-        } catch (error) {
-          console.error('[TaskQueue] Failed to clear cancelled preflight record:', getErrorMessage(error))
-        }
-      }
       this.resolveTaskCompletion(task)
       this.emitTaskComplete(task)
     }
@@ -274,9 +266,12 @@ export class TaskQueueService {
   reorderQueue(taskIds: string[]): void {
     const byId = new Map(this.queue.map(task => [task.id, task]))
     if (taskIds.length !== this.queue.length || new Set(taskIds).size !== taskIds.length || taskIds.some(id => !byId.has(id))) throw new Error('Queue reorder must contain each queued task exactly once')
-    this.queue = taskIds.map(id => byId.get(id)!)
+    if (this.pendingTerminalTask) throw new Error('Commit the pending terminal result before reordering the queue')
+    const reordered = taskIds.map(id => byId.get(id)!)
+    this.saveQueueSnapshot(reordered, this.currentTask)
+    this.queue = reordered
     console.log(`[TaskQueue] Queue reordered`)
-    this.emitQueueUpdate()
+    this.publishQueueState()
   }
 
   /**
@@ -285,7 +280,7 @@ export class TaskQueueService {
   clearQueue(): void {
     this.cancelQueuedTasks(this.queue)
     console.log(`[TaskQueue] Queue cleared`)
-    this.emitQueueUpdate()
+    this.publishQueueState()
 
     // If no task is currently running, resume monitoring
     if (!this.currentTask && this.monitoringWasPausedByUs) {
@@ -299,13 +294,14 @@ export class TaskQueueService {
    * Pause the queue and checkpoint resumable analysis work.
    */
   pauseQueue(): void {
+    if (!this.pendingTerminalTask) this.saveQueueSnapshot(this.queue, this.currentTask, [], undefined, true)
     this.isPaused = true
     if ((this.currentTask?.type === 'optimization-preflight' || this.currentTask?.type === 'media-analysis') && !this.taskPauseRequested && !this.taskCommitStarted) {
       this.taskPauseRequested = true
       this.currentTaskAbortController?.abort(new DOMException('Task paused', 'AbortError'))
     }
     console.log(`[TaskQueue] Queue paused`)
-    this.emitQueueUpdate()
+    this.publishQueueState()
   }
 
   async stopForShutdown(): Promise<void> {
@@ -323,9 +319,10 @@ export class TaskQueueService {
    */
   resumeQueue(): void {
     if (this.pendingTerminalTask) this.commitPendingTerminalTask()
+    this.saveQueueSnapshot(this.queue, this.currentTask, [], undefined, false)
     this.isPaused = false
     console.log(`[TaskQueue] Queue resumed`)
-    this.emitQueueUpdate()
+    this.publishQueueState()
     this.processNext()
   }
 
@@ -681,6 +678,22 @@ export class TaskQueueService {
       return
     }
 
+    const task: QueuedTask = { ...this.queue[0], status: 'running', startedAt: new Date().toISOString() }
+    const remaining = this.queue.slice(1)
+    try {
+      this.saveQueueSnapshot(remaining, task)
+    } catch (error) {
+      this.isPaused = true
+      console.error('[TaskQueue] Cannot persist task start; queue paused:', getErrorMessage(error))
+      try {
+        this.saveQueueSnapshot(this.queue, this.currentTask)
+      } catch (pauseError) {
+        console.error('[TaskQueue] Could not persist the paused queue:', getErrorMessage(pauseError))
+      }
+      this.publishQueueState()
+      return
+    }
+
     // Cancel any pending monitoring resume (new task arrived during delay)
     if (this.monitoringResumeTimer) {
       clearTimeout(this.monitoringResumeTimer)
@@ -698,7 +711,7 @@ export class TaskQueueService {
     }
 
     this.isProcessing = true
-    const task = this.queue.shift()!
+    this.queue = remaining
     this.currentTask = task
     this.cancelRequested = false
     this.interruptionRequested = false
@@ -707,9 +720,7 @@ export class TaskQueueService {
     this.taskCommitStarted = false
     this.currentTaskAbortController = new AbortController()
 
-    task.status = 'running'
-    task.startedAt = new Date().toISOString()
-    this.emitQueueUpdate()
+    this.publishQueueState()
 
     console.log(`[TaskQueue] Starting task: ${task.label}`)
 
@@ -755,14 +766,6 @@ export class TaskQueueService {
         setImmediate(() => this.processNext())
         return
       } else if (isCancellation) {
-        if (task.type === 'optimization-preflight' && !this.interruptionRequested) {
-          const payload = task.options as { requestId: string }
-          try {
-            await getDatabase().deleteSetting(`transcoding.backgroundPreflight.${payload.requestId}`)
-          } catch (cleanupError) {
-            console.error('[TaskQueue] Failed to clear cancelled preflight migration record:', getErrorMessage(cleanupError))
-          }
-        }
         task.status = this.interruptionRequested ? 'interrupted' : 'cancelled'
         this.addTaskHistoryEntry(task, this.interruptionRequested ? 'task-interrupted' : 'task-cancelled', `${this.interruptionRequested ? 'Interrupted (app quit)' : 'Cancelled'}: ${task.label}`)
         console.log(`[TaskQueue] Task ${this.interruptionRequested ? 'interrupted for shutdown' : 'cancelled'}: ${task.label}`)
@@ -1016,8 +1019,6 @@ export class TaskQueueService {
       },
     })
     task.result = { preflightId: result.preflightId, batchId: result.batchId, episodeCount: result.episodeCount, mediaItemId: payload.request.mediaItemId, mediaType: payload.mediaType }
-    for (const key of Object.keys(getDatabase().getAllSettings()).filter(key => key.startsWith(checkpointPrefix))) await getDatabase().deleteSetting(key)
-    await getDatabase().deleteSetting(`transcoding.backgroundPreflight.${payload.requestId}`)
   }
 
   private async executeOptimizationCalibration(
@@ -1666,17 +1667,18 @@ export class TaskQueueService {
     this.saveQueueSnapshot(this.queue, this.currentTask)
   }
 
-  private saveQueueSnapshot(queue: QueuedTask[], current: QueuedTask | null, terminal: QueuedTask[] = [], review?: QueueReviewUpdate): void {
+  private saveQueueSnapshot(queue: QueuedTask[], current: QueuedTask | null, terminal: QueuedTask[] = [], review?: QueueReviewUpdate, paused = this.isPaused): void {
     const tasks = [...(current ? [current] : []), ...queue]
     getDatabase().savePendingTasks(tasks.map(task => ({
       taskId: task.id, type: task.type, label: task.label,
       sourceId: task.sourceId, libraryId: task.libraryId, artistId: task.artistId,
       createdAt: task.createdAt, payload: task,
-    })), this.isPaused, terminal.map(task => ({
+    })), paused, terminal.map(task => ({
       taskId: task.id, type: task.type, label: task.label,
       sourceId: task.sourceId, libraryId: task.libraryId, mediaItemId: task.mediaItemId, batchId: task.batchId,
       status: task.status, error: task.error, result: task.result as Record<string, unknown> | undefined,
       preflightId: (task.options as { queuePayload?: { preflightId?: string } } | undefined)?.queuePayload?.preflightId,
+      preflightRequestId: task.type === 'optimization-preflight' ? (task.options as { requestId?: string } | undefined)?.requestId : undefined,
       createdAt: task.createdAt, startedAt: task.startedAt, completedAt: task.completedAt,
     })), review)
   }
