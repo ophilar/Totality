@@ -158,16 +158,14 @@ export class SourceManager {
       if (source.source_type === 'plex' && connectionConfig.serverId && connectionConfig.token) {
         const plexProvider = provider as PlexProvider
         try {
-          const restored = await this.withTimeout(
-            this.restorePlexServer(plexProvider, connectionConfig, source, db),
-            5000,
-            `Plex server "${source.display_name}" connection timed out`
-          )
+          // Network timeout aborts selection itself; a timed-out startup cannot
+          // later publish a server or write stale source configuration.
+          const restored = await plexProvider.selectServer(connectionConfig.serverId, AbortSignal.timeout(5000))
           if (!restored) {
             unavailableSources.push({ name: source.display_name, type: source.source_type })
           } else {
             try {
-              await this.refreshPlexLibraryPaths(provider as PlexProvider, source.source_id, db)
+              await this.refreshPlexLibraryPaths(plexProvider, source.source_id, db)
             } catch (error) {
               const persistedSource = await db.getMediaSourceById(source.source_id)
               if (persistedSource) {
@@ -190,56 +188,6 @@ export class SourceManager {
       console.log(`[SourceManager] Loaded provider: ${source.display_name} (${source.source_type})`)
     } catch (error) {
       console.error(`[SourceManager] Failed to load provider ${source.source_id}:`, error)
-    }
-  }
-
-  private async restorePlexServer(
-    plexProvider: PlexProvider,
-    connectionConfig: Record<string, unknown>,
-    source: MediaSource,
-    db: ReturnType<typeof getDatabase>
-  ): Promise<boolean> {
-    // Set token first (should be set in constructor, but ensure it's set)
-    if (!await plexProvider.isAuthenticated()) {
-      plexProvider.setAuthToken(connectionConfig.token as string)
-    }
-    // Restore server selection
-    const success = await plexProvider.selectServer(connectionConfig.serverId as string)
-    if (success) {
-      const server = plexProvider.getSelectedServer()
-      // Update display name to actual server name if it differs
-      if (server && server.name && server.name !== source.display_name) {
-        const persistedSource = (await db.getMediaSourceById(source.source_id)) || source
-        await db.upsertMediaSource({
-          ...persistedSource,
-          display_name: server.name,
-        })
-        console.log(`[SourceManager] Restored server selection: ${server.name}`)
-      } else {
-        console.log(`[SourceManager] Restored server selection for ${source.display_name}`)
-      }
-
-      return true
-    } else {
-      console.warn(`[SourceManager] Failed to restore server selection for ${source.display_name}`)
-      return false
-    }
-  }
-
-  /**
-   * Run a promise with a timeout. Rejects if the promise doesn't resolve within the given ms.
-   */
-  private async withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<T>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error(timeoutMessage)), ms)
-        }),
-      ])
-    } finally {
-      if (timer !== undefined) clearTimeout(timer)
     }
   }
 
@@ -673,43 +621,49 @@ export class SourceManager {
     serverId: string
   ): Promise<{ success: boolean; libraries?: MediaLibrary[] }> {
     return this.withSourceMutation(sourceId, async () => {
-      const provider = this.getPlexProvider(sourceId)
-      if (!provider) {
+      const db = getDatabase()
+      const source = await db.getMediaSourceById(sourceId)
+      if (!source || source.source_type !== 'plex') {
         throw new Error(`Plex source not found: ${sourceId}`)
       }
+      const config = JSON.parse(source.connection_config)
+      const candidate = createProvider('plex', {
+        sourceId,
+        sourceType: 'plex',
+        displayName: source.display_name,
+        connectionConfig: config,
+        isEnabled: source.is_enabled,
+      }) as PlexProvider
+      let installed = false
+      try {
+        if (!await candidate.selectServer(serverId)) return { success: false }
+        const server = candidate.getSelectedServer()
+        if (!server || server.machineIdentifier !== serverId) throw new Error('Plex selection did not return the requested server')
 
-      const success = await provider.selectServer(serverId)
-      if (!success) {
-        return { success: false }
-      }
-
-      this.getLibrariesPromises.delete(sourceId)
-      // Get libraries and their server-side locations
-      const { libraries, paths: libraryPaths, errors: pathErrors } = await provider.getLibrariesWithPaths()
-      for (const error of pathErrors) {
-        getLoggingService().warn('[SourceManager]', `Could not load Plex library path for ${sourceId}:`, error)
-      }
-
-      // Update connection config and display name with selected server
-      const server = provider.getSelectedServer()
-      if (server) {
-        const db = getDatabase()
-        const source = await db.getMediaSourceById(sourceId)
-        if (source) {
-          const config = JSON.parse(source.connection_config)
-          config.serverId = server.machineIdentifier
-          config.serverUrl = server.uri
-          config.plexLibraryPaths = libraryPaths
-
-          await db.upsertMediaSource({
-            ...source,
-            display_name: server.name || source.display_name, // Use actual server name
-            connection_config: JSON.stringify(config),
-          })
+        const { libraries, paths: libraryPaths, errors: pathErrors } = await candidate.getLibrariesWithPaths()
+        for (const error of pathErrors) {
+          getLoggingService().warn('[SourceManager]', `Could not load Plex library path for ${sourceId}:`, error)
         }
+        const updatedConfig = {
+          ...config,
+          serverId: server.machineIdentifier,
+          serverUrl: server.uri,
+          plexLibraryPaths: libraryPaths,
+        }
+        await db.upsertMediaSource({
+          ...source,
+          display_name: server.name || source.display_name,
+          connection_config: JSON.stringify(updatedConfig),
+        })
+        await this.installProvider(sourceId, candidate)
+        installed = true
+        const monitoring = getLiveMonitoringService()
+        monitoring.removeSource(sourceId)
+        if (source.is_enabled) monitoring.addSource(sourceId, 'plex', JSON.stringify(updatedConfig))
+        return { success: true, libraries }
+      } finally {
+        if (!installed) await this.retireProvider(candidate)
       }
-
-      return { success: true, libraries }
     })
   }
 
@@ -722,14 +676,16 @@ export class SourceManager {
     for (const error of errors) {
       getLoggingService().warn('[SourceManager]', `Could not load Plex library path for ${sourceId}:`, error)
     }
-      const source = await db.getMediaSourceById(sourceId)
+    const source = await db.getMediaSourceById(sourceId)
     if (!source) throw new Error(`Plex source not found: ${sourceId}`)
 
     const config = JSON.parse(source.connection_config) as Record<string, unknown>
-    if (JSON.stringify(config.plexLibraryPaths) === JSON.stringify(paths)) return
+    const server = provider.getSelectedServer()
+    const displayName = server?.name || source.display_name
+    if (JSON.stringify(config.plexLibraryPaths) === JSON.stringify(paths) && displayName === source.display_name) return
 
     config.plexLibraryPaths = paths
-    await db.upsertMediaSource({ ...source, connection_config: JSON.stringify(config) })
+    await db.upsertMediaSource({ ...source, display_name: displayName, connection_config: JSON.stringify(config) })
   }
 
   /**
