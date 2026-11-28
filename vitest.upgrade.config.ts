@@ -1,16 +1,9 @@
 import { defineConfig } from 'vitest/config'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { buildAliases } from './buildAliases'
 
-const root = path.dirname(fileURLToPath(import.meta.url))
-
+// Production-driver tests are intentionally separate from the portable Wasm suite.
 export default defineConfig({
-  resolve: {
-    alias: {
-      '@main': path.resolve(root, 'src/main'),
-      '@shared': path.resolve(root, 'src/shared'),
-    },
-  },
+  resolve: { alias: buildAliases },
   test: {
     environment: 'node',
     include: ['tests/database-upgrade-real.test.ts'],
