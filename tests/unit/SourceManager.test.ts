@@ -13,8 +13,10 @@ interface MockMediaSource {
   source_type: string
   display_name: string
   is_enabled: boolean
-  connection_config: Record<string, unknown>
+  connection_config: string
   created_at?: string
+  last_scan_at?: string
+  last_connected_at?: string
 }
 
 interface MockProviderConfig {
@@ -57,6 +59,7 @@ vi.mock('../../src/main/database/getDatabase', () => ({
     deleteMediaItem: vi.fn(),
     isLibraryEnabled: vi.fn(() => true),
     getEnabledLibraryIds: vi.fn(() => ['library-1']),
+    getLibraryScanTimes: vi.fn(() => new Map([['library-1', { itemsScanned: 0 }]])),
     deleteLibraryScanTimes: vi.fn(),
     updateSourceConnectionTime: vi.fn(),
     toggleMediaSource: vi.fn(),
@@ -81,6 +84,8 @@ vi.mock('../../src/main/services/TaskQueueService', () => ({
 const createMockProvider = (type: string, config: MockProviderConfig) => ({
   sourceId: config.sourceId,
   sourceType: type,
+  providerType: type,
+  hasSelectedServer: vi.fn(() => true),
   displayName: config.displayName,
   isAuthenticated: vi.fn(() => Promise.resolve(true)),
   testConnection: vi.fn(() => Promise.resolve({ success: true })),
@@ -154,6 +159,32 @@ describe('SourceManager', () => {
   describe('source CRUD', () => {
     beforeEach(async () => {
       await manager.initialize()
+    })
+
+    it('preserves scan and connection timestamps during source edits', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Original', connectionConfig: { folderPath: '/media' } })
+      const record = mockMediaSources.find(item => item.source_id === source.source_id)!
+      record.last_scan_at = '2026-01-01T00:00:00Z'
+      record.last_connected_at = '2026-01-02T00:00:00Z'
+      await manager.updateSource(source.source_id, { displayName: 'Renamed' })
+      const updated = await manager.getSource(source.source_id)
+      expect(updated).toMatchObject({ display_name: 'Renamed', last_scan_at: record.last_scan_at, last_connected_at: record.last_connected_at })
+    })
+
+    it('does not reuse in-flight library requests from a replaced provider', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Original', connectionConfig: { folderPath: '/old' } })
+      const old = mockProviders.get(source.source_id)!
+      let resolveOld!: (value: never[]) => void
+      old.getLibraries.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+      const pending = manager.getLibraries(source.source_id)
+      await vi.waitFor(() => expect(old.getLibraries).toHaveBeenCalled())
+      const rejection = expect(pending).rejects.toThrow('Media source changed')
+      await manager.updateSource(source.source_id, { connectionConfig: { folderPath: '/new' } })
+      const replacement = mockProviders.get(source.source_id)!
+      replacement.getLibraries.mockResolvedValueOnce([{ id: 'library-1', name: 'New library', type: 'movie', itemCount: 5 }] as never[])
+      expect(await manager.getLibraries(source.source_id)).toMatchObject([{ name: 'New library', itemCount: 0 }])
+      resolveOld([])
+      await rejection
     })
 
     it('should add a new source', async () => {
@@ -338,7 +369,7 @@ describe('SourceManager', () => {
         source_id: 'plex-source',
         source_type: 'plex',
         display_name: 'Plex Server',
-        connection_config: JSON.stringify({ token: 'plex-token' }) as unknown as Record<string, unknown>,
+        connection_config: JSON.stringify({ token: 'plex-token' })  ,
         is_enabled: true,
       })
       await manager.initialize()
