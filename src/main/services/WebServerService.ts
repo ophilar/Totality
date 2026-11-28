@@ -782,7 +782,12 @@ export class WebServerService {
       const rpc = msg as RpcMessage
 
       // Always require authentication
+      if (ws.sessionToken && ws.sessionToken !== rpc.token) {
+        ws.close(4001, 'Session changed; reconnect')
+        return
+      }
       if (!rpc.token || !await this.isValidSession(rpc.token, ws.clientIp)) {
+        if (ws.sessionToken) ws.close(4001, 'Session revoked')
         ws.sessionToken = undefined
         ws.send(JSON.stringify({ type: 'response', id: rpc.id, error: 'Unauthorized' }))
         return
@@ -805,6 +810,10 @@ export class WebServerService {
 
   private async handleAuth(ws: AuthenticatedWebSocket, msg: AuthMessage): Promise<void> {
     const ip = ws.clientIp || 'unknown'
+    if (ws.sessionToken) {
+      ws.close(4001, 'Reconnect before authenticating again')
+      return
+    }
 
     // Check rate limit
     const limit = this.rateLimits.get(ip)
@@ -815,7 +824,8 @@ export class WebServerService {
     }
 
     // Validate PIN (always required) — uses constant-time comparison
-    const storedPin = await this.getStoredPin()
+    // getSetting already decrypts sensitive settings.
+    const storedPin = await getDatabase().getSetting(SETTING_KEYS.web_access_pin)
     if (!storedPin || !timingSafeCompare(msg.pin, storedPin)) {
       const entry = this.rateLimits.get(ip) || { failures: 0, lockedUntil: 0, lockoutCount: 0, lastAttemptAt: Date.now() }
       entry.lastAttemptAt = Date.now()
@@ -899,7 +909,9 @@ export class WebServerService {
     }
 
     try {
+      const token = ws.sessionToken
       const result = await handler(this.createRpcEvent(ws), ...args)
+      if (!token || ws.sessionToken !== token || !await this.isValidSession(token, ws.clientIp) || ws.readyState !== WebSocket.OPEN) return
 
       // Strip connection_config from source responses (contains passwords/tokens)
       let sanitizedResult = result
@@ -931,16 +943,22 @@ export class WebServerService {
 
   private createRpcEvent(ws: AuthenticatedWebSocket): AuthenticatedWebRpcEvent {
     ws.operationOwnerId ??= nextWebOwnerId--
+    const token = ws.sessionToken
+    const canSend = () => {
+      const session = token ? this.sessions.get(token) : undefined
+      return ws.readyState === WebSocket.OPEN && ws.sessionToken === token &&
+        !!session && session.expiresAt > Date.now() && session.ip === ws.clientIp
+    }
     return createAuthenticatedWebRpcEvent({
       id: ws.operationOwnerId,
       once: (_event, listener) => { ws.once('close', listener) },
       removeListener: (_event, listener) => { ws.removeListener('close', listener) },
       send: (eventChannel: string, ...eventArgs: unknown[]) => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (canSend()) {
           ws.send(JSON.stringify({ type: 'event', channel: eventChannel, args: eventArgs }))
         }
       },
-      isDestroyed: () => ws.readyState !== WebSocket.OPEN,
+      isDestroyed: () => !canSend(),
     })
   }
 
@@ -951,12 +969,6 @@ export class WebServerService {
   private async isPinRequired(): Promise<boolean> {
     const pin = await getDatabase().getSetting(SETTING_KEYS.web_access_pin)
     return !!pin && pin.trim().length > 0
-  }
-
-  private async getStoredPin(): Promise<string | null> {
-    const pin = await getDatabase().getSetting(SETTING_KEYS.web_access_pin)
-    if (!pin) return null
-    return await getCredentialEncryptionService().decryptSetting(SETTING_KEYS.web_access_pin, pin)
   }
 
   private async getConfiguredPort(): Promise<number> {
@@ -975,8 +987,9 @@ export class WebServerService {
     const session = this.sessions.get(token)
     if (!session) return false
     const pinFingerprint = await this.getPinFingerprint()
+    const allowed = await this.isIpAllowed(session.ip)
     if (this.sessions.get(token) !== session) return false
-    if (session.pinFingerprint !== pinFingerprint || session.expiresAt <= Date.now()) {
+    if (!allowed || session.pinFingerprint !== pinFingerprint || session.expiresAt <= Date.now()) {
       this.sessions.delete(token)
       void this.persistSessions().catch(error => console.error('[WebServer] Failed to persist expired session:', error))
       return false
