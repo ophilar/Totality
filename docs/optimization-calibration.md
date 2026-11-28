@@ -240,3 +240,9 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 - Live monitoring now owns the source operation through post-scan notifications, wishlist completion and completeness analysis. Poll timeouts report slow scans without starting a second scan before the first settles. A generation token invalidates retired/replaced watchers, delayed callbacks and poll rescheduling, including stop/start cycles. Configuration changes refresh the affected source's monitoring subscription. Source tests are pending; this change retains the conservative busy gate rather than introducing destructive cancellation.
 
 - Follow-up: startup epoch guards prevent an earlier asynchronous monitoring start from installing subscriptions after stop/restart. Source enable/disable operations use the same mutation gate and refresh monitoring. Added focused tests for retired and overdue polls; test execution remains unverified.
+
+
+### R1 checkpoint — provider instance disposal and mutation ownership
+
+- 15ba348: Kodi MySQL pools are isolated by provider instance and effective connection parameters; database discovery uses a temporary connection and authentication does not allocate an unused pool. Tests cover independent owners and disposal.
+- Current change: retire replaced or removed providers after durable publication while source mutation ownership is held. Library discovery participates in the operation gate, source creation rejects duplicate identities, and an already authenticated Plex provider is installed directly. Connection checks are tracked; password-based Jellyfin/Emby authentication stages a candidate provider and preserves source timestamps. Plex selection is exclusive. Existing monitoring remains intact if source deletion persistence fails. Regression tests authored; integrated execution pending. Direct provider callers beyond the audited paths and staged Plex selection failure handling remain to be reconciled.

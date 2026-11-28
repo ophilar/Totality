@@ -94,6 +94,7 @@ const createMockProvider = (type: string, config: MockProviderConfig) => ({
   getLibraries: vi.fn(() => Promise.resolve([])),
   scanLibrary: vi.fn(() => Promise.resolve({ items: [], totalItems: 0 })),
   cleanup: vi.fn(),
+  disconnect: vi.fn(async () => undefined),
 })
 
 vi.mock('../../src/main/providers/ProviderFactory', () => ({
@@ -188,20 +189,22 @@ describe('SourceManager', () => {
       expect(updated).toMatchObject({ display_name: 'Renamed', last_scan_at: record.last_scan_at, last_connected_at: record.last_connected_at })
     })
 
-    it('does not reuse in-flight library requests from a replaced provider', async () => {
+    it('protects in-flight library reads and retires a replaced provider', async () => {
       const source = await manager.addSource({ sourceType: 'local', displayName: 'Original', connectionConfig: { folderPath: '/old' } })
       const old = mockProviders.get(source.source_id)!
       let resolveOld!: (value: never[]) => void
       old.getLibraries.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
       const pending = manager.getLibraries(source.source_id)
       await vi.waitFor(() => expect(old.getLibraries).toHaveBeenCalled())
-      const rejection = expect(pending).rejects.toThrow('Media source changed')
+      await expect(manager.updateSource(source.source_id, { connectionConfig: { folderPath: '/new' } })).rejects.toThrow('Media source is busy')
+      expect(old.disconnect).not.toHaveBeenCalled()
+      resolveOld([])
+      await pending
       await manager.updateSource(source.source_id, { connectionConfig: { folderPath: '/new' } })
+      expect(old.disconnect).toHaveBeenCalledOnce()
       const replacement = mockProviders.get(source.source_id)!
       replacement.getLibraries.mockResolvedValueOnce([{ id: 'library-1', name: 'New library', type: 'movie', itemCount: 5 }] as never[])
       expect(await manager.getLibraries(source.source_id)).toMatchObject([{ name: 'New library', itemCount: 0 }])
-      resolveOld([])
-      await rejection
     })
 
     it('should add a new source', async () => {
