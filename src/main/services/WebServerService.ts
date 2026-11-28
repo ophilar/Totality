@@ -112,6 +112,7 @@ export class WebServerService {
   private wss: WebSocketServer | null = null
   private handlerMap: Map<string, Function>
   private sessions = new Map<string, Session>()
+  private sessionPersistence: Promise<void> = Promise.resolve()
   private rateLimits = new Map<string, RateLimitEntry>()
   private artworkRateLimits = new Map<string, { count: number; windowStart: number }>()
   private sessionCleanupTimer: ReturnType<typeof setInterval> | null = null
@@ -179,10 +180,21 @@ export class WebServerService {
     }
   }
 
-  private async persistSessions(): Promise<void> {
-    const serialized = JSON.stringify(Array.from(this.sessions.entries()))
-    const encrypted = await getCredentialEncryptionService().encrypt(serialized)
-    await getDatabase().setSetting('web_sessions', encrypted)
+  private persistSessions(): Promise<void> {
+    const persist = async () => {
+      const serialized = JSON.stringify(Array.from(this.sessions.entries()))
+      const encrypted = await getCredentialEncryptionService().encrypt(serialized)
+      await getDatabase().setSetting('web_sessions', encrypted)
+    }
+    // Serialize writes so a slow earlier encryption cannot overwrite newer sessions.
+    this.sessionPersistence = this.sessionPersistence.then(persist, persist)
+    return this.sessionPersistence
+  }
+
+  async revokeSessions(): Promise<void> {
+    this.sessions.clear()
+    for (const client of this.wss?.clients ?? []) client.close(4001, 'Web access credentials or policy changed')
+    await this.persistSessions()
   }
 
   private async getPinFingerprint(): Promise<string> {
@@ -767,6 +779,7 @@ export class WebServerService {
 
       // Always require authentication
       if (!rpc.token || !await this.isValidSession(rpc.token, ws.clientIp)) {
+        ws.sessionToken = undefined
         ws.send(JSON.stringify({ type: 'response', id: rpc.id, error: 'Unauthorized' }))
         return
       }
@@ -838,15 +851,19 @@ export class WebServerService {
       this.sessions.delete(ipSessions[0][0])
     }
 
-    // Issue IP-bound token
+    // Bind the token to the PIN actually validated, not a later settings value.
+    const pinFingerprint = crypto.createHash('sha256').update(storedPin).digest('hex')
+    const timeout = await this.getSessionTimeout()
+    if (pinFingerprint !== await this.getPinFingerprint() || !await this.isIpAllowed(ip) || ws.readyState !== WebSocket.OPEN) throw new Error('Web access policy changed during authentication')
     const token = crypto.randomUUID()
-    this.sessions.set(token, { expiresAt: Date.now() + await this.getSessionTimeout(), ip, pinFingerprint: await this.getPinFingerprint() })
+    this.sessions.set(token, { expiresAt: Date.now() + timeout, ip, pinFingerprint })
     try {
       await this.persistSessions()
     } catch (error) {
       this.sessions.delete(token)
       throw error
     }
+    if (!await this.isValidSession(token, ip) || ws.readyState !== WebSocket.OPEN) throw new Error('Web session was revoked during authentication')
     ws.sessionToken = token
     ws.send(JSON.stringify({ type: 'auth', success: true, token }))
     getLoggingService().verbose('WebServer', `Authenticated client from ${ip}`)
@@ -953,8 +970,9 @@ export class WebServerService {
   private async isValidSession(token: string, clientIp?: string): Promise<boolean> {
     const session = this.sessions.get(token)
     if (!session) return false
-    if (session.pinFingerprint !== await this.getPinFingerprint()) return false
-    if (session.expiresAt < Date.now()) {
+    const pinFingerprint = await this.getPinFingerprint()
+    if (this.sessions.get(token) !== session) return false
+    if (session.pinFingerprint !== pinFingerprint || session.expiresAt <= Date.now()) {
       this.sessions.delete(token)
       void this.persistSessions().catch(error => console.error('[WebServer] Failed to persist expired session:', error))
       return false

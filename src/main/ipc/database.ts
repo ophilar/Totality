@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { getDatabase } from '../database/getDatabase'
 import { getQualityAnalyzer } from '../services/QualityAnalyzer'
 import { getTaskQueueService } from '../services/TaskQueueService'
+import { getWebServerService } from '../services/WebServerService'
 import { getTMDBService } from '../services/TMDBService'
 import { invalidateNfsMappingsCache } from '../providers/kodi/KodiDatabaseSchema'
 import { getErrorMessage, isNodeError } from './utils'
@@ -228,10 +229,12 @@ export function registerDatabaseHandlers() {
       const validKey = validateInput(SettingKeySchema, key, 'db:setSetting')
       const validValue = validateInput(SettingValueSchema, value, 'db:setSetting')
       console.log('[IPC db:setSetting]', validKey, CREDENTIAL_SETTING_KEYS.has(validKey) || validKey === 'web_sessions' ? '(redacted)' : validValue)
-      const previousValue = validKey === SETTING_KEYS.optimization_default_target_profile_id || validKey.startsWith('quality_')
+      const webAccessPolicyChanged = validKey === SETTING_KEYS.web_access_pin || validKey === SETTING_KEYS.web_access_ip_allowlist
+      const previousValue = webAccessPolicyChanged || validKey === SETTING_KEYS.optimization_default_target_profile_id || validKey.startsWith('quality_')
         ? await db.getSetting(validKey)
         : null
       await db.setSetting(validKey, validValue)
+      if (webAccessPolicyChanged && previousValue !== validValue) await getWebServerService()?.revokeSessions()
       const targetProfileChanged = validKey === SETTING_KEYS.optimization_default_target_profile_id && previousValue !== validValue
       const mediaQualitySettingChanged = validKey.startsWith('quality_') && !validKey.startsWith('quality_music_') && previousValue !== validValue
 
