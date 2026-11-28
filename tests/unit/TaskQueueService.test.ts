@@ -109,6 +109,35 @@ describe('TaskQueueService', () => {
       expect(service.getQueueState().queue).toEqual([])
     })
 
+    it('commits an optimization batch and its reviewed metadata before publishing the queue', async () => {
+      const key = 'transcoding.preflight.atomic'
+      await getDatabase().setSetting(key, 'reviewed')
+      const definitions: TaskDefinition[] = [{ type: 'transcode', mediaItemId: 11, label: 'A' }, { type: 'transcode', mediaItemId: 12, label: 'B' }]
+      const observed: string[][] = []
+      service.onStateChange(() => observed.push(getDatabase().getPendingTasks().map(task => task.taskId)))
+      const ids = service.addTasks(definitions, { key, expected: 'reviewed', buildValue: taskIds => JSON.stringify(taskIds) })
+      expect(getDatabase().getPendingTasks().map(task => task.taskId)).toEqual(ids)
+      expect(await getDatabase().getSetting(key)).toBe(JSON.stringify(ids))
+      expect(observed).toEqual([ids])
+    })
+
+    it('rolls back a reviewed batch on stale review or pending-task insertion failure', async () => {
+      const key = 'transcoding.preflight.atomic'
+      await getDatabase().setSetting(key, 'reviewed')
+      const existing = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'Existing' })
+      const definitions: TaskDefinition[] = [{ type: 'transcode', mediaItemId: 11, label: 'A' }, { type: 'transcode', mediaItemId: 12, label: 'B' }]
+      const listener = vi.fn()
+      service.onStateChange(listener)
+      expect(() => service.addTasks(definitions, { key, expected: 'stale', buildValue: () => 'queued' })).toThrow('review changed')
+      database.exec("CREATE TRIGGER reject_second BEFORE INSERT ON pending_tasks WHEN NEW.position = 2 BEGIN SELECT RAISE(ABORT, 'second task rejected'); END")
+      expect(() => service.addTasks(definitions, { key, expected: 'reviewed', buildValue: () => 'queued' })).toThrow('second task rejected')
+      expect(service.getQueueState().queue.map(task => task.id)).toEqual([existing])
+      expect(getDatabase().getPendingTasks().map(task => task.taskId)).toEqual([existing])
+      expect(await getDatabase().getSetting(key)).toBe('reviewed')
+      expect(listener).not.toHaveBeenCalled()
+      database.exec('DROP TRIGGER reject_second')
+    })
+
     it('preserves every queued task when a reorder contains duplicate or missing IDs', () => {
       const first = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'A' })
       const second = service.addTask({ type: 'source-scan', sourceId: 'b', label: 'B' })

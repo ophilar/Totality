@@ -14,6 +14,13 @@ import type {
   Notification, NotificationCountResult,
 } from '../types/monitoring'
 
+/** Compare-and-set metadata for a reviewed optimization admission. */
+export interface QueueReviewUpdate {
+  key: string
+  expected: string
+  value: string
+}
+
 export interface DatabaseServiceInterface {
   readonly playbackTargetProfiles: PlaybackTargetProfileRepository
   readonly mediaRemuxJobs: MediaRemuxJobRepository
@@ -255,7 +262,7 @@ export interface DatabaseServiceInterface {
   clearTaskHistory(): void
   clearActivityLog(entryType?: string): void
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  savePendingTasks(tasks: any[], paused: boolean, terminalHistory?: Parameters<DatabaseServiceInterface['saveTaskHistory']>[0][]): void
+  savePendingTasks(tasks: any[], paused: boolean, terminalHistory?: Parameters<DatabaseServiceInterface['saveTaskHistory']>[0][], review?: QueueReviewUpdate): void
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getPendingTasks(): any[]
   clearPendingTasks(): void
