@@ -28,7 +28,9 @@ const authenticatedWebRpc = Symbol('authenticated-web-rpc')
 export interface AuthenticatedWebRpcEvent {
   readonly [authenticatedWebRpc]: true
   sender: {
-    id?: number
+    id: number
+    once: (event: 'destroyed', listener: () => void) => void
+    removeListener: (event: 'destroyed', listener: () => void) => void
     send: (channel: string, ...args: unknown[]) => void
     isDestroyed: () => boolean
   }
@@ -36,6 +38,10 @@ export interface AuthenticatedWebRpcEvent {
 
 export function createAuthenticatedWebRpcEvent(sender: AuthenticatedWebRpcEvent['sender']): AuthenticatedWebRpcEvent {
   return Object.defineProperty({ sender }, authenticatedWebRpc, { value: true }) as AuthenticatedWebRpcEvent
+}
+
+export function isAuthenticatedWebRpcEvent(event: object): event is AuthenticatedWebRpcEvent {
+  return authenticatedWebRpc in event
 }
 
 // Re-export error utilities for consumers

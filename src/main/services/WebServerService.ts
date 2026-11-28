@@ -62,6 +62,7 @@ type WebMessage = RpcMessage | AuthMessage
 
 interface AuthenticatedWebSocket extends WebSocket {
   sessionToken?: string
+  operationOwnerId?: number
   clientIp?: string
   isAlive?: boolean
 }
@@ -85,6 +86,8 @@ const MIME_TYPES: Record<string, string> = {
   '.map': 'application/json',
 }
 
+// Electron WebContents IDs are positive. Negative IDs identify web connections.
+let nextWebOwnerId = -1
 const DEFAULT_PORT = 9470
 const MAX_AUTH_FAILURES = 5
 const AUTH_LOCKOUT_MS = 60_000
@@ -247,7 +250,7 @@ export class WebServerService {
         })
       })
       ws.on('close', (code, reason) => {
-        getLoggingService().verbose('WebServer', `WebSocket disconnected from ${ws.clientIp} (code: ${code}, reason: ${reason || 'none'}, clients: ${this.wss!.clients.size})`)
+        getLoggingService().verbose('WebServer', `WebSocket disconnected from ${ws.clientIp} (code: ${code}, reason: ${reason || 'none'}, clients: ${this.wss?.clients.size ?? 0})`)
       })
       ws.on('error', (err) => {
         console.error('[WebServer] WebSocket error:', err.message)
@@ -393,15 +396,19 @@ export class WebServerService {
 
   /** Broadcast an event to all authenticated WebSocket clients */
   broadcastEvent(channel: string, ...args: unknown[]): void {
-    if (!this.wss) return
+    this.broadcastOwnerEvent(channel, () => args)
+  }
 
-    const message = JSON.stringify({ type: 'event', channel, args })
+  /** Deliver owner-specific snapshots without exposing another client's operations. */
+  broadcastOwnerEvent(channel: string, argsForOwner: (id: number) => unknown[]): void {
+    if (!this.wss) return
     for (const client of this.wss.clients) {
       const ws = client as AuthenticatedWebSocket
       const session = ws.sessionToken ? this.sessions.get(ws.sessionToken) : undefined
       if (ws.readyState !== WebSocket.OPEN || !session || session.expiresAt <= Date.now() || session.ip !== ws.clientIp) continue
       try {
-        ws.send(message)
+        ws.operationOwnerId ??= nextWebOwnerId--
+        ws.send(JSON.stringify({ type: 'event', channel, args: argsForOwner(ws.operationOwnerId) }))
       } catch (error) {
         // A failed socket must not interrupt delivery to the other clients.
         process.stderr.write(`[WebServer] Event delivery failed: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -902,7 +909,11 @@ export class WebServerService {
   }
 
   private createRpcEvent(ws: AuthenticatedWebSocket): AuthenticatedWebRpcEvent {
+    ws.operationOwnerId ??= nextWebOwnerId--
     return createAuthenticatedWebRpcEvent({
+      id: ws.operationOwnerId,
+      once: (_event, listener) => { ws.once('close', listener) },
+      removeListener: (_event, listener) => { ws.removeListener('close', listener) },
       send: (eventChannel: string, ...eventArgs: unknown[]) => {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'event', channel: eventChannel, args: eventArgs }))

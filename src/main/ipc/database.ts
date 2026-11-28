@@ -8,7 +8,7 @@ import { getTaskQueueService } from '../services/TaskQueueService'
 import { getTMDBService } from '../services/TMDBService'
 import { invalidateNfsMappingsCache } from '../providers/kodi/KodiDatabaseSchema'
 import { getErrorMessage, isNodeError } from './utils'
-import { safeSend } from './utils/safeSend'
+import { safeSend, getWindowFromEvent } from './utils/safeSend'
 import fs from 'fs/promises'
 import type { MediaItem } from '../types/database'
 import { validateInput, PositiveIntSchema, NonEmptyStringSchema, SettingKeySchema, SettingValueSchema, MediaItemFiltersSchema, TVShowFiltersSchema, MediaItemSchema, QualityScoreSchema, NfsMappingsSchema, ExportCSVOptionsSchema, AddExclusionSchema, OptionalSourceIdSchema, FilePathSchema, LetterOffsetSchema } from '../validation/schemas'
@@ -254,7 +254,7 @@ export function registerDatabaseHandlers() {
       }
 
       // Broadcast settings change event to all windows
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
       safeSend(win, IPC_CHANNELS.settingsChanged, { key: validKey, hasValue: !!validValue })
 
       return true
@@ -681,7 +681,7 @@ export function registerDatabaseHandlers() {
       const validMediaItemId = validateInput(PositiveIntSchema, mediaItemId, 'movie:fixMatch')
       const validTmdbId = validateInput(PositiveIntSchema, tmdbId, 'movie:fixMatch')
       const tmdb = getTMDBService()
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
 
       // Get movie details from TMDB for the poster, title, and year
       await tmdb.initialize()
@@ -744,7 +744,7 @@ export function registerDatabaseHandlers() {
    */
   createIpcHandlerWithEvent(IPC_CHANNELS.dbExport, async (event) => {
     try {
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
       if (!win) throw new Error('No window found')
 
       // Show save dialog
@@ -778,7 +778,7 @@ export function registerDatabaseHandlers() {
   createIpcHandlerWithEvent(IPC_CHANNELS.dbExportCSV, async (event, options: unknown) => {
     try {
       const validOptions = validateInput(ExportCSVOptionsSchema, options, 'db:exportCSV')
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
       if (!win) throw new Error('No window found')
 
       // Show save dialog
@@ -817,7 +817,7 @@ export function registerDatabaseHandlers() {
    */
   createIpcHandlerWithEvent(IPC_CHANNELS.dbImport, async (event) => {
     try {
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
       if (!win) throw new Error('No window found')
 
       // Show open dialog
