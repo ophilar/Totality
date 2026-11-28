@@ -642,7 +642,7 @@ app.whenReady().then(async () => {
 
     // Load persisted history and re-enqueue any tasks that were pending at last quit
     await taskQueueService.loadPersistedHistory()
-    resumeBackgroundPreflights()
+    await resumeBackgroundPreflights()
     const database = getDatabase()
     if (await database.getSetting('optimization.quality_reanalysis_pending') === 'true') {
       taskQueueService.addTask({ type: 'quality-analysis', label: 'Refresh media quality' })

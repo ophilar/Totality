@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { getOptimizationQualityChoices, getTranscodingService } from '../../../../src/main/services/TranscodingService'
 import { PreflightShowTranscodeSchema } from '../../../../src/main/validation/schemas'
+import { resumeBackgroundPreflights } from '../../../../src/main/ipc/transcoding'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../../../../src/main/services/MeasuredOptimizationPolicy'
 
 vi.mock('@main/database/getDatabase')
@@ -17,11 +18,14 @@ vi.mock('@main/services/LoggingService', () => ({
 }))
 
 const mockAddTasks = vi.fn()
+const mockAddTask = vi.fn()
+const mockGetTasks = vi.fn()
 const mockGetQueueState = vi.fn()
 vi.mock('../../../../src/main/services/TaskQueueService', () => ({
   getTaskQueueService: () => ({
-    getTasks: vi.fn().mockReturnValue([]),
+    getTasks: mockGetTasks,
     getQueueState: mockGetQueueState,
+    addTask: mockAddTask,
     addTasks: mockAddTasks,
   })
 }))
@@ -32,6 +36,8 @@ describe('ShowOptimizationQueueAndPersistence', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
     mockGetQueueState.mockReturnValue({ currentTask: null, queue: [], completedTasks: [], isPaused: false })
+    mockGetTasks.mockReturnValue([])
+    mockAddTask.mockReturnValue('restored-task')
     mockDb = {
       getSetting: vi.fn(),
       setSetting: vi.fn(),
@@ -54,6 +60,21 @@ describe('ShowOptimizationQueueAndPersistence', () => {
 
     const { getDatabase } = await import('@main/database/getDatabase')
     vi.mocked(getDatabase).mockReturnValue(mockDb)
+  })
+
+  it('awaits persisted background records and resumes only requests not already restored in the queue', async () => {
+    const request = { sourceId: 'src1', libraryId: 'lib1', seriesTitle: 'Show', seriesIdentityKey: 'show', options: {} }
+    const restored = { request, preflightId: 'preflight_existing', batchId: 'batch_existing' }
+    const pending = { request: { ...request, seriesTitle: 'Other', seriesIdentityKey: 'other' }, preflightId: 'preflight_pending', batchId: 'batch_pending' }
+    mockDb.getSettingsByPrefix.mockResolvedValue({
+      'transcoding.backgroundPreflight.existing': JSON.stringify(restored),
+      'transcoding.backgroundPreflight.pending': JSON.stringify(pending),
+    })
+    mockGetTasks.mockReturnValue([{ type: 'optimization-preflight', options: { requestId: 'existing', ...restored } }])
+    await resumeBackgroundPreflights()
+    expect(mockDb.getSettingsByPrefix).toHaveBeenCalledWith('transcoding.backgroundPreflight.')
+    expect(mockAddTask).toHaveBeenCalledTimes(1)
+    expect(mockAddTask).toHaveBeenCalledWith(expect.objectContaining({ options: expect.objectContaining({ requestId: 'pending', ...pending }) }))
   })
 
   it('retains a saved show preflight after its legacy expiration timestamp', async () => {

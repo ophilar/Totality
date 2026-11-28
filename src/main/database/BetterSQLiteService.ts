@@ -1101,8 +1101,8 @@ export class BetterSQLiteService {
   async getSettingsByPrefix(prefix: string): Promise<Record<string, string>> {
     if (!this.db) throw new Error('Database not initialized')
 
-    const stmt = this.db.prepare('SELECT key, value FROM settings WHERE key LIKE ?')
-    const rows = stmt.all(prefix + '%') as Array<{ key: string; value: string }>
+    const stmt = this.db.prepare('SELECT key, value FROM settings WHERE substr(key, 1, length(?)) = ?')
+    const rows = stmt.all(prefix, prefix) as Array<{ key: string; value: string }>
 
     const encryption = getCredentialEncryptionService()
     const settings: Record<string, string> = {}
