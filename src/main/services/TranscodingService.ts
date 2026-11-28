@@ -1576,15 +1576,16 @@ export class TranscodingService {
       options: this.reviewedExecutionOptions(preflight.result, episode)
     }))
     getLoggingService().info('[TVOptimization]', `Queue requested: preflight=${preflightId}, batch=${preflight.result.batchId}, eligibleEpisodes=${queueableEpisodes.length}, userApproved=${preflight.result.userApproved}`)
-    const taskIds = await getTaskQueueService().addTasks(tasks)
-    if (taskIds.length !== tasks.length || taskIds.some(id => id.length === 0)) throw new Error('The task queue could not accept every episode in this optimization plan')
-    const queued = {
-      ...preflight.result,
-      queuedAt: new Date().toISOString(),
-      queuedMediaItemIds: [...new Set([...(preflight.result.queuedMediaItemIds ?? []), ...queueableEpisodes.map(episode => episode.mediaItemId)])],
-      queuedTaskIds: [...new Set([...(preflight.result.queuedTaskIds ?? []), ...taskIds])],
-    }
-    await getDatabase().setSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, JSON.stringify({ ...preflight, result: queued }))
+    const taskIds = getTaskQueueService().addTasks(tasks, {
+      key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`,
+      expected: JSON.stringify(preflight),
+      buildValue: taskIds => JSON.stringify({ ...preflight, result: {
+        ...preflight.result,
+        queuedAt: new Date().toISOString(),
+        queuedMediaItemIds: [...new Set([...(preflight.result.queuedMediaItemIds ?? []), ...queueableEpisodes.map(episode => episode.mediaItemId)])],
+        queuedTaskIds: [...new Set([...(preflight.result.queuedTaskIds ?? []), ...taskIds])],
+      } }),
+    })
     getLoggingService().info('[TVOptimization]', `Queue completed: preflight=${preflightId}, batch=${preflight.result.batchId}, queuedMediaItems=${queueableEpisodes.length}`)
     return { batchId: preflight.result.batchId, queuedMediaItemIds: queueableEpisodes.map(episode => episode.mediaItemId), queuedTaskIds: taskIds }
   }

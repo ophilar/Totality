@@ -16,6 +16,7 @@ import * as fs from 'fs'
 import * as path from 'node:path'
 import { app } from 'electron'
 import { DATABASE_SCHEMA, PROVIDER_TYPES_SQL } from './schema'
+import type { QueueReviewUpdate } from './DatabaseInterface'
 import { getCredentialEncryptionService } from '../services/CredentialEncryptionService'
 import { getErrorMessage } from '../services/utils/errorUtils'
 import { getVideoResolutionRank, getVideoResolutionTier } from '../services/VideoResolutionTier'
@@ -6901,10 +6902,16 @@ export class BetterSQLiteService {
   savePendingTasks(tasks: Array<{
     taskId: string; type: string; label: string
     sourceId?: string; libraryId?: string; artistId?: number; createdAt: string; payload?: unknown
-  }>, paused: boolean, terminalHistory: Parameters<BetterSQLiteService['saveTaskHistory']>[0][] = []): void {
+  }>, paused: boolean, terminalHistory: Parameters<BetterSQLiteService['saveTaskHistory']>[0][] = [], review?: QueueReviewUpdate): void {
     if (!this.db) throw new Error('Database not initialized')
     const save = this.db.transaction(() => {
       for (const task of terminalHistory) this.saveTaskHistory(task)
+      if (review) {
+        // Preflight records are non-sensitive JSON. Require the exact reviewed
+        // state to still exist before committing any part of the admission.
+        const updated = this.db!.prepare("UPDATE settings SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?").run(review.value, review.key, review.expected)
+        if (updated.changes !== 1) throw new Error('Saved optimization review changed during admission; reopen the review')
+      }
       this.db!.prepare('DELETE FROM pending_tasks').run()
       // The paused flag is non-sensitive queue metadata, not a credential.
       this.db!.prepare(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(SETTING_KEYS.task_queue_paused_on_shutdown, String(paused))

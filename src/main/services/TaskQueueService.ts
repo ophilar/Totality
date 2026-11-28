@@ -23,6 +23,7 @@ import { getSeriesCompletenessService } from './SeriesCompletenessService'
 import { getMovieCollectionService } from './MovieCollectionService'
 import { getMusicBrainzService, MusicBrainzReleaseDataNotFoundError } from './MusicBrainzService'
 import { getDatabase } from '../database/getDatabase'
+import type { QueueReviewUpdate } from '../database/DatabaseInterface'
 import { getLiveMonitoringService } from './LiveMonitoringService'
 import { PlexProvider } from '../providers/plex/PlexProvider'
 import { JellyfinEmbyBase } from '../providers/jellyfin-emby/JellyfinEmbyBase'
@@ -158,7 +159,18 @@ export class TaskQueueService {
       return ''
     }
 
-    const task: QueuedTask = {
+    const task = this.createQueuedTask(definition)
+    const nextQueue = [...this.queue, task]
+    this.saveQueueSnapshot(nextQueue, this.currentTask)
+    this.queue = nextQueue
+    console.log(`[TaskQueue] Added task: ${task.label} (${task.id})`)
+    this.publishQueueState()
+    this.processNext()
+    return task.id
+  }
+
+  private createQueuedTask(definition: TaskDefinition): QueuedTask {
+    return {
       id: this.generateId(),
       type: definition.type,
       label: definition.label,
@@ -172,20 +184,14 @@ export class TaskQueueService {
       createdAt: new Date().toISOString(),
     }
 
-    this.queue.push(task)
-    console.log(`[TaskQueue] Added task: ${task.label} (${task.id})`)
-    this.emitQueueUpdate()
-
-    // Start processing if not already running
-    this.processNext()
-
-    return task.id
   }
 
   /**
    * Add multiple tasks to the queue
    */
-  addTasks(definitions: TaskDefinition[]): string[] {
+  addTasks(definitions: TaskDefinition[], review?: Omit<QueueReviewUpdate, 'value'> & { buildValue: (taskIds: string[]) => string }): string[] {
+    if (this.shuttingDown) throw new Error('Task queue is shutting down')
+    if (this.pendingTerminalTask) throw new Error('Task queue has an uncommitted terminal result; resume the queue to retry persistence')
     if (definitions.some(definition => definition.type === 'transcode')) {
       if (definitions.some(definition => definition.type !== 'transcode')) throw new Error('Optimization batches must contain only transcode tasks')
       // Validate the whole batch before the first enqueue: deduplication must not
@@ -197,7 +203,17 @@ export class TaskQueueService {
         if (occupied.has(definition.mediaItemId)) throw new Error(`An optimization is already queued for media item ${definition.mediaItemId}`)
         occupied.add(definition.mediaItemId)
       }
+      const tasks = definitions.map(definition => this.createQueuedTask(definition))
+      const taskIds = tasks.map(task => task.id)
+      const nextQueue = [...this.queue, ...tasks]
+      const reviewUpdate = review && { key: review.key, expected: review.expected, value: review.buildValue(taskIds) }
+      this.saveQueueSnapshot(nextQueue, this.currentTask, [], reviewUpdate)
+      this.queue = nextQueue
+      this.publishQueueState()
+      this.processNext()
+      return taskIds
     }
+    if (review) throw new Error('A reviewed admission requires optimization tasks')
     return definitions.map(def => this.addTask(def))
   }
 
@@ -1650,7 +1666,7 @@ export class TaskQueueService {
     this.saveQueueSnapshot(this.queue, this.currentTask)
   }
 
-  private saveQueueSnapshot(queue: QueuedTask[], current: QueuedTask | null, terminal: QueuedTask[] = []): void {
+  private saveQueueSnapshot(queue: QueuedTask[], current: QueuedTask | null, terminal: QueuedTask[] = [], review?: QueueReviewUpdate): void {
     const tasks = [...(current ? [current] : []), ...queue]
     getDatabase().savePendingTasks(tasks.map(task => ({
       taskId: task.id, type: task.type, label: task.label,
@@ -1661,7 +1677,7 @@ export class TaskQueueService {
       sourceId: task.sourceId, libraryId: task.libraryId, mediaItemId: task.mediaItemId, batchId: task.batchId,
       status: task.status, error: task.error, result: task.result as Record<string, unknown> | undefined,
       createdAt: task.createdAt, startedAt: task.startedAt, completedAt: task.completedAt,
-    })))
+    })), review)
   }
 
   /**
