@@ -16,6 +16,7 @@ import { getErrorMessage } from '../../services/utils/errorUtils'
  */
 
 import type { Database } from 'sql.js'
+import { loadSqlJs, querySqlJs } from '../utils/SqlJsDatabase'
 import * as fs from 'fs'
 import * as path from 'node:path'
 import { getDatabase } from '../../database/getDatabase'
@@ -104,7 +105,6 @@ export class KodiLocalProvider implements MediaProvider {
   private databaseVersion: number = 0
   private db: Database | null = null
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private sqlJs: any = null
 
   // Music database support
   private musicDatabasePath: string = ''
@@ -150,16 +150,6 @@ export class KodiLocalProvider implements MediaProvider {
   }
 
   /**
-   * Initialize SQL.js if not already done
-   */
-  private async initSqlJs(): Promise<void> {
-    if (!this.sqlJs) {
-      const { default: initSqlJs } = await import('sql.js')
-      this.sqlJs = await initSqlJs()
-    }
-  }
-
-  /**
    * Open the Kodi database for reading
    */
   private async openDatabase(): Promise<void> {
@@ -175,12 +165,13 @@ export class KodiLocalProvider implements MediaProvider {
       throw new Error(`Database file not found: ${this.databasePath}`)
     }
 
-    await this.initSqlJs()
+    const SQL = await loadSqlJs()
+    if (this.db) return
 
     try {
       // Read database file as buffer
       const dbBuffer = fs.readFileSync(this.databasePath)
-      this.db = new this.sqlJs!.Database(dbBuffer)
+      this.db = new SQL.Database(dbBuffer)
       console.debug(`[KodiLocalProvider] Database opened: ${path.basename(this.databasePath)}`)
     } catch (error: unknown) {
       throw new Error(`Failed to open database: ${getErrorMessage(error)}`)
@@ -206,20 +197,7 @@ export class KodiLocalProvider implements MediaProvider {
       throw new Error('Database not opened')
     }
 
-    const results: T[] = []
-    const stmt = this.db.prepare(sql)
-
-    if (params.length > 0) {
-      stmt.bind(params)
-    }
-
-    while (stmt.step()) {
-      const row = stmt.getAsObject()
-      results.push(row as T)
-    }
-
-    stmt.free()
-    return results
+    return querySqlJs<T>(this.db, sql, params)
   }
 
   // ============================================================================
@@ -289,6 +267,7 @@ export class KodiLocalProvider implements MediaProvider {
 
   async disconnect(): Promise<void> {
     this.closeDatabase()
+    this.closeMusicDatabase()
   }
 
   // ============================================================================
@@ -1554,11 +1533,12 @@ export class KodiLocalProvider implements MediaProvider {
       return false
     }
 
-    await this.initSqlJs()
+    const SQL = await loadSqlJs()
+    if (this.musicDb) return true
 
     try {
       const dbBuffer = fs.readFileSync(this.musicDatabasePath)
-      this.musicDb = new this.sqlJs!.Database(dbBuffer)
+      this.musicDb = new SQL.Database(dbBuffer)
       console.debug(`[KodiLocalProvider] Music database opened: ${path.basename(this.musicDatabasePath)}`)
       return true
     } catch (error: unknown) {
@@ -1587,16 +1567,7 @@ export class KodiLocalProvider implements MediaProvider {
     }
 
     try {
-      const stmt = this.musicDb.prepare(sql)
-      stmt.bind(params)
-
-      const results: T[] = []
-      while (stmt.step()) {
-        results.push(stmt.getAsObject() as T)
-      }
-      stmt.free()
-
-      return results
+      return querySqlJs<T>(this.musicDb, sql, params)
     } catch (error: unknown) {
       console.error('[KodiLocalProvider] Music query error:', getErrorMessage(error))
       throw error
@@ -2088,8 +2059,7 @@ export class KodiLocalProvider implements MediaProvider {
     }
 
     try {
-      const initSqlJs = (await import('sql.js')).default
-      const SQL = await initSqlJs()
+      const SQL = await loadSqlJs()
       const buffer = fs.readFileSync(this.musicDatabasePath)
       const db = new SQL.Database(buffer)
 

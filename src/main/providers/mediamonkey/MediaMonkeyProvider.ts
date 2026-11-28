@@ -13,6 +13,7 @@
 
 import { getErrorMessage } from '../../services/utils/errorUtils'
 import type { Database } from 'sql.js'
+import { loadSqlJs, querySqlJs } from '../utils/SqlJsDatabase'
 import * as fs from 'fs'
 import * as path from 'node:path'
 import { app } from 'electron'
@@ -125,7 +126,6 @@ export class MediaMonkeyProvider implements MediaProvider {
     try {
       await this.openDatabase()
       const count = this.query<{ count: number }>(QUERY_MM_SONG_COUNT)
-      this.closeDatabase()
 
       return {
         success: true,
@@ -136,6 +136,8 @@ export class MediaMonkeyProvider implements MediaProvider {
         success: false,
         error: `Failed to connect: ${getErrorMessage(error)}`,
       }
+    } finally {
+      this.closeDatabase()
     }
   }
 
@@ -178,23 +180,25 @@ export class MediaMonkeyProvider implements MediaProvider {
   private async openDatabase(): Promise<void> {
     if (this.db) return
 
-    const initSqlJs = (await import('sql.js')).default
-    const SQL = await initSqlJs()
+    const SQL = await loadSqlJs()
+    if (this.db) return
 
     const buffer = fs.readFileSync(this.databasePath)
-    this.db = new SQL.Database(buffer)
+    const snapshot = new SQL.Database(buffer)
 
     // MediaMonkey columns are defined with COLLATE IUNICODE which sql.js doesn't support.
     // Replace all IUNICODE references with NOCASE, then export and reimport to force
     // sql.js to reparse the modified schema (in-memory modification alone isn't enough).
-    this.db.run('PRAGMA writable_schema = ON')
-    this.db.run(
-      "UPDATE sqlite_master SET sql = replace(sql, 'IUNICODE', 'NOCASE') WHERE sql LIKE '%IUNICODE%'"
-    )
-    this.db.run('PRAGMA writable_schema = OFF')
-    const fixedBuffer = this.db.export()
-    this.db.close()
-    this.db = new SQL.Database(fixedBuffer)
+    try {
+      snapshot.run('PRAGMA writable_schema = ON')
+      snapshot.run(
+        "UPDATE sqlite_master SET sql = replace(sql, 'IUNICODE', 'NOCASE') WHERE sql LIKE '%IUNICODE%'"
+      )
+      snapshot.run('PRAGMA writable_schema = OFF')
+      this.db = new SQL.Database(snapshot.export())
+    } finally {
+      snapshot.close()
+    }
   }
 
   private closeDatabase(): void {
@@ -207,17 +211,7 @@ export class MediaMonkeyProvider implements MediaProvider {
   private query<T>(sql: string, params?: (string | number | null)[]): T[] {
     if (!this.db) throw new Error('Database not open')
 
-    const stmt = this.db.prepare(sql)
-    if (params) {
-      stmt.bind(params)
-    }
-
-    const results: T[] = []
-    while (stmt.step()) {
-      results.push(stmt.getAsObject() as T)
-    }
-    stmt.free()
-    return results
+    return querySqlJs<T>(this.db, sql, params)
   }
 
   // ============================================================================
@@ -664,8 +658,7 @@ export class MediaMonkeyProvider implements MediaProvider {
     try {
       // Open database for writing via sql.js
       console.log('[MediaMonkeyProvider] Opening database for write...')
-      const initSqlJs = (await import('sql.js')).default
-      const SQL = await initSqlJs()
+      const SQL = await loadSqlJs()
       const buffer = fs.readFileSync(this.databasePath)
       const writeDb = new SQL.Database(buffer)
       console.log('[MediaMonkeyProvider] Applying IUNICODE fix...')
