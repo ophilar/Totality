@@ -35,6 +35,8 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     mockDb = {
       getSetting: vi.fn(),
       setSetting: vi.fn(),
+      compareAndSetOptimizationReview: vi.fn(),
+      getTaskHistory: vi.fn().mockReturnValue([]),
       deleteSetting: vi.fn(),
       getSettingsByPrefix: vi.fn().mockReturnValue({}),
       playbackTargetProfiles: {
@@ -140,7 +142,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     mockDb.getSetting.mockResolvedValue(JSON.stringify(preflight))
 
     await expect(service.setShowSampleApproval('sample-review', groupId, true)).resolves.toEqual([groupId])
-    const persisted = JSON.parse(mockDb.setSetting.mock.calls.at(-1)![1])
+    const persisted = JSON.parse(mockDb.compareAndSetOptimizationReview.mock.calls.at(-1)![0].value)
     expect(persisted.result.sampleGroupApprovalFingerprints[groupId]).toMatch(/^[a-f0-9]{64}$/)
     mockDb.getSetting.mockResolvedValue(JSON.stringify(persisted))
     await expect(service.getShowPreflight('sample-review')).resolves.toMatchObject({ result: { approvedSampleGroupIds: [groupId] } })
@@ -159,11 +161,11 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     }
     mockDb.getSetting.mockResolvedValue(JSON.stringify(preflight))
     await service.setShowSampleApproval('sample-review', groupId, false)
-    mockDb.setSetting.mockClear()
+    mockDb.compareAndSetOptimizationReview.mockClear()
     await expect(service.approveShowTranscode('sample-review')).rejects.toThrow('Review and approve every measured sample group')
     mockDb.getSetting.mockResolvedValue(JSON.stringify(preflight))
     await service.setShowSampleApproval('sample-review', groupId, true)
-    mockDb.getSetting.mockResolvedValue(JSON.stringify(JSON.parse(mockDb.setSetting.mock.calls.at(-1)![1])))
+    mockDb.getSetting.mockResolvedValue(JSON.stringify(JSON.parse(mockDb.compareAndSetOptimizationReview.mock.calls.at(-1)![0].value)))
     await expect(service.approveShowTranscode('sample-review')).resolves.toMatchObject({ userApproved: true, approvedSampleGroupIds: [groupId] })
   })
 
@@ -183,7 +185,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     const review = { request: { sourceId: 'src1' }, result: { preflightId: 'projection-review', batchId: 'projection-batch', measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, episodes: [representative, projected] } }
     mockDb.getSetting.mockResolvedValue(JSON.stringify(review))
     await service.setShowSampleApproval('projection-review', JSON.stringify([101, ['sample-hash']]), true)
-    const approved = JSON.parse(mockDb.setSetting.mock.calls.at(-1)![1])
+    const approved = JSON.parse(mockDb.compareAndSetOptimizationReview.mock.calls.at(-1)![0].value)
     approved.result.episodes[1].sourceSha256 = 'changed-source'
     mockDb.getSetting.mockResolvedValue(JSON.stringify(approved))
     await expect(service.approveShowTranscode('projection-review')).rejects.toThrow('Review and approve every measured sample group')
@@ -353,10 +355,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
       currentTask: null,
       queue: [],
       isPaused: false,
-      completedTasks: [
-        { id: 'task-101', type: 'transcode', label: 'Episode 101', mediaItemId: 101, batchId: 'batch_retry', status: 'completed', createdAt: '2026-01-01T00:00:00.000Z' },
-        { id: 'task-102', type: 'transcode', label: 'Episode 102', mediaItemId: 102, batchId: 'batch_retry', status: 'failed', createdAt: '2026-01-01T00:00:01.000Z' },
-      ],
+      completedTasks: [],
     })
     const sourceHash = createHash('sha256').update(await fs.readFile(sourcePath)).digest('hex')
     const episode = (mediaItemId: number) => ({
@@ -376,6 +375,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
         batchId: 'batch_retry',
         queuedAt: '2026-01-01T00:00:00.000Z',
         queuedMediaItemIds: [101, 102],
+        queuedAttempts: { 101: { taskId: 'task-101', status: 'completed' }, 102: { taskId: 'task-102', status: 'failed' } },
         userApproved: false,
         episodes: [episode(101), episode(102)],
       },
@@ -388,7 +388,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     expect(mockAddTasks.mock.calls[0][0]).toHaveLength(1)
     expect(mockAddTasks.mock.calls[0][0][0].mediaItemId).toBe(102)
     const admission = mockAddTasks.mock.calls[0][1]
-    expect(JSON.parse(admission.buildValue(result.queuedTaskIds)).result).toMatchObject({ queuedMediaItemIds: [101, 102], queuedTaskIds: ['retry-task-102'] })
+    expect(JSON.parse(admission.buildValue(result.queuedTaskIds)).result).toMatchObject({ queuedMediaItemIds: [101, 102], queuedTaskIds: ['retry-task-102'], queuedAttempts: { 101: { status: 'completed' }, 102: { taskId: 'retry-task-102', status: 'queued' } } })
     expect(mockDb.setSetting).not.toHaveBeenCalled()
   })
 })
