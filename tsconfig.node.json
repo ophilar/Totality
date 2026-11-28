@@ -8,5 +8,5 @@
     "strict": true,
     "types": ["node"]
   },
-  "include": ["vite.config.mts", "vitest.config.mts", "buildAliases.ts"]
+  "include": ["vite.config.mts", "vitest.config.mts", "vitest.upgrade.config.ts", "buildAliases.ts"]
 }

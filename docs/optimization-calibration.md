@@ -256,3 +256,10 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R1 checkpoint — direct metadata writes and browser session ownership
 
 - Mood/genre synchronization now holds source-of-truth read ownership and exclusive target ownership across external writes and local cache updates. Kodi collection reads participate in source operation protection. Browser PIN authentication consumes the database's already decrypted setting once; session validation also checks the current IP allowlist. A socket cannot switch authentication identity while retaining its operation owner; private events and completed RPC results require the original live session. Regression assertions updated. Source-level reconciliation only; integrated test execution remains pending.
+
+
+### R0/R2 checkpoint — build and dependency reconciliation
+
+- Manifest and lockfile root dependency declarations match. Current branch already specifies Electron 45, Vite 8, TypeScript 7, Vitest 5, better-sqlite3 13 and the Node 26 release toolchain. Retained all dependency versions pending registry resolution and runtime evidence; no speculative downgrades or lockfile edits.
+- Separate FFprobe worker output from the main Vite build, update worker resolution, retain locally rebuilt native SQLite binaries during packaging, target ES2022 consistently with modern runtime APIs, include the native test configuration in the project reference, and make the local build invoke the full verification gate. Existing CI workflows not changed or executed.
+- Fresh environment evidence: git ls-remote failed with DNS resolution for github.com; npm view electron failed EAI_AGAIN for registry.npmjs.org; available Node v22.16.0/npm 10.9.2. Dependency re-resolution, full typecheck/lint/tests, Electron packaging, FFmpeg paired calibration benchmarks and device acceptance remain blocked. Exact restart: supported Node 26, clean checkout of 0.9.0, npm ci, npm run verify, npm run build, and the documented R7–R9 acceptance matrix. Do not label the branch release-ready on source reconciliation alone.
