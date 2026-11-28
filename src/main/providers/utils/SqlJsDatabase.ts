@@ -25,3 +25,28 @@ export function querySqlJs<T>(database: Database, sql: string, params: (string |
     statement.free()
   }
 }
+
+/** A provider-owned read-only snapshot shared by overlapping readers.
+ * Every successful acquire must be paired with exactly one release.
+ * Opening is synchronous after WASM initialization, so publication is atomic.
+ */
+export class SqlJsReadSnapshot {
+  private database: Database | null = null
+  private readers = 0
+
+  get current(): Database | null { return this.database }
+
+  acquire(open: () => Database): void {
+    if (!this.database) this.database = open()
+    this.readers++
+  }
+
+  release(): void {
+    if (this.readers === 0) throw new Error('SQL.js snapshot released without an active reader')
+    if (--this.readers === 0) {
+      const database = this.database!
+      this.database = null
+      database.close()
+    }
+  }
+}

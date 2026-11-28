@@ -13,7 +13,7 @@
 
 import { getErrorMessage } from '../../services/utils/errorUtils'
 import type { Database } from 'sql.js'
-import { loadSqlJs, querySqlJs } from '../utils/SqlJsDatabase'
+import { loadSqlJs, querySqlJs, SqlJsReadSnapshot } from '../utils/SqlJsDatabase'
 import * as fs from 'fs'
 import * as path from 'node:path'
 import { app } from 'electron'
@@ -66,7 +66,8 @@ export class MediaMonkeyProvider implements MediaProvider {
   readonly providerType: ProviderType = 'mediamonkey'
   readonly sourceId: string
 
-  private db: Database | null = null
+  private readonly snapshot = new SqlJsReadSnapshot()
+  private get db(): Database | null { return this.snapshot.current }
   private databasePath: string = ''
   private mmVersion: 4 | 5 = 4
 
@@ -119,12 +120,14 @@ export class MediaMonkeyProvider implements MediaProvider {
   }
 
   async disconnect(): Promise<void> {
-    this.closeDatabase()
+    this.cancelScan()
   }
 
   async testConnection(): Promise<ConnectionTestResult> {
+    let acquired = false
     try {
       await this.openDatabase()
+      acquired = true
       const count = this.query<{ count: number }>(QUERY_MM_SONG_COUNT)
 
       return {
@@ -137,7 +140,7 @@ export class MediaMonkeyProvider implements MediaProvider {
         error: `Failed to connect: ${getErrorMessage(error)}`,
       }
     } finally {
-      this.closeDatabase()
+      if (acquired) this.closeDatabase()
     }
   }
 
@@ -178,11 +181,8 @@ export class MediaMonkeyProvider implements MediaProvider {
   // ============================================================================
 
   private async openDatabase(): Promise<void> {
-    if (this.db) return
-
     const SQL = await loadSqlJs()
-    if (this.db) return
-
+    this.snapshot.acquire(() => {
     const buffer = fs.readFileSync(this.databasePath)
     const snapshot = new SQL.Database(buffer)
 
@@ -195,17 +195,15 @@ export class MediaMonkeyProvider implements MediaProvider {
         "UPDATE sqlite_master SET sql = replace(sql, 'IUNICODE', 'NOCASE') WHERE sql LIKE '%IUNICODE%'"
       )
       snapshot.run('PRAGMA writable_schema = OFF')
-      this.db = new SQL.Database(snapshot.export())
+      return new SQL.Database(snapshot.export())
     } finally {
       snapshot.close()
     }
+    })
   }
 
   private closeDatabase(): void {
-    if (this.db) {
-      this.db.close()
-      this.db = null
-    }
+    this.snapshot.release()
   }
 
   private query<T>(sql: string, params?: (string | number | null)[]): T[] {
@@ -233,8 +231,11 @@ export class MediaMonkeyProvider implements MediaProvider {
       durationMs: 0,
     }
 
+    let acquired = false
+    let batchDb: ReturnType<typeof getDatabase> | undefined
     try {
       await this.openDatabase()
+      acquired = true
       const db = getDatabase()
 
       // Get total count for progress
@@ -258,6 +259,7 @@ export class MediaMonkeyProvider implements MediaProvider {
       let processedTracks = 0
 
       db.startBatch()
+      batchDb = db
 
       for (const artistRow of artists) {
         if (this.musicScanCancelled) {
@@ -351,6 +353,8 @@ export class MediaMonkeyProvider implements MediaProvider {
       }
 
       await db.endBatch()
+      batchDb = undefined
+      acquired = false
       this.closeDatabase()
 
       if (this.musicScanCancelled) {
@@ -372,7 +376,12 @@ export class MediaMonkeyProvider implements MediaProvider {
     } catch (error) {
       result.success = false
       result.errors.push(getErrorMessage(error))
-      this.closeDatabase()
+    } finally {
+      try {
+        if (batchDb) await batchDb.endBatch()
+      } finally {
+        if (acquired) this.closeDatabase()
+      }
     }
 
     result.durationMs = Date.now() - startTime
