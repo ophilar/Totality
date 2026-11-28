@@ -36,9 +36,16 @@ export class SqlJsReadSnapshot {
 
   get current(): Database | null { return this.database }
 
-  acquire(open: () => Database): void {
-    if (!this.database) this.database = open()
+  retain(): boolean {
+    if (!this.database) return false
     this.readers++
+    return true
+  }
+
+  acquire(open: () => Database): void {
+    if (this.retain()) return
+    this.database = open()
+    this.readers = 1
   }
 
   release(): void {

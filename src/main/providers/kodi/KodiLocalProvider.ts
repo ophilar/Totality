@@ -153,10 +153,7 @@ export class KodiLocalProvider implements MediaProvider {
    * Open the Kodi database for reading
    */
   private async openDatabase(): Promise<void> {
-    if (this.db) {
-      this.videoSnapshot.acquire(() => { throw new Error('Video snapshot unexpectedly unavailable') })
-      return
-    }
+    if (this.videoSnapshot.retain()) return
 
     if (!this.databasePath) {
       throw new Error('Database path not configured')
@@ -1024,6 +1021,10 @@ export class KodiLocalProvider implements MediaProvider {
         const audioStreamsByFile = this.getAudioStreamsByFileId()
 
         for (let i = 0; i < filePaths.length; i++) {
+          if (this.scanCancelled) {
+            result.cancelled = true
+            break
+          }
           const inputFilePath = filePaths[i]
 
           onProgress?.({
@@ -1095,6 +1096,11 @@ export class KodiLocalProvider implements MediaProvider {
               }
             }
 
+            if (this.scanCancelled) {
+              result.cancelled = true
+              break
+            }
+
             // Convert to MediaItem and save
             const mediaItem = MediaConverter.toMediaItem(metadata, { sourceId: this.sourceId, sourceType: this.providerType, libraryId })
 
@@ -1116,7 +1122,8 @@ export class KodiLocalProvider implements MediaProvider {
         this.closeDatabase()
       }
 
-      result.success = result.errors.length === 0
+      result.cancelled = result.cancelled || this.scanCancelled
+      result.success = !result.cancelled && result.errors.length === 0
       result.durationMs = Date.now() - startTime
 
       console.log(`[KodiLocalProvider ${this.sourceId}] Targeted scan complete: ${result.itemsScanned} items updated in ${result.durationMs}ms`)
@@ -1482,10 +1489,7 @@ export class KodiLocalProvider implements MediaProvider {
    * Returns true if music database is available, false otherwise
    */
   private async openMusicDatabase(): Promise<boolean> {
-    if (this.musicDb) {
-      this.musicSnapshot.acquire(() => { throw new Error('Music snapshot unexpectedly unavailable') })
-      return true
-    }
+    if (this.musicSnapshot.retain()) return true
 
     // Try to find the music database path from the video database path
     if (!this.musicDatabasePath && this.databasePath) {
