@@ -50,6 +50,7 @@ vi.mock('../../src/main/services/LiveMonitoringService', () => ({
 // Import after mocks
 import { TaskQueueService, TaskDefinition } from '../../src/main/services/TaskQueueService'
 import { sourceMutations } from '../../src/main/services/utils/sourceMutationGate'
+import { beginOptimizationArtifactCleanup } from '../../src/main/services/transcoding/OptimizationArtifactGate'
 
 describe('TaskQueueService', () => {
   let service: TaskQueueService
@@ -517,6 +518,22 @@ describe('TaskQueueService', () => {
         quality_tier: '1080p', video_savings_bytes: 120, estimated_savings_bytes: 300, issues: '["Keep this review"]',
       })
       expect(service.getQueueState().queue).toEqual([])
+    })
+
+    it('rejects optimization admissions during artifact cleanup while preserving unrelated tasks', () => {
+      const release = beginOptimizationArtifactCleanup()
+      try {
+        expect(() => service.addTask({ type: 'optimization-calibration', label: 'Calibration' })).toThrow('Optimization artifact cleanup is in progress')
+        expect(() => service.addTasks([
+          { type: 'transcode', mediaItemId: 1, label: 'Film' },
+        ])).toThrow('Optimization artifact cleanup is in progress')
+        expect(() => service.addTask({ type: 'optimization-preflight', label: 'Preflight' })).toThrow('Optimization artifact cleanup is in progress')
+        const ordinary = service.addTask({ type: 'quality-analysis', label: 'Quality' })
+        expect(service.getQueueState().queue.map(task => task.id)).toEqual([ordinary])
+      } finally {
+        release()
+      }
+      expect(service.addTask({ type: 'optimization-calibration', label: 'Calibration' })).toBeTruthy()
     })
 
     it('rejects admission of tasks targeting a source under mutation', () => {

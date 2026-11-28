@@ -275,3 +275,9 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 - Hold execution while restoring pending tasks, reconciling background preflight records, and admitting recovery analysis. This avoids completing restored work before legacy reconciliation has deduplicated its persisted record. Pause/yield requeue transactions now precede in-memory publication, and failed persistence retains a pending transition with the queue paused until retry. Queue mutations cannot bypass the pending transition. Shutdown persistence retries outstanding transitions. Added regression cases for startup ordering and requeue persistence failure. Source-reconciled; runtime tests remain pending.
 
 - Follow-up to 42e7d0f: recover the durable queue before registering IPC, starting the web server or initializing monitoring producers; release execution only once the application is initialized. New task admission rejects affected source identities while a mutation is in progress, including all-or-none admission checks for batches. Tests cover explicit startup release and source mutation admission. Fresh executable-checkout attempt: Node v22.16.0, npm 10.9.2; github.com DNS resolution failed and registry.npmjs.org did not resolve. No CI dispatch.
+
+
+### R3/R6 checkpoint — artifact cleanup admission
+
+- Introduced one process-local cleanup gate shared by optimization artifact operations and all queue admission paths. While cleanup owns the gate, calibration, preflight and transcode admissions and approval changes are rejected; ordinary tasks remain available. The gate is released in cleanup's finally block. Added regression coverage for cleanup-time admission. No removal of measured workflows or coverage.
+- Fresh executable-checkout retry: Node v22.16.0/npm 10.9.2; git returned Could not resolve host: github.com; npm registry returned EAI_AGAIN. Full runtime verification and benchmark gates remain open. No CI dispatch.

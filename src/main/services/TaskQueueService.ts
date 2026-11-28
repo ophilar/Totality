@@ -19,6 +19,7 @@ import { safeSend } from '../ipc/utils/safeSend'
 import { emitNotificationCreated } from '../ipc/utils/notificationEmitter'
 import { getSourceManager } from './SourceManager'
 import { blocksSourceTask } from './utils/sourceMutationGate'
+import { assertOptimizationTaskAdmission } from './transcoding/OptimizationArtifactGate'
 import { getSeriesCompletenessService } from './SeriesCompletenessService'
 import { getMovieCollectionService } from './MovieCollectionService'
 import { getMusicBrainzService, MusicBrainzReleaseDataNotFoundError } from './MusicBrainzService'
@@ -121,6 +122,7 @@ export class TaskQueueService {
    * Add a task to the queue
    */
   addTask(definition: TaskDefinition): string {
+    assertOptimizationTaskAdmission(definition.type)
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
     if (definition.sourceId && blocksSourceTask(definition.sourceId)) throw new Error('Media source is being changed')
     if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
@@ -191,6 +193,7 @@ export class TaskQueueService {
    * Add multiple tasks to the queue
    */
   addTasks(definitions: TaskDefinition[], review?: Omit<QueueReviewUpdate, 'value'> & { buildValue: (taskIds: string[]) => string }): string[] {
+    for (const definition of definitions) assertOptimizationTaskAdmission(definition.type)
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
     if (definitions.some(definition => definition.sourceId && blocksSourceTask(definition.sourceId))) throw new Error('Media source is being changed')
     if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
