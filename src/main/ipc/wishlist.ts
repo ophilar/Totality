@@ -2,7 +2,7 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { shell, dialog, BrowserWindow } from 'electron'
 import { promises as fs } from 'fs'
 import { getDatabase } from '../database/getDatabase'
-import { safeSend } from './utils/safeSend'
+import { safeSend, getWindowFromEvent } from './utils/safeSend'
 import { getStoreSearchService } from '../services/StoreSearchService'
 import { getTMDBService } from '../services/TMDBService'
 import type { WishlistItem } from '../types/database'
@@ -263,7 +263,7 @@ export function registerWishlistHandlers() {
    */
   createIpcHandlerWithEvent(IPC_CHANNELS.wishlistExportCsv, async (event) => {
     try {
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
       if (!win) throw new Error('No window found')
 
       // Show save dialog

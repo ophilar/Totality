@@ -1,7 +1,7 @@
 import type { WebContents } from 'electron'
 import { BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../../shared/ipcChannels'
-import { safeSend } from './safeSend'
+import { getWebServerService } from '../../services/WebServerService'
 
 export type ActivityOperationKind = 'duplicate-scan' | 'ai-report' | 'timeline' | 'plex-playlist' | 'update-download' | 'sonarr-wait' | 'optimization-preflight'
 export type ActivityOperationState = 'running' | 'pausing' | 'paused' | 'cancelling' | 'finishing' | 'completed' | 'cancelled' | 'partial' | 'failed'
@@ -253,7 +253,7 @@ export class OperationRequestRegistry {
       for (const window of BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.operationsUpdated, this.getSnapshot(window.webContents.id))
       }
-      safeSend(null, IPC_CHANNELS.operationsUpdated, this.getSnapshot())
+      getWebServerService()?.broadcastOwnerEvent(IPC_CHANNELS.operationsUpdated, id => [this.getSnapshot(id)])
       return
     }
     const owner = this.owners.get(ownerId) ?? fallbackOwner ?? [...this.requests.values()].find(entry => entry.ownerId === ownerId)?.owner
