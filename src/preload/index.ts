@@ -755,7 +755,6 @@ const electronAPI = {
   timelinesGetPlaylists: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.timelinesGetPlaylists, sourceId),
   transcodingGetCapabilities: (refresh = false) => ipcRenderer.invoke(IPC_CHANNELS.transcodingGetCapabilities, refresh),
   transcodingPreflightRemux: (mediaItemId: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPreflightRemux, mediaItemId),
-  transcodingTranscode: (mediaItemId: number, options: TranscodeOptions, requestId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingTranscode, mediaItemId, options, requestId),
   transcodingCancel: (mediaItemId?: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingCancel, mediaItemId),
   onTranscodingProgress: (callback: (data: { requestId: string; mediaItemId: number; progress: number }) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, data: { requestId: string; mediaItemId: number; progress: number }) => callback(data)
@@ -1881,7 +1880,6 @@ interface ExistingElectronAPI {
   timelinesCancel: (requestId: string) => Promise<void>
   transcodingGetCapabilities: (refresh?: boolean) => Promise<TranscodingCapabilities>
   transcodingPreflightRemux: (mediaItemId: number) => Promise<unknown>
-  transcodingTranscode: (mediaItemId: number, options: TranscodeOptions, requestId: string) => Promise<{ outputPath: string; outputSize: number }>
   transcodingCancel: (mediaItemId?: number) => Promise<boolean>
   onTranscodingProgress: (callback: (data: { requestId: string; mediaItemId: number; progress: number }) => void) => () => void
   duplicatesGetPending: (sourceId?: string) => Promise<MediaDuplicate[]>

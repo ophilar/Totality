@@ -9,6 +9,9 @@
  */
 
 import crypto from 'crypto'
+import { EventEmitter } from 'node:events'
+import type { WebContents } from 'electron'
+import { OperationRequestRegistry } from '@main/ipc/utils/OperationRequestRegistry'
 
 // Mock getDatabase and getCredentialEncryptionService before importing the module
 const mockGetSetting = vi.fn<(key: string) => string | null>().mockReturnValue(null)
@@ -611,5 +614,37 @@ describe('session limits per IP', () => {
     sessions.set('token-b-0', { expiresAt: Date.now() + 60000, ip: '10.0.0.1' })
     enforceSessionLimit(sessions, '192.168.1.1')
     expect(sessions.has('token-b-0')).toBe(true) // other IP untouched
+  })
+})
+
+
+describe('web operation ownership', () => {
+  function connection() {
+    return Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), clientIp: '127.0.0.1' })
+  }
+
+  it('provides stable distinct owner IDs and cancels only the disconnected owner', () => {
+    const server = new WebServerService(new Map())
+    const bridge = server as unknown as { createRpcEvent: (ws: unknown) => { sender: WebContents } }
+    const registry = new OperationRequestRegistry()
+    const socketA = connection()
+    const socketB = connection()
+    const a = bridge.createRpcEvent(socketA).sender
+    const b = bridge.createRpcEvent(socketB).sender
+    expect(a.id).toBeLessThan(0)
+    expect(a.id).toBe(bridge.createRpcEvent(socketA).sender.id)
+    expect(a.id).not.toBe(b.id)
+    const first = registry.register(a, 'same-id', { kind: 'duplicate-scan', label: 'A' })
+    const second = registry.register(b, 'same-id', { kind: 'duplicate-scan', label: 'B' })
+    expect(registry.getSnapshot(a.id).operations.map(operation => operation.label)).toEqual(['A'])
+    expect(registry.getSnapshot(b.id).operations.map(operation => operation.label)).toEqual(['B'])
+    socketA.readyState = 3
+    socketA.emit('close')
+    expect(first.signal.aborted).toBe(true)
+    expect(second.signal.aborted).toBe(false)
+    expect(registry.getSnapshot(a.id).operations).toEqual([])
+    expect(registry.getSnapshot(b.id).operations).toHaveLength(1)
+    first.dispose()
+    second.dispose()
   })
 })

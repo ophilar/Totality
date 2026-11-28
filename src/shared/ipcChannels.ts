@@ -348,7 +348,6 @@ export const IPC_CHANNELS = {
   transcodingQueueShow: 'transcoding:queueShow',
   transcodingRefreshCapabilities: 'transcoding:refreshCapabilities',
   transcodingSetSelectedGpu: 'transcoding:setSelectedGpu',
-  transcodingTranscode: 'transcoding:transcode',
   webAccessGetStatus: 'webAccess:getStatus',
   webAccessStart: 'webAccess:start',
   webAccessStop: 'webAccess:stop',
