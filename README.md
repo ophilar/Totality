@@ -180,8 +180,8 @@ Manage long-running operations:
 git clone https://github.com/bbidwell85/totality.git
 cd totality
 
-# Install dependencies
-npm install
+# Install dependencies with the committed lockfile (Node.js 26, as in the release workflow)
+npm ci
 
 # Start development mode
 npm run electron:dev
@@ -283,21 +283,20 @@ src/
 ```bash
 npm run electron:dev   # Start Vite + Electron together (recommended)
 npm run build          # TypeScript + Vite + Electron Builder
-npm run lint           # Run ESLint
+npm run lint           # Run Oxlint
 npm run test           # Run Vitest in watch mode
-npm run test:run       # Run all tests once
+npm run test:run       # Portable Vitest suite
+npm run test:native    # Production SQLite, upgrade and transaction tests using Electron's ABI
+npm run verify         # Typecheck, lint, portable suite and native suite
 npm run test:coverage  # Run tests with coverage
 ```
 
 ### Tech Stack
 
-- **Electron** 27 - Desktop framework
-- **React** 18 - UI framework
-- **TypeScript** - Type safety
-- **Vite** 5 - Build tool
-- **Tailwind CSS** - Styling
-- **SQL.js** - SQLite database (in-memory with disk persistence)
-- **Axios** - HTTP client
+- **Electron**, **React**, **TypeScript**, **Vite** and **Tailwind CSS** — versions in the manifest and lockfile.
+- **better-sqlite3** — application database, using native SQLite and WAL.
+- **SQL.js** — external Kodi Local and MediaMonkey database readers.
+- **SQLite Wasm** — portable database-service tests; native-driver tests run separately.
 
 ## API Integrations
 

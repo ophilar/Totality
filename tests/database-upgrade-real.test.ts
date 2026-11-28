@@ -17,9 +17,7 @@ afterEach(() => {
 })
 
 test('upgrades a real upstream 0.4.2 database and preserves user data', () => {
-  const schemaSource = readFileSync('legacy/src/main/database/schema.ts', 'utf8')
-  const schema = schemaSource.split('`')[1]
-  expect(schemaSource.split('`')).toHaveLength(3)
+  const schema = readFileSync(new URL('./fixtures/database/upstream-0.4.2.sql', import.meta.url), 'utf8')
 
   temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-upgrade-'))
   const databasePath = join(temporaryDirectory, 'totality-v2.db')
@@ -105,6 +103,45 @@ test('global TV search returns the series TMDB identity using production SQLite 
     expect(results.tvShows).toHaveLength(1)
     expect(results.tvShows[0].tmdb_id).toBe('999')
   } finally {
+    service.close()
+  }
+})
+
+
+test('commits reviewed queue admission and terminal outcomes on the production SQLite driver', () => {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-native-queue-'))
+  const databasePath = join(temporaryDirectory, 'totality-v2.db')
+  const service = new BetterSQLiteService(databasePath)
+  service.initialize()
+  const inspect = new Database(databasePath)
+  const key = 'transcoding.preflight.native'
+  const initial = JSON.stringify({ result: { preflightId: 'native', batchId: 'batch-native', queuedTaskIds: [] } })
+  const admitted = JSON.stringify({ result: { preflightId: 'native', batchId: 'batch-native', queuedTaskIds: ['task-native'], queuedAttempts: { 7: { taskId: 'task-native', status: 'queued' } } } })
+  const pending = { taskId: 'task-native', type: 'transcode', label: 'Film', createdAt: '2026-01-01T00:00:00Z' }
+  const terminal = { ...pending, mediaItemId: 7, batchId: 'batch-native', preflightId: 'native', status: 'cancelled', completedAt: '2026-01-01T00:01:00Z' }
+  try {
+    inspect.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(key, initial)
+    inspect.exec("CREATE TRIGGER reject_pending BEFORE INSERT ON pending_tasks BEGIN SELECT RAISE(ABORT, 'pending rejected'); END")
+    expect(() => service.savePendingTasks([pending], true, [], { key, expected: initial, value: admitted })).toThrow('pending rejected')
+    expect(service.getRawSetting(key)).toBe(initial)
+    expect(service.getPendingTasks()).toEqual([])
+    inspect.exec('DROP TRIGGER reject_pending')
+    service.savePendingTasks([pending], true, [], { key, expected: initial, value: admitted })
+    expect(service.getRawSetting(key)).toBe(admitted)
+    expect(service.getPendingTasks().map(task => task.taskId)).toEqual(['task-native'])
+    inspect.exec("CREATE TRIGGER reject_terminal BEFORE INSERT ON task_history BEGIN SELECT RAISE(ABORT, 'terminal rejected'); END")
+    expect(() => service.savePendingTasks([], true, [terminal])).toThrow('terminal rejected')
+    expect(service.getRawSetting(key)).toBe(admitted)
+    expect(service.getPendingTasks()).toHaveLength(1)
+    inspect.exec('DROP TRIGGER reject_terminal')
+    service.savePendingTasks([], true, [terminal])
+    expect(service.getPendingTasks()).toEqual([])
+    expect(JSON.parse(service.getRawSetting(key)!).result.queuedAttempts[7]).toEqual({ taskId: 'task-native', status: 'cancelled' })
+    expect(service.getTaskHistory()[0]).toMatchObject({ taskId: 'task-native', status: 'cancelled' })
+    expect(inspect.pragma('integrity_check')).toEqual([{ integrity_check: 'ok' }])
+    expect(inspect.pragma('foreign_key_check')).toEqual([])
+  } finally {
+    inspect.close()
     service.close()
   }
 })
