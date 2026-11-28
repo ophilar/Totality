@@ -49,6 +49,7 @@ vi.mock('../../src/main/services/LiveMonitoringService', () => ({
 
 // Import after mocks
 import { TaskQueueService, TaskDefinition } from '../../src/main/services/TaskQueueService'
+import { sourceMutations } from '../../src/main/services/utils/sourceMutationGate'
 
 describe('TaskQueueService', () => {
   let service: TaskQueueService
@@ -516,6 +517,35 @@ describe('TaskQueueService', () => {
         quality_tier: '1080p', video_savings_bytes: 120, estimated_savings_bytes: 300, issues: '["Keep this review"]',
       })
       expect(service.getQueueState().queue).toEqual([])
+    })
+
+    it('rejects admission of tasks targeting a source under mutation', () => {
+      sourceMutations.add('retiring')
+      try {
+        expect(() => service.addTask({ type: 'source-scan', label: 'Retiring', sourceId: 'retiring' })).toThrow('Media source is being changed')
+        expect(() => service.addTasks([
+          { type: 'source-scan', label: 'Other', sourceId: 'other' },
+          { type: 'source-scan', label: 'Retiring', sourceId: 'retiring' },
+        ])).toThrow('Media source is being changed')
+        expect(service.getQueueState().queue).toEqual([])
+        expect(getDatabase().getPendingTasks()).toEqual([])
+      } finally {
+        sourceMutations.delete('retiring')
+      }
+    })
+
+    it('holds recovered execution until application startup explicitly releases it', async () => {
+      const id = service.addTask({ type: 'quality-analysis', label: 'Refresh quality' })
+      const restored = new TaskQueueService()
+      const internal = restored as unknown as { executeTask(task: unknown): Promise<void> }
+      const execute = vi.spyOn(internal, 'executeTask').mockResolvedValue(undefined)
+      await restored.loadPersistedHistory(async () => restored.resumeQueue(), true)
+      expect(execute).not.toHaveBeenCalled()
+      expect(restored.getQueueState().currentTask).toBeNull()
+      restored.startRecoveredQueue()
+      await restored.waitForTask(id)
+      expect(execute).toHaveBeenCalledOnce()
+      service = restored
     })
 
     it('holds restored tasks until startup reconciliation finishes', async () => {

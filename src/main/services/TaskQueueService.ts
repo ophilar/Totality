@@ -82,6 +82,7 @@ export class TaskQueueService {
   private pendingTerminalTask: QueuedTask | null = null
   private recoveryFailed = false
   private recoveryInProgress = false
+  private executionDeferred = false
   private pendingRequeue: { task: QueuedTask; front: boolean } | null = null
   private isPaused = false
   private isProcessing = false
@@ -121,6 +122,7 @@ export class TaskQueueService {
    */
   addTask(definition: TaskDefinition): string {
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
+    if (definition.sourceId && blocksSourceTask(definition.sourceId)) throw new Error('Media source is being changed')
     if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
     // Check for duplicate: same type + sourceId + libraryId already queued or running
     const isDuplicate = (t: QueuedTask) => {
@@ -190,6 +192,7 @@ export class TaskQueueService {
    */
   addTasks(definitions: TaskDefinition[], review?: Omit<QueueReviewUpdate, 'value'> & { buildValue: (taskIds: string[]) => string }): string[] {
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
+    if (definitions.some(definition => definition.sourceId && blocksSourceTask(definition.sourceId))) throw new Error('Media source is being changed')
     if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
     if (definitions.some(definition => definition.type === 'transcode')) {
       if (definitions.some(definition => definition.type !== 'transcode')) throw new Error('Optimization batches must contain only transcode tasks')
@@ -467,9 +470,10 @@ export class TaskQueueService {
   /**
    * Load persisted task history from database on startup
    */
-  async loadPersistedHistory(reconcile?: () => Promise<void>): Promise<void> {
+  async loadPersistedHistory(reconcile?: () => Promise<void>, deferExecution = false): Promise<void> {
     if (this.recoveryInProgress) throw new Error('Task queue recovery is already in progress')
     this.recoveryInProgress = true
+    this.executionDeferred = deferExecution
     try {
       await this.loadPersistedHistoryInternal()
       await reconcile?.()
@@ -480,6 +484,13 @@ export class TaskQueueService {
     } finally {
       this.recoveryInProgress = false
     }
+    if (!deferExecution) void this.processNext()
+  }
+
+  /** Called after startup recovery and application endpoint initialization. */
+  startRecoveredQueue(): void {
+    if (this.recoveryInProgress || this.recoveryFailed) throw new Error('Task queue recovery has not completed')
+    this.executionDeferred = false
     void this.processNext()
   }
 
@@ -673,7 +684,7 @@ export class TaskQueueService {
 
   private async processNext(): Promise<void> {
     // Don't start if paused, already processing, or queue is empty
-    if (this.recoveryInProgress || this.recoveryFailed || this.shuttingDown || this.isPaused || this.isProcessing || this.pendingTerminalTask || this.pendingRequeue || this.queue.length === 0) {
+    if (this.executionDeferred || this.recoveryInProgress || this.recoveryFailed || this.shuttingDown || this.isPaused || this.isProcessing || this.pendingTerminalTask || this.pendingRequeue || this.queue.length === 0) {
       // If queue is empty and we paused monitoring, resume after a brief delay
       // to allow post-scan operations (auto-completeness, quality analysis) to finish
       if (!this.shuttingDown && !this.recoveryInProgress && this.queue.length === 0 && !this.currentTask && this.monitoringWasPausedByUs && !this.monitoringResumeTimer) {
