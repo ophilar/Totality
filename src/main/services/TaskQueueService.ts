@@ -121,6 +121,7 @@ export class TaskQueueService {
    */
   addTask(definition: TaskDefinition): string {
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
+    if (this.pendingTerminalTask) throw new Error('Task queue has an uncommitted terminal result; resume the queue to retry persistence')
     // Check for duplicate: same type + sourceId + libraryId already queued or running
     const isDuplicate = (t: QueuedTask) => {
       if (definition.type === 'optimization-preflight') {
