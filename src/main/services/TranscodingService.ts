@@ -1,3 +1,4 @@
+import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { spawn } from 'child_process'
 import * as fs from 'fs/promises'
@@ -432,7 +433,6 @@ export class TranscodingService {
   private measuredOptimizationService = new MeasuredOptimizationService()
   private optimizationCandidateService = new OptimizationCandidateService()
   private activePreflights = 0
-  private artifactCleanupInProgress = false
   private sampleCacheLastPrunedAt = 0
   private sampleCachePrunePromise: Promise<void> | null = null
   private readonly sampleCacheUsers = new Map<string, number>()
@@ -620,7 +620,7 @@ export class TranscodingService {
    * Cached files referenced by reviews or active work must remain available.
    */
   private async pruneMeasuredSamples(failOnError = false): Promise<void> {
-    if (this.artifactCleanupInProgress || this.activePreflights > 0) return
+    if (isOptimizationArtifactCleanupInProgress() || this.activePreflights > 0) return
     if (Date.now() - this.sampleCacheLastPrunedAt < APP_CONFIG.transcoding.measuredSampleCache.pruneIntervalMs) return
     if (this.sampleCachePrunePromise) return this.sampleCachePrunePromise
     const prune = (async () => {
@@ -670,21 +670,17 @@ export class TranscodingService {
     return this.sampleCachePrunePromise
   }
 
-  private assertArtifactsAvailable(): void {
-    if (this.artifactCleanupInProgress) throw new Error('Optimization artifact cleanup is in progress')
-  }
-
   private transientSampleDirectory(preflightId: string): string {
     if (!/^[a-zA-Z0-9_-]+$/.test(preflightId) || preflightId.toLowerCase() === 'cache') throw new Error('Invalid preflight sample directory')
     return path.resolve(app.getPath('userData'), 'transcoding-samples', preflightId)
   }
 
   async cleanupMeasuredSamples(): Promise<void> {
-    this.assertArtifactsAvailable()
+    assertOptimizationArtifactsAvailable()
     if (this.activePreflights > 0 || this.activeJobs.size > 0) throw new Error('Optimization artifacts cannot be cleaned while an optimization review or execution is running')
     const activeOptimizationTask = getTaskQueueService().getTasks().find(task => task.type === 'optimization-preflight' || task.type === 'optimization-calibration' || task.type === TaskType.Transcode)
     if (activeOptimizationTask) throw new Error(`Optimization artifacts cannot be cleaned while ${activeOptimizationTask.label.toLowerCase()} is running`)
-    this.artifactCleanupInProgress = true
+    const releaseCleanup = beginOptimizationArtifactCleanup()
     try {
     if (this.sampleCachePrunePromise) await this.sampleCachePrunePromise
     const db = getDatabase()
@@ -730,7 +726,7 @@ export class TranscodingService {
       settings: artifactSettings.length,
     })
     } finally {
-      this.artifactCleanupInProgress = false
+      releaseCleanup()
     }
   }
 
@@ -755,12 +751,12 @@ export class TranscodingService {
     parameterPreview?: boolean
     onMeasuredCandidates?: (candidates: MeasuredCandidate[], complete: boolean, calibrationScopeKey?: string, maximumRate?: number, rateLimits?: EncoderRateLimits) => Promise<void>
   }): Promise<ShowTranscodePreflight> {
-    this.assertArtifactsAvailable()
+    assertOptimizationArtifactsAvailable()
     if (operation?.preflightId !== undefined) this.transientSampleDirectory(operation.preflightId)
     // Run cache maintenance after preflight, never on the critical response path.
     // If a prior maintenance sweep is deleting entries, wait for it before reading.
     if (this.sampleCachePrunePromise) await this.sampleCachePrunePromise
-    this.assertArtifactsAvailable()
+    assertOptimizationArtifactsAvailable()
     this.activePreflights++
     try {
     operation?.signal.throwIfAborted()
@@ -1538,7 +1534,7 @@ export class TranscodingService {
   }
 
   async preflightRemux(mediaItemId: number): Promise<ShowTranscodePreflight> {
-    this.assertArtifactsAvailable()
+    assertOptimizationArtifactsAvailable()
     this.activePreflights++
     try {
     const item = await this.assertAuthorizedItem(mediaItemId)
@@ -1577,7 +1573,7 @@ export class TranscodingService {
   }
 
   async queueShowTranscode(preflightId: string): Promise<{ batchId: string; queuedMediaItemIds: number[]; queuedTaskIds: string[] }> {
-    this.assertArtifactsAvailable()
+    assertOptimizationArtifactsAvailable()
     const preflight = await this.requireSavedReview(preflightId)
     if ((preflight.result.measurementVersion !== MEASUREMENT_VERSION || preflight.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION) && preflight.result.episodes.some(episode => episode.params?.measuredCandidate)) throw new Error('Measurement or search policy changed; run preflight again before queuing this plan')
     const retryableMediaItemIds = preflight.result.queuedAt
@@ -1641,7 +1637,7 @@ export class TranscodingService {
       options: this.reviewedExecutionOptions(preflight.result, episode)
     }))
     getLoggingService().info('[TVOptimization]', `Queue requested: preflight=${preflightId}, batch=${preflight.result.batchId}, eligibleEpisodes=${queueableEpisodes.length}, userApproved=${preflight.result.userApproved}`)
-    this.assertArtifactsAvailable()
+    assertOptimizationArtifactsAvailable()
     const taskIds = getTaskQueueService().addTasks(tasks, {
       key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`,
       expected: JSON.stringify(preflight),
@@ -1723,7 +1719,9 @@ export class TranscodingService {
   }
 
   async setShowSampleApproval(preflightId: string, groupId: string, approved: boolean): Promise<string[]> {
+    assertOptimizationArtifactsAvailable()
     const preflight = await this.requireSavedReview(preflightId)
+    assertOptimizationArtifactsAvailable()
     const fingerprint = this.getSampleGroupFingerprints(preflight.result).get(groupId)
     if (!fingerprint) throw new Error('The sample group is no longer part of this review')
     const sampleGroupApprovalFingerprints = { ...preflight.result.sampleGroupApprovalFingerprints }
@@ -2434,7 +2432,7 @@ export class TranscodingService {
     }
 
     if (await db.getSetting(`transcoding.activation.${mediaItemId}`)) throw new Error('Previous activation must be recovered before starting another transcode')
-    this.assertArtifactsAvailable()
+    assertOptimizationArtifactsAvailable()
     if (this.activeJobs.has(mediaItemId)) throw new Error('A transcode is already active for this media item')
     const controller = new AbortController()
     const jobState = { controller, committing: false }
@@ -3151,7 +3149,7 @@ export class TranscodingService {
   async discardTaskSamples(task: QueuedTask): Promise<void> {
     const payload = (task.options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload
     if (!payload?.preflightId) return
-    this.assertArtifactsAvailable()
+    assertOptimizationArtifactsAvailable()
     const directory = this.transientSampleDirectory(payload.preflightId)
     for (const sample of payload.samplePaths ?? []) {
       const relative = path.relative(directory, path.resolve(sample))
@@ -3167,7 +3165,7 @@ export class TranscodingService {
   }
 
   private assertReviewDiscardable(preflightId: string): void {
-    this.assertArtifactsAvailable()
+    assertOptimizationArtifactsAvailable()
     if (this.activePreflights > 0) throw new Error('Cannot discard a review while preflight is running')
     if (getTaskQueueService().getTasks().some(task => {
       const options = task.options as { preflightId?: string; queuePayload?: QueuedTranscodePayload } | undefined
@@ -3270,7 +3268,9 @@ export class TranscodingService {
   }
 
   async approveShowTranscode(preflightId: string): Promise<ShowTranscodePreflight> {
+    assertOptimizationArtifactsAvailable()
     let preflight = await this.requireSavedReview(preflightId)
+    assertOptimizationArtifactsAvailable()
     const expected = JSON.stringify(preflight)
     if ((preflight.result.measurementVersion !== MEASUREMENT_VERSION || preflight.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION) && preflight.result.episodes.some(episode => episode.params?.measuredCandidate)) throw new Error('Measurement or search policy changed; run preflight again before approving this plan')
     preflight = { ...preflight, result: this.withCurrentSampleApprovals(preflight.result) }
