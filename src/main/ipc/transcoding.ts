@@ -11,6 +11,7 @@ import { MediaPathAuthorization } from '@main/services/MediaPathAuthorization'
 import { getErrorMessage } from './utils'
 import { getTaskQueueService } from '@main/services/TaskQueueService'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
+import { SHOW_PREFLIGHT_SETTING_PREFIX } from '@main/services/MeasuredOptimizationPolicy'
 
 const ShowQuarantineIdentitySchema = z.tuple([
   NonEmptyStringSchema,
@@ -36,7 +37,12 @@ interface PersistedBackgroundPreflight {
   activity?: { state?: string; outcome?: { message?: string } }
 }
 
-function queuePreflight(requestId: string, preflightRequest: ShowTranscodeRequest, preflightId = `preflight_${requestId}`, batchId = `batch_${requestId}`): string {
+function queuePreflight(requestId: string, preflightRequest: ShowTranscodeRequest, recoveredIdentity?: Pick<PersistedBackgroundPreflight, 'preflightId' | 'batchId'>): string {
+  const preflightId = recoveredIdentity?.preflightId ?? `preflight_${requestId}`
+  const batchId = recoveredIdentity?.batchId ?? `batch_${requestId}`
+  if (!recoveredIdentity && getDatabase().getRawSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`) !== null) {
+    throw new Error('Optimization preflight identity already has a saved review; use a new request identity')
+  }
   const mediaItem = preflightRequest.mediaItemId === undefined
     ? null
     : getDatabase().media.getItemById(preflightRequest.mediaItemId)
@@ -92,7 +98,7 @@ export async function resumeBackgroundPreflights(): Promise<void> {
         if (payload.requestId !== requestId || payload.preflightId !== record.preflightId || payload.batchId !== record.batchId || JSON.stringify(payload.request) !== JSON.stringify(record.request)) throw new Error('Restored preflight does not match the background record')
         continue
       }
-      queuePreflight(requestId, record.request, record.preflightId, record.batchId)
+      queuePreflight(requestId, record.request, record)
     } catch (error) {
       getLoggingService().error('[TVOptimization]', `Could not resume background preflight record: key=${key}`, getErrorMessage(error))
     }
@@ -176,9 +182,8 @@ export function registerTranscodingHandlers(): void {
 
   createValidatedIpcHandler(IPC_CHANNELS.transcodingDiscardShow, QueueShowTranscodeSchema, async (preflightId) => getTranscodingService().discardShowPreflight(preflightId))
   createValidatedIpcHandler(IPC_CHANNELS.transcodingOpenShowSample, z.tuple([NonEmptyStringSchema, z.number().int().positive(), z.number().int().nonnegative()]), async (preflightId, mediaItemId, index) => {
-    const saved = await getDatabase().config.getSetting(`transcoding.preflight.${preflightId}`)
-    if (!saved) throw new Error('Sample plan no longer exists')
-    const plan = JSON.parse(saved) as { result: import('@main/services/TranscodingService').ShowTranscodePreflight }
+    const plan = await getTranscodingService().getShowPreflight(preflightId)
+    if (!plan) throw new Error('Sample plan no longer exists')
     const sample = plan.result.episodes.find(episode => episode.mediaItemId === mediaItemId)?.samplePaths?.[index]
     if (!sample) throw new Error('Sample is not part of the reviewed plan')
     const error = await shell.openPath(sample)

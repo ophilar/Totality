@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { getOptimizationQualityChoices, getTranscodingService } from '../../../../src/main/services/TranscodingService'
 import { PreflightShowTranscodeSchema } from '../../../../src/main/validation/schemas'
-import { resumeBackgroundPreflights } from '../../../../src/main/ipc/transcoding'
+import { registerTranscodingHandlers, resumeBackgroundPreflights } from '../../../../src/main/ipc/transcoding'
+import { ipcMain } from 'electron'
+import { IPC_CHANNELS } from '../../../../src/shared/ipcChannels'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../../../../src/main/services/MeasuredOptimizationPolicy'
 
 vi.mock('@main/database/getDatabase')
@@ -40,6 +42,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     mockAddTask.mockReturnValue('restored-task')
     mockDb = {
       getSetting: vi.fn(),
+      getRawSetting: vi.fn().mockReturnValue(null),
       setSetting: vi.fn(),
       compareAndSetOptimizationReview: vi.fn(),
       getTaskHistory: vi.fn().mockReturnValue([]),
@@ -75,6 +78,33 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     expect(mockDb.getSettingsByPrefix).toHaveBeenCalledWith('transcoding.backgroundPreflight.')
     expect(mockAddTask).toHaveBeenCalledTimes(1)
     expect(mockAddTask).toHaveBeenCalledWith(expect.objectContaining({ options: expect.objectContaining({ requestId: 'pending', ...pending }) }))
+  })
+
+  it('rejects fresh admission with an already published review identity', async () => {
+    mockDb.getRawSetting.mockReturnValue('existing review')
+    registerTranscodingHandlers()
+    const handler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === IPC_CHANNELS.transcodingStartPreflightShow)![1]
+    await expect(handler({ senderFrame: { url: 'file:///test' } } as any, {
+      requestId: 'existing', mediaItemId: 101, sourceId: 'src1', options: { outputMode: 'copy' },
+    })).rejects.toThrow('already has a saved review')
+    expect(mockAddTask).not.toHaveBeenCalled()
+  })
+
+  it('recovers an already published review without replacing approval or queued state', async () => {
+    const request = { sourceId: 'src1', mediaItemId: 101, options: {} }
+    const result = { preflightId: 'preflight_existing', batchId: 'batch_existing', userApproved: true, queuedAt: 'saved', episodes: [] }
+    mockDb.getSetting.mockResolvedValue(JSON.stringify({ request, result }))
+    const operation = { preflightId: result.preflightId, batchId: result.batchId, signal: new AbortController().signal, beginCommit: vi.fn(), waitUntilRunning: async () => undefined, update: vi.fn() }
+    await expect(getTranscodingService().preflightShowTranscode(request, operation)).resolves.toMatchObject(result)
+    expect(operation.beginCommit).toHaveBeenCalledOnce()
+    expect(mockDb.setSetting).not.toHaveBeenCalled()
+    await expect(getTranscodingService().preflightShowTranscode({ ...request, mediaItemId: 102 }, operation)).rejects.toThrow('does not match the recovering request')
+    expect(mockDb.setSetting).not.toHaveBeenCalled()
+  })
+
+  it('rejects mismatched saved review identities on read', async () => {
+    mockDb.getSetting.mockResolvedValue(JSON.stringify({ request: {}, result: { preflightId: 'other', episodes: [] } }))
+    await expect(getTranscodingService().getShowPreflight('requested')).rejects.toThrow('Saved review identity does not match')
   })
 
   it('retains a saved show preflight after its legacy expiration timestamp', async () => {
