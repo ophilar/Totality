@@ -24,7 +24,7 @@ import os from 'os'
 import { app } from 'electron'
 import selfsigned from 'selfsigned'
 import { WebSocketServer, WebSocket } from 'ws'
-import { WEB_DENIED_CHANNELS, WEB_SENSITIVE_SETTINGS } from '../../shared/ipcChannelMap'
+import { WEB_DENIED_CHANNELS, WEB_PROTECTED_SETTINGS, WEB_SENSITIVE_SETTINGS } from '../../shared/ipcChannelMap'
 import { getDatabase } from '../database/getDatabase'
 import { getCredentialEncryptionService } from './CredentialEncryptionService'
 import { SETTING_KEYS } from '../../shared/settingKeys'
@@ -102,17 +102,6 @@ function timingSafeCompare(a: string, b: string): boolean {
   const hashB = crypto.createHash('sha256').update(b).digest()
   return crypto.timingSafeEqual(hashA, hashB)
 }
-
-// Settings that web clients must NOT be allowed to modify
-const PROTECTED_SETTINGS: Set<string> = new Set([
-  SETTING_KEYS.web_access_pin,
-  SETTING_KEYS.web_access_enabled,
-  SETTING_KEYS.web_access_port,
-  SETTING_KEYS.web_access_session_timeout,
-  SETTING_KEYS.tmdb_api_key,
-  SETTING_KEYS.musicbrainz_api_token,
-  SETTING_KEYS.plex_token,
-])
 
 export class WebServerService {
   private httpServer: http.Server | https.Server | null = null
@@ -863,28 +852,9 @@ export class WebServerService {
     // Block modification of protected settings
     if (channel === 'db:setSetting' && args.length >= 1) {
       const settingKey = args[0] as string
-      if (PROTECTED_SETTINGS.has(settingKey)) {
+      if (WEB_PROTECTED_SETTINGS.has(settingKey)) {
         ws.send(JSON.stringify({ type: 'response', id, error: 'Cannot modify this setting from web' }))
         return
-      }
-    }
-
-    // For sensitive settings, return whether the key has a value (not the value itself)
-    if (channel === 'db:getSetting' && args.length >= 1) {
-      const settingKey = args[0] as string
-      if (WEB_SENSITIVE_SETTINGS.has(settingKey)) {
-        // Return empty string (falsy) or 'true' (truthy) — never the actual value
-        try {
-          const handler = this.handlerMap.get(channel)
-          if (handler) {
-            const val = await handler(this.createRpcEvent(ws), ...args)
-            ws.send(JSON.stringify({ type: 'response', id, result: val ? '__set__' : null }))
-            return
-          }
-        } catch {
-          ws.send(JSON.stringify({ type: 'response', id, result: null }))
-          return
-        }
       }
     }
 
@@ -900,6 +870,9 @@ export class WebServerService {
 
       // Strip connection_config from source responses (contains passwords/tokens)
       let sanitizedResult = result
+      if (channel === 'db:getSetting' && WEB_SENSITIVE_SETTINGS.has(args[0] as string)) {
+        sanitizedResult = result ? '__set__' : null
+      }
       if (channel === 'sources:list' || channel === 'sources:getEnabled') {
         if (Array.isArray(sanitizedResult)) {
           sanitizedResult = sanitizedResult.map((source: Record<string, unknown>) => ({ ...source, connection_config: '{}' }))

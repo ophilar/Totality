@@ -106,3 +106,11 @@ export const SETTING_KEYS = {
 } as const
 
 export type SettingKey = typeof SETTING_KEYS[keyof typeof SETTING_KEYS]
+
+/** Credentials encrypted by the application's settings repository. */
+export const CREDENTIAL_SETTING_KEYS: ReadonlySet<string> = new Set([
+  SETTING_KEYS.plex_token,
+  SETTING_KEYS.tmdb_api_key,
+  SETTING_KEYS.musicbrainz_api_token,
+  SETTING_KEYS.web_access_pin,
+])
