@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Database } from 'sql.js'
-import { querySqlJs } from '@main/providers/utils/SqlJsDatabase'
+import { querySqlJs, SqlJsReadSnapshot } from '@main/providers/utils/SqlJsDatabase'
 
 describe('shared SQL.js statement lifetime', () => {
   it('binds parameters, reads rows and frees the statement', () => {
@@ -27,5 +27,35 @@ describe('shared SQL.js statement lifetime', () => {
     const database = { prepare: vi.fn().mockReturnValue(statement) } as unknown as Database
     expect(() => querySqlJs(database, 'SELECT ?', [3])).toThrow('query failed')
     expect(statement.free).toHaveBeenCalledOnce()
+  })
+})
+
+
+describe('overlapping read snapshot ownership', () => {
+  it('closes only after the last reader releases and reopens a fresh snapshot', () => {
+    const snapshot = new SqlJsReadSnapshot()
+    const first = { close: vi.fn() } as unknown as Database
+    const second = { close: vi.fn() } as unknown as Database
+    const open = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second)
+    snapshot.acquire(open)
+    snapshot.acquire(open)
+    expect(open).toHaveBeenCalledTimes(1)
+    snapshot.release()
+    expect(first.close).not.toHaveBeenCalled()
+    expect(snapshot.current).toBe(first)
+    snapshot.release()
+    expect(first.close).toHaveBeenCalledOnce()
+    expect(snapshot.current).toBeNull()
+    snapshot.acquire(open)
+    expect(snapshot.current).toBe(second)
+    snapshot.release()
+    expect(second.close).toHaveBeenCalledOnce()
+  })
+
+  it('does not consume a lease when opening fails', () => {
+    const snapshot = new SqlJsReadSnapshot()
+    expect(() => snapshot.acquire(() => { throw new Error('unreadable') })).toThrow('unreadable')
+    expect(snapshot.current).toBeNull()
+    expect(() => snapshot.release()).toThrow('without an active reader')
   })
 })
