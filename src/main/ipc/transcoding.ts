@@ -61,9 +61,9 @@ function queuePreflight(requestId: string, preflightRequest: ShowTranscodeReques
   return taskId
 }
 
-export function resumeBackgroundPreflights(): void {
-  const pending = Object.entries(getDatabase().getAllSettings())
-    .filter(([key]) => key.startsWith(BACKGROUND_PREFLIGHT_SETTING_PREFIX))
+export async function resumeBackgroundPreflights(): Promise<void> {
+  const db = getDatabase()
+  const pending = Object.entries(await db.getSettingsByPrefix(BACKGROUND_PREFLIGHT_SETTING_PREFIX))
   for (const [key, raw] of pending) {
     const requestId = key.slice(BACKGROUND_PREFLIGHT_SETTING_PREFIX.length)
     try {
@@ -77,11 +77,21 @@ export function resumeBackgroundPreflights(): void {
         const [{ requestId: parsedRequestId, ...request }] = legacy.data
         if (parsedRequestId !== requestId) throw new Error('Background preflight identity does not match its saved key')
         record = { request, preflightId: `preflight_${requestId}`, batchId: `batch_${requestId}` }
-        getDatabase().config.setSetting(key, JSON.stringify(record))
+        await db.setSetting(key, JSON.stringify(record))
       }
       if (!record.request || !record.preflightId || !record.batchId) throw new Error('Background preflight record is incomplete')
       const interruptedForShutdown = record.activity?.state === 'partial' && record.activity.outcome?.message === 'Interrupted because the app is closing. Saved progress will resume on next launch.'
       if (record.activity?.outcome && !interruptedForShutdown) continue
+      const restored = getTaskQueueService().getTasks().find(task => {
+        if (task.type !== 'optimization-preflight') return false
+        const payload = task.options as { requestId?: string; preflightId?: string } | undefined
+        return payload?.requestId === requestId || payload?.preflightId === record.preflightId
+      })
+      if (restored) {
+        const payload = restored.options as { requestId: string; preflightId: string; batchId: string; request: ShowTranscodeRequest }
+        if (payload.requestId !== requestId || payload.preflightId !== record.preflightId || payload.batchId !== record.batchId || JSON.stringify(payload.request) !== JSON.stringify(record.request)) throw new Error('Restored preflight does not match the background record')
+        continue
+      }
       queuePreflight(requestId, record.request, record.preflightId, record.batchId)
     } catch (error) {
       getLoggingService().error('[TVOptimization]', `Could not resume background preflight record: key=${key}`, getErrorMessage(error))

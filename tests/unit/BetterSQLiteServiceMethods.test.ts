@@ -218,6 +218,13 @@ describe('BetterSQLiteService — Settings', () => {
     await expect(service.getSetting('to_delete')).resolves.toBeNull()
   })
 
+  it('matches setting prefixes literally, including case, percent and underscore', async () => {
+    await service.setSetting('prefix_%_a', 'expected')
+    await service.setSetting('prefix_AB_a', 'unrelated')
+    await service.setSetting('PREFIX_%_a', 'different-case')
+    expect(await service.getSettingsByPrefix('prefix_%_')).toEqual({ 'prefix_%_a': 'expected' })
+  })
+
   it('getAllSettings returns all entries', async () => {
     await service.setSetting('s1', 'v1')
     await service.setSetting('s2', 'v2')
