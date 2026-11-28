@@ -12,7 +12,7 @@
     "preview": "vite preview",
     "electron:dev": "vite",
     "electron:build": "npm run build:app",
-    "build:app": "npm run generate-windows-icon && npm run test:run && npm run typecheck && npm run renderer:build && npm run package:electron",
+    "build:app": "npm run generate-windows-icon && npm run verify && npm run renderer:build && npm run package:electron",
     "generate-windows-icon": "node scripts/generate-icons.js --windows-only",
     "renderer:build": "vite build",
     "package:electron": "node scripts/package-electron.cjs",

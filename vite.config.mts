@@ -54,14 +54,15 @@ export default defineConfig({
         }
       },
       {
-        // FFprobe worker thread
+        // FFprobe worker thread. Independent output prevents concurrent Vite
+        // builds from clearing the main process or worker bundle.
         entry: path.resolve(import.meta.dirname, 'src/main/workers/ffprobe-worker.ts'),
         vite: {
           resolve: {
             alias: buildAliases
           },
           build: {
-            outDir: path.resolve(import.meta.dirname, 'dist-electron/main'),
+            outDir: path.resolve(import.meta.dirname, 'dist-electron/workers'),
             minify: true,
             lib: {
               entry: path.resolve(import.meta.dirname, 'src/main/workers/ffprobe-worker.ts'),
