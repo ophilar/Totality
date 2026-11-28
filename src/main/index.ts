@@ -558,6 +558,21 @@ app.whenReady().then(async () => {
     await sourceManager.initialize()
     console.log('Source manager initialized successfully')
 
+    // Restore before exposing IPC, web or monitoring producers. Execution stays
+    // deferred until services and renderer references have been initialized.
+    const taskQueueService = getTaskQueueService()
+    // Load persisted history and re-enqueue any tasks that were pending at last quit
+    await taskQueueService.loadPersistedHistory(async () => {
+      await resumeBackgroundPreflights()
+      const database = getDatabase()
+      if (await database.getSetting('optimization.quality_reanalysis_pending') === 'true') {
+        taskQueueService.addTask({ type: 'quality-analysis', label: 'Refresh media quality' })
+      }
+      if (await database.getSetting('optimization.savings_reanalysis_pending') === 'true') {
+        taskQueueService.addTask({ type: 'media-analysis', label: 'Measure media files', options: { completedMediaItemIds: [] } })
+      }
+    }, true)
+
     // Intercept ipcMain.handle to build handler map for web server RPC bridge
     const webHandlerMap = new Map<string, Function>()
     const origHandle = ipcMain.handle.bind(ipcMain)
@@ -628,9 +643,7 @@ app.whenReady().then(async () => {
       )
     })
 
-    // Set main window reference for services (must precede task queue restore
-    // so that restored tasks can emit IPC progress events immediately)
-    const taskQueueService = getTaskQueueService()
+    // Set main window references before starting the recovered queue.
     if (win) {
       liveMonitoringService.setMainWindow(win)
       taskQueueService.setMainWindow(win)
@@ -640,17 +653,7 @@ app.whenReady().then(async () => {
       setMoodMainWindow(win)
     }
 
-    // Load persisted history and re-enqueue any tasks that were pending at last quit
-    await taskQueueService.loadPersistedHistory(async () => {
-      await resumeBackgroundPreflights()
-      const database = getDatabase()
-      if (await database.getSetting('optimization.quality_reanalysis_pending') === 'true') {
-        taskQueueService.addTask({ type: 'quality-analysis', label: 'Refresh media quality' })
-      }
-      if (await database.getSetting('optimization.savings_reanalysis_pending') === 'true') {
-        taskQueueService.addTask({ type: 'media-analysis', label: 'Measure media files', options: { completedMediaItemIds: [] } })
-      }
-    })
+    taskQueueService.startRecoveredQueue()
     console.log('Task queue service initialized')
 
     // Update tray menu when task queue state changes or periodically during scans
