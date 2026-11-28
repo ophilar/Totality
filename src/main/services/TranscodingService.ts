@@ -432,6 +432,7 @@ export class TranscodingService {
   private measuredOptimizationService = new MeasuredOptimizationService()
   private optimizationCandidateService = new OptimizationCandidateService()
   private activePreflights = 0
+  private artifactCleanupInProgress = false
   private sampleCacheLastPrunedAt = 0
   private sampleCachePrunePromise: Promise<void> | null = null
   private readonly sampleCacheUsers = new Map<string, number>()
@@ -619,7 +620,7 @@ export class TranscodingService {
    * Cached files referenced by reviews or active work must remain available.
    */
   private async pruneMeasuredSamples(failOnError = false): Promise<void> {
-    if (this.activePreflights > 0) return
+    if (this.artifactCleanupInProgress || this.activePreflights > 0) return
     if (Date.now() - this.sampleCacheLastPrunedAt < APP_CONFIG.transcoding.measuredSampleCache.pruneIntervalMs) return
     if (this.sampleCachePrunePromise) return this.sampleCachePrunePromise
     const prune = (async () => {
@@ -669,10 +670,22 @@ export class TranscodingService {
     return this.sampleCachePrunePromise
   }
 
+  private assertArtifactsAvailable(): void {
+    if (this.artifactCleanupInProgress) throw new Error('Optimization artifact cleanup is in progress')
+  }
+
+  private transientSampleDirectory(preflightId: string): string {
+    if (!/^[a-zA-Z0-9_-]+$/.test(preflightId) || preflightId.toLowerCase() === 'cache') throw new Error('Invalid preflight sample directory')
+    return path.resolve(app.getPath('userData'), 'transcoding-samples', preflightId)
+  }
+
   async cleanupMeasuredSamples(): Promise<void> {
+    this.assertArtifactsAvailable()
     if (this.activePreflights > 0 || this.activeJobs.size > 0) throw new Error('Optimization artifacts cannot be cleaned while an optimization review or execution is running')
     const activeOptimizationTask = getTaskQueueService().getTasks().find(task => task.type === 'optimization-preflight' || task.type === 'optimization-calibration' || task.type === TaskType.Transcode)
     if (activeOptimizationTask) throw new Error(`Optimization artifacts cannot be cleaned while ${activeOptimizationTask.label.toLowerCase()} is running`)
+    this.artifactCleanupInProgress = true
+    try {
     if (this.sampleCachePrunePromise) await this.sampleCachePrunePromise
     const db = getDatabase()
     const root = path.resolve(app.getPath('userData'), 'transcoding-samples')
@@ -716,6 +729,9 @@ export class TranscodingService {
       transientEntries: removedTransientEntries,
       settings: artifactSettings.length,
     })
+    } finally {
+      this.artifactCleanupInProgress = false
+    }
   }
 
   async saveOptimizationCalibration(entries: OptimizationCalibrationEntry[]): Promise<void> {
@@ -739,9 +755,12 @@ export class TranscodingService {
     parameterPreview?: boolean
     onMeasuredCandidates?: (candidates: MeasuredCandidate[], complete: boolean, calibrationScopeKey?: string, maximumRate?: number, rateLimits?: EncoderRateLimits) => Promise<void>
   }): Promise<ShowTranscodePreflight> {
+    this.assertArtifactsAvailable()
+    if (operation?.preflightId !== undefined) this.transientSampleDirectory(operation.preflightId)
     // Run cache maintenance after preflight, never on the critical response path.
     // If a prior maintenance sweep is deleting entries, wait for it before reading.
     if (this.sampleCachePrunePromise) await this.sampleCachePrunePromise
+    this.assertArtifactsAvailable()
     this.activePreflights++
     try {
     operation?.signal.throwIfAborted()
@@ -1083,10 +1102,10 @@ export class TranscodingService {
             })).digest('hex')
           : undefined
         const sampleDirectory = operation?.calibration
-          ? path.join(app.getPath('userData'), 'transcoding-samples', preflightId, String(episode.id))
+          ? path.join(this.transientSampleDirectory(preflightId), String(episode.id))
           : measurementCacheKey
           ? path.join(app.getPath('userData'), 'transcoding-samples', 'cache', measurementCacheKey)
-          : path.join(app.getPath('userData'), 'transcoding-samples', preflightId, String(episode.id))
+          : path.join(this.transientSampleDirectory(preflightId), String(episode.id))
         if (measurementCacheKey && !operation?.calibration && !operation?.parameterPreview) {
           analysis.optimizationMeasurement = {
             preflightId,
@@ -1513,12 +1532,15 @@ export class TranscodingService {
     return result
     } finally {
       this.activePreflights--
-      if (operation?.calibration && operation.preflightId) await fs.rm(path.join(app.getPath('userData'), 'transcoding-samples', operation.preflightId), { recursive: true, force: true })
+      if (operation?.calibration && operation.preflightId) await fs.rm(this.transientSampleDirectory(operation.preflightId), { recursive: true, force: true })
       if (this.activePreflights === 0) void this.pruneMeasuredSamples()
     }
   }
 
   async preflightRemux(mediaItemId: number): Promise<ShowTranscodePreflight> {
+    this.assertArtifactsAvailable()
+    this.activePreflights++
+    try {
     const item = await this.assertAuthorizedItem(mediaItemId)
     if (!item.source_id || !item.library_id) throw new Error('Media item has no local source and library identity')
     const file = item.file_path
@@ -1549,9 +1571,13 @@ export class TranscodingService {
     const request: ShowTranscodeRequest = { mediaItemId, sourceId: item.source_id, libraryId: item.library_id, options }
     await getDatabase().setSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${id}`, JSON.stringify({ request, result }))
     return result
+    } finally {
+      this.activePreflights--
+    }
   }
 
   async queueShowTranscode(preflightId: string): Promise<{ batchId: string; queuedMediaItemIds: number[]; queuedTaskIds: string[] }> {
+    this.assertArtifactsAvailable()
     const preflight = await this.requireSavedReview(preflightId)
     if ((preflight.result.measurementVersion !== MEASUREMENT_VERSION || preflight.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION) && preflight.result.episodes.some(episode => episode.params?.measuredCandidate)) throw new Error('Measurement or search policy changed; run preflight again before queuing this plan')
     const retryableMediaItemIds = preflight.result.queuedAt
@@ -1615,6 +1641,7 @@ export class TranscodingService {
       options: this.reviewedExecutionOptions(preflight.result, episode)
     }))
     getLoggingService().info('[TVOptimization]', `Queue requested: preflight=${preflightId}, batch=${preflight.result.batchId}, eligibleEpisodes=${queueableEpisodes.length}, userApproved=${preflight.result.userApproved}`)
+    this.assertArtifactsAvailable()
     const taskIds = getTaskQueueService().addTasks(tasks, {
       key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`,
       expected: JSON.stringify(preflight),
@@ -2407,6 +2434,7 @@ export class TranscodingService {
     }
 
     if (await db.getSetting(`transcoding.activation.${mediaItemId}`)) throw new Error('Previous activation must be recovered before starting another transcode')
+    this.assertArtifactsAvailable()
     if (this.activeJobs.has(mediaItemId)) throw new Error('A transcode is already active for this media item')
     const controller = new AbortController()
     const jobState = { controller, committing: false }
@@ -3122,42 +3150,48 @@ export class TranscodingService {
 
   async discardTaskSamples(task: QueuedTask): Promise<void> {
     const payload = (task.options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload
-    if (payload?.samplePaths) for (const sample of payload.samplePaths) if (!this.isCachedSamplePath(sample)) await fs.rm(sample, { force: true })
+    if (!payload?.preflightId) return
+    this.assertArtifactsAvailable()
+    const directory = this.transientSampleDirectory(payload.preflightId)
+    for (const sample of payload.samplePaths ?? []) {
+      const relative = path.relative(directory, path.resolve(sample))
+      if (relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) await fs.rm(sample, { force: true })
+    }
   }
 
   async discardBatchSamples(task: QueuedTask): Promise<void> {
     const payload = (task.options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload
     if (!payload?.preflightId) return
-    const root = path.resolve(app.getPath('userData'), 'transcoding-samples')
-    const directory = path.resolve(root, payload.preflightId)
-    if (path.dirname(directory) !== root) throw new Error('Invalid sample ownership directory')
-    await fs.rm(directory, { recursive: true, force: true })
+    this.assertReviewDiscardable(payload.preflightId)
+    await fs.rm(this.transientSampleDirectory(payload.preflightId), { recursive: true, force: true })
+  }
+
+  private assertReviewDiscardable(preflightId: string): void {
+    this.assertArtifactsAvailable()
+    if (this.activePreflights > 0) throw new Error('Cannot discard a review while preflight is running')
+    if (getTaskQueueService().getTasks().some(task => {
+      const options = task.options as { preflightId?: string; queuePayload?: QueuedTranscodePayload } | undefined
+      return options?.preflightId === preflightId || options?.queuePayload?.preflightId === preflightId
+    })) throw new Error('Cannot discard a review with queued or running optimization jobs')
   }
 
   async discardShowPreflight(preflightId: string): Promise<void> {
-    if (getTaskQueueService().getTasks().some(task => (task.options as { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload?.preflightId === preflightId)) throw new Error('Cannot discard a review with queued or running optimization jobs')
+    const directory = this.transientSampleDirectory(preflightId)
+    this.assertReviewDiscardable(preflightId)
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
-    const root = path.resolve(app.getPath('userData'), 'transcoding-samples')
-    const directory = path.resolve(root, preflightId)
-    if (path.dirname(directory) !== root) throw new Error('Invalid preflight sample directory')
-    if (getTaskQueueService().getTasks().some(task => (task.options as { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload?.preflightId === preflightId)) throw new Error('Cannot discard a review with queued or running optimization jobs')
-    if (raw) {
-      const preflight = JSON.parse(raw) as { result: ShowTranscodePreflight }
-      getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected: raw, value: null })
-      for (const episode of preflight.result.episodes) if (episode.samplePaths) for (const sample of episode.samplePaths) if (!this.isCachedSamplePath(sample)) await fs.rm(sample, { force: true })
-    }
+    this.assertReviewDiscardable(preflightId)
+    if (!raw) return
+    const preflight = JSON.parse(raw) as { result: ShowTranscodePreflight }
+    if (preflight.result.preflightId !== preflightId) throw new Error('Saved review identity does not match the requested preflight')
+    getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected: raw, value: null })
+    // Cache entries have their own retention authority. Remove only the directory
+    // owned by this review, never arbitrary paths from a persisted record.
     await fs.rm(directory, { recursive: true, force: true })
     getLoggingService().info('[TVOptimization]', `Preflight discarded: preflight=${preflightId}`)
   }
 
-  private isCachedSamplePath(samplePath: string): boolean {
-    const cacheRoot = path.resolve(app.getPath('userData'), 'transcoding-samples', 'cache')
-    const resolved = path.resolve(samplePath)
-    const relative = path.relative(cacheRoot, resolved)
-    return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-  }
-
   private async getCachedMeasurement(cacheKey: string, sourceSha256: string, sampleDirectory: string, sampleCount: number): Promise<CachedMeasurement | undefined> {
+    if (!/^[a-f0-9]{64}$/.test(cacheKey) || path.resolve(sampleDirectory) !== path.resolve(app.getPath('userData'), 'transcoding-samples', 'cache', cacheKey)) throw new Error('Invalid measured sample cache directory')
     const settingKey = `${MEASUREMENT_SETTING_PREFIX}${cacheKey}`
     const raw = await getDatabase().getSetting(settingKey)
     if (!raw) return undefined

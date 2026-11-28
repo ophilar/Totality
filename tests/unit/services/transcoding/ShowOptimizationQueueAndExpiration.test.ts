@@ -84,6 +84,23 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     expect(mockAddTasks).not.toHaveBeenCalled()
   })
 
+  it('rejects review deletion of the shared cache or paths outside its owned directory', async () => {
+    const service = getTranscodingService()
+    for (const id of ['cache', 'CACHE', '../outside', 'nested/path', 'nested\\path']) {
+      await expect(service.discardShowPreflight(id)).rejects.toThrow('Invalid preflight sample directory')
+    }
+    expect(mockDb.getSetting).not.toHaveBeenCalled()
+    expect(mockDb.compareAndSetOptimizationReview).not.toHaveBeenCalled()
+  })
+
+  it('rejects path-like preflight operation identities before accessing review data', async () => {
+    const signal = new AbortController().signal
+    await expect(getTranscodingService().preflightShowTranscode({ sourceId: 'source', options: {} }, {
+      signal, preflightId: '../outside', beginCommit: () => undefined, waitUntilRunning: async () => undefined, update: () => undefined,
+    })).rejects.toThrow('Invalid preflight sample directory')
+    expect(mockDb.getSetting).not.toHaveBeenCalled()
+  })
+
   it('throws when show preflight is not found', async () => {
     const transcodingService = getTranscodingService()
     mockDb.getSetting.mockResolvedValue(null)
