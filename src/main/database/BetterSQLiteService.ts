@@ -6901,9 +6901,10 @@ export class BetterSQLiteService {
   savePendingTasks(tasks: Array<{
     taskId: string; type: string; label: string
     sourceId?: string; libraryId?: string; artistId?: number; createdAt: string; payload?: unknown
-  }>, paused: boolean): void {
+  }>, paused: boolean, terminalHistory: Parameters<BetterSQLiteService['saveTaskHistory']>[0][] = []): void {
     if (!this.db) throw new Error('Database not initialized')
     const save = this.db.transaction(() => {
+      for (const task of terminalHistory) this.saveTaskHistory(task)
       this.db!.prepare('DELETE FROM pending_tasks').run()
       // The paused flag is non-sensitive queue metadata, not a credential.
       this.db!.prepare(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(SETTING_KEYS.task_queue_paused_on_shutdown, String(paused))
