@@ -326,7 +326,11 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     expect(queuedTasks[1].mediaItemId).toBe(102)
     expect(queuedTasks[1].label).toBe('Show S01E02 Title')
 
-    expect(mockDb.setSetting).toHaveBeenCalledWith(`transcoding.preflight.${preflightId}`, expect.stringContaining('queuedAt'))
+    const admission = mockAddTasks.mock.calls[0][1]
+    expect(admission.key).toBe(`transcoding.preflight.${preflightId}`)
+    expect(admission.expected).toBe(await mockDb.getSetting())
+    expect(JSON.parse(admission.buildValue(result.queuedTaskIds)).result).toMatchObject({ queuedAt: expect.any(String), queuedTaskIds: result.queuedTaskIds, queuedMediaItemIds: [101, 102] })
+    expect(mockDb.setSetting).not.toHaveBeenCalled()
   })
 
   it('requeues only failed or cancelled episodes from an already queued plan', async () => {
@@ -375,6 +379,8 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     expect(mockAddTasks).toHaveBeenCalledTimes(1)
     expect(mockAddTasks.mock.calls[0][0]).toHaveLength(1)
     expect(mockAddTasks.mock.calls[0][0][0].mediaItemId).toBe(102)
-    expect(mockDb.setSetting).toHaveBeenCalledWith(`transcoding.preflight.${preflightId}`, expect.stringContaining('queuedMediaItemIds'))
+    const admission = mockAddTasks.mock.calls[0][1]
+    expect(JSON.parse(admission.buildValue(result.queuedTaskIds)).result).toMatchObject({ queuedMediaItemIds: [101, 102], queuedTaskIds: ['retry-task-102'] })
+    expect(mockDb.setSetting).not.toHaveBeenCalled()
   })
 })
