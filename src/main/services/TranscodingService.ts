@@ -37,6 +37,7 @@ import { ChildProcessMeasurementRunner, MeasuredOptimizationService, VMAF_MODEL_
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
 import { getTaskQueueService } from './TaskQueueService'
+import { getSourceManager } from './SourceManager'
 import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredOutputBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
@@ -3303,8 +3304,7 @@ export class TranscodingService {
   async listShowQuarantine(seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string): Promise<QuarantinedShowFile[]> {
     const episodes = await getDatabase().tvShows.getEpisodes(seriesTitle, sourceId, seriesIdentityKey, libraryId)
     const files: QuarantinedShowFile[] = []
-    const jobs = await getDatabase().mediaRemuxJobs.getQuarantines(episodes.map((episode: any) => episode.id!))
-    const ownedPaths = new Set(jobs.map((job: any) => path.resolve(job.quarantinePath!)))
+    const jobs = await getDatabase().mediaRemuxJobs.getQuarantines(episodes.map(episode => episode.id!).filter(id => id !== undefined))
     const directoryCache = new Map<string, import('fs').Dirent[]>()
     for (const episode of episodes) {
       if (!episode.id || !episode.file_path) continue
@@ -3323,26 +3323,85 @@ export class TranscodingService {
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.startsWith(`${base}.quarantine-`) || !/\.quarantine-\d+(?:-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\.[^.]+$/i.test(entry.name)) continue
         const quarantinePath = path.join(directory, entry.name)
-        const stat = await fs.stat(quarantinePath)
-        files.push({ mediaItemId: episode.id, label: formatMediaDisplayName(episode, seriesTitle), path: quarantinePath, size: stat.size, modifiedAt: new Date(stat.mtimeMs).toISOString(), owned: ownedPaths.has(path.resolve(quarantinePath)) })
+        const stat = await fs.lstat(quarantinePath)
+        if (!stat.isFile()) throw new Error(`Quarantine path is not an ordinary file: ${quarantinePath}`)
+        const owners = jobs.filter(job => job.quarantinePath && path.relative(job.quarantinePath, quarantinePath) === '')
+        const owned = owners.length === 1 && owners[0].mediaItemId === episode.id && owners[0].status === 'promoted'
+        files.push({ mediaItemId: episode.id, label: formatMediaDisplayName(episode, seriesTitle), path: quarantinePath, size: stat.size, modifiedAt: new Date(stat.mtimeMs).toISOString(), owned })
       }
     }
     return files
   }
 
   async purgeShowQuarantine(seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string): Promise<{ purged: number }> {
-    const files = await this.listShowQuarantine(seriesTitle, sourceId, seriesIdentityKey, libraryId)
-    const journals = await getDatabase().getSettingsByPrefix('transcoding.activation.')
-    const journalPaths = new Set(Object.values(journals).flatMap(value => {
-      const journal = JSON.parse(value as string) as { quarantinePath?: string }
-      return journal.quarantinePath ? [journal.quarantinePath] : []
-    }))
-    for (const file of files) {
-      if (!file.owned) throw new Error(`Cannot purge ${file.path}; no optimization job owns this backup. Review it separately.`)
-      if (journalPaths.has(file.path)) throw new Error(`Cannot purge ${file.path}; it is referenced by an unresolved activation journal`)
-    }
-    for (const file of files) await fs.unlink(file.path)
-    return { purged: files.length }
+    return getSourceManager().withExclusiveSourceOperation(sourceId, async () => {
+      assertOptimizationArtifactsAvailable()
+      if (this.activeJobs.size > 0 || this.activePreflights > 0 || getTaskQueueService().getTasks().some(task =>
+        task.type === TaskType.Transcode || task.type === 'optimization-preflight' || task.type === 'optimization-calibration')) {
+        throw new Error('Finish or cancel active optimization work before deleting original backups')
+      }
+      const releaseCleanup = beginOptimizationArtifactCleanup()
+      try {
+        const db = getDatabase()
+        const files = await this.listShowQuarantine(seriesTitle, sourceId, seriesIdentityKey, libraryId)
+        const journals = Object.values(await db.getSettingsByPrefix('transcoding.activation.')).map(value => {
+          const journal = JSON.parse(value) as ActivationJournal
+          if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 || typeof journal.quarantinePath !== 'string' || !path.isAbsolute(journal.quarantinePath)) {
+            throw new Error('Invalid activation journal; original backups cannot be purged')
+          }
+          return journal
+        })
+        const jobs = await db.mediaRemuxJobs.getQuarantines([...new Set(files.map(file => file.mediaItemId))])
+        const hasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
+        const verified: Array<{ file: QuarantinedShowFile; backup: Stats; currentPath: string; current: Stats }> = []
+        // Verify the entire batch before deleting any original. A historical
+        // backup may belong to an older promoted job; the current replacement
+        // must still match a promoted output for the same media item.
+        for (const file of files) {
+          const owners = jobs.filter(job => job.quarantinePath && path.relative(job.quarantinePath, file.path) === '')
+          const owner = owners[0]
+          if (!file.owned || owners.length !== 1 || owner.mediaItemId !== file.mediaItemId || owner.status !== 'promoted') {
+            throw new Error(`Cannot purge ${file.path}; no unique promoted optimization job owns this backup. Review it separately.`)
+          }
+          if (journals.some(journal => journal.mediaItemId === file.mediaItemId || path.relative(journal.quarantinePath, file.path) === '')) {
+            throw new Error(`Cannot purge ${file.path}; an unresolved activation journal protects this media item`)
+          }
+          if (verified.some(entry => path.relative(entry.file.path, file.path) === '')) throw new Error(`Ambiguous quarantine file identity: ${file.path}`)
+          const item = await this.assertAuthorizedItem(file.mediaItemId)
+          if (item.source_id !== sourceId || item.library_id !== libraryId || item.series_identity_key !== seriesIdentityKey || !item.file_path ||
+              path.relative(path.dirname(item.file_path), path.dirname(file.path)) !== '' || path.relative(item.file_path, file.path) === '') {
+            throw new Error(`Cannot purge ${file.path}; media item no longer matches the requested show and backup location`)
+          }
+          const backup = await fs.lstat(file.path)
+          if (!backup.isFile() || backup.size !== owner.sourceSize || await hasher.hashStable(file.path, fileIdentity(backup)) !== owner.sourceSha256) {
+            throw new Error(`Cannot purge ${file.path}; backup differs from its recorded source fingerprint`)
+          }
+          const current = await fs.lstat(item.file_path)
+          if (!current.isFile()) throw new Error(`Current replacement is not an ordinary file: ${item.file_path}`)
+          const currentHash = await hasher.hashStable(item.file_path, fileIdentity(current))
+          const currentVerified = jobs.some(job => {
+            if (job.mediaItemId !== file.mediaItemId || job.status !== 'promoted' || !job.outputAnalysis) return false
+            const output = JSON.parse(job.outputAnalysis) as FileAnalysisResult
+            return output.success && path.relative(output.filePath, item.file_path!) === '' &&
+              output.sourceFingerprint?.size === current.size && output.sourceFingerprint.sha256 === currentHash
+          })
+          if (!currentVerified) throw new Error(`Cannot purge ${file.path}; current replacement differs from verified optimization output`)
+          verified.push({ file, backup, currentPath: item.file_path, current })
+        }
+        let purged = 0
+        for (const { file, backup, currentPath, current } of verified) {
+          const [backupNow, currentNow] = await Promise.all([fs.lstat(file.path), fs.lstat(currentPath)])
+          if (!backupNow.isFile() || !currentNow.isFile() || !matchesFileIdentity(backup, backupNow) || !matchesFileIdentity(current, currentNow)) {
+            throw new Error(`Original or replacement changed during purge; ${purged} backup(s) already deleted`)
+          }
+          await fs.unlink(file.path)
+          purged++
+        }
+        return { purged }
+      } finally {
+        releaseCleanup()
+      }
+    })
   }
 
   private runFFmpeg(
