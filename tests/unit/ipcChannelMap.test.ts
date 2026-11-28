@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IPC_CHANNELS } from '../../src/shared/ipcChannels'
-import { RPC_CHANNEL_MAP } from '../../src/shared/ipcChannelMap'
+import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP } from '../../src/shared/ipcChannelMap'
+import { readFileSync } from 'node:fs'
 
 describe('timeline web RPC channels', () => {
   it('exposes every timeline API through the web transport', () => {
@@ -23,5 +24,25 @@ describe('timeline web RPC channels', () => {
       timelinesSaveParserPlugin: IPC_CHANNELS.timelinesSaveParserPlugin,
       timelinesSyncPlexPlaylist: IPC_CHANNELS.timelinesSyncPlexPlaylist,
     })
+  })
+})
+
+
+describe('desktop and web contract parity', () => {
+  it('maps all renderer invoke and event methods to their exact desktop channel', () => {
+    const preload = readFileSync(new URL('../../src/preload/index.ts', import.meta.url), 'utf8')
+      .split('const electronAPI = {')[1].split('contextBridge.exposeInMainWorld')[0]
+    const methods = [...preload.matchAll(/^  (\w+):\s*(?:async\s*)?\(/gm)]
+    const rpc: Record<string, string> = {}
+    const events: Record<string, string> = {}
+    for (const [index, method] of methods.entries()) {
+      const body = preload.slice(method.index, methods[index + 1]?.index ?? preload.length)
+      const invoke = body.match(/ipcRenderer\.(?:invoke|send)\(IPC_CHANNELS\.(\w+)/)
+      const event = body.match(/ipcRenderer\.on\(IPC_CHANNELS\.(\w+)/)
+      if (invoke) rpc[method[1]] = IPC_CHANNELS[invoke[1] as keyof typeof IPC_CHANNELS]
+      if (event) events[method[1]] = IPC_CHANNELS[event[1] as keyof typeof IPC_CHANNELS]
+    }
+    expect(RPC_CHANNEL_MAP).toEqual(rpc)
+    expect(EVENT_CHANNEL_MAP).toEqual(events)
   })
 })
