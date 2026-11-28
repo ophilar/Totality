@@ -66,7 +66,6 @@ import {
 } from '../../services/MediaNormalizer'
 import { MediaConverter } from '../../services/MediaConverter'
 import { estimateAudioBitrate, groupByMediaIdentity, selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
-import type { Pool } from 'mysql2/promise'
 
 // Type for audio stream query result
 interface KodiAudioStream {
@@ -249,7 +248,6 @@ export class KodiMySQLProvider implements MediaProvider {
   readonly sourceId: string
 
   private mysqlConfig: KodiMySQLConfig | null = null
-  private pool: Pool | null = null
   private videoDatabaseName: string = ''
   private musicDatabaseName: string = ''
   private databaseVersion: number = 0
@@ -326,7 +324,7 @@ export class KodiMySQLProvider implements MediaProvider {
       this.mysqlConfig.musicDatabaseName = this.musicDatabaseName
 
       // Create connection pool
-      this.pool = await connectionService.createPool(this.mysqlConfig)
+      await connectionService.createPool(this.mysqlConfig)
 
       return {
         success: true,
@@ -342,14 +340,14 @@ export class KodiMySQLProvider implements MediaProvider {
   }
 
   async isAuthenticated(): Promise<boolean> {
-    return !!this.pool && !!this.videoDatabaseName
+    if (!this.mysqlConfig || !this.videoDatabaseName) return false
+    return (await this.testConnection()).success
   }
 
   async disconnect(): Promise<void> {
     if (this.mysqlConfig) {
       const connectionService = getKodiMySQLConnectionService()
       await connectionService.closePool(this.mysqlConfig)
-      this.pool = null
     }
   }
 
@@ -385,12 +383,15 @@ export class KodiMySQLProvider implements MediaProvider {
   // ============================================================================
 
   private async query<T>(database: string, sql: string, params?: (string | number | null | boolean)[]): Promise<T[]> {
-    if (!this.pool || !this.mysqlConfig) {
-      throw new Error('Not connected to MySQL')
+    if (!this.mysqlConfig?.host || !this.mysqlConfig.username) {
+      throw new Error('MySQL configuration not set')
     }
 
+    // The connection service owns pool identity and lifetime. Restored providers
+    // acquire the current pool lazily, just like newly authenticated providers.
     const connectionService = getKodiMySQLConnectionService()
-    return connectionService.query<T>(this.pool, database, sql, params)
+    const pool = await connectionService.createPool(this.mysqlConfig)
+    return connectionService.query<T>(pool, database, sql, params)
   }
 
   private async queryVideo<T>(sql: string, params?: (string | number | null | boolean)[]): Promise<T[]> {
@@ -413,11 +414,14 @@ export class KodiMySQLProvider implements MediaProvider {
 
   async getLibraries(): Promise<MediaLibrary[]> {
     const libraries: MediaLibrary[] = []
+    const errors: unknown[] = []
+    let readableDatabases = 0
 
     // Check video library
     try {
       const movieCount = await this.queryVideo<{ count: number }>(QUERY_MOVIE_COUNT)
       const episodeCount = await this.queryVideo<{ count: number }>(QUERY_EPISODE_COUNT)
+      readableDatabases++
 
       const movies = movieCount[0]?.count || 0
       const episodes = episodeCount[0]?.count || 0
@@ -440,6 +444,7 @@ export class KodiMySQLProvider implements MediaProvider {
         })
       }
     } catch (error: unknown) {
+      errors.push(error)
       console.error('[KodiMySQLProvider] Error getting video libraries:', error)
     }
 
@@ -447,6 +452,7 @@ export class KodiMySQLProvider implements MediaProvider {
     if (this.musicDatabaseName) {
       try {
         const songCount = await this.queryMusic<{ count: number }>(QUERY_MUSIC_SONG_COUNT)
+        readableDatabases++
         const songs = songCount[0]?.count || 0
 
         if (songs > 0) {
@@ -458,10 +464,14 @@ export class KodiMySQLProvider implements MediaProvider {
           })
         }
       } catch (error: unknown) {
+        errors.push(error)
         console.log('[KodiMySQLProvider] Music library not available:', getErrorMessage(error))
       }
     }
 
+    if (readableDatabases === 0) {
+      throw new AggregateError(errors, 'Could not read any configured Kodi MySQL database')
+    }
     return libraries
   }
 
