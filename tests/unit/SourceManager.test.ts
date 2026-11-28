@@ -308,6 +308,19 @@ describe('SourceManager', () => {
       await manager.initialize()
     })
 
+    it('rejects overlapping scans on one source while permitting independent sources', async () => {
+      const first = await manager.addSource({ sourceType: 'local', displayName: 'First', connectionConfig: { folderPath: '/first' } })
+      const second = await manager.addSource({ sourceType: 'local', displayName: 'Second', connectionConfig: { folderPath: '/second' } })
+      let release!: () => void
+      const running = manager.withSourceScan(first.source_id, () => new Promise<void>(resolve => { release = resolve }))
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+      await expect(manager.withSourceScan(first.source_id, async () => 'overlap')).rejects.toThrow('A scan is already in progress')
+      await expect(manager.withSourceScan(second.source_id, async () => 'independent')).resolves.toBe('independent')
+      release()
+      await running
+      await expect(manager.withSourceScan(first.source_id, async () => 'next')).resolves.toBe('next')
+    })
+
     it('should report no scan in progress initially', () => {
       expect(manager.isScanInProgress()).toBe(false)
     })

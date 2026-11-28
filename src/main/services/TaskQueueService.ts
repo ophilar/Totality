@@ -1510,7 +1510,7 @@ export class TaskQueueService {
 
     const manager = getSourceManager()
     const { sourceId, libraryId } = task
-    await manager.withSourceOperation(sourceId, async provider => {
+    await manager.withSourceScan(sourceId, async provider => {
       const result = await scanProviderMusic(provider, libraryId, onProgress)
 
       task.result = {
