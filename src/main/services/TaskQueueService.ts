@@ -81,6 +81,8 @@ export class TaskQueueService {
   private currentTask: QueuedTask | null = null
   private pendingTerminalTask: QueuedTask | null = null
   private recoveryFailed = false
+  private recoveryInProgress = false
+  private pendingRequeue: { task: QueuedTask; front: boolean } | null = null
   private isPaused = false
   private isProcessing = false
   private mainWindow: BrowserWindow | null = null
@@ -119,7 +121,7 @@ export class TaskQueueService {
    */
   addTask(definition: TaskDefinition): string {
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
-    if (this.pendingTerminalTask) throw new Error('Task queue has an uncommitted terminal result; resume the queue to retry persistence')
+    if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
     // Check for duplicate: same type + sourceId + libraryId already queued or running
     const isDuplicate = (t: QueuedTask) => {
       if (definition.type === 'optimization-preflight') {
@@ -188,7 +190,7 @@ export class TaskQueueService {
    */
   addTasks(definitions: TaskDefinition[], review?: Omit<QueueReviewUpdate, 'value'> & { buildValue: (taskIds: string[]) => string }): string[] {
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
-    if (this.pendingTerminalTask) throw new Error('Task queue has an uncommitted terminal result; resume the queue to retry persistence')
+    if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
     if (definitions.some(definition => definition.type === 'transcode')) {
       if (definitions.some(definition => definition.type !== 'transcode')) throw new Error('Optimization batches must contain only transcode tasks')
       // Validate the whole batch before the first enqueue: deduplication must not
@@ -229,6 +231,7 @@ export class TaskQueueService {
 
   private cancelQueuedTasks(tasks: QueuedTask[]): void {
     if (!tasks.length) return
+    if (this.pendingRequeue) throw new Error('Commit the pending requeue before cancelling queued tasks')
     if (this.pendingTerminalTask) this.commitPendingTerminalTask()
     const ids = new Set(tasks.map(task => task.id))
     const remaining = this.queue.filter(task => !ids.has(task.id))
@@ -263,7 +266,7 @@ export class TaskQueueService {
   reorderQueue(taskIds: string[]): void {
     const byId = new Map(this.queue.map(task => [task.id, task]))
     if (taskIds.length !== this.queue.length || new Set(taskIds).size !== taskIds.length || taskIds.some(id => !byId.has(id))) throw new Error('Queue reorder must contain each queued task exactly once')
-    if (this.pendingTerminalTask) throw new Error('Commit the pending terminal result before reordering the queue')
+    if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Commit the pending queue transition before reordering the queue')
     const reordered = taskIds.map(id => byId.get(id)!)
     this.saveQueueSnapshot(reordered, this.currentTask)
     this.queue = reordered
@@ -291,7 +294,7 @@ export class TaskQueueService {
    * Pause the queue and checkpoint resumable analysis work.
    */
   pauseQueue(): void {
-    if (!this.pendingTerminalTask) this.saveQueueSnapshot(this.queue, this.currentTask, [], undefined, true)
+    if (!this.pendingTerminalTask && !this.pendingRequeue) this.saveQueueSnapshot(this.queue, this.currentTask, [], undefined, true)
     this.isPaused = true
     if ((this.currentTask?.type === 'optimization-preflight' || this.currentTask?.type === 'media-analysis') && !this.taskPauseRequested && !this.taskCommitStarted) {
       this.taskPauseRequested = true
@@ -316,6 +319,7 @@ export class TaskQueueService {
    */
   resumeQueue(): void {
     if (this.pendingTerminalTask) this.commitPendingTerminalTask()
+    if (this.pendingRequeue) this.commitPendingRequeue()
     this.saveQueueSnapshot(this.queue, this.currentTask, [], undefined, false)
     this.isPaused = false
     console.log(`[TaskQueue] Queue resumed`)
@@ -327,7 +331,7 @@ export class TaskQueueService {
    * Cancel the current running task
    */
   cancelCurrentTask(): void {
-    if (!this.currentTask || this.cancelRequested || this.pendingTerminalTask) return
+    if (!this.currentTask || this.cancelRequested || this.pendingTerminalTask || this.pendingRequeue) return
     if (this.taskCommitStarted) {
       console.info(`[TaskQueue] ${this.currentTask.label} is publishing its verified result; cancellation is closed`)
       return
@@ -463,7 +467,23 @@ export class TaskQueueService {
   /**
    * Load persisted task history from database on startup
    */
-  async loadPersistedHistory(): Promise<void> {
+  async loadPersistedHistory(reconcile?: () => Promise<void>): Promise<void> {
+    if (this.recoveryInProgress) throw new Error('Task queue recovery is already in progress')
+    this.recoveryInProgress = true
+    try {
+      await this.loadPersistedHistoryInternal()
+      await reconcile?.()
+    } catch (error) {
+      this.recoveryFailed = true
+      this.isPaused = true
+      throw error
+    } finally {
+      this.recoveryInProgress = false
+    }
+    void this.processNext()
+  }
+
+  private async loadPersistedHistoryInternal(): Promise<void> {
     try {
       const db = getDatabase()
 
@@ -535,6 +555,7 @@ export class TaskQueueService {
     const now = new Date().toISOString()
     try {
       if (this.pendingTerminalTask) this.commitPendingTerminalTask()
+      if (this.pendingRequeue) this.commitPendingRequeue()
       const interrupted = [...(this.currentTask ? [this.currentTask] : []), ...this.queue]
         .map(task => ({ ...task, status: 'interrupted' as const, completedAt: now }))
       this.saveQueueSnapshot(this.queue, this.currentTask, interrupted)
@@ -652,10 +673,10 @@ export class TaskQueueService {
 
   private async processNext(): Promise<void> {
     // Don't start if paused, already processing, or queue is empty
-    if (this.shuttingDown || this.isPaused || this.isProcessing || this.pendingTerminalTask || this.queue.length === 0) {
+    if (this.recoveryInProgress || this.recoveryFailed || this.shuttingDown || this.isPaused || this.isProcessing || this.pendingTerminalTask || this.pendingRequeue || this.queue.length === 0) {
       // If queue is empty and we paused monitoring, resume after a brief delay
       // to allow post-scan operations (auto-completeness, quality analysis) to finish
-      if (this.queue.length === 0 && this.monitoringWasPausedByUs) {
+      if (!this.shuttingDown && !this.recoveryInProgress && this.queue.length === 0 && !this.currentTask && this.monitoringWasPausedByUs && !this.monitoringResumeTimer) {
         this.monitoringResumeTimer = setTimeout(() => {
           this.monitoringResumeTimer = null
           this.monitoringWasPausedByUs = false
@@ -716,17 +737,8 @@ export class TaskQueueService {
     try {
       await this.executeTask(task)
 
-      if (this.taskYieldRequested) {
-        task.status = 'queued'
-        task.progress = undefined
-        this.queue.push(task)
-        this.taskYieldRequested = false
-        this.currentTask = null
-        this.isProcessing = false
-        this.currentTaskAbortController = undefined
-        this.emitQueueUpdate()
-        for (const resolve of this.processingIdleWaiters.splice(0)) resolve()
-        setImmediate(() => this.processNext())
+      if (this.taskYieldRequested && !this.cancelRequested) {
+        this.finishRequeue(task, false)
         return
       } else if (this.cancelRequested) {
         task.status = this.interruptionRequested ? 'interrupted' : 'cancelled'
@@ -742,17 +754,8 @@ export class TaskQueueService {
       const errorMsg = getErrorMessage(error) || 'Unknown error'
       const isCancellation = this.cancelRequested || errorMsg === 'Task cancelled'
 
-      if (this.taskPauseRequested) {
-        task.status = 'queued'
-        task.progress = undefined
-        this.queue.unshift(task)
-        this.taskPauseRequested = false
-        this.currentTask = null
-        this.isProcessing = false
-        this.currentTaskAbortController = undefined
-        this.emitQueueUpdate()
-        for (const resolve of this.processingIdleWaiters.splice(0)) resolve()
-        setImmediate(() => this.processNext())
+      if (this.taskPauseRequested && !this.cancelRequested) {
+        this.finishRequeue(task, true)
         return
       } else if (isCancellation) {
         task.status = this.interruptionRequested ? 'interrupted' : 'cancelled'
@@ -792,6 +795,38 @@ export class TaskQueueService {
       this.publishQueueState()
       setImmediate(() => this.processNext())
     }
+  }
+
+  /** A paused/yielded task is still owned until its queue position is durable. */
+  private finishRequeue(task: QueuedTask, front: boolean): void {
+    this.pendingRequeue = {
+      task: { ...task, status: 'queued', progress: undefined, startedAt: undefined, completedAt: undefined, error: undefined },
+      front,
+    }
+    try {
+      this.commitPendingRequeue()
+    } catch (error) {
+      this.isPaused = true
+      console.error('[TaskQueue] Could not persist requeue; queue paused:', getErrorMessage(error))
+    } finally {
+      this.isProcessing = false
+      for (const resolve of this.processingIdleWaiters.splice(0)) resolve()
+      this.publishQueueState()
+      setImmediate(() => this.processNext())
+    }
+  }
+
+  private commitPendingRequeue(): void {
+    const pending = this.pendingRequeue
+    if (!pending) return
+    const next = pending.front ? [pending.task, ...this.queue] : [...this.queue, pending.task]
+    this.saveQueueSnapshot(next, null)
+    this.queue = next
+    this.currentTask = null
+    this.pendingRequeue = null
+    this.taskYieldRequested = false
+    this.taskPauseRequested = false
+    this.currentTaskAbortController = undefined
   }
 
   private commitPendingTerminalTask(): void {
@@ -1606,7 +1641,7 @@ export class TaskQueueService {
   // ============================================================================
 
   private emitQueueUpdate(): void {
-    if (!this.pendingTerminalTask) void this.persistPendingQueue().catch(error => console.error('[TaskQueue] Failed to persist pending queue:', getErrorMessage(error)))
+    if (!this.pendingTerminalTask && !this.pendingRequeue) void this.persistPendingQueue().catch(error => console.error('[TaskQueue] Failed to persist pending queue:', getErrorMessage(error)))
     this.publishQueueState()
   }
 
@@ -1624,6 +1659,10 @@ export class TaskQueueService {
   private async persistPendingQueue(): Promise<void> {
     if (this.pendingTerminalTask) {
       this.commitPendingTerminalTask()
+      return
+    }
+    if (this.pendingRequeue) {
+      this.commitPendingRequeue()
       return
     }
     this.saveQueueSnapshot(this.queue, this.currentTask)

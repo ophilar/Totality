@@ -641,15 +641,16 @@ app.whenReady().then(async () => {
     }
 
     // Load persisted history and re-enqueue any tasks that were pending at last quit
-    await taskQueueService.loadPersistedHistory()
-    await resumeBackgroundPreflights()
-    const database = getDatabase()
-    if (await database.getSetting('optimization.quality_reanalysis_pending') === 'true') {
-      taskQueueService.addTask({ type: 'quality-analysis', label: 'Refresh media quality' })
-    }
-    if (await database.getSetting('optimization.savings_reanalysis_pending') === 'true') {
-      taskQueueService.addTask({ type: 'media-analysis', label: 'Measure media files', options: { completedMediaItemIds: [] } })
-    }
+    await taskQueueService.loadPersistedHistory(async () => {
+      await resumeBackgroundPreflights()
+      const database = getDatabase()
+      if (await database.getSetting('optimization.quality_reanalysis_pending') === 'true') {
+        taskQueueService.addTask({ type: 'quality-analysis', label: 'Refresh media quality' })
+      }
+      if (await database.getSetting('optimization.savings_reanalysis_pending') === 'true') {
+        taskQueueService.addTask({ type: 'media-analysis', label: 'Measure media files', options: { completedMediaItemIds: [] } })
+      }
+    })
     console.log('Task queue service initialized')
 
     // Update tray menu when task queue state changes or periodically during scans
