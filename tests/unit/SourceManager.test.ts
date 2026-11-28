@@ -107,6 +107,7 @@ vi.mock('../../src/main/providers/ProviderFactory', () => ({
 }))
 
 import { SourceManager } from '../../src/main/services/SourceManager'
+import { createProvider } from '../../src/main/providers/ProviderFactory'
 
 describe('SourceManager', () => {
   let manager: SourceManager
@@ -394,7 +395,8 @@ describe('SourceManager', () => {
       })
       await manager.initialize()
 
-      const provider = Object.assign(manager.getProvider('plex-source')!, {
+      const original = manager.getProvider('plex-source')!
+      const provider = Object.assign(createMockProvider('plex', { sourceId: 'plex-source', displayName: 'Plex Server' }), {
         providerType: 'plex',
         selectServer: vi.fn(() => Promise.resolve(true)),
         getSelectedServer: vi.fn(() => ({ machineIdentifier: 'server-id', uri: 'http://plex:32400', name: 'Plex Server' })),
@@ -405,12 +407,29 @@ describe('SourceManager', () => {
         })),
       })
 
+      vi.mocked(createProvider).mockReturnValueOnce(provider as unknown as ReturnType<typeof createProvider>)
       await manager.plexSelectServer('plex-source', 'server-id')
+      expect(manager.getProvider('plex-source')).toBe(provider)
+      expect(original.disconnect).toHaveBeenCalledOnce()
 
       const savedSource = mockMediaSources.find(source => source.source_id === 'plex-source')!
       const savedConfig = JSON.parse(String(savedSource.connection_config)) as Record<string, unknown>
       expect(savedConfig.plexLibraryPaths).toEqual(['D:/Media/Shows'])
       expect(provider.getLibrariesWithPaths).toHaveBeenCalledOnce()
+    })
+
+    it('preserves the active provider and persisted source when selection fails', async () => {
+      const source = await manager.addSource({ sourceType: 'plex', displayName: 'Original', connectionConfig: { token: 'token' } })
+      const original = manager.getProvider(source.source_id)
+      const candidate = Object.assign(createMockProvider('plex', { sourceId: source.source_id, displayName: 'Candidate' }), {
+        selectServer: vi.fn(async () => false),
+      })
+      vi.mocked(createProvider).mockReturnValueOnce(candidate as unknown as ReturnType<typeof createProvider>)
+      expect(await manager.plexSelectServer(source.source_id, 'unreachable')).toEqual({ success: false })
+      expect(manager.getProvider(source.source_id)).toBe(original)
+      expect(await manager.getSource(source.source_id)).toMatchObject({ display_name: 'Original', connection_config: source.connection_config })
+      expect(candidate.disconnect).toHaveBeenCalledOnce()
+      expect(original?.disconnect).not.toHaveBeenCalled()
     })
   })
 
