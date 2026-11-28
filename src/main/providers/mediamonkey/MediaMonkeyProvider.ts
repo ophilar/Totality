@@ -183,22 +183,22 @@ export class MediaMonkeyProvider implements MediaProvider {
   private async openDatabase(): Promise<void> {
     const SQL = await loadSqlJs()
     this.snapshot.acquire(() => {
-    const buffer = fs.readFileSync(this.databasePath)
-    const snapshot = new SQL.Database(buffer)
+      const buffer = fs.readFileSync(this.databasePath)
+      const snapshot = new SQL.Database(buffer)
 
-    // MediaMonkey columns are defined with COLLATE IUNICODE which sql.js doesn't support.
-    // Replace all IUNICODE references with NOCASE, then export and reimport to force
-    // sql.js to reparse the modified schema (in-memory modification alone isn't enough).
-    try {
-      snapshot.run('PRAGMA writable_schema = ON')
-      snapshot.run(
-        "UPDATE sqlite_master SET sql = replace(sql, 'IUNICODE', 'NOCASE') WHERE sql LIKE '%IUNICODE%'"
-      )
-      snapshot.run('PRAGMA writable_schema = OFF')
-      return new SQL.Database(snapshot.export())
-    } finally {
-      snapshot.close()
-    }
+      // MediaMonkey columns are defined with COLLATE IUNICODE which sql.js doesn't support.
+      // Replace all IUNICODE references with NOCASE, then export and reimport to force
+      // sql.js to reparse the modified schema (in-memory modification alone isn't enough).
+      try {
+        snapshot.run('PRAGMA writable_schema = ON')
+        snapshot.run(
+          "UPDATE sqlite_master SET sql = replace(sql, 'IUNICODE', 'NOCASE') WHERE sql LIKE '%IUNICODE%'"
+        )
+        snapshot.run('PRAGMA writable_schema = OFF')
+        return new SQL.Database(snapshot.export())
+      } finally {
+        snapshot.close()
+      }
     })
   }
 

@@ -37,8 +37,9 @@ describe('overlapping read snapshot ownership', () => {
     const first = { close: vi.fn() } as unknown as Database
     const second = { close: vi.fn() } as unknown as Database
     const open = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second)
+    expect(snapshot.retain()).toBe(false)
     snapshot.acquire(open)
-    snapshot.acquire(open)
+    expect(snapshot.retain()).toBe(true)
     expect(open).toHaveBeenCalledTimes(1)
     snapshot.release()
     expect(first.close).not.toHaveBeenCalled()
