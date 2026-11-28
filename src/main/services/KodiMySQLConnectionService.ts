@@ -1,5 +1,6 @@
 
 import { getErrorMessage } from './utils/errorUtils'
+import { createHash } from 'node:crypto'
 /**
  * KodiMySQLConnectionService
  *
@@ -115,8 +116,10 @@ class KodiMySQLConnectionService {
     const pool = this.pools.get(poolKey)
 
     if (pool) {
-      await pool.end()
+      // Remove admission authority before awaiting disposal. A concurrent
+      // createPool must never receive a pool that is being closed.
       this.pools.delete(poolKey)
+      await pool.end()
     }
   }
 
@@ -124,10 +127,11 @@ class KodiMySQLConnectionService {
    * Close all connection pools
    */
   async closeAllPools(): Promise<void> {
-    for (const pool of this.pools.values()) {
-      await pool.end()
-    }
+    const closing = [...this.pools.values()]
     this.pools.clear()
+    const outcomes = await Promise.allSettled(closing.map(pool => pool.end()))
+    const failures = outcomes.flatMap(outcome => outcome.status === 'rejected' ? [outcome.reason] : [])
+    if (failures.length) throw new AggregateError(failures, 'Failed to close Kodi MySQL pools')
   }
 
   /**
@@ -304,7 +308,12 @@ class KodiMySQLConnectionService {
    * Generate a unique key for the pool map
    */
   private getPoolKey(config: KodiMySQLConfig): string {
-    return `${config.host}:${config.port || 3306}:${config.username}`
+    // Match the effective connection parameters, not merely the endpoint.
+    // Keep credentials out of the map's visible keys.
+    return createHash('sha256').update(JSON.stringify([
+      config.host, config.port || 3306, config.username, config.password,
+      Boolean(config.ssl), config.connectionTimeout || 10000,
+    ])).digest('hex')
   }
 }
 
