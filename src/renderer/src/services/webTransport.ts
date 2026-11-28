@@ -6,7 +6,7 @@
  * routes all IPC calls over the WebSocket.
  */
 
-import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP } from '../../../shared/ipcChannelMap'
+import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP, WEB_DENIED_CHANNELS } from '../../../shared/ipcChannelMap'
 
 // Image URL fields that may contain local server URLs needing proxy
 const IMAGE_URL_FIELDS = new Set([
@@ -54,12 +54,6 @@ function rewriteImageUrls(data: unknown): unknown {
   }
 
   return changed ? result : data
-}
-
-// Reverse maps: channel → method name (for incoming events)
-const channelToEvent = new Map<string, string>()
-for (const [method, channel] of Object.entries(EVENT_CHANNEL_MAP)) {
-  channelToEvent.set(channel, method)
 }
 
 let ws: WebSocket | null = null
@@ -270,6 +264,7 @@ function createApiProxy(): unknown {
       // RPC methods
       if (prop in RPC_CHANNEL_MAP) {
         const channel = RPC_CHANNEL_MAP[prop]
+        if (WEB_DENIED_CHANNELS.has(channel)) return () => Promise.reject(new Error('Not available in web mode'))
         return (...args: unknown[]) => sendRpc(channel, args)
       }
 

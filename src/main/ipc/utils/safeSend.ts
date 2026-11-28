@@ -7,6 +7,7 @@
 
 import { BrowserWindow } from 'electron'
 import { getWebServerService } from '../../services/WebServerService'
+import { isAuthenticatedWebRpcEvent } from './createHandler'
 
 /**
  * Deliver one event independently to the desktop window and authenticated web clients.
@@ -52,5 +53,5 @@ export function safeSend(win: BrowserWindow | null, channel: string, ...args: un
  * @returns The BrowserWindow or null if not found
  */
 export function getWindowFromEvent(event: Electron.IpcMainInvokeEvent): BrowserWindow | null {
-  return BrowserWindow.fromWebContents(event.sender)
+  return isAuthenticatedWebRpcEvent(event) ? null : BrowserWindow.fromWebContents(event.sender)
 }
