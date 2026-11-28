@@ -7,6 +7,7 @@
  */
 
 import { getDatabase } from '../database/getDatabase'
+import { sourceMutations } from './utils/sourceMutationGate'
 import { getLiveMonitoringService } from './LiveMonitoringService'
 import { getTaskQueueService } from './TaskQueueService'
 import { getLoggingService } from './LoggingService'
@@ -44,7 +45,6 @@ export type AggregateProgressCallback = (
 export class SourceManager {
   private providers: Map<string, MediaProvider> = new Map()
   private readonly activeSourceOperations = new Map<string, number>()
-  private readonly sourceMutations = new Set<string>()
   private initPromise: Promise<void> | null = null
   private scanCancelled: boolean = false
   private isScanning: boolean = false
@@ -1152,7 +1152,7 @@ export class SourceManager {
   /** Keep a source stable for the complete lifetime of a provider operation. */
   async withSourceOperation<T>(sourceId: string, operation: (provider: MediaProvider) => Promise<T>): Promise<T> {
     await this.initialize()
-    if (this.sourceMutations.has(sourceId)) throw new Error('Media source is being changed')
+    if (sourceMutations.has(sourceId)) throw new Error('Media source is being changed')
     const provider = this.providers.get(sourceId)
     if (!provider) throw new Error(`Source not found: ${sourceId}`)
     this.activeSourceOperations.set(sourceId, (this.activeSourceOperations.get(sourceId) ?? 0) + 1)
@@ -1167,18 +1167,19 @@ export class SourceManager {
 
   private async withSourceMutation<T>(sourceId: string, operation: () => Promise<T>): Promise<T> {
     await this.initialize()
-    if (this.sourceMutations.has(sourceId) || this.activeSourceOperations.has(sourceId)) {
+    if (sourceMutations.has(sourceId) || this.activeSourceOperations.has(sourceId)) {
       throw new Error('Media source is busy; finish or cancel its active operation before changing it')
     }
     const current = getTaskQueueService().getQueueState().currentTask
     if (current && (!current.sourceId || current.sourceId === sourceId)) {
       throw new Error('Media source is busy with an active background task')
     }
-    this.sourceMutations.add(sourceId)
+    sourceMutations.add(sourceId)
     try {
       return await operation()
     } finally {
-      this.sourceMutations.delete(sourceId)
+      sourceMutations.delete(sourceId)
+      getTaskQueueService().notifySourceMutationComplete()
     }
   }
 

@@ -27,9 +27,7 @@ import { getTaskQueueService } from './TaskQueueService'
 import { getWishlistCompletionService } from './WishlistCompletionService'
 import { analyzeAlbumQuality } from './MusicQualityAnalyzer'
 import { PlexProvider } from '../providers/plex/PlexProvider'
-import { JellyfinEmbyBase } from '../providers/jellyfin-emby/JellyfinEmbyBase'
-import { KodiProvider } from '../providers/kodi/KodiProvider'
-import { KodiLocalProvider } from '../providers/kodi/KodiLocalProvider'
+import { scanProviderMusic } from '../providers/utils/scanProviderMusic'
 import { getSupportedProviders } from '../providers/ProviderFactory'
 import type { ScanResult } from '../providers/base/MediaProvider'
 import { safeSend } from '../ipc/utils/safeSend'
@@ -1151,30 +1149,9 @@ export class LiveMonitoringService {
    * Routes to the correct scan method based on provider type.
    */
   private async scanMusicLibrary(sourceId: string, libraryId: string, sourceType: ProviderType): Promise<ScanResult> {
-    const sourceManager = getSourceManager()
-    return sourceManager.withSourceOperation(sourceId, async provider => {
-
-      if (sourceType === 'plex') {
-        if (provider instanceof PlexProvider) {
-          return provider.scanMusicLibrary(libraryId)
-        }
-      } else if (sourceType === 'jellyfin' || sourceType === 'emby') {
-        if (provider instanceof JellyfinEmbyBase) {
-          return provider.scanMusicLibrary(libraryId)
-        }
-      } else if (sourceType === 'kodi') {
-        if (provider instanceof KodiProvider) {
-          return provider.scanMusicLibrary()
-        }
-      } else if (sourceType === 'kodi-local') {
-        if (provider instanceof KodiLocalProvider) {
-          return provider.scanMusicLibrary()
-        }
-      } else if (sourceType === 'local' || sourceType === 'mediamonkey') {
-        return provider.scanLibrary(libraryId)
-      }
-
-      return { success: false, itemsScanned: 0, itemsAdded: 0, itemsUpdated: 0, itemsRemoved: 0, errors: [`Music scanning not supported for ${sourceType}`], durationMs: 0 }
+    return getSourceManager().withSourceOperation(sourceId, async provider => {
+      if (provider.providerType !== sourceType) throw new Error('Media source changed before music scan')
+      return scanProviderMusic(provider, libraryId)
     })
   }
 
