@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveActivationJob, type ActivationJournal } from '@main/services/transcoding/ActivationJournal'
+import { resolveActivationJob, parsePublicationJournal, publicationJournalKey, type ActivationJournal } from '@main/services/transcoding/ActivationJournal'
 import type { MediaRemuxJob } from '@main/database/repositories/MediaRemuxJobRepository'
 
 const output = { success: true, filePath: '/media/temporary.mkv', audioTracks: [], subtitleTracks: [], sourceFingerprint: { size: 10, mtimeMs: 1, sha256: 'a'.repeat(64) } }
@@ -11,6 +11,19 @@ const job: MediaRemuxJob = {
 }
 
 describe('activation journal identity', () => {
+  it('validates persisted path roles and output evidence before recovery', () => {
+    const key = publicationJournalKey(journal.mediaItemId)
+    expect(parsePublicationJournal(key, JSON.stringify(journal))).toEqual(journal)
+    for (const invalid of [
+      { ...journal, tempPath: journal.quarantinePath },
+      { ...journal, quarantinePath: journal.inputPath },
+      { ...journal, outputStats: { ...journal.outputStats, filePath: '/media/other.mkv' } },
+      { ...journal, outputStats: { ...journal.outputStats, sourceFingerprint: undefined } },
+      { ...journal, phase: 'invalid' },
+      { ...journal, inputPath: 'relative.mkv' },
+    ]) expect(() => parsePublicationJournal(key, JSON.stringify(invalid))).toThrow('Invalid transcoding publication journal')
+    expect(() => parsePublicationJournal(publicationJournalKey(9), JSON.stringify(journal))).toThrow('Invalid transcoding publication journal')
+  })
   it('selects the exact job rather than the latest updated job', () => {
     expect(resolveActivationJob(journal, [job, { ...job, id: 3 }]).id).toBe(2)
     expect(() => resolveActivationJob(journal, [{ ...job, id: 3 }])).toThrow('found 0')
