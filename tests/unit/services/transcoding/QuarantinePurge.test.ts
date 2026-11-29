@@ -26,7 +26,9 @@ describe('Quarantine purge', () => {
   let job: { mediaItemId: number; status: string; quarantinePath: string; sourceSize: number; sourceSha256: string; outputAnalysis: string }
   let journals: Record<string, string>
   const digest = (value: string) => createHash('sha256').update(value).digest('hex')
-  const purge = () => getTranscodingService().purgeShowQuarantine('Show', 'source', 'show', 'library')
+  const service = () => getTranscodingService()
+  const list = () => service().listShowQuarantine('Show', 'source', 'show', 'library')
+  const purge = async (confirmed?: Awaited<ReturnType<typeof list>>) => service().purgeShowQuarantine('Show', 'source', 'show', 'library', confirmed ?? await list())
   beforeEach(async () => {
     getTasks.mockReturnValue([])
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'totality-quarantine-'))
@@ -69,6 +71,20 @@ describe('Quarantine purge', () => {
   it('preserves backups referenced by an unresolved journal, including path aliases', async () => {
     journals['transcoding.activation.7'] = JSON.stringify({ mediaItemId: 7, quarantinePath: path.join(root, 'unused', '..', path.basename(backup)) })
     await expect(purge()).rejects.toThrow('unresolved activation journal')
+    await expect(fs.readFile(backup, 'utf8')).resolves.toBe('original')
+  })
+  it('rejects a stale confirmation before deleting any original', async () => {
+    const confirmed = await list()
+    const additional = path.join(root, 'Episode.quarantine-456.mkv')
+    await fs.writeFile(additional, 'another original')
+    await expect(purge(confirmed)).rejects.toThrow('backup selection changed')
+    await expect(fs.readFile(backup, 'utf8')).resolves.toBe('original')
+    await expect(fs.readFile(additional, 'utf8')).resolves.toBe('another original')
+  })
+  it('rejects an empty or modified confirmation', async () => {
+    const confirmed = await list()
+    await expect(purge([])).rejects.toThrow('backup selection changed')
+    await expect(purge(confirmed.map(file => ({ ...file, size: file.size + 1 })))).rejects.toThrow('backup selection changed')
     await expect(fs.readFile(backup, 'utf8')).resolves.toBe('original')
   })
   it('rejects ownership attributed to a different media item', async () => {
