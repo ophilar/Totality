@@ -16,7 +16,7 @@ const analysis: FileAnalysisResult = {
   fileSize: 1_000_000_000,
   duration: 3_600_000,
   containerFormat: 'matroska',
-  video: { index: 0, codec: 'hevc', width: 3840, height: 2160, bitDepth: 10, pixelFormat: 'yuv420p10le' },
+  video: { index: 0, codec: 'h264', width: 3840, height: 2160, bitDepth: 10, pixelFormat: 'yuv420p10le' },
   audioTracks: [{ index: 1, codec: 'truehd', language: 'eng', channels: 8, isDefault: true, hasObjectAudio: false }],
   subtitleTracks: []
 }
