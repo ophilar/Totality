@@ -13,11 +13,21 @@ import { getTaskQueueService } from '@main/services/TaskQueueService'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 import { SHOW_PREFLIGHT_SETTING_PREFIX } from '@main/services/MeasuredOptimizationPolicy'
 
-const ShowQuarantineIdentitySchema = z.tuple([
+const showQuarantineIdentityFields = [
   NonEmptyStringSchema,
   SourceIdSchema,
   NonEmptyStringSchema,
   LibraryIdSchema,
+] as const
+const ShowQuarantineIdentitySchema = z.tuple(showQuarantineIdentityFields)
+const PurgeShowQuarantineSchema = z.tuple([
+  ...showQuarantineIdentityFields,
+  z.array(z.object({
+    mediaItemId: z.number().int().positive(),
+    path: NonEmptyStringSchema,
+    size: z.number().int().nonnegative(),
+    modifiedAt: NonEmptyStringSchema,
+  })).min(1),
 ])
 const FindShowPreflightSchema = z.tuple([
   NonEmptyStringSchema,
@@ -199,7 +209,7 @@ export function registerTranscodingHandlers(): void {
   })
 
   createValidatedIpcHandler(IPC_CHANNELS.transcodingListShowQuarantine, ShowQuarantineIdentitySchema, async (seriesTitle, sourceId, seriesIdentityKey, libraryId) => getTranscodingService().listShowQuarantine(seriesTitle, sourceId, seriesIdentityKey, libraryId))
-  createValidatedIpcHandler(IPC_CHANNELS.transcodingPurgeShowQuarantine, ShowQuarantineIdentitySchema, async (seriesTitle, sourceId, seriesIdentityKey, libraryId) => getTranscodingService().purgeShowQuarantine(seriesTitle, sourceId, seriesIdentityKey, libraryId))
+  createValidatedIpcHandler(IPC_CHANNELS.transcodingPurgeShowQuarantine, PurgeShowQuarantineSchema, async (seriesTitle, sourceId, seriesIdentityKey, libraryId, confirmed) => getTranscodingService().purgeShowQuarantine(seriesTitle, sourceId, seriesIdentityKey, libraryId, confirmed))
 
   getLoggingService().info('[transcoding]', 'Transcoding IPC handlers registered')
 }
