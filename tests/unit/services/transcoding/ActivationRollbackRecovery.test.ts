@@ -1,0 +1,95 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as fs from 'node:fs/promises'
+import path from 'node:path'
+import os from 'node:os'
+import { createHash } from 'node:crypto'
+import { TranscodingService } from '@main/services/TranscodingService'
+import { getDatabase } from '@main/database/getDatabase'
+import type { ActivationJournal } from '@main/services/transcoding/ActivationJournal'
+import type { MediaRemuxJob } from '@main/database/repositories/MediaRemuxJobRepository'
+
+vi.mock('@main/database/getDatabase')
+vi.mock('@main/services/LoggingService', () => ({
+  getLoggingService: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}))
+vi.mock('@main/services/MediaFileAnalyzer', () => ({
+  getMediaFileAnalyzer: () => ({ isFFmpegAvailable: async () => true }),
+}))
+
+describe('Activation rollback recovery', () => {
+  let root: string
+  let journal: ActivationJournal
+  let job: MediaRemuxJob
+  let settings: Record<string, string>
+  let failDelete: boolean
+  const key = 'transcoding.activation.7'
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+  const recover = () => new TranscodingService().checkAvailability()
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'totality-rollback-'))
+    const inputPath = path.join(root, 'movie.mkv')
+    const tempPath = path.join(root, 'temp.mkv')
+    const quarantinePath = path.join(root, 'original.mkv')
+    const output = { success: true, filePath: tempPath, audioTracks: [], subtitleTracks: [], sourceFingerprint: { size: 6, mtimeMs: 1, sha256: digest('output') } }
+    journal = { mediaItemId: 7, jobId: 42, phase: 'rolling_back', rollbackReason: 'Interrupted rollback', inputPath, tempPath, quarantinePath, targetPath: inputPath, mode: 'replace', outputStats: { ...output, filePath: inputPath } }
+    job = { id: 42, mediaItemId: 7, operationKind: 'transcode', status: 'verified', sourcePath: inputPath, sourceSize: 8, sourceMtimeMs: 1, sourceSha256: digest('original'), decisionSnapshot: '{}', streamSignatures: '{}', quarantinePath, error: null, predictedOutputBytes: 6, actualOutputBytes: 6, bytesSaved: null, sourceDurationMs: 100, outputDurationMs: 100, encoderProfile: null, sourceAnalysis: null, outputAnalysis: JSON.stringify(output), createdAt: '', updatedAt: '' }
+    settings = { [key]: JSON.stringify(journal) }
+    failDelete = false
+    vi.mocked(getDatabase).mockReturnValue({
+      isInitialized: true,
+      getSettingsByPrefix: vi.fn(async () => ({ ...settings })),
+      setSetting: vi.fn(async (name: string, value: string) => { settings[name] = value }),
+      deleteSetting: vi.fn(async (name: string) => { if (failDelete) throw new Error('Injected journal deletion failure'); delete settings[name] }),
+      mediaRemuxJobs: {
+        getActivationCandidates: vi.fn(async () => [job]),
+        update: vi.fn(async (_id: number, changes: Partial<MediaRemuxJob>) => { Object.assign(job, changes) }),
+      },
+    } as unknown as ReturnType<typeof getDatabase>)
+  })
+  afterEach(async () => {
+    await fs.rm(root, { recursive: true, force: true })
+  })
+  it('restores an original from quarantine and removes only the verified temporary output', async () => {
+    await fs.writeFile(journal.quarantinePath, 'original')
+    await fs.writeFile(journal.tempPath, 'output')
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    await expect(fs.readFile(journal.inputPath, 'utf8')).resolves.toBe('original')
+    await expect(fs.lstat(journal.quarantinePath)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.lstat(journal.tempPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(job.status).toBe('failed')
+    expect(settings[key]).toBeUndefined()
+  })
+  it('resumes after interruption between hard-link creation and quarantine unlink', async () => {
+    await fs.writeFile(journal.quarantinePath, 'original')
+    await fs.link(journal.quarantinePath, journal.inputPath)
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    await expect(fs.readFile(journal.inputPath, 'utf8')).resolves.toBe('original')
+    await expect(fs.lstat(journal.quarantinePath)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+  it('replays after failed job persistence and before journal deletion', async () => {
+    await fs.writeFile(journal.inputPath, 'original')
+    failDelete = true
+    await expect(recover()).rejects.toThrow('Injected journal deletion failure')
+    expect(job.status).toBe('failed')
+    expect(job.quarantinePath).toBeNull()
+    expect(settings[key]).toBeDefined()
+    failDelete = false
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    expect(settings[key]).toBeUndefined()
+    await expect(fs.readFile(journal.inputPath, 'utf8')).resolves.toBe('original')
+  })
+  it('preserves distinct files even when their contents match', async () => {
+    await fs.writeFile(journal.inputPath, 'original')
+    await fs.writeFile(journal.quarantinePath, 'original')
+    await expect(recover()).rejects.toThrow('distinct files')
+    await expect(fs.readFile(journal.quarantinePath, 'utf8')).resolves.toBe('original')
+    expect(settings[key]).toBeDefined()
+  })
+  it('preserves unexpected temporary bytes and the recovery journal', async () => {
+    await fs.writeFile(journal.inputPath, 'original')
+    await fs.writeFile(journal.tempPath, 'unsafe')
+    await expect(recover()).rejects.toThrow('Activation output differs')
+    await expect(fs.readFile(journal.tempPath, 'utf8')).resolves.toBe('unsafe')
+    expect(settings[key]).toBeDefined()
+  })
+})
