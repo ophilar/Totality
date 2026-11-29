@@ -2933,7 +2933,7 @@ export class TranscodingService {
   async listShowQuarantine(seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string): Promise<QuarantinedShowFile[]> {
     const episodes = await getDatabase().tvShows.getEpisodes(seriesTitle, sourceId, seriesIdentityKey, libraryId)
     const files: QuarantinedShowFile[] = []
-    const jobs = await getDatabase().mediaRemuxJobs.getQuarantines(episodes.map(episode => episode.id!).filter(id => id !== undefined))
+    const jobs = await getDatabase().mediaRemuxJobs.getQuarantines(episodes.map(episode => episode.id).filter((id): id is number => id !== undefined))
     const directoryCache = new Map<string, import('fs').Dirent[]>()
     for (const episode of episodes) {
       if (!episode.id || !episode.file_path) continue

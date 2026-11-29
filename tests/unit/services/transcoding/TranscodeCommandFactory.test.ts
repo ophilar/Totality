@@ -48,3 +48,19 @@ describe('TranscodeCommandFactory builder resolution', () => {
     expect(() => TranscodeCommandFactory.getBuilder(undefined, { useGpu: true })).toThrow(/GPU transcoding was requested, but no valid GPU vendor was provided/)
   })
 })
+
+describe('TranscodeCommandFactory reviewed encoding command', () => {
+  const args = ['-c:v', 'libx265', '<output>']
+
+  it('accepts a command matching its reviewed encoder and target codec', () => {
+    expect(() => TranscodeCommandFactory.assertEncodingCommand(args, 'x265', 'hevc')).not.toThrow()
+  })
+
+  it('rejects a persisted command with a missing encoder', () => {
+    expect(() => TranscodeCommandFactory.assertEncodingCommand(args, undefined, 'hevc')).toThrow('Reviewed command has no matching video encoder')
+  })
+
+  it('rejects a command with a different video encoder', () => {
+    expect(() => TranscodeCommandFactory.assertEncodingCommand(args, 'nvenc_h265', 'hevc')).toThrow('Reviewed command does not match its approved video encoder')
+  })
+})
