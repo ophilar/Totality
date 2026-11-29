@@ -1,5 +1,5 @@
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
-import { SETTING_KEYS } from '../../shared/settingKeys'
+import { SETTING_KEYS, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
 import { APP_CONFIG } from '../config'
 import { getErrorMessage } from './utils/errorUtils'
 /**
@@ -1047,7 +1047,7 @@ export class TaskQueueService {
     onProgress: (progress: { current?: number; total?: number; percentage?: number; phase?: string; currentItem?: string }) => void,
   ): Promise<void> {
     const payload = task.options as { requestId: string; request: ShowTranscodeRequest; preflightId: string; batchId: string; mediaType?: string }
-    const checkpointPrefix = `transcoding.preflightCheckpoint.${payload.requestId}.`
+    const checkpointPrefix = `${PREFLIGHT_CHECKPOINT_SETTING_PREFIX}${payload.requestId}.`
     const signal = this.currentTaskAbortController!.signal
     const result: ShowTranscodePreflight = await getTranscodingService().preflightShowTranscode(payload.request, {
       signal,
@@ -1086,7 +1086,7 @@ export class TaskQueueService {
     signal.throwIfAborted()
     const sources = await getSourceManager().getEnabledSources()
     const libraries: Array<{ sourceId: string; libraryId: string; name: string; type: string; itemCount?: number }> = []
-    const checkpointKey = `optimization.calibration.${task.id}`
+    const checkpointKey = `${CALIBRATION_CHECKPOINT_SETTING_PREFIX}${task.id}`
     // Restart with fresh evidence: checkpoint records cannot establish current file,
     // playback profile or device identity. Keep the old checkpoint until rewritten.
     type CalibrationRecordContext = {

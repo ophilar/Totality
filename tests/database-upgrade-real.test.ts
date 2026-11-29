@@ -145,3 +145,39 @@ test('commits reviewed queue admission and terminal outcomes on the production S
     service.close()
   }
 })
+
+test('clears only the exact preflight request artifacts through the shared production database operation', () => {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-preflight-cleanup-'))
+  const databasePath = join(temporaryDirectory, 'totality-v2.db')
+  const service = new BetterSQLiteService(databasePath)
+  service.initialize()
+  const inspect = new Database(databasePath)
+  try {
+    const keys = [
+      'transcoding.backgroundPreflight.request',
+      'transcoding.preflightCheckpoint.request.7',
+      'transcoding.preflightCheckpoint.request.8',
+      'transcoding.backgroundPreflight.request-other',
+      'transcoding.preflightCheckpoint.request-other.7',
+      'transcoding.preflight.request',
+    ]
+    const insert = inspect.prepare('INSERT INTO settings (key, value) VALUES (?, ?)')
+    for (const key of keys) insert.run(key, 'evidence')
+
+    service.clearPreflightRequestArtifacts('request')
+    for (const key of keys.slice(0, 3)) expect(service.getRawSetting(key)).toBeNull()
+    for (const key of keys.slice(3)) expect(service.getRawSetting(key)).toBe('evidence')
+
+    service.savePendingTasks([], false, [{
+      taskId: 'terminal-request', type: 'optimization-preflight', label: 'Review',
+      createdAt: '2026-01-01T00:00:00Z', completedAt: '2026-01-01T00:01:00Z',
+      status: 'completed', preflightRequestId: 'request-other',
+    }])
+    expect(service.getRawSetting(keys[3])).toBeNull()
+    expect(service.getRawSetting(keys[4])).toBeNull()
+    expect(service.getRawSetting(keys[5])).toBe('evidence')
+  } finally {
+    inspect.close()
+    service.close()
+  }
+})
