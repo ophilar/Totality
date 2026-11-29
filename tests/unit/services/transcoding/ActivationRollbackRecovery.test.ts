@@ -8,6 +8,10 @@ import { getDatabase } from '@main/database/getDatabase'
 import type { ActivationJournal } from '@main/services/transcoding/ActivationJournal'
 import type { MediaRemuxJob } from '@main/database/repositories/MediaRemuxJobRepository'
 
+vi.mock('@main/services/StatsCacheService', () => ({
+  getStatsCacheService: () => ({ invalidate: vi.fn() }),
+}))
+
 vi.mock('@main/database/getDatabase')
 vi.mock('@main/services/LoggingService', () => ({
   getLoggingService: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -37,6 +41,7 @@ describe('Activation rollback recovery', () => {
     failDelete = false
     vi.mocked(getDatabase).mockReturnValue({
       isInitialized: true,
+      media: { updatePathAndStats: vi.fn(async () => undefined) },
       getSettingsByPrefix: vi.fn(async () => ({ ...settings })),
       setSetting: vi.fn(async (name: string, value: string) => { settings[name] = value }),
       deleteSetting: vi.fn(async (name: string) => { if (failDelete) throw new Error('Injected journal deletion failure'); delete settings[name] }),
@@ -84,6 +89,36 @@ describe('Activation rollback recovery', () => {
     await expect(recover()).rejects.toThrow('distinct files')
     await expect(fs.readFile(journal.quarantinePath, 'utf8')).resolves.toBe('original')
     expect(settings[key]).toBeDefined()
+  })
+  it('persists forward intent before removing a replacement original and resumes after journal deletion fails', async () => {
+    journal.phase = 'prepared'
+    settings[key] = JSON.stringify(journal)
+    await fs.writeFile(journal.quarantinePath, 'original')
+    await fs.writeFile(journal.tempPath, 'output')
+    failDelete = true
+    await expect(recover()).rejects.toThrow('Injected journal deletion failure')
+    expect(JSON.parse(settings[key]).phase).toBe('output_activated')
+    expect(job.status).toBe('promoted')
+    await expect(fs.readFile(journal.targetPath, 'utf8')).resolves.toBe('output')
+    await expect(fs.lstat(journal.quarantinePath)).rejects.toMatchObject({ code: 'ENOENT' })
+    failDelete = false
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    expect(settings[key]).toBeUndefined()
+    await expect(fs.readFile(journal.targetPath, 'utf8')).resolves.toBe('output')
+  })
+  it('retains the original after forward recovery in quarantine-replace mode', async () => {
+    journal.phase = 'source_quarantined'
+    journal.mode = 'quarantine-replace'
+    settings[key] = JSON.stringify(journal)
+    await fs.writeFile(journal.quarantinePath, 'original')
+    await fs.writeFile(journal.tempPath, 'output')
+    await fs.link(journal.tempPath, journal.targetPath)
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    await expect(fs.readFile(journal.quarantinePath, 'utf8')).resolves.toBe('original')
+    await expect(fs.readFile(journal.targetPath, 'utf8')).resolves.toBe('output')
+    await expect(fs.lstat(journal.tempPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(job.status).toBe('promoted')
+    expect(settings[key]).toBeUndefined()
   })
   it('preserves unexpected temporary bytes and the recovery journal', async () => {
     await fs.writeFile(journal.inputPath, 'original')
