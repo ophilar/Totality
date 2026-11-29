@@ -1929,6 +1929,41 @@ export class TranscodingService {
     await db.deleteSetting(`transcoding.activation.${rollback.mediaItemId}`)
   }
 
+  private async finishForwardActivation(journal: ActivationJournal, job: MediaRemuxJob): Promise<void> {
+    const db = getDatabase()
+    const analysis = journal.outputStats
+    const quarantine = await fs.lstat(journal.quarantinePath).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    })
+    if (job.quarantinePath !== journal.quarantinePath ||
+        (!quarantine && (journal.mode !== 'replace' || job.status !== 'promoted'))) {
+      throw new Error('Activation recovery is missing the original quarantine ownership')
+    }
+    if (quarantine && (!quarantine.isFile() || quarantine.size !== job.sourceSize || await sha256File(journal.quarantinePath) !== job.sourceSha256)) {
+      throw new Error('Quarantined source differs from its recorded fingerprint')
+    }
+    await this.verifyActivationOutput(journal.targetPath, analysis)
+    // Persist the forward decision before promotion or original removal.
+    // Recovery must never interpret a promoted job as an unpublished output.
+    await this.writeActivationJournal({ ...journal, jobId: job.id, phase: 'output_activated' })
+    await db.media.updatePathAndStats(journal.mediaItemId, journal.targetPath, { ...analysis, filePath: journal.targetPath })
+    this.analysisCache.delete(journal.inputPath)
+    this.analysisCache.delete(journal.targetPath)
+    getStatsCacheService().invalidate()
+    const verifiedJobOutput = job.outputAnalysis ? JSON.parse(job.outputAnalysis) as { qualityVerification?: unknown } : undefined
+    const encodedReductionBytes = job.sourceSize - analysis.sourceFingerprint!.size
+    const retainedOriginalBytes = journal.mode === 'replace' ? 0 : job.sourceSize
+    await db.mediaRemuxJobs.update(job.id, { status: 'promoted', error: null, actualOutputBytes: analysis.sourceFingerprint!.size, bytesSaved: encodedReductionBytes, outputDurationMs: analysis.durationMs, outputAnalysis: JSON.stringify({ ...analysis, filePath: journal.targetPath, encodedReductionBytes, retainedOriginalBytes, physicallyReclaimedBytes: journal.mode === 'replace' ? encodedReductionBytes : 0, qualityVerification: verifiedJobOutput?.qualityVerification }) })
+    if (journal.mode === 'replace' && quarantine) {
+      await this.verifyActivationOutput(journal.targetPath, analysis)
+      const currentQuarantine = await fs.lstat(journal.quarantinePath)
+      if (!currentQuarantine.isFile() || !matchesFileIdentity(quarantine, currentQuarantine) || await sha256File(journal.quarantinePath) !== job.sourceSha256) throw new Error('Quarantined source changed before removal')
+      await fs.unlink(journal.quarantinePath)
+    }
+    await db.deleteSetting(`transcoding.activation.${journal.mediaItemId}`)
+  }
+
   private async recoverActivationJournals(): Promise<void> {
     const db = getDatabase()
     const journals = await db.getSettingsByPrefix('transcoding.activation.')
@@ -1971,8 +2006,10 @@ export class TranscodingService {
           if (path.resolve(journal.inputPath) !== path.resolve(journal.targetPath) && targetExists) throw new Error('Activation destination already exists')
           if (await sha256File(journal.inputPath) !== job.sourceSha256) throw new Error('Source changed before activation recovery')
           await db.mediaRemuxJobs.update(job.id, { quarantinePath: journal.quarantinePath })
+          job.quarantinePath = journal.quarantinePath
           await fs.rename(journal.inputPath, journal.quarantinePath)
         }
+        await this.writeActivationJournal({ ...journal, phase: 'source_quarantined' })
         await this.publishActivationOutput(journal.tempPath!, journal.targetPath)
         targetExists = true
         quarantineExists = true
@@ -1988,24 +2025,7 @@ export class TranscodingService {
 
       // Crash occurred after target file was successfully placed/activated
       if ((journal.phase === 'output_activated' || journal.phase === 'source_quarantined' || (journal.phase === 'prepared' && quarantineExists && !tempExists)) && targetExists && journal.targetPath) {
-        // Ensure database points to the newly activated target path
-        const analysis = journal.outputStats
-        if (!quarantineExists && (journal.mode !== 'replace' || job.status !== 'promoted' || job.quarantinePath !== journal.quarantinePath)) throw new Error('Activation recovery is missing the original quarantine file')
-        await this.verifyActivationOutput(journal.targetPath, analysis)
-        await db.media.updatePathAndStats(journal.mediaItemId, journal.targetPath, { ...analysis, filePath: journal.targetPath })
-        this.analysisCache.delete(journal.inputPath)
-        this.analysisCache.delete(journal.targetPath)
-        getStatsCacheService().invalidate()
-        const verifiedJobOutput = job.outputAnalysis ? JSON.parse(job.outputAnalysis) as { qualityVerification?: unknown } : undefined
-        const encodedReductionBytes = job.sourceSize - analysis.sourceFingerprint!.size
-        const retainedOriginalBytes = journal.mode === 'replace' ? 0 : job.sourceSize
-        await db.mediaRemuxJobs.update(job.id, { status: 'promoted', error: null, actualOutputBytes: analysis.sourceFingerprint!.size, bytesSaved: encodedReductionBytes, outputDurationMs: analysis.durationMs, outputAnalysis: JSON.stringify({ ...analysis, filePath: journal.targetPath, encodedReductionBytes, retainedOriginalBytes, physicallyReclaimedBytes: journal.mode === 'replace' ? encodedReductionBytes : 0, qualityVerification: verifiedJobOutput?.qualityVerification }) })
-        if (journal.mode === 'replace' && quarantineExists) {
-          await this.verifyActivationOutput(journal.targetPath, analysis)
-          if (await sha256File(journal.quarantinePath!) !== job.sourceSha256) throw new Error('Quarantined source changed before removal')
-          await fs.unlink(journal.quarantinePath!)
-        }
-        await db.deleteSetting(key)
+        await this.finishForwardActivation(journal, job)
         getLoggingService().info('[TranscodingService]', `Committed forward activation recovery for media item ${journal.mediaItemId}`)
         continue
       }
@@ -2752,12 +2772,10 @@ export class TranscodingService {
         await this.writeActivationJournal({ ...journal, phase: 'source_quarantined' })
         if (await sha256File(quarantinePath) !== sourceSha256) throw new Error('Quarantined source differs from its recorded fingerprint')
         await this.publishActivationOutput(tempPath, targetSamePath)
-        await this.writeActivationJournal({ ...journal, phase: 'output_activated' })
-        await db.media.updatePathAndStats(mediaItemId, targetSamePath, outputStats)
         activated = true
-        this.analysisCache.delete(inputPath)
-        this.analysisCache.delete(targetSamePath)
-        getStatsCacheService().invalidate()
+        const published = { ...journal, phase: 'output_activated' as const }
+        const job = resolveActivationJob(published, await db.mediaRemuxJobs.getActivationCandidates(mediaItemId, inputPath, optimizationJobId!))
+        await this.finishForwardActivation(published, job)
       } else {
         commit()
         // Sibling copy
@@ -2769,24 +2787,14 @@ export class TranscodingService {
         }
       }
 
-      if (optimizationJobId !== null) {
-        const retainedOriginalBytes = effectiveOutputMode === 'replace' ? 0 : sourceStat.size
+      if (optimizationJobId !== null && !activation) {
         await db.mediaRemuxJobs.update(optimizationJobId, {
           status: 'promoted',
           actualOutputBytes: stats.size,
           bytesSaved: sourceStat.size - stats.size,
           outputDurationMs: outputAnalysis.durationMs,
-          outputAnalysis: JSON.stringify({ ...outputAnalysis, filePath: effectiveOutputMode === 'copy' ? path.join(path.dirname(inputPath), `${origBase} - Transcoded${outputExt}`) : targetSamePath, encodedReductionBytes: sourceStat.size - stats.size, retainedOriginalBytes, physicallyReclaimedBytes: effectiveOutputMode === 'replace' ? sourceStat.size - stats.size : 0, qualityVerification: outputQualityVerification }),
+          outputAnalysis: JSON.stringify({ ...outputAnalysis, filePath: path.join(path.dirname(inputPath), `${origBase} - Transcoded${outputExt}`), encodedReductionBytes: sourceStat.size - stats.size, retainedOriginalBytes: sourceStat.size, physicallyReclaimedBytes: 0, qualityVerification: outputQualityVerification }),
         })
-      }
-
-      if (activation && activated) {
-        if (effectiveOutputMode === 'replace') {
-          await this.verifyActivationOutput(activation.targetPath, outputAnalysis)
-          if (await sha256File(activation.quarantinePath) !== sourceSha256) throw new Error('Quarantined source changed before removal')
-          await fs.unlink(activation.quarantinePath)
-        }
-        await db.deleteSetting(`transcoding.activation.${mediaItemId}`)
       }
 
       onProgress?.({ percent: 100, status: 'complete' })
