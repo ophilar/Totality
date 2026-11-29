@@ -301,3 +301,7 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R6 checkpoint — exact quarantine confirmation
 
 - The renderer passes the exact confirmed backup identities and displayed size/time through the typed preload and validated IPC contract. Under exclusive purge ownership, main rejects empty, modified or stale selections before deleting any file. The UI disables repeat deletion while the request runs and invalidates its snapshot on failure. Added two regression cases. This intentionally changes the internal IPC contract together with its callers; no unconfirmed legacy purge path. Source-reconciled only; runtime acceptance pending.
+
+### R6 checkpoint — transcode finalization and live rollback evidence
+
+- Retain active media job ownership through asynchronous temporary-file finalization, releasing it even if cleanup fails. Live activation rollback requires an ordinary quarantined original matching the recorded source digest before restoration, and verifies the restored (or never-moved) original before marking rollback complete and clearing its journal. Errors preserve recovery evidence. Source-reconciled; explicit rollback-phase crash acceptance and application regressions remain pending. No media modified or CI dispatched.
