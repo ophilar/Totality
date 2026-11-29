@@ -629,12 +629,8 @@ export function hasObjectAudio(
     titleLower.includes('atmos') ||
     layoutLower.includes('atmos')
 
-  // DTS:X detection
-  const hasDtsX =
-    profileLower.includes('dts:x') ||
-    profileLower.includes('dtsx') ||
-    titleLower.includes('dts:x') ||
-    titleLower.includes('dts-x')
+  // Explicit DTS:X profile/title evidence, not arbitrary occurrences of x (e.g. DTS Express).
+  const hasDtsX = profileLower.trim() === 'x' || /dts[: -]?x/.test(profileLower) || /dts[: -]?x/.test(titleLower)
 
   // Atmos can be in TrueHD or E-AC-3
   if (hasAtmos && (codecLower.includes('truehd') || codecLower.includes('eac3') || codecLower.includes('ec3'))) {
