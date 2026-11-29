@@ -1964,6 +1964,26 @@ export class TranscodingService {
     await db.deleteSetting(`transcoding.activation.${journal.mediaItemId}`)
   }
 
+  private async repairInterruptedCopyStage(journal: SiblingCopyJournal): Promise<void> {
+    // Only a private, unlinked, strictly shorter prefix of the verified
+    // temporary output is evidence of an interrupted copy. Never replace a
+    // complete mismatching file, a hard link or unrelated bytes.
+    const [stage, temp] = await Promise.all([fs.lstat(journal.stagingPath), fs.lstat(journal.tempPath)])
+    if (!stage.isFile() || !temp.isFile() || stage.nlink !== 1 || stage.size >= temp.size) return
+    const prefixHash = createHash('sha256')
+    if (stage.size > 0) {
+      for await (const chunk of createReadStream(journal.tempPath, { start: 0, end: stage.size - 1 })) prefixHash.update(chunk as Buffer)
+    }
+    if (await sha256File(journal.stagingPath) !== prefixHash.digest('hex')) return
+    const [stageNow, tempNow] = await Promise.all([fs.lstat(journal.stagingPath), fs.lstat(journal.tempPath)])
+    if (!stageNow.isFile() || !tempNow.isFile() || stageNow.nlink !== 1 || stage.dev !== stageNow.dev || temp.dev !== tempNow.dev ||
+        !matchesFileIdentity(stage, stageNow) || !matchesFileIdentity(temp, tempNow)) throw new Error('Copy staging files changed during recovery')
+    // The complete verified temporary output remains intact. A restart after
+    // unlink or during the new exclusive copy can repeat the same procedure.
+    await fs.unlink(journal.stagingPath)
+    await fs.copyFile(journal.tempPath, journal.stagingPath, (await import('node:fs')).constants.COPYFILE_EXCL)
+  }
+
   private async finishSiblingCopy(journal: SiblingCopyJournal, job: MediaRemuxJob): Promise<void> {
     const db = getDatabase()
     const exists = async (filePath: string): Promise<boolean> => {
@@ -1989,8 +2009,9 @@ export class TranscodingService {
       if (!staged) {
         await fs.copyFile(journal.tempPath, journal.stagingPath, (await import('node:fs')).constants.COPYFILE_EXCL)
         staged = true
+      } else {
+        await this.repairInterruptedCopyStage(journal)
       }
-      // An incomplete stage after interruption is never published or silently removed.
       await this.verifyActivationOutput(journal.stagingPath, journal.outputStats)
       journal = { ...journal, phase: 'copy_staged' }
       await this.writeActivationJournal(journal)
