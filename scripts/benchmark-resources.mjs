@@ -1,6 +1,7 @@
 import { readdir, readFile, lstat } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
+import { createGpuSampler } from './benchmark-gpu-resources.mjs'
 
 /** /proc stat comm may include spaces and parentheses. Fields begin after its final ')'. */
 export function parseProcessStat(raw) {
@@ -89,6 +90,7 @@ export async function startResourceSampler(root, intervalMs = 2000) {
   if (!(ticksPerSecond > 0 && pageBytes > 0)) throw new Error('Missing Linux process accounting units')
   const started = performance.now()
   const previous = new Map()
+  const gpu = createGpuSampler()
   let stopped = false, pending, timer, last, ticks = 0, samples = 0, vanished = 0, unreadable = 0, diskVanished = 0
   let peakRssBytes = 0, peakProcesses = 0, peakLogicalBytes = 0, peakAllocatedBytes = 0, baseline
   const errors = []
@@ -104,7 +106,7 @@ export async function startResourceSampler(root, intervalMs = 2000) {
       // conservative delta and deliberately excludes its unobserved lifetime.
       previous.set(key, record.ticks)
     }
-    const disk = await directoryUsage(root)
+    const [disk] = await Promise.all([directoryUsage(root), gpu.sample(new Set(tree.records.map(record => record.pid)))])
     const rssBytes = tree.records.reduce((sum, record) => sum + record.rssPages * pageBytes, 0)
     last = { elapsedMs: Math.round(now - started), rssBytes, processes: tree.records.length, logicalBytes: disk.logical, allocatedBytes: disk.allocated }
     baseline ??= last
@@ -140,7 +142,7 @@ export async function startResourceSampler(root, intervalMs = 2000) {
         additionalPeakLogicalBytes: baseline ? peakLogicalBytes - baseline.logicalBytes : null,
         additionalPeakAllocatedBytes: baseline ? peakAllocatedBytes - baseline.allocatedBytes : null,
         baseline, last, vanishedProcEntries: vanished, unreadableProcEntries: unreadable, vanishedDiskEntries: diskVanished, errors,
-        gpu: { status: 'unavailable', reason: 'Portable per-process GPU utilization and device-memory accounting not established' },
+        gpu: gpu.result(),
       }
     },
   }
