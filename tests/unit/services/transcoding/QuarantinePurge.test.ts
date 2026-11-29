@@ -69,7 +69,10 @@ describe('Quarantine purge', () => {
     await expect(fs.readFile(backup, 'utf8')).resolves.toBe('original')
   })
   it('preserves backups referenced by an unresolved journal, including path aliases', async () => {
-    journals['transcoding.activation.7'] = JSON.stringify({ mediaItemId: 7, quarantinePath: path.join(root, 'unused', '..', path.basename(backup)) })
+    journals['transcoding.activation.7'] = JSON.stringify({ mediaItemId: 7, jobId: 1, phase: 'output_activated', mode: 'quarantine-replace',
+      inputPath: current, targetPath: current, tempPath: path.join(root, 'temporary.mkv'),
+      quarantinePath: path.join(root, 'unused', '..', path.basename(backup)),
+      outputStats: { success: true, filePath: current, sourceFingerprint: { size: 11, sha256: digest('replacement') } } })
     await expect(purge()).rejects.toThrow('unresolved activation journal')
     await expect(fs.readFile(backup, 'utf8')).resolves.toBe('original')
   })
