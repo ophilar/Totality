@@ -13,3 +13,13 @@ Install Node 22, FFmpeg/FFprobe, Xvfb, Chromium/Playwright 1.64.1 and Sharp. Bui
 ## Coverage
 
 The runner exercises navigation and representative dashboard, library, wishlist and settings scenarios. It does not yet exhaustively verify pagination, dense libraries, every dialog or every error state. Approve intentional visual differences during review; do not treat changed pixels alone as a failure.
+
+## Real Electron safe-operation smoke test (#164)
+
+Run from a clean Node 26 checkout on Linux with FFmpeg/FFprobe, a VMAF/CAMBI-capable FFmpeg available to Totality, Xvfb (if headless), and the same Playwright/Sharp setup as the visual harness. Install dependencies with `npm ci`, build with `npm run renderer:build`, then run:
+
+```sh
+xvfb-run -a node scripts/visual-regression.mjs safe-operation "$PWD" /tmp/totality-acceptance
+```
+
+The command creates a fresh disposable media library and isolated HOME/XDG profile; never point it at real media. It exercises actual renderer→preload→IPC→main, authorization rejection, capability refresh, same-codec preservation, stream pruning, measured software and every detected verified HEVC GPU encode (copy mode, sample approval, positive savings, output FFprobe, original SHA-256), preflight cancellation and clean restart. It saves JSON evidence and generated outputs under the unique run directory. Unsupported GPU paths are reported explicitly. A failed case exits nonzero and keeps its evidence. Synthetic fixtures are smoke coverage only; Windows/macOS, representative library quality, interruption at every publication phase, replacement/purge and paired calibration benchmarks remain separate acceptance gates. A GPU-unavailable run cannot satisfy hardware acceptance.
