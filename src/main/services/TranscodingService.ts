@@ -49,6 +49,7 @@ import { pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheReten
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
 import { SETTING_KEYS } from '@shared/settingKeys'
 import { resolveActivationJob, type ActivationJournal, type PublicationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
+import { readOrdinaryPublicationFile, buildPublishedJobUpdate } from './transcoding/PublicationEvidence'
 import type { MediaRemuxJob } from '../database/repositories/MediaRemuxJobRepository'
 
 export class TranscodeError extends Error {
@@ -1894,20 +1895,10 @@ export class TranscodingService {
     const db = getDatabase()
     const rollback: ActivationJournal = { ...journal, jobId: job.id, phase: 'rolling_back', rollbackReason: reason }
     await this.writeActivationJournal(rollback)
-    const ordinaryFile = async (filePath: string): Promise<Stats | undefined> => {
-      try {
-        const stat = await fs.lstat(filePath)
-        if (!stat.isFile()) throw new Error(`Activation path is not an ordinary file: ${filePath}`)
-        return stat
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-        throw error
-      }
-    }
     const verifyOriginal = async (filePath: string, stat: Stats) => {
       if (stat.size !== job.sourceSize || await sha256File(filePath) !== job.sourceSha256) throw new Error(`Original source differs from recorded fingerprint: ${filePath}`)
     }
-    const [input, quarantine, temp] = await Promise.all([ordinaryFile(rollback.inputPath), ordinaryFile(rollback.quarantinePath), ordinaryFile(rollback.tempPath)])
+    const [input, quarantine, temp] = await Promise.all([readOrdinaryPublicationFile(rollback.inputPath), readOrdinaryPublicationFile(rollback.quarantinePath), readOrdinaryPublicationFile(rollback.tempPath)])
     if (input) await verifyOriginal(rollback.inputPath, input)
     if (quarantine) {
       await verifyOriginal(rollback.quarantinePath, quarantine)
@@ -1916,7 +1907,7 @@ export class TranscodingService {
     } else if (!input) {
       throw new Error('Rollback original is missing; preserve recovery evidence')
     }
-    const restored = await ordinaryFile(rollback.inputPath)
+    const restored = await readOrdinaryPublicationFile(rollback.inputPath)
     if (!restored) throw new Error('Rollback original could not be restored')
     await verifyOriginal(rollback.inputPath, restored)
     if (temp) {
@@ -1932,10 +1923,7 @@ export class TranscodingService {
   private async finishForwardActivation(journal: ActivationJournal, job: MediaRemuxJob): Promise<void> {
     const db = getDatabase()
     const analysis = journal.outputStats
-    const quarantine = await fs.lstat(journal.quarantinePath).catch(error => {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-      throw error
-    })
+    const quarantine = await readOrdinaryPublicationFile(journal.quarantinePath)
     if (job.quarantinePath !== journal.quarantinePath ||
         (!quarantine && (journal.mode !== 'replace' || job.status !== 'promoted'))) {
       throw new Error('Activation recovery is missing the original quarantine ownership')
@@ -1951,10 +1939,7 @@ export class TranscodingService {
     this.analysisCache.delete(journal.inputPath)
     this.analysisCache.delete(journal.targetPath)
     getStatsCacheService().invalidate()
-    const verifiedJobOutput = job.outputAnalysis ? JSON.parse(job.outputAnalysis) as { qualityVerification?: unknown } : undefined
-    const encodedReductionBytes = job.sourceSize - analysis.sourceFingerprint!.size
-    const retainedOriginalBytes = journal.mode === 'replace' ? 0 : job.sourceSize
-    await db.mediaRemuxJobs.update(job.id, { status: 'promoted', error: null, actualOutputBytes: analysis.sourceFingerprint!.size, bytesSaved: encodedReductionBytes, outputDurationMs: analysis.durationMs, outputAnalysis: JSON.stringify({ ...analysis, filePath: journal.targetPath, encodedReductionBytes, retainedOriginalBytes, physicallyReclaimedBytes: journal.mode === 'replace' ? encodedReductionBytes : 0, qualityVerification: verifiedJobOutput?.qualityVerification }) })
+    await db.mediaRemuxJobs.update(job.id, buildPublishedJobUpdate(journal, job))
     if (journal.mode === 'replace' && quarantine) {
       await this.verifyActivationOutput(journal.targetPath, analysis)
       const currentQuarantine = await fs.lstat(journal.quarantinePath)
@@ -1986,16 +1971,7 @@ export class TranscodingService {
 
   private async finishSiblingCopy(journal: SiblingCopyJournal, job: MediaRemuxJob): Promise<void> {
     const db = getDatabase()
-    const exists = async (filePath: string): Promise<boolean> => {
-      try {
-        const stat = await fs.lstat(filePath)
-        if (!stat.isFile()) throw new Error(`Copy publication path is not an ordinary file: ${filePath}`)
-        return true
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
-        throw error
-      }
-    }
+    const exists = async (filePath: string) => Boolean(await readOrdinaryPublicationFile(filePath))
     const source = await fs.lstat(journal.inputPath)
     if (!source.isFile() || source.size !== job.sourceSize || await sha256File(journal.inputPath) !== job.sourceSha256) {
       throw new Error('Original source changed before sibling-copy publication')
@@ -2024,11 +2000,7 @@ export class TranscodingService {
     }
     await this.verifyActivationOutput(journal.targetPath, journal.outputStats)
     await this.writeActivationJournal({ ...journal, phase: 'output_activated' })
-    const output = JSON.parse(job.outputAnalysis!) as { qualityVerification?: unknown }
-    const size = journal.outputStats.sourceFingerprint!.size
-    const encodedReductionBytes = job.sourceSize - size
-    await db.mediaRemuxJobs.update(job.id, { status: 'promoted', error: null, actualOutputBytes: size, bytesSaved: encodedReductionBytes, outputDurationMs: journal.outputStats.durationMs,
-      outputAnalysis: JSON.stringify({ ...journal.outputStats, filePath: journal.targetPath, encodedReductionBytes, retainedOriginalBytes: job.sourceSize, physicallyReclaimedBytes: 0, qualityVerification: output.qualityVerification }) })
+    await db.mediaRemuxJobs.update(job.id, buildPublishedJobUpdate(journal, job))
     if (tempExists) {
       await this.verifyActivationOutput(journal.tempPath, journal.outputStats)
       await fs.unlink(journal.tempPath)
@@ -2064,13 +2036,7 @@ export class TranscodingService {
           path.dirname(journal.inputPath) !== path.dirname(journal.targetPath) || path.dirname(journal.inputPath) !== path.dirname(journal.quarantinePath) ||
           new Set([path.resolve(journal.tempPath), path.resolve(journal.quarantinePath), path.resolve(journal.inputPath)]).size !== 3 ||
           [journal.tempPath, journal.quarantinePath].some(file => path.resolve(file) === path.resolve(journal.targetPath))) throw new Error(`Invalid transcoding activation journal: ${key}`)
-      const exists = async (filePath: string): Promise<boolean> => {
-        try {
-          const metadata = await fs.lstat(filePath)
-          if (!metadata.isFile()) throw new Error(`Activation path is not an ordinary file: ${filePath}`)
-          return true
-        } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error }
-      }
+      const exists = async (filePath: string) => Boolean(await readOrdinaryPublicationFile(filePath))
       const inputExists = await exists(journal.inputPath)
       let targetExists = await exists(journal.targetPath)
       let quarantineExists = await exists(journal.quarantinePath)
