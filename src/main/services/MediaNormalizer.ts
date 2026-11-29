@@ -619,6 +619,10 @@ export function hasObjectAudio(
   const titleLower = (title || '').toLowerCase()
   const layoutLower = (channelLayout || '').toLowerCase()
 
+  // Explicit object-audio codec labels are evidence even without a separate
+  // profile/title. Channel count alone is not evidence of object audio.
+  if (codecLower.includes('atmos') || /dts[: -]?x/.test(codecLower)) return true
+
   // Atmos detection
   const hasAtmos =
     profileLower.includes('atmos') ||

@@ -408,3 +408,8 @@ Compared complete recursive file trees at master (`e3e2fd8`), 0.4.7 (`70d7be6`),
 | timelineChannels.ts | shared ipcChannels.ts timeline registry; verify historical handler parity with real application |
 
 The historical visual comparison referenced a tag absent from the fork. The upstream tag `v0.4.4` resolves to `fe33666e8e6a1df99ef91c5177f386599ac74e98`; explicitly pin the upstream repository and commit. No prior removed file restored blindly. The shared search hook preserves desktop/mobile minimum lengths and debounce settings, all result categories and navigation; stale results are cleared at input change. No runtime or full deletion audit acceptance claimed.
+
+### R1 function-level checkpoint — Plex collections and object-audio evidence
+
+- Restored historical collection enumeration (type=18) and children retrieval on PlexProvider, using the current shared paginated inventory validator and selected server credentials. Collection artwork now calls the source-scoped provider instead of maintaining its own Plex HTTP and token path. Children retrieval is available at the provider boundary; no new user-facing native collection browser is claimed. TMDB remains collection-membership authority; optional artwork failures are logged.
+- Restored explicit Atmos/DTS:X codec-label recognition in the shared MediaNormalizer; did not restore the old channel-count heuristic (7.1 TrueHD does not prove Atmos) or PQ+BT.2020⇒Dolby Vision misclassification. Those historical heuristics were not reliable capabilities. Current auth/PIN/server, metadata, music and scan APIs and existing tests were checked. Added provider paging, collection artwork delegation and explicit codec-label regressions. Full executable and Plex-device parity remain pending.
