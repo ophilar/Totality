@@ -1877,7 +1877,6 @@ interface ExistingElectronAPI {
   timelinesGetPlexPlaylists: (sourceId: string) => Promise<PlexPlaylistSummary[]>
   timelinesGetPlaylists: (sourceId: string) => Promise<readonly TimelinePlaylistSummary[]>
   timelinesPublishPlaylist: (payload: { sourceId: string; recipeId: string; playlistTitle: string; snapshotId: string; playlistRatingKey?: string; allowStale?: boolean }, requestId: string) => Promise<TimelinePlaylistPublishResult | { cancelled: true }>
-  timelinesCancel: (requestId: string) => Promise<void>
   transcodingGetCapabilities: (refresh?: boolean) => Promise<TranscodingCapabilities>
   transcodingPreflightRemux: (mediaItemId: number) => Promise<unknown>
   transcodingCancel: (mediaItemId?: number) => Promise<boolean>
