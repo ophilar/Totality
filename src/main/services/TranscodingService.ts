@@ -3451,14 +3451,8 @@ export class TranscodingService {
         if (expected.length === 0 || expected.length !== actual.length || expected.some((key, index) => key !== actual[index])) {
           throw new Error('Original backup selection changed; refresh and confirm the current backups before deletion')
         }
-        const journals = Object.values(await db.getSettingsByPrefix(PUBLICATION_JOURNAL_PREFIX)).map(value => {
-          const journal = JSON.parse(value) as PublicationJournal
-          if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 ||
-              (journal.mode === 'copy' ? journal.quarantinePath !== null : typeof journal.quarantinePath !== 'string' || !path.isAbsolute(journal.quarantinePath))) {
-            throw new Error('Invalid activation journal; original backups cannot be purged')
-          }
-          return journal
-        })
+        const journals = Object.entries(await db.getSettingsByPrefix(PUBLICATION_JOURNAL_PREFIX))
+          .map(([key, value]) => parsePublicationJournal(key, value as string))
         const jobs = await db.mediaRemuxJobs.getQuarantines([...new Set(files.map(file => file.mediaItemId))])
         const hasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
         const verified: Array<{ file: QuarantinedShowFile; backup: Stats; currentPath: string; current: Stats }> = []

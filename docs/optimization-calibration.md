@@ -335,3 +335,4 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R1/R6 checkpoint — canonical publication journal contract
 
 - Extracted persisted journal parsing, identity/path-role validation and the setting-key namespace into the journal authority. Recovery now checks the recorded target and verified fingerprint before filesystem access; path-role comparisons use platform-aware relative paths. Existing replacement and copy journal shapes remain supported. Added validation cases. Integrated verification pending.
+- Quarantine purge uses the identical journal parser and setting namespace; malformed journals block removal rather than being interpreted by a weaker parallel validator. Existing journal fixtures now carry complete persisted evidence.
