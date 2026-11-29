@@ -28,8 +28,8 @@ export class TranscodeCommandFactory {
   }
 
   /** A persisted encoding command must still identify its reviewed encoder. */
-  static assertEncodingCommand(args: string[] | undefined, encoder: string, target: OptimizationVideoCodec | undefined): void {
-    const probe = ENCODER_PROBES[encoder]
+  static assertEncodingCommand(args: string[] | undefined, encoder: string | undefined, target: OptimizationVideoCodec | undefined): void {
+    const probe = encoder === undefined ? undefined : ENCODER_PROBES[encoder]
     if (!probe || probe.codec !== target || !args?.length) throw new Error('Reviewed command has no matching video encoder')
     const videoFlags = args.flatMap((arg, index) =>
       /^-(?:c|codec)(?::.*)?$|^-vcodec$/.test(arg) && !/^-(?:c|codec):[as](?::\d+)?$/.test(arg) ? [index] : [])

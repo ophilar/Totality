@@ -124,6 +124,10 @@ export interface DatabaseServiceInterface {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 
   // --- TV Shows ---
+  readonly tvShows: {
+    getEpisodes: DatabaseServiceInterface['getEpisodes']
+    getCompletenessByIdentity(identityKey: string, sourceId?: string, libraryId?: string): SeriesCompleteness | null
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getTVShows(filters?: any): any[]
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
