@@ -384,3 +384,7 @@ User decision: no same-codec video recompression. This supersedes the previous s
 ### R7 checkpoint — playback-target benchmark matrix
 
 - Isolated benchmark accepts validated profile definitions via manifest, creates them through production IPC before calibration and evaluates every configured profile/policy and the unbounded context. Records rejection and accepted/executed coverage, planned compatibility and exact profile identity. Production output playback findings now survive job publication/recovery and are included in terminal task results; the existing policy check is unchanged. No same-codec encoding allowance or quality-gate change. Physical-client playback and executed matrix evidence remain acceptance gates. Profile-transform independent metric verification remains explicitly unavailable until reference transformation validation.
+
+### R7 checkpoint — GPU resource evidence
+
+- The benchmark resource sampler records NVIDIA device-wide utilization, encode/decode utilization and memory separately from PID-filtered compute memory, plus standard Linux DRM client engine-time lower bounds and resident-memory peaks by region where exposed. Unsupported metrics and failed queries remain explicit; no inferred GPU cost or zero-filled missing counters. CPU and disk evidence retained. Added parser tests; physical device telemetry validation remains pending.
