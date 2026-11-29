@@ -163,6 +163,38 @@ describe('Activation rollback recovery', () => {
     await expect(fs.readFile(copy.targetPath, 'utf8')).resolves.toBe('unrelated')
     expect(settings[key]).toBeDefined()
   })
+  it('reconciles an older promoted replacement with a stale prepared journal and removed original', async () => {
+    journal.phase = 'prepared'
+    job.status = 'promoted'
+    job.outputAnalysis = JSON.stringify(journal.outputStats)
+    settings[key] = JSON.stringify(journal)
+    await fs.writeFile(journal.targetPath, 'output')
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    expect(settings[key]).toBeUndefined()
+    await expect(fs.readFile(journal.targetPath, 'utf8')).resolves.toBe('output')
+  })
+  it('does not reactivate a source already restored by an older rollback', async () => {
+    journal.phase = 'source_quarantined'
+    settings[key] = JSON.stringify(journal)
+    await fs.writeFile(journal.inputPath, 'original')
+    await fs.writeFile(journal.tempPath, 'output')
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    expect(job.status).toBe('failed')
+    expect(settings[key]).toBeUndefined()
+    await expect(fs.readFile(journal.inputPath, 'utf8')).resolves.toBe('original')
+    await expect(fs.lstat(journal.tempPath)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+  it('refuses an older promoted job when the published output has changed', async () => {
+    journal.phase = 'prepared'
+    job.status = 'promoted'
+    job.outputAnalysis = JSON.stringify(journal.outputStats)
+    settings[key] = JSON.stringify(journal)
+    await fs.writeFile(journal.targetPath, 'unsafe')
+    await fs.writeFile(journal.quarantinePath, 'original')
+    await expect(recover()).rejects.toThrow('Activation output differs')
+    expect(settings[key]).toBeDefined()
+    await expect(fs.readFile(journal.quarantinePath, 'utf8')).resolves.toBe('original')
+  })
   it('preserves unexpected temporary bytes and the recovery journal', async () => {
     await fs.writeFile(journal.inputPath, 'original')
     await fs.writeFile(journal.tempPath, 'unsafe')

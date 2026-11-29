@@ -2065,7 +2065,25 @@ export class TranscodingService {
         await this.finishActivationRollback(journal, job, journal.rollbackReason ?? 'Activation interrupted; original restored')
         continue
       }
+      // Older finalizers could promote and remove the original while retaining
+      // a prepared/source_quarantined journal. The exact promoted job and
+      // verified published output are authoritative, not that stale phase.
+      if (job.status === 'promoted') {
+        if (!targetExists || tempExists) throw new Error('Promoted activation has conflicting or missing output files; preserve recovery evidence')
+        await this.finishForwardActivation(journal, job)
+        continue
+      }
       if (quarantineExists && await sha256File(journal.quarantinePath!) !== job.sourceSha256) throw new Error('Quarantined source differs from its recorded fingerprint')
+
+      // A previous rollback could restore the original but fail before
+      // changing the journal phase. Recognize only the original's exact bytes
+      // and no distinct published target. A different target is not ours to remove.
+      if (journal.phase === 'source_quarantined' && inputExists && !quarantineExists &&
+          (!targetExists || path.relative(journal.inputPath, journal.targetPath) === '') &&
+          await sha256File(journal.inputPath) === job.sourceSha256) {
+        await this.finishActivationRollback(journal, job, 'Activation interrupted; original already restored')
+        continue
+      }
 
       if ((journal.phase === 'prepared' || journal.phase === 'source_quarantined') && tempExists && journal.targetPath && journal.quarantinePath && journal.outputStats?.success && journal.mode) {
         await this.verifyActivationOutput(journal.tempPath!, journal.outputStats)
