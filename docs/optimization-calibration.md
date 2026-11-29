@@ -331,3 +331,7 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R1/R6 checkpoint — publication evidence consolidation
 
 - Shared ordinary-file probing and promoted-job evidence/accounting across live/startup replacement, rollback, and sibling-copy finalization. Removed duplicated filesystem absence handling and promotion payload assembly, preserving existing modes, quality evidence and storage semantics. Added parameterized accounting coverage for all three modes. No historical capabilities removed. Integrated verification pending.
+
+### R1/R6 checkpoint — canonical publication journal contract
+
+- Extracted persisted journal parsing, identity/path-role validation and the setting-key namespace into the journal authority. Recovery now checks the recorded target and verified fingerprint before filesystem access; path-role comparisons use platform-aware relative paths. Existing replacement and copy journal shapes remain supported. Added validation cases. Integrated verification pending.

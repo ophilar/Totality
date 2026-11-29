@@ -48,7 +48,7 @@ import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
 import { SETTING_KEYS } from '@shared/settingKeys'
-import { resolveActivationJob, type ActivationJournal, type PublicationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
+import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type PublicationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
 import { readOrdinaryPublicationFile, buildPublishedJobUpdate } from './transcoding/PublicationEvidence'
 import type { MediaRemuxJob } from '../database/repositories/MediaRemuxJobRepository'
 
@@ -1848,7 +1848,7 @@ export class TranscodingService {
   }
 
   private async writeActivationJournal(state: PublicationJournal): Promise<void> {
-    await getDatabase().setSetting(`transcoding.activation.${state.mediaItemId}`, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }))
+    await getDatabase().setSetting(publicationJournalKey(state.mediaItemId), JSON.stringify({ ...state, updatedAt: new Date().toISOString() }))
   }
 
   private async ensureInitialized(): Promise<void> {
@@ -1917,7 +1917,7 @@ export class TranscodingService {
     // Keep the rolling_back journal until the terminal job record is durable.
     // A crash after the update can resume using the exact failed job.
     await db.mediaRemuxJobs.update(job.id, { status: 'failed', quarantinePath: null, error: reason })
-    await db.deleteSetting(`transcoding.activation.${rollback.mediaItemId}`)
+    await db.deleteSetting(publicationJournalKey(rollback.mediaItemId))
   }
 
   private async finishForwardActivation(journal: ActivationJournal, job: MediaRemuxJob): Promise<void> {
@@ -1946,7 +1946,7 @@ export class TranscodingService {
       if (!currentQuarantine.isFile() || !matchesFileIdentity(quarantine, currentQuarantine) || await sha256File(journal.quarantinePath) !== job.sourceSha256) throw new Error('Quarantined source changed before removal')
       await fs.unlink(journal.quarantinePath)
     }
-    await db.deleteSetting(`transcoding.activation.${journal.mediaItemId}`)
+    await db.deleteSetting(publicationJournalKey(journal.mediaItemId))
   }
 
   private async repairInterruptedCopyStage(journal: SiblingCopyJournal): Promise<void> {
@@ -2005,37 +2005,19 @@ export class TranscodingService {
       await this.verifyActivationOutput(journal.tempPath, journal.outputStats)
       await fs.unlink(journal.tempPath)
     }
-    await db.deleteSetting(`transcoding.activation.${journal.mediaItemId}`)
+    await db.deleteSetting(publicationJournalKey(journal.mediaItemId))
   }
 
   private async recoverActivationJournals(): Promise<void> {
     const db = getDatabase()
-    const journals = await db.getSettingsByPrefix('transcoding.activation.')
+    const journals = await db.getSettingsByPrefix(PUBLICATION_JOURNAL_PREFIX)
     for (const [key, value] of Object.entries(journals)) {
-      const journal = JSON.parse(value as string) as PublicationJournal
+      const journal = parsePublicationJournal(key, value as string)
       if (journal.mode === 'copy') {
-        const directory = path.dirname(journal.inputPath)
-        const expectedTarget = path.join(directory, `${path.basename(journal.inputPath, path.extname(journal.inputPath))} - Transcoded${path.extname(journal.tempPath)}`)
-        if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 || key !== `transcoding.activation.${journal.mediaItemId}` ||
-            !Number.isSafeInteger(journal.jobId) || journal.jobId <= 0 || journal.quarantinePath !== null ||
-            !['prepared', 'copy_staged', 'output_activated'].includes(journal.phase) ||
-            ![journal.inputPath, journal.tempPath, journal.targetPath, journal.stagingPath].every(file => typeof file === 'string' && path.isAbsolute(file)) ||
-            path.relative(expectedTarget, journal.targetPath) !== '' || path.relative(directory, path.dirname(journal.stagingPath)) !== '' ||
-            !/^\.totality_copy_[0-9a-f-]{36}$/.test(path.basename(journal.stagingPath)) ||
-            new Set([journal.inputPath, journal.tempPath, journal.targetPath, journal.stagingPath].map(file => path.resolve(file))).size !== 4) {
-          throw new Error(`Invalid sibling-copy publication journal: ${key}`)
-        }
         const job = resolveActivationJob(journal, await db.mediaRemuxJobs.getActivationCandidates(journal.mediaItemId, journal.inputPath, journal.jobId))
         await this.finishSiblingCopy(journal, job)
         continue
       }
-      if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 || key !== `transcoding.activation.${journal.mediaItemId}` ||
-          journal.jobId !== undefined && (!Number.isSafeInteger(journal.jobId) || journal.jobId <= 0) ||
-          !['prepared', 'source_quarantined', 'output_activated', 'rolling_back'].includes(journal.phase) || !['replace', 'quarantine-replace'].includes(journal.mode) ||
-          ![journal.inputPath, journal.tempPath, journal.targetPath, journal.quarantinePath].every(file => typeof file === 'string' && path.isAbsolute(file)) ||
-          path.dirname(journal.inputPath) !== path.dirname(journal.targetPath) || path.dirname(journal.inputPath) !== path.dirname(journal.quarantinePath) ||
-          new Set([path.resolve(journal.tempPath), path.resolve(journal.quarantinePath), path.resolve(journal.inputPath)]).size !== 3 ||
-          [journal.tempPath, journal.quarantinePath].some(file => path.resolve(file) === path.resolve(journal.targetPath))) throw new Error(`Invalid transcoding activation journal: ${key}`)
       const exists = async (filePath: string) => Boolean(await readOrdinaryPublicationFile(filePath))
       const inputExists = await exists(journal.inputPath)
       let targetExists = await exists(journal.targetPath)
@@ -2584,7 +2566,7 @@ export class TranscodingService {
       throw new Error('FFmpeg is not available on this system.')
     }
 
-    if (await db.getSetting(`transcoding.activation.${mediaItemId}`)) throw new Error('Previous activation must be recovered before starting another transcode')
+    if (await db.getSetting(publicationJournalKey(mediaItemId))) throw new Error('Previous activation must be recovered before starting another transcode')
     assertOptimizationArtifactsAvailable()
     if (this.activeJobs.has(mediaItemId)) throw new Error('A transcode is already active for this media item')
     const controller = new AbortController()
@@ -2917,7 +2899,7 @@ export class TranscodingService {
       throw error
     } finally {
       try {
-        if (tempPath && !activated && !await db.getSetting(`transcoding.activation.${mediaItemId}`)) await fs.rm(tempPath, { force: true })
+        if (tempPath && !activated && !await db.getSetting(publicationJournalKey(mediaItemId))) await fs.rm(tempPath, { force: true })
       } finally {
         this.activeJobs.delete(mediaItemId)
       }
@@ -3469,7 +3451,7 @@ export class TranscodingService {
         if (expected.length === 0 || expected.length !== actual.length || expected.some((key, index) => key !== actual[index])) {
           throw new Error('Original backup selection changed; refresh and confirm the current backups before deletion')
         }
-        const journals = Object.values(await db.getSettingsByPrefix('transcoding.activation.')).map(value => {
+        const journals = Object.values(await db.getSettingsByPrefix(PUBLICATION_JOURNAL_PREFIX)).map(value => {
           const journal = JSON.parse(value) as PublicationJournal
           if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 ||
               (journal.mode === 'copy' ? journal.quarantinePath !== null : typeof journal.quarantinePath !== 'string' || !path.isAbsolute(journal.quarantinePath))) {
