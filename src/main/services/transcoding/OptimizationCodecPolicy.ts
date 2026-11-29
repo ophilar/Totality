@@ -50,3 +50,20 @@ export function playbackProfileSupportsOptimizationCodec(
   return !playbackCodecs || playbackCodecs.some(value =>
     normalizeVideoCodec(value) === getOptimizationVideoCodec(codec).normalizedCodec)
 }
+
+/** Calibration covers forward codec conversions only. Explicit same-codec
+ * recompression remains a current-file measured workflow, not a learned prior.
+ * AV1 coverage is opt-in and includes both eligible source codecs. */
+const CALIBRATION_CODEC_STAGES = [
+  { sourceCodec: 'H.264', targetCodec: 'hevc', stage: 'measuring-h264-to-hevc' },
+  { sourceCodec: 'H.264', targetCodec: 'av1', stage: 'measuring-h264-to-av1' },
+  { sourceCodec: 'HEVC', targetCodec: 'av1', stage: 'measuring-hevc-to-av1' },
+] as const satisfies readonly { sourceCodec: string; targetCodec: OptimizationVideoCodec; stage: string }[]
+
+export function calibrationCodecStages(includeAv1: boolean) {
+  return CALIBRATION_CODEC_STAGES.filter(stage => includeAv1 || stage.targetCodec !== 'av1')
+}
+
+export function calibrationStagesForSource(sourceCodec: string | undefined, includeAv1: boolean) {
+  return calibrationCodecStages(includeAv1).filter(stage => stage.sourceCodec === normalizeVideoCodec(sourceCodec))
+}

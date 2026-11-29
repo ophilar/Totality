@@ -35,7 +35,7 @@ import { buildValidatedCalibrationEntries, isCompleteCalibrationObservation, can
 import type { OptimizationCandidateScanSummary, ShowTranscodeRequest, ShowTranscodePreflight, ShowTranscodeEpisodeCheckpoint } from './TranscodingService'
 import { getQualityAnalyzer } from './QualityAnalyzer'
 import { normalizeVideoCodec } from './MediaNormalizer'
-import { playbackProfileSupportsOptimizationCodec } from './transcoding/OptimizationCodecPolicy'
+import { calibrationCodecStages, calibrationStagesForSource, playbackProfileSupportsOptimizationCodec } from './transcoding/OptimizationCodecPolicy'
 import { analyzeAlbumQuality } from './MusicQualityAnalyzer'
 import { getArtistAlbumsCombined } from './utils/musicUtils'
 import type {
@@ -1130,12 +1130,13 @@ export class TaskQueueService {
     ]
     const taskOptions = task.options as { includeAv1?: unknown } | undefined
     const includeAv1 = taskOptions?.includeAv1 === true
+    const stages = calibrationCodecStages(includeAv1)
     getLoggingService().info('[OptimizationCalibration]', 'Calibration started', {
       taskId: task.id,
       libraryCount: libraries.length,
       mediaItemCount: mediaItems.length,
       playbackContexts: playbackContexts.map(({ targetProfileId, playbackPolicy }) => ({ targetProfileId, playbackPolicy })),
-      stages: includeAv1 ? ['h264-to-hevc', 'hevc-to-av1'] : ['h264-to-hevc'],
+      stages: stages.map(stage => stage.stage),
     })
     const measureRepresentatives = async (items: typeof mediaItems, targetCodec: 'hevc' | 'av1', stage: string): Promise<void> => {
       const groups = new Map<string, typeof mediaItems>()
@@ -1252,30 +1253,37 @@ export class TaskQueueService {
       if (failed?.status === 'rejected') throw failed.reason
       signal.throwIfAborted()
     }
-    const h264Items = mediaItems.filter(item => normalizeVideoCodec(item.video_codec) === 'H.264')
+    const stageInventory = stages.map(stage => ({
+      ...stage,
+      items: mediaItems.filter(item => normalizeVideoCodec(item.video_codec) === stage.sourceCodec),
+    }))
+    const stageCoverage = stageInventory.map(({ items, ...stage }) => ({
+      ...stage,
+      sourceCount: items.length,
+      contextCount: playbackContexts.filter(context => context.playbackPolicy === 'allow-transcoding' || playbackProfileSupportsOptimizationCodec(stage.targetCodec, context.profile?.definition.video.codecs)).length,
+    }))
     getLoggingService().info('[OptimizationCalibration]', 'Calibration source codecs inventoried', {
       codecs: mediaItems.reduce<Record<string, number>>((counts, item) => {
         const codec = normalizeVideoCodec(item.video_codec)
         counts[codec] = (counts[codec] ?? 0) + 1
         return counts
       }, {}),
-      h264Sources: h264Items.length,
+      stageCoverage,
     })
-    if (h264Items.length === 0 && !includeAv1) throw new Error('No H.264 sources found in configured libraries for HEVC calibration. Enable the AV1 stage to calibrate HEVC sources.')
-    await measureRepresentatives(h264Items, 'hevc', 'measuring-h264-to-hevc')
-    if (includeAv1) {
-      const hevcItems = mediaItems.filter(item => normalizeVideoCodec(item.video_codec) === 'HEVC')
-      await measureRepresentatives(hevcItems, 'av1', 'measuring-hevc-to-av1')
+    for (const { items, targetCodec, stage } of stageInventory) {
+      signal.throwIfAborted()
+      await measureRepresentatives(items, targetCodec, stage)
     }
-    const measuredFormats = new Set(measurements.map(measurement => `${measurement.sourceCodec}:${measurement.groupKey}`))
+    const excludedFormats = new Set<string>()
     for (const item of mediaItems) {
       const formatKey = calibrationInventoryKey(item)
+      if (calibrationStagesForSource(item.video_codec, includeAv1).length || excludedFormats.has(formatKey)) continue
       const sourceCodec = normalizeVideoCodec(item.video_codec)
-      const stage = sourceCodec === 'H.264' ? 'measuring-h264-to-hevc' : sourceCodec === 'HEVC' && includeAv1 ? 'measuring-hevc-to-av1' : 'unsupported-source'
-      if (stage === 'unsupported-source' && !measuredFormats.has(`${item.video_codec}:${formatKey}`)) {
-        measurements.push({ key: `unsupported:${JSON.stringify([formatKey, item.video_codec ?? null])}`, stage, role: 'unvalidated', groupKey: formatKey, mediaItemId: item.id, sourceCodec: item.video_codec, hdrFormat: item.hdr_format ?? 'SDR', status: 'unvalidated', reason: `Source codec ${item.video_codec ?? 'unknown'} is not covered by the enabled calibration stages` })
-        measuredFormats.add(`${item.video_codec}:${formatKey}`)
-      }
+      const reason = calibrationStagesForSource(item.video_codec, true).length
+        ? 'AV1 calibration is disabled for this source codec'
+        : `Source codec ${sourceCodec} has no forward conversion in the calibration catalogue`
+      measurements.push({ key: `unsupported:${formatKey}`, stage: 'unsupported-source', role: 'unvalidated', groupKey: formatKey, mediaItemId: item.id, sourceCodec: item.video_codec, hdrFormat: item.hdr_format ?? 'SDR', status: 'unvalidated', reason })
+      excludedFormats.add(formatKey)
     }
     const failedGroups = new Set(measurements.filter(measurement => measurement.status === 'unvalidated' && measurement.role !== 'unvalidated').map(measurement => JSON.stringify([measurement.stage, measurement.groupKey, measurement.contextKey])))
     const evidence = measurements.filter((measurement): measurement is MeasuredCalibrationRecord => measurement.status === 'measured' && !failedGroups.has(JSON.stringify([measurement.stage, measurement.groupKey, measurement.contextKey])))
@@ -1292,7 +1300,7 @@ export class TaskQueueService {
     await getTranscodingService().saveOptimizationCalibration(entries)
     await getDatabase().deleteSetting(checkpointKey)
     const representatives = new Set(measurements.map(measurement => measurement.mediaItemId).filter(id => id !== undefined)).size
-    task.result = { libraries, libraryCount: libraries.length, representatives, measurements, calibrationEntries: entries.length, calibrationStatus: profileStatus, status: entries.length ? incompleteCount ? 'partial' : 'completed' : 'failed', validation: entries.length ? 'holdout-measured' : 'unvalidated', failedCount: incompleteCount, sparseCount, uncoveredScopes, missingProfiles, unvalidated: measurements.filter(measurement => measurement.status !== 'measured').length }
+    task.result = { libraries, libraryCount: libraries.length, representatives, measurements, stageCoverage, excludedSourceFormats: excludedFormats.size, calibrationEntries: entries.length, calibrationStatus: profileStatus, status: entries.length ? incompleteCount ? 'partial' : 'completed' : 'failed', validation: entries.length ? 'holdout-measured' : 'unvalidated', failedCount: incompleteCount, sparseCount, uncoveredScopes, missingProfiles, unvalidated: measurements.filter(measurement => measurement.status !== 'measured').length }
     if (!entries.length) throw new Error('Calibration produced no validated quality-profile priors; inspect representative evidence')
     getLoggingService().info('[OptimizationCalibration]', 'Calibration completed', {
       taskId: task.id,
