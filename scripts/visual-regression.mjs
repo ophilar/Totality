@@ -13,6 +13,7 @@ import { randomInt, randomUUID, createHash } from 'node:crypto'
 import { _electron as electron, chromium } from 'playwright'
 import sharp from 'sharp'
 import { evaluateBenchmarkOutput } from './calibration-output-evaluation.mjs'
+import { startResourceSampler } from './benchmark-resources.mjs'
 
 const [command, ...args] = process.argv.slice(2)
 const viewportSizes = {
@@ -538,6 +539,16 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
   let instance
   let failure
   const report = { status: 'running', startedAt: new Date().toISOString(), training, evaluation, pairs: [], unavailable: [] }
+  let sampler
+  const beginResources = async () => {
+    assert.ok(!sampler, 'Resource sampling phase already active')
+    sampler = await startResourceSampler(root)
+  }
+  const endResources = async () => {
+    const active = sampler
+    sampler = undefined
+    return active ? active.stop() : null
+  }
   const writeReport = () => writeFile(path.join(root, 'benchmark.json'), JSON.stringify(report, null, 2))
   const call = (method, ...values) => instance.page.evaluate(({ method, values }) => window.electronAPI[method](...values), { method, values })
   const waitTask = async taskId => {
@@ -582,9 +593,11 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
     const trainingIds = new Set(trainingItems.map(item => item.id))
     assert.equal(trainingIds.size, training.length, 'All distinct training titles must be indexed before calibration')
     report.capabilities = await call('refreshCapabilities')
+    await beginResources()
     const calibration = await call('startOptimizationCalibration', randomUUID(), manifest.includeAv1 === true)
     const calibrationTask = await waitTask(calibration.taskId)
     report.calibration = calibrationTask
+    report.calibrationResources = await endResources()
     await writeReport()
     const profilePath = path.join(instance.userData, 'optimization-profile.json')
     const learned = JSON.parse(await readFile(profilePath, 'utf8'))
@@ -632,6 +645,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
           for (const withPrior of order) {
             await publish(withPrior)
             const arm = withPrior ? 'learned' : 'empty'
+            await beginResources()
             const started = performance.now()
             const submitted = await call('startPreflightShow', {
               requestId: randomUUID(), mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id, remeasure: true,
@@ -658,11 +672,13 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
               preflightId: saved?.result?.preflightId, capabilityFingerprint: saved?.result?.capabilityFingerprint,
               cacheKey: measurement?.cacheKey, complete: cache?.complete ?? false, decision: plan?.decisionStatus,
               reason: plan?.reason, estimatedSavingsBytes: plan?.estimatedSavingsBytes, selected, candidates,
+              resources: await endResources(),
               candidateCount: candidates.length, recordedEncodeMs: candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
                 ? candidates.reduce((sum, candidate) => sum + candidate.encodingDurationMs, 0) : null }
             await writeReport()
             if (selected && plan.decisionStatus === 'sample_required') {
               const armEvidence = pair.arms[arm]
+              await beginResources()
               const executionStarted = performance.now()
               await call('setShowSampleApproval', saved.result.preflightId, JSON.stringify([plan.sampleRepresentativeMediaItemId ?? plan.mediaItemId, plan.sampleHashes]), true)
               await call('approveShow', saved.result.preflightId)
@@ -673,7 +689,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
               const queued = await call('queueShow', saved.result.preflightId)
               assert.equal(queued.queuedTaskIds.length, 1)
               const execution = await waitTask(queued.queuedTaskIds[0])
-              armEvidence.execution = { task: execution, elapsedMs: Math.round(performance.now() - executionStarted) }
+              armEvidence.execution = { task: execution, elapsedMs: Math.round(performance.now() - executionStarted), resources: await endResources() }
               await writeReport()
               assert.equal(await hashFile(sourcePath), entry.sha256)
               if (execution.status === 'completed') {
@@ -687,6 +703,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
                 armEvidence.execution = { ...armEvidence.execution, actualBytes, actualSavingsBytes: entry.bytes - actualBytes,
                   output, sha256: await hashFile(output) }
                 await writeReport()
+                await beginResources()
                 try {
                   armEvidence.execution.independent = await evaluateBenchmarkOutput({ source: sourcePath, output, directory,
                     sampling: { positions: plan.options?.measurementSamplePositions ?? report.productionSampling.positions,
@@ -694,6 +711,8 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
                     gate: report.qualityGates[qualityProfile], options: plan.options ?? {}, targetCodec })
                 } catch (error) {
                   armEvidence.execution.independent = { status: 'failed', error: String(error) }
+                } finally {
+                  armEvidence.execution.independentResources = await endResources()
                 }
                 assert.equal(await hashFile(sourcePath), entry.sha256)
               } else {
@@ -731,6 +750,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
     report.status = 'failed'
     report.error = String(error)
   } finally {
+    if (sampler) report.interruptedPhaseResources = await endResources()
     if (instance) {
       try { await instance.electronApp.close() } catch (error) {
         report.status = 'failed'
