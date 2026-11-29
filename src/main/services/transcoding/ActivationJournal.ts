@@ -14,9 +14,24 @@ export interface ActivationJournal {
   outputStats: FileAnalysisResult
 }
 
+export interface SiblingCopyJournal {
+  mediaItemId: number
+  jobId: number
+  phase: 'prepared' | 'copy_staged' | 'output_activated'
+  inputPath: string
+  tempPath: string
+  stagingPath: string
+  targetPath: string
+  quarantinePath: null
+  mode: 'copy'
+  outputStats: FileAnalysisResult
+}
+
+export type PublicationJournal = ActivationJournal | SiblingCopyJournal
+
 /** Recover the exact verified job. For pre-ID journals, require a unique
  * matching verified output and quarantine identity before touching any files. */
-export function resolveActivationJob(journal: ActivationJournal, candidates: MediaRemuxJob[]): MediaRemuxJob {
+export function resolveActivationJob(journal: PublicationJournal, candidates: MediaRemuxJob[]): MediaRemuxJob {
   const fingerprint = journal.outputStats.sourceFingerprint
   if (!fingerprint || !journal.outputStats.success || !/^[a-f0-9]{64}$/.test(fingerprint.sha256) || !Number.isFinite(fingerprint.size) || fingerprint.size <= 0) throw new Error('Activation journal has no verified output fingerprint')
   const matching = candidates.filter(job => {
