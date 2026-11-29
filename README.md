@@ -180,7 +180,7 @@ Manage long-running operations:
 git clone https://github.com/bbidwell85/totality.git
 cd totality
 
-# Install dependencies with the committed lockfile (Node.js 26, as in the release workflow)
+# Install dependencies with the committed lockfile (Node.js version in .node-version)
 npm ci
 
 # Start development mode
@@ -287,7 +287,7 @@ npm run lint           # Run Oxlint
 npm run test           # Run Vitest in watch mode
 npm run test:run       # Portable Vitest suite
 npm run test:native    # Production SQLite, upgrade and transaction tests using Electron's ABI
-npm run verify         # Typecheck, lint, portable suite and native suite
+npm run verify         # Typecheck, lint, portable, native and benchmark-helper suites
 npm run test:coverage  # Run tests with coverage
 ```
 
