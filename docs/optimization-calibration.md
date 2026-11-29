@@ -305,3 +305,7 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R6 checkpoint — transcode finalization and live rollback evidence
 
 - Retain active media job ownership through asynchronous temporary-file finalization, releasing it even if cleanup fails. Live activation rollback requires an ordinary quarantined original matching the recorded source digest before restoration, and verifies the restored (or never-moved) original before marking rollback complete and clearing its journal. Errors preserve recovery evidence. Source-reconciled; explicit rollback-phase crash acceptance and application regressions remain pending. No media modified or CI dispatched.
+
+### R6 checkpoint — resumable rollback journal
+
+- Record an explicit rolling_back phase before restoring/unlinking any original. Live and startup rollback share the same finalization routine; ordinary files and original/output fingerprints are checked before removal, and interrupted hard-link restoration is accepted only when both names denote the same file. Preserve the journal until failed job status is durable; exact failed jobs are eligible only for the rolling_back phase, enabling replay after the terminal update. Historical interrupted rollback journals without the new phase remain subject to existing evidence-based recovery/manual review. Added resolver regressions. Source reconciliation only; filesystem crash injection and integrated execution pending.

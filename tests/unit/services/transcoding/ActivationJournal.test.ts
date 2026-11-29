@@ -26,6 +26,16 @@ describe('activation journal identity', () => {
     expect(resolveActivationJob(existing, [job]).id).toBe(2)
     expect(() => resolveActivationJob(existing, [job, { ...job, id: 3 }])).toThrow('found 2')
   })
+  it('resumes a rollback before and after recording the exact failed job', () => {
+    const rollback = { ...journal, phase: 'rolling_back' as const }
+    const failed = { ...job, status: 'failed' as const }
+    expect(resolveActivationJob(rollback, [job]).id).toBe(2)
+    expect(resolveActivationJob(rollback, [failed]).id).toBe(2)
+    expect(() => resolveActivationJob(journal, [failed])).toThrow('found 0')
+    expect(() => resolveActivationJob({ ...rollback, jobId: undefined }, [failed])).toThrow('found 0')
+    expect(() => resolveActivationJob(rollback, [{ ...failed, quarantinePath: journal.quarantinePath }])).toThrow('found 0')
+    expect(() => resolveActivationJob(rollback, [{ ...failed, id: 3 }])).toThrow('found 0')
+  })
   it('accepts an already promoted job only with matching published output', () => {
     const promoted = { ...job, status: 'promoted' as const, quarantinePath: journal.quarantinePath, outputAnalysis: JSON.stringify(journal.outputStats) }
     expect(resolveActivationJob({ ...journal, phase: 'output_activated' }, [promoted]).id).toBe(2)
