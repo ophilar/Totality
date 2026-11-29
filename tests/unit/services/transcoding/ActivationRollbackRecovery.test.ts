@@ -5,7 +5,7 @@ import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { TranscodingService } from '@main/services/TranscodingService'
 import { getDatabase } from '@main/database/getDatabase'
-import type { ActivationJournal } from '@main/services/transcoding/ActivationJournal'
+import type { ActivationJournal, SiblingCopyJournal } from '@main/services/transcoding/ActivationJournal'
 import type { MediaRemuxJob } from '@main/database/repositories/MediaRemuxJobRepository'
 
 vi.mock('@main/services/StatsCacheService', () => ({
@@ -119,6 +119,49 @@ describe('Activation rollback recovery', () => {
     await expect(fs.lstat(journal.tempPath)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(job.status).toBe('promoted')
     expect(settings[key]).toBeUndefined()
+  })
+  const prepareCopy = (): SiblingCopyJournal => {
+    const copy: SiblingCopyJournal = { mediaItemId: journal.mediaItemId, jobId: job.id, phase: 'prepared', mode: 'copy', inputPath: journal.inputPath,
+      tempPath: journal.tempPath, stagingPath: path.join(root, '.totality_copy_12345678-1234-1234-1234-123456789abc'),
+      targetPath: path.join(root, 'movie - Transcoded.mkv'), quarantinePath: null, outputStats: journal.outputStats }
+    copy.outputStats = { ...copy.outputStats, filePath: copy.targetPath }
+    job.quarantinePath = null
+    settings[key] = JSON.stringify(copy)
+    return copy
+  }
+  it('recovers a sibling copy without modifying the original or media database path', async () => {
+    const copy = prepareCopy()
+    await fs.writeFile(copy.inputPath, 'original')
+    await fs.writeFile(copy.tempPath, 'output')
+    failDelete = true
+    await expect(recover()).rejects.toThrow('Injected journal deletion failure')
+    expect(JSON.parse(settings[key]).phase).toBe('output_activated')
+    expect(job.status).toBe('promoted')
+    await expect(fs.readFile(copy.inputPath, 'utf8')).resolves.toBe('original')
+    await expect(fs.readFile(copy.targetPath, 'utf8')).resolves.toBe('output')
+    expect(getDatabase().media.updatePathAndStats).not.toHaveBeenCalled()
+    failDelete = false
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    expect(settings[key]).toBeUndefined()
+  })
+  it('never publishes incomplete staging bytes', async () => {
+    const copy = prepareCopy()
+    await fs.writeFile(copy.inputPath, 'original')
+    await fs.writeFile(copy.tempPath, 'output')
+    await fs.writeFile(copy.stagingPath, 'partial')
+    await expect(recover()).rejects.toThrow('Activation output differs')
+    await expect(fs.readFile(copy.tempPath, 'utf8')).resolves.toBe('output')
+    await expect(fs.lstat(copy.targetPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(settings[key]).toBeDefined()
+  })
+  it('preserves an unrelated existing sibling destination', async () => {
+    const copy = prepareCopy()
+    await fs.writeFile(copy.inputPath, 'original')
+    await fs.writeFile(copy.tempPath, 'output')
+    await fs.writeFile(copy.targetPath, 'unrelated')
+    await expect(recover()).rejects.toThrow('conflicting or missing files')
+    await expect(fs.readFile(copy.targetPath, 'utf8')).resolves.toBe('unrelated')
+    expect(settings[key]).toBeDefined()
   })
   it('preserves unexpected temporary bytes and the recovery journal', async () => {
     await fs.writeFile(journal.inputPath, 'original')

@@ -48,7 +48,7 @@ import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
 import { SETTING_KEYS } from '@shared/settingKeys'
-import { resolveActivationJob, type ActivationJournal } from './transcoding/ActivationJournal'
+import { resolveActivationJob, type ActivationJournal, type PublicationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
 import type { MediaRemuxJob } from '../database/repositories/MediaRemuxJobRepository'
 
 export class TranscodeError extends Error {
@@ -1846,7 +1846,7 @@ export class TranscodingService {
     return item
   }
 
-  private async writeActivationJournal(state: ActivationJournal): Promise<void> {
+  private async writeActivationJournal(state: PublicationJournal): Promise<void> {
     await getDatabase().setSetting(`transcoding.activation.${state.mediaItemId}`, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }))
   }
 
@@ -1964,11 +1964,78 @@ export class TranscodingService {
     await db.deleteSetting(`transcoding.activation.${journal.mediaItemId}`)
   }
 
+  private async finishSiblingCopy(journal: SiblingCopyJournal, job: MediaRemuxJob): Promise<void> {
+    const db = getDatabase()
+    const exists = async (filePath: string): Promise<boolean> => {
+      try {
+        const stat = await fs.lstat(filePath)
+        if (!stat.isFile()) throw new Error(`Copy publication path is not an ordinary file: ${filePath}`)
+        return true
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+        throw error
+      }
+    }
+    const source = await fs.lstat(journal.inputPath)
+    if (!source.isFile() || source.size !== job.sourceSize || await sha256File(journal.inputPath) !== job.sourceSha256) {
+      throw new Error('Original source changed before sibling-copy publication')
+    }
+    const tempExists = await exists(journal.tempPath)
+    let staged = await exists(journal.stagingPath)
+    const targetExists = await exists(journal.targetPath)
+    if (journal.phase === 'prepared') {
+      if (targetExists || !tempExists) throw new Error('Sibling-copy publication has conflicting or missing files; preserve recovery evidence')
+      await this.verifyActivationOutput(journal.tempPath, journal.outputStats)
+      if (!staged) {
+        await fs.copyFile(journal.tempPath, journal.stagingPath, (await import('node:fs')).constants.COPYFILE_EXCL)
+        staged = true
+      }
+      // An incomplete stage after interruption is never published or silently removed.
+      await this.verifyActivationOutput(journal.stagingPath, journal.outputStats)
+      journal = { ...journal, phase: 'copy_staged' }
+      await this.writeActivationJournal(journal)
+    }
+    if (journal.phase === 'copy_staged' && staged) {
+      await this.verifyActivationOutput(journal.stagingPath, journal.outputStats)
+      await this.publishActivationOutput(journal.stagingPath, journal.targetPath)
+    } else if (!targetExists || staged) {
+      throw new Error('Sibling-copy publication has conflicting or missing files; preserve recovery evidence')
+    }
+    await this.verifyActivationOutput(journal.targetPath, journal.outputStats)
+    await this.writeActivationJournal({ ...journal, phase: 'output_activated' })
+    const output = JSON.parse(job.outputAnalysis!) as { qualityVerification?: unknown }
+    const size = journal.outputStats.sourceFingerprint!.size
+    const encodedReductionBytes = job.sourceSize - size
+    await db.mediaRemuxJobs.update(job.id, { status: 'promoted', error: null, actualOutputBytes: size, bytesSaved: encodedReductionBytes, outputDurationMs: journal.outputStats.durationMs,
+      outputAnalysis: JSON.stringify({ ...journal.outputStats, filePath: journal.targetPath, encodedReductionBytes, retainedOriginalBytes: job.sourceSize, physicallyReclaimedBytes: 0, qualityVerification: output.qualityVerification }) })
+    if (tempExists) {
+      await this.verifyActivationOutput(journal.tempPath, journal.outputStats)
+      await fs.unlink(journal.tempPath)
+    }
+    await db.deleteSetting(`transcoding.activation.${journal.mediaItemId}`)
+  }
+
   private async recoverActivationJournals(): Promise<void> {
     const db = getDatabase()
     const journals = await db.getSettingsByPrefix('transcoding.activation.')
     for (const [key, value] of Object.entries(journals)) {
-      const journal = JSON.parse(value as string) as ActivationJournal
+      const journal = JSON.parse(value as string) as PublicationJournal
+      if (journal.mode === 'copy') {
+        const directory = path.dirname(journal.inputPath)
+        const expectedTarget = path.join(directory, `${path.basename(journal.inputPath, path.extname(journal.inputPath))} - Transcoded${path.extname(journal.tempPath)}`)
+        if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 || key !== `transcoding.activation.${journal.mediaItemId}` ||
+            !Number.isSafeInteger(journal.jobId) || journal.jobId <= 0 || journal.quarantinePath !== null ||
+            !['prepared', 'copy_staged', 'output_activated'].includes(journal.phase) ||
+            ![journal.inputPath, journal.tempPath, journal.targetPath, journal.stagingPath].every(file => typeof file === 'string' && path.isAbsolute(file)) ||
+            path.relative(expectedTarget, journal.targetPath) !== '' || path.relative(directory, path.dirname(journal.stagingPath)) !== '' ||
+            !/^\.totality_copy_[0-9a-f-]{36}$/.test(path.basename(journal.stagingPath)) ||
+            new Set([journal.inputPath, journal.tempPath, journal.targetPath, journal.stagingPath].map(file => path.resolve(file))).size !== 4) {
+          throw new Error(`Invalid sibling-copy publication journal: ${key}`)
+        }
+        const job = resolveActivationJob(journal, await db.mediaRemuxJobs.getActivationCandidates(journal.mediaItemId, journal.inputPath, journal.jobId))
+        await this.finishSiblingCopy(journal, job)
+        continue
+      }
       if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 || key !== `transcoding.activation.${journal.mediaItemId}` ||
           journal.jobId !== undefined && (!Number.isSafeInteger(journal.jobId) || journal.jobId <= 0) ||
           !['prepared', 'source_quarantined', 'output_activated', 'rolling_back'].includes(journal.phase) || !['replace', 'quarantine-replace'].includes(journal.mode) ||
@@ -2528,6 +2595,7 @@ export class TranscodingService {
     let activated = false
     let optimizationJobId: number | null = null
     let activation: ActivationJournal | undefined
+    let copyJournal: SiblingCopyJournal | undefined
 
     try {
       onProgress?.({ percent: 0, status: 'initializing' })
@@ -2777,24 +2845,19 @@ export class TranscodingService {
         const job = resolveActivationJob(published, await db.mediaRemuxJobs.getActivationCandidates(mediaItemId, inputPath, optimizationJobId!))
         await this.finishForwardActivation(published, job)
       } else {
-        commit()
-        // Sibling copy
         const copyPath = path.join(path.dirname(inputPath), `${origBase} - Transcoded${outputExt}`)
-        getLoggingService().info('[TranscodingService]', `Saving transcoded sibling copy: ${copyPath}`)
-        if (path.resolve(tempPath) !== path.resolve(copyPath)) {
-          await fs.copyFile(tempPath, copyPath, (await import('node:fs')).constants.COPYFILE_EXCL)
-          await fs.unlink(tempPath)
-        }
-      }
-
-      if (optimizationJobId !== null && !activation) {
-        await db.mediaRemuxJobs.update(optimizationJobId, {
-          status: 'promoted',
-          actualOutputBytes: stats.size,
-          bytesSaved: sourceStat.size - stats.size,
-          outputDurationMs: outputAnalysis.durationMs,
-          outputAnalysis: JSON.stringify({ ...outputAnalysis, filePath: path.join(path.dirname(inputPath), `${origBase} - Transcoded${outputExt}`), encodedReductionBytes: sourceStat.size - stats.size, retainedOriginalBytes: sourceStat.size, physicallyReclaimedBytes: 0, qualityVerification: outputQualityVerification }),
-        })
+        if (existsSync(copyPath)) throw new Error('Sibling-copy destination already exists')
+        await this.verifyActivationOutput(tempPath, outputAnalysis)
+        controller.signal.throwIfAborted()
+        commit()
+        const prepared: SiblingCopyJournal = { mediaItemId, jobId: optimizationJobId!, phase: 'prepared', inputPath, tempPath,
+          stagingPath: path.join(path.dirname(inputPath), `.totality_copy_${randomUUID()}`),
+          targetPath: copyPath, quarantinePath: null, mode: 'copy', outputStats: { ...outputAnalysis, filePath: copyPath } }
+        await this.writeActivationJournal(prepared)
+        copyJournal = prepared
+        const job = resolveActivationJob(prepared, await db.mediaRemuxJobs.getActivationCandidates(mediaItemId, inputPath, optimizationJobId!))
+        await this.finishSiblingCopy(prepared, job)
+        activated = true
       }
 
       onProgress?.({ percent: 100, status: 'complete' })
@@ -2842,7 +2905,7 @@ export class TranscodingService {
         sampleRepresentativeMediaItemId: failedQueuePayload.sampleRepresentativeMediaItemId,
         reason: msg,
       })
-      if (optimizationJobId !== null && !activated && !activation) await db.mediaRemuxJobs.update(optimizationJobId, { status: 'failed', error: msg })
+      if (optimizationJobId !== null && !activated && !activation && !copyJournal) await db.mediaRemuxJobs.update(optimizationJobId, { status: 'failed', error: msg })
 
       onProgress?.({ percent: 0, status: 'failed', error: msg })
       if (controller.signal.aborted) return false
@@ -3402,8 +3465,9 @@ export class TranscodingService {
           throw new Error('Original backup selection changed; refresh and confirm the current backups before deletion')
         }
         const journals = Object.values(await db.getSettingsByPrefix('transcoding.activation.')).map(value => {
-          const journal = JSON.parse(value) as ActivationJournal
-          if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 || typeof journal.quarantinePath !== 'string' || !path.isAbsolute(journal.quarantinePath)) {
+          const journal = JSON.parse(value) as PublicationJournal
+          if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 ||
+              (journal.mode === 'copy' ? journal.quarantinePath !== null : typeof journal.quarantinePath !== 'string' || !path.isAbsolute(journal.quarantinePath))) {
             throw new Error('Invalid activation journal; original backups cannot be purged')
           }
           return journal
@@ -3420,7 +3484,7 @@ export class TranscodingService {
           if (!file.owned || owners.length !== 1 || owner.mediaItemId !== file.mediaItemId || owner.status !== 'promoted') {
             throw new Error(`Cannot purge ${file.path}; no unique promoted optimization job owns this backup. Review it separately.`)
           }
-          if (journals.some(journal => journal.mediaItemId === file.mediaItemId || path.relative(journal.quarantinePath, file.path) === '')) {
+          if (journals.some(journal => journal.mediaItemId === file.mediaItemId || (journal.quarantinePath !== null && path.relative(journal.quarantinePath, file.path) === ''))) {
             throw new Error(`Cannot purge ${file.path}; an unresolved activation journal protects this media item`)
           }
           if (verified.some(entry => path.relative(entry.file.path, file.path) === '')) throw new Error(`Ambiguous quarantine file identity: ${file.path}`)
