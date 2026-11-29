@@ -9,7 +9,7 @@ import { normalizeVideoCodec } from './MediaNormalizer'
 export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
 
 export const MEASUREMENT_VERSION = 20
-export const OPTIMIZATION_SEARCH_VERSION = 13
+export const OPTIMIZATION_SEARCH_VERSION = 14
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
 export const VMAF_LOW_PERCENTILE = 0.05
@@ -343,7 +343,7 @@ export function nextCandidateSearch(
   return []
 }
 
-export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: 'automatic' | 'hardware' | 'software' | 'compare', hardwareEncoder?: string, hardwareCandidates?: Array<{ encoder: string; gpuId: string }>): CandidateEncodingParameters[] {
+export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: 'automatic' | 'hardware' | 'software' | 'compare', hardwareEncoder?: string, hardwareCandidates?: Array<{ encoder: string; gpuId: string }>, automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }): CandidateEncodingParameters[] {
   const softwareEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
   const hardware = hardwareEncoder ?? ''
   const encoders = encoderPolicy === 'hardware' ? [{ encoder: hardware, gpuId: undefined }] : encoderPolicy === 'software' ? [{ encoder: softwareEncoder, gpuId: undefined }] : encoderPolicy === 'automatic' ? (hardwareCandidates?.length ? hardwareCandidates : [{ encoder: hardware || softwareEncoder, gpuId: undefined }]) : [{ encoder: hardware, gpuId: undefined }, { encoder: softwareEncoder, gpuId: undefined }]
@@ -352,9 +352,20 @@ export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encode
     const policy = measuredOptimizationEncoderSpec(encoder, targetCodec)
     const presets = policy.presets
     const qualities = APP_CONFIG.transcoding.sampleQualityDomains[policy.qualityDomain]
-    // Automatic mode should not benchmark every speed preset before it can
-    // recommend a usable encode. Explicit policies retain full preset exploration.
-    const selectedPresets = encoderPolicy === 'automatic' ? [presets[Math.floor(presets.length / 2)]] : [...new Set(presets)]
+    // Retain the one-preset-per-device automatic budget. A scoped, validated
+    // prior can choose that preset, but never authorize the current encode.
+    const prior = encoderPolicy === 'automatic' && automaticPrior
+      ? automaticPrior.entries.filter(entry => entry.targetCodec === targetCodec &&
+        candidateDeviceKey(entry) === candidateDeviceKey({ encoder, gpuId }) &&
+        presets.includes(entry.preset) && Number.isInteger(entry.quality) &&
+        entry.quality >= Math.min(...qualities) && entry.quality <= Math.max(...qualities) &&
+        calibrationEntrySupportsProfile(entry, automaticPrior.profile) &&
+        entry.outputBytesPerSecond < automaticPrior.maximumOutputBytesPerSecond)
+        .sort((a, b) => a.outputBytesPerSecond - b.outputBytesPerSecond ||
+          (a.encodingMsPerSecond ?? Infinity) - (b.encodingMsPerSecond ?? Infinity) ||
+          a.preset.localeCompare(b.preset) || b.quality - a.quality)[0]
+      : undefined
+    const selectedPresets = encoderPolicy === 'automatic' ? [prior?.preset ?? presets[Math.floor(presets.length / 2)]] : [...new Set(presets)]
     return selectedPresets.flatMap(preset => qualities.map(quality => ({ encoder, gpuId, preset, quality })))
   })
 }

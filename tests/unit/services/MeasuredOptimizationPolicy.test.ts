@@ -209,6 +209,26 @@ describe('selectMeasuredCandidate', () => {
     expect(nextCandidateSearch(domain, measured, 'balanced')).toEqual([{ ...device, quality: 21 }])
   })
 
+  it('chooses one calibrated preset per verified device without expanding automatic search', () => {
+    const devices = [{ encoder: 'nvenc_h265', gpuId: 'nvidia-a' }, { encoder: 'nvenc_h265', gpuId: 'nvidia-b' }]
+    const prior = { scopeKey: 'scope', sourceCodec: 'H.264', targetCodec: 'hevc' as const, encoder: 'nvenc_h265', gpuId: 'nvidia-a',
+      preset: 'p7', quality: 24, outputBytesPerSecond: 2, vmafMean: 95, vmafP5: 92, cambiMean: 0,
+      trainingCount: 2, holdoutCount: 1, measuredAt: '2026-11-29' }
+    const domain = (entries: typeof prior[], profile: 'balanced' | 'transparent' = 'balanced', ceiling = 3) =>
+      buildCandidateLadder('hevc', 'automatic', undefined, devices, { entries, profile, maximumOutputBytesPerSecond: ceiling })
+    const selected = domain([prior])
+    expect(new Set(selected.filter(item => item.gpuId === 'nvidia-a').map(item => item.preset))).toEqual(new Set(['p7']))
+    expect(new Set(selected.filter(item => item.gpuId === 'nvidia-b').map(item => item.preset))).toEqual(new Set(['p6']))
+    expect(selected).toHaveLength(domain([]).length)
+    expect(nextCandidateSearch(selected, [], 'balanced', 5, [prior])[0]).toMatchObject({ gpuId: 'nvidia-a', preset: 'p7', quality: 24 })
+    expect(domain([prior], 'transparent')).toEqual(domain([]))
+    expect(domain([prior], 'balanced', 2)).toEqual(domain([]))
+    expect(domain([{ ...prior, preset: 'unsupported' }])).toEqual(domain([]))
+    expect(domain([{ ...prior, gpuId: 'other-device' }])).toEqual(domain([]))
+    expect(buildCandidateLadder('hevc', 'compare', 'nvenc_h265', undefined, { entries: [prior], profile: 'balanced', maximumOutputBytesPerSecond: 3 }))
+      .toEqual(buildCandidateLadder('hevc', 'compare', 'nvenc_h265'))
+  })
+
   it('automatically searches one representative speed preset but permits explicit comparisons', () => {
     const automatic = buildCandidateLadder('hevc', 'automatic', 'nvenc_h265')
     expect(new Set(automatic.map(item => item.preset)).size).toBe(1)
