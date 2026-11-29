@@ -16,6 +16,7 @@ import { selectBestAudioTrack } from '@main/providers/utils/ProviderUtils'
 import { reconcileAnalyzedAudioTracks, mapAudioTracksForOptimization } from '@main/services/utils/audioTrackUtils'
 import { buildStreamSelectionPlan, selectSubtitleStreamIndexes } from './transcoding/StreamSelectionPlan'
 import { normalizeVideoCodec } from '@main/services/MediaNormalizer'
+import { isSameVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { getVideoResolutionTier } from './VideoResolutionTier'
 import { AudioCodecRanker } from './AudioCodecRanker'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, MEASUREMENT_SETTING_PREFIX, SHOW_PREFLIGHT_SETTING_PREFIX, MeasuredQualityError, selectMeasuredCandidate, type CachedMeasurement } from './MeasuredOptimizationPolicy'
@@ -436,7 +437,7 @@ export class QualityAnalyzer {
     let measuredPlanBasis: SavingsBasis | undefined
     let hasApplicableMeasurements = false
     const measurement = measurementAnalysis?.optimizationMeasurement
-    if (measurement && measurement.targetCodec && measurement.nonVideoBytesPerSecond !== undefined && Number.isFinite(measurement.nonVideoBytesPerSecond) && measurement.nonVideoBytesPerSecond >= 0 && mediaItem.file_path && measurementAnalysis?.fileAnalysisFingerprint) {
+    if (measurement && measurement.targetCodec && !isSameVideoCodec(measurementAnalysis?.video?.codec ?? scoringItem.video_codec, measurement.targetCodec) && measurement.nonVideoBytesPerSecond !== undefined && Number.isFinite(measurement.nonVideoBytesPerSecond) && measurement.nonVideoBytesPerSecond >= 0 && mediaItem.file_path && measurementAnalysis?.fileAnalysisFingerprint) {
       const reviewedSourceSha256 = await this.getReviewedMeasurementSource(mediaItem, measurement)
       const raw = reviewedSourceSha256 ? await getDatabase().getSetting(`${MEASUREMENT_SETTING_PREFIX}${measurement.cacheKey}`) : undefined
       if (!reviewedSourceSha256) getLoggingService().debug('[QualityAnalyzer]', `Measurement review no longer applies: mediaItem=${mediaItem.id}, cacheKey=${measurement.cacheKey}`)
@@ -688,6 +689,7 @@ export class QualityAnalyzer {
         : sourceCodec === 'AV1' && this.videoSavingsTargetCodecs.includes('AV1') ? 'AV1'
           : this.videoSavingsTargetCodecs.includes('HEVC') ? 'HEVC'
             : this.videoSavingsTargetCodecs.includes('AV1') ? 'AV1' : ''
+    const preservesVideo = isSameVideoCodec(sourceCodec, targetCodec)
     const sourceEfficiency = this.getVideoCodecEfficiency(sourceCodec)
     const targetEfficiency = this.getVideoCodecEfficiency(targetCodec)
     const sourceBitrateKbps = analysis?.video?.bitrateKbps ?? item.video_bitrate_kbps
@@ -701,7 +703,8 @@ export class QualityAnalyzer {
     // Codec efficiency is a configurable prior, not a perceptual measurement.
     // Preserve already encoded same/newer-codec video rather than inferring
     // recompression savings from the quality-rating bitrate thresholds.
-    const videoSavingsBytes = options?.hasApplicableMeasurements || videoBytes === undefined || sourceEfficiency === undefined || targetEfficiency === undefined
+    const videoSavingsBytes = preservesVideo ? 0
+      : options?.hasApplicableMeasurements || videoBytes === undefined || sourceEfficiency === undefined || targetEfficiency === undefined
       ? null
       : ['Dolby Vision', 'HDR10+'].includes(analysis?.video?.hdrFormat ?? item.hdr_format ?? '') ? 0
         : Math.round(videoBytes * Math.max(0, 1 - sourceEfficiency / targetEfficiency))
@@ -712,7 +715,7 @@ export class QualityAnalyzer {
       audioPruningBytes: audioPruningEvidence.estimatedSavingsBytes,
       audioTranscodeBytes: null,
       subtitlePruningBytes,
-      videoTargetCodec: targetCodec === 'HEVC' ? 'hevc' : targetCodec === 'AV1' ? 'av1' : null,
+      videoTargetCodec: preservesVideo ? null : targetCodec === 'HEVC' ? 'hevc' : targetCodec === 'AV1' ? 'av1' : null,
       plannedOperations: [
         'audio_pruning',
         'video_transcode',

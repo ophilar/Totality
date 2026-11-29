@@ -189,6 +189,9 @@ describe('QualityAnalyzer', () => {
     }))
 
     expect(breakdown.videoSavingsBytes).toBe(0)
+    expect(breakdown.videoTargetCodec).toBeNull()
+    expect((await analyzer.getOptimizationAdvice(createMediaItem({ video_codec: 'h265' }), undefined, 'hevc')).action).not.toBe('video_transcode')
+    expect((await analyzer.getOptimizationAdvice(createMediaItem({ video_codec: 'av01' }), undefined, 'av1')).action).not.toBe('video_transcode')
   })
 
   it.each([
