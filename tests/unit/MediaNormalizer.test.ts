@@ -579,6 +579,12 @@ describe('normalizeContainer', () => {
 // ============================================================================
 
 describe('hasObjectAudio', () => {
+  it('retains explicit object-audio codec labels without profile metadata', () => {
+    for (const codec of ['Atmos', 'TrueHD Atmos', 'DTS:X', 'DTSX', 'DTS-X']) {
+      expect(hasObjectAudio(codec, null, null, null)).toBe(true)
+    }
+    expect(hasObjectAudio('truehd', null, null, null)).toBe(false)
+  })
   it('should detect TrueHD Atmos via profile', () => {
     expect(hasObjectAudio('truehd', 'atmos', null, null)).toBe(true)
   })

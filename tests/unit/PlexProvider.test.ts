@@ -732,6 +732,33 @@ describe('PlexProvider', () => {
   // Inventory pagination must be complete before deletion reconciliation
   // ========================================================================
 
+  describe('collection inventory', () => {
+    it('uses paginated type=18 enumeration and selected-server credentials', async () => {
+      const provider = createProviderWithServer()
+      mockFetchJSON
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [{ ratingKey: 'a', title: 'First', thumb: '/art/1' }], totalSize: 2 } })
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [{ ratingKey: 'b', title: 'Second', thumb: '/art/2' }], totalSize: 2 } })
+      const posters = await provider.getCollectionPosters('lib-1')
+      expect([...posters]).toEqual([
+        ['first', TEST_SERVER.uri + '/art/1?X-Plex-Token=' + TEST_SERVER.accessToken],
+        ['second', TEST_SERVER.uri + '/art/2?X-Plex-Token=' + TEST_SERVER.accessToken],
+      ])
+      expect(mockFetchJSON).toHaveBeenNthCalledWith(2, TEST_SERVER.uri + '/library/sections/lib-1/all?type=18',
+        expect.objectContaining({ headers: expect.objectContaining({ 'X-Plex-Container-Start': '1', 'X-Plex-Token': TEST_SERVER.accessToken }) }))
+    })
+
+    it('enumerates collection children and rejects incomplete inventories', async () => {
+      const provider = createProviderWithServer()
+      mockFetchJSON.mockResolvedValueOnce({ MediaContainer: { Metadata: [makeMovieItem()], totalSize: 1 } })
+      await expect(provider.getCollectionChildren('collection-1')).resolves.toEqual([makeMovieItem()])
+      expect(mockFetchJSON).toHaveBeenCalledWith(TEST_SERVER.uri + '/library/collections/collection-1/children', expect.anything())
+      mockFetchJSON
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [makeMovieItem()], totalSize: 2 } })
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [], totalSize: 2 } })
+      await expect(provider.getCollectionChildren('collection-1')).rejects.toThrow('Incomplete Plex inventory')
+    })
+  })
+
   describe('paginatedPlexFetch', () => {
     it('rejects a missing Plex response container', async () => {
       mockFetchJSON.mockResolvedValueOnce({})
