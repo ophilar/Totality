@@ -1,0 +1,100 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { readFile, mkdir } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+import path from 'node:path'
+
+const execute = promisify(execFile)
+const run = (binary, args, cwd) => execute(binary, args, { cwd, maxBuffer: 64 * 1024 * 1024 })
+
+/** Select disjoint evaluation windows outside the production sample intervals. */
+export function independentWindows(duration, productionPositions, sampleDuration, count = 2) {
+  if (!Number.isFinite(duration) || duration <= 0 || !productionPositions.length || !Number.isFinite(sampleDuration) || sampleDuration <= 0) throw new Error('Invalid sampling geometry')
+  const length = Math.min(sampleDuration, duration / productionPositions.length)
+  const occupied = productionPositions.map(position => {
+    const start = Math.max(0, Math.min(duration - length, duration * position - length / 2))
+    return [start, start + length]
+  }).sort((a, b) => a[0] - b[0])
+  const gaps = []
+  let end = 0
+  for (const [start, stop] of occupied) {
+    if (start > end) gaps.push([end, start])
+    end = Math.max(end, stop)
+  }
+  if (end < duration) gaps.push([end, duration])
+  // Leave a second on each boundary for seek/frame rounding.
+  return gaps.map(([start, stop]) => [start + 1, stop - 1])
+    .filter(([start, stop]) => stop - start >= 2)
+    .sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]) || a[0] - b[0])
+    .slice(0, count).map(([start, stop]) => {
+      const durationSeconds = Math.min(sampleDuration, stop - start)
+      return { startSeconds: (start + stop - durationSeconds) / 2, durationSeconds }
+    }).sort((a, b) => a.startSeconds - b.startSeconds)
+}
+
+async function inspect(file) {
+  const { stdout } = await run('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file])
+  return JSON.parse(stdout)
+}
+
+function mean(values) { return values.reduce((sum, value) => sum + value, 0) / values.length }
+
+/** Independent CLI metric check, intentionally outside the production sampler.
+ * Reference transformations require a separately validated reference pipeline. */
+export async function evaluateBenchmarkOutput({ source, output, directory, sampling, gate, options, targetCodec }) {
+  await mkdir(directory, { recursive: true })
+  const started = performance.now()
+  const [sourceInfo, outputInfo] = await Promise.all([inspect(source), inspect(output)])
+  const reference = sourceInfo.streams.find(stream => stream.codec_type === 'video')
+  const encoded = outputInfo.streams.find(stream => stream.codec_type === 'video')
+  assert.ok(reference && encoded, 'Expected source and output video streams')
+  assert.equal(encoded.codec_name, targetCodec)
+  // Decode the entire selected video and all output audio streams. Production
+  // verifies retained subtitle and attachment mappings before publication.
+  await run('ffmpeg', ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', output, '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'])
+  const base = { fullDecode: 'passed', sourceInfo, outputInfo }
+  if (options.targetConversion?.videoFilter || options.targetConversion?.inputArgs?.length || options.targetHdrFormat ||
+      ['width', 'height', 'pix_fmt', 'color_space', 'color_transfer', 'color_primaries', 'color_range'].some(key =>
+        reference[key] && reference[key] !== 'unknown' && reference[key] !== encoded[key])) {
+    return { ...base, status: 'unavailable', reason: 'Independent reference transform or format normalization needs validation', elapsedMs: Math.round(performance.now() - started) }
+  }
+  const duration = Number(reference.duration ?? sourceInfo.format.duration)
+  const windows = independentWindows(duration, sampling.positions, sampling.durationSeconds)
+  if (!windows.length) return { ...base, status: 'unavailable', reason: 'No independent nonoverlapping quality windows', elapsedMs: Math.round(performance.now() - started) }
+  const vmaf = [], cambi = [], evidence = []
+  const precision = stream => {
+    const [n, d] = String(stream.time_base).split('/').map(Number)
+    return n / d
+  }
+  const tolerance = precision(reference) + precision(encoded) + 0.000001
+  assert.ok(Number.isFinite(tolerance) && tolerance > 0, 'Missing stream timestamp precision')
+  for (const [index, window] of windows.entries()) {
+    const logName = 'window-' + index + '.json'
+    const filter = `trim=duration=${window.durationSeconds},setpts=PTS-STARTPTS`
+    // Capture timing before frame-index synchronization. VMAF/CAMBI then score
+    // the same decoded frames, not interpolated or repeated frames.
+    const graph = `[0:v:0]${filter},showinfo@distorted,settb=AVTB,setpts=N[d];[1:v:0]${filter},showinfo@reference,settb=AVTB,setpts=N[r];[d][r]libvmaf=model=version=vmaf_v0.6.1:shortest=1:repeatlast=0:feature=name=cambi:log_fmt=json:log_path=${logName}[score]`
+    const { stderr } = await run('ffmpeg', ['-hide_banner', '-v', 'info', '-ss', String(window.startSeconds), '-i', output,
+      '-ss', String(window.startSeconds), '-i', source, '-filter_complex', graph, '-map', '[score]', '-fps_mode', 'passthrough', '-an', '-sn', '-f', 'null', '-'], directory)
+    const timestamps = name => stderr.split('\n').filter(line => line.includes('showinfo@' + name)).flatMap(line => {
+      const match = /\bn:\s*\d+\s+pts:\s*-?\d+\s+pts_time:\s*([-+\d.eE]+)/.exec(line)
+      return match ? [Number(match[1])] : []
+    })
+    const original = timestamps('reference'), actual = timestamps('distorted')
+    assert.ok(original.length && original.length === actual.length && original.every((value, frame) =>
+      Number.isFinite(value) && Number.isFinite(actual[frame]) && Math.abs((value - original[0]) - (actual[frame] - actual[0])) <= tolerance),
+      'Independent reference and output frame timing mismatch')
+    const log = JSON.parse(await readFile(path.join(directory, logName), 'utf8'))
+    assert.equal(log.frames.length, original.length, 'Independent metric frame coverage mismatch')
+    const scores = log.frames.map(frame => frame.metrics.vmaf)
+    const banding = log.frames.map(frame => frame.metrics.cambi)
+    assert.ok([...scores, ...banding].every(Number.isFinite), 'Incomplete independent frame metrics')
+    vmaf.push(...scores)
+    cambi.push(...banding)
+    evidence.push({ ...window, frames: scores.length, vmafMean: mean(scores), cambiMean: mean(banding), log: logName })
+  }
+  const sorted = [...vmaf].sort((a, b) => a - b)
+  const metrics = { vmafMean: mean(vmaf), vmafP5: sorted[Math.floor(sorted.length * 0.05)], cambiMean: mean(cambi), frameCount: vmaf.length }
+  const passed = metrics.vmafMean >= gate.vmafMean && metrics.vmafP5 >= gate.vmafP5 && metrics.cambiMean <= gate.cambiMean
+  return { ...base, status: passed ? 'passed' : 'quality_failed', windows: evidence, metrics, elapsedMs: Math.round(performance.now() - started) }
+}
