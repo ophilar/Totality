@@ -2,13 +2,14 @@
  * Real-app comparison harness. Run from the candidate checkout; Playwright and Sharp
  * are installed by the visual-regression workflow, not the application runtime.
  */
-import { mkdir, readFile, writeFile, copyFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile, copyFile, rename, rm, stat, realpath } from 'node:fs/promises'
+import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { randomInt } from 'node:crypto'
+import { randomInt, randomUUID, createHash } from 'node:crypto'
 import { _electron as electron, chromium } from 'playwright'
 import sharp from 'sharp'
 
@@ -295,6 +296,203 @@ async function shootApp(appRoot, mediaRoot, outputDir, version, seedDb) {
     }
   }
 }
+
+/** Real production IPC and FFmpeg, with a fresh disposable Linux profile. */
+async function safeOperation(appRoot, outputDir) {
+  if (process.platform !== 'linux') throw new Error('Safe-operation harness currently requires Linux with isolated HOME/XDG_CONFIG_HOME')
+  await mkdir(outputDir, { recursive: true })
+  const root = await mkdtemp(path.join(outputDir, 'safe-operation-'))
+  const profile = path.join(root, 'profile')
+  const mediaRoot = path.join(root, 'media')
+  const evidence = path.join(root, 'outputs')
+  const report = { root, startedAt: new Date().toISOString(), platform: process.platform, node: process.version, cases: [], unavailable: [] }
+  let instance
+  let failure
+  const writeReport = () => writeFile(path.join(root, 'acceptance.json'), JSON.stringify(report, null, 2))
+  const hash = async file => createHash('sha256').update(await readFile(file)).digest('hex')
+  const cli = (binary, arguments_) => {
+    const result = spawnSync(binary, arguments_, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    fail(binary, result)
+    return result.stdout
+  }
+  const record = async (name, run) => {
+    const started = performance.now()
+    try {
+      const details = await run()
+      report.cases.push({ name, status: 'passed', elapsedMs: Math.round(performance.now() - started), details })
+      await writeReport()
+    } catch (error) {
+      report.cases.push({ name, status: 'failed', elapsedMs: Math.round(performance.now() - started), error: String(error) })
+      await writeReport()
+      throw error
+    }
+  }
+  const start = async () => {
+    const app = await startApplication(appRoot, profile)
+    // Check the actual resolved profile before any IPC operation can mutate data.
+    const relative = path.relative(await realpath(profile), await realpath(app.userData))
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      await app.electronApp.close()
+      throw new Error('Electron did not use the disposable profile: ' + app.userData)
+    }
+    return app
+  }
+  const call = (method, ...values) => instance.page.evaluate(({ method, values }) => window.electronAPI[method](...values), { method, values })
+  const waitTask = async taskId => {
+    await instance.page.waitForFunction(async id => (await window.electronAPI.taskQueueGetState()).completedTasks.some(task => task.id === id), taskId,
+      { timeout: 30 * 60_000, polling: 500 })
+    const task = (await call('taskQueueGetState')).completedTasks.find(task => task.id === taskId)
+    assert.ok(task, 'Missing terminal task ' + taskId)
+    return task
+  }
+  const request = (item, options) => ({ requestId: randomUUID(), mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id, remeasure: true,
+    options: { outputMode: 'copy', targetContainer: 'mkv', targetContainerSelection: 'user-selected', targetProfileId: null,
+      playbackPolicy: 'allow-transcoding', transcodingEngine: 'ffmpeg', streamSelection: { audio: 'all', subtitle: 'all' }, ...options } })
+  const prepare = async (item, options) => {
+    const started = await call('startPreflightShow', request(item, options))
+    const task = await waitTask(started.taskId)
+    assert.equal(task.status, 'completed', JSON.stringify(task))
+    const saved = await call('getShowPreflight', task.result.preflightId)
+    assert.ok(saved?.result?.episodes?.length === 1, 'Expected one reviewed item')
+    return saved.result
+  }
+  const probe = file => JSON.parse(cli('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file]))
+  const executionTaskIds = []
+  try {
+    await mkdir(path.join(profile, 'home'), { recursive: true })
+    await mkdir(path.join(profile, 'xdg'), { recursive: true })
+    await mkdir(evidence)
+    report.revision = cli('git', ['-C', appRoot, 'rev-parse', 'HEAD']).trim()
+    report.ffmpeg = cli('ffmpeg', ['-version'])
+    report.ffprobe = cli('ffprobe', ['-version'])
+    await generateMedia(mediaRoot)
+    const movies = path.join(mediaRoot, 'Movies')
+    const h264 = path.join(movies, 'Acceptance AVC (2024).mkv')
+    const hevc = path.join(movies, 'Acceptance HEVC (2024).mkv')
+    for (const [file, encoder] of [[h264, 'libx264'], [hevc, 'libx265']]) {
+      cli('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-n',
+        '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+        '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000',
+        '-map', '0:v:0', '-map', '1:a:0', '-map', '2:a:0',
+        '-t', '18', '-c:v', encoder, '-preset', 'fast', '-crf', '6',
+        '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
+        '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=spa',
+        '-disposition:a:0', 'default', '-disposition:a:1', '0', file])
+    }
+    const originals = { [h264]: await hash(h264), [hevc]: await hash(hevc) }
+    instance = await start()
+    await seedViaRealApplication(instance.page, mediaRoot)
+    const items = await call('getMediaItems', { type: 'movie' })
+    const source = items.find(item => item.file_path === h264)
+    const matching = items.find(item => item.file_path === hevc)
+    assert.ok(source?.id && matching?.id, 'Disposable fixtures were not scanned into the real database')
+    let capabilities
+    await record('authorization and verified capabilities', async () => {
+      assert.equal((await call('checkAvailability')).ffmpeg, true)
+      capabilities = await call('refreshCapabilities')
+      assert.ok(capabilities.deviceEncoders.software?.includes('x265'), 'Verified software HEVC encoding is required')
+      await assert.rejects(call('getParameters', 2147483647, { optimizationMode: 'remux_only', outputMode: 'copy' }), /no local source path|not found/i)
+      return capabilities
+    })
+    await record('same-codec video remains unencoded', async () => {
+      const result = await prepare(matching, { optimizationMode: 'transcode', targetCodec: 'hevc', encoderPolicy: 'software', qualityProfile: 'balanced' })
+      const episode = result.episodes[0]
+      assert.equal(episode.decisionStatus, 'already_optimized', JSON.stringify(episode))
+      assert.ok(!episode.operations.includes('video_transcode') && !episode.params?.measuredCandidate)
+      assert.equal(await hash(hevc), originals[hevc])
+      return { decisionStatus: episode.decisionStatus, operations: episode.operations }
+    })
+    const execute = async (item, result, name, expectedCodec, expectedAudioCount, expectedGpu) => {
+      const episode = result.episodes[0]
+      assert.ok(episode.compatible, JSON.stringify(episode))
+      const measured = episode.params?.measuredCandidate
+      if (name !== 'remux') {
+        assert.equal(episode.decisionStatus, 'sample_required', JSON.stringify(episode))
+        assert.ok(measured && episode.sampleHashes?.length, 'Missing measured sample evidence')
+        assert.equal(measured.gpuId ?? null, expectedGpu ?? null)
+        await assert.rejects(call('queueShow', result.preflightId), /approve|approval|sufficient evidence/i)
+        await call('setShowSampleApproval', result.preflightId, JSON.stringify([episode.sampleRepresentativeMediaItemId ?? episode.mediaItemId, episode.sampleHashes]), true)
+        await call('approveShow', result.preflightId)
+      } else {
+        assert.equal(episode.decisionStatus, 'actionable', JSON.stringify(episode))
+        assert.equal(episode.params?.encoder, 'copy')
+      }
+      const queued = await call('queueShow', result.preflightId)
+      assert.equal(queued.queuedTaskIds.length, 1)
+      const task = await waitTask(queued.queuedTaskIds[0])
+      assert.equal(task.status, 'completed', JSON.stringify(task))
+      executionTaskIds.push(task.id)
+      const output = path.join(path.dirname(item.file_path), path.basename(item.file_path, path.extname(item.file_path)) + ' - Transcoded.mkv')
+      const inspected = probe(output)
+      assert.equal(inspected.streams.find(stream => stream.codec_type === 'video')?.codec_name, expectedCodec)
+      assert.equal(inspected.streams.filter(stream => stream.codec_type === 'audio').length, expectedAudioCount)
+      assert.equal(await hash(item.file_path), originals[item.file_path])
+      const outputBytes = (await stat(output)).size
+      assert.ok(outputBytes < (await stat(item.file_path)).size, 'Expected positive measured savings')
+      const destination = path.join(evidence, name.replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + task.id + '.mkv')
+      await rename(output, destination)
+      return { preflightId: result.preflightId, taskId: task.id, encoder: episode.params?.encoder, measured, taskResult: task.result, outputBytes, outputPath: destination, outputSha256: await hash(destination), inspected }
+    }
+    await record('remux', async () => execute(matching, await prepare(matching, {
+      optimizationMode: 'remux_only', streamSelection: { audio: 'original-and-protected', originalLanguage: 'eng', subtitle: 'all' },
+    }), 'remux', 'hevc', 1))
+    const encode = async (gpuId, name) => {
+      if (gpuId) await call('setSelectedGpu', gpuId)
+      return execute(source, await prepare(source, { optimizationMode: 'transcode', targetCodec: 'hevc',
+        qualityProfile: 'maximum_savings', encoderPolicy: gpuId ? 'hardware' : 'software', ...(gpuId ? { gpuId, useGpu: true } : { useGpu: false }),
+      }), name, 'hevc', 2, gpuId)
+    }
+    await record('software encode', () => encode(undefined, 'software'))
+    for (const gpu of capabilities.gpus) {
+      if (!capabilities.deviceEncoders[gpu.id]?.some(encoder => ['nvenc_h265', 'qsv_h265', 'hevc_amf'].includes(encoder))) {
+        report.unavailable.push({ device: gpu.id, reason: 'No verified measured HEVC encoder' })
+        continue
+      }
+      await record('hardware encode ' + gpu.id, () => encode(gpu.id, gpu.id))
+    }
+    if (!capabilities.gpus.length) report.unavailable.push({ reason: 'No GPU detected; hardware acceptance requires another environment' })
+    await record('cancel real preflight', async () => {
+      const started = await call('startPreflightShow', request(source, {
+        optimizationMode: 'transcode', targetCodec: 'hevc', qualityProfile: 'transparent', encoderPolicy: 'software', useGpu: false,
+      }))
+      await instance.page.waitForFunction(async id => (await window.electronAPI.taskQueueGetState()).currentTask?.id === id, started.taskId, { timeout: 60_000, polling: 100 })
+      assert.equal((await call('taskQueueCancelCurrent')).success, true)
+      const task = await waitTask(started.taskId)
+      assert.equal(task.status, 'cancelled', JSON.stringify(task))
+      assert.equal(await hash(h264), originals[h264])
+      return { taskId: task.id, status: task.status }
+    })
+    await record('clean shutdown and persisted queue recovery', async () => {
+      await instance.electronApp.close()
+      instance = undefined
+      instance = await start()
+      const state = await call('taskQueueGetState')
+      assert.ok(!state.currentTask && !state.queue.length, 'Unexpected active tasks after clean restart')
+      for (const id of executionTaskIds) assert.ok(state.completedTasks.some(task => task.id === id && task.status === 'completed'), 'Missing persisted execution ' + id)
+      for (const [file, digest] of Object.entries(originals)) assert.equal(await hash(file), digest)
+      return { completedTaskIds: executionTaskIds }
+    })
+    report.status = 'passed'
+  } catch (error) {
+    failure = error
+    report.status = 'failed'
+    report.error = String(error)
+  } finally {
+    if (instance) {
+      try { await instance.electronApp.close() } catch (error) {
+        report.status = 'failed'
+        report.shutdownError = String(error)
+        failure ??= error
+      }
+    }
+    report.finishedAt = new Date().toISOString()
+    await writeReport()
+    console.info('Safe-operation evidence: ' + path.join(root, 'acceptance.json'))
+  }
+  if (failure) throw failure
+}
+
 function escapeHtml(value) {
   return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 }
@@ -368,11 +566,14 @@ try {
     const [appRoot, mediaRoot, outputDir, version, seedDb] = args
     await mkdir(outputDir, { recursive: true })
     await shootApp(path.resolve(appRoot), path.resolve(mediaRoot), path.resolve(outputDir), version, seedDb === '-' ? null : path.resolve(seedDb))
+  } else if (command === 'safe-operation') {
+    requireArgs(2)
+    await safeOperation(path.resolve(args[0]), path.resolve(args[1]))
   } else if (command === 'report') {
     requireArgs(1)
     await report(path.resolve(args[0]))
   } else {
-    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | report OUTPUT_DIR')
+    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | safe-operation APP_ROOT OUTPUT_DIR | report OUTPUT_DIR')
   }
 } catch (error) {
   console.error(error)
