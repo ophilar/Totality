@@ -186,7 +186,7 @@ function createWindow() {
     const db = getDatabaseServiceSync()
     if (!db.isInitialized) return
     event.preventDefault()
-    void db.getSetting('minimize_to_tray').then(minimizeToTray => {
+    void db.getSetting(SETTING_KEYS.minimize_to_tray).then(minimizeToTray => {
       if (minimizeToTray === 'true') win?.hide()
       else { isQuitting = true; win?.close() }
     }).catch(error => {
@@ -565,10 +565,10 @@ app.whenReady().then(async () => {
     await taskQueueService.loadPersistedHistory(async () => {
       await resumeBackgroundPreflights()
       const database = getDatabase()
-      if (await database.getSetting('optimization.quality_reanalysis_pending') === 'true') {
+      if (await database.getSetting(SETTING_KEYS.optimization_quality_reanalysis_pending) === 'true') {
         taskQueueService.addTask({ type: 'quality-analysis', label: 'Refresh media quality' })
       }
-      if (await database.getSetting('optimization.savings_reanalysis_pending') === 'true') {
+      if (await database.getSetting(SETTING_KEYS.optimization_savings_reanalysis_pending) === 'true') {
         taskQueueService.addTask({ type: 'media-analysis', label: 'Measure media files', options: { completedMediaItemIds: [] } })
       }
     }, true)
@@ -627,8 +627,8 @@ app.whenReady().then(async () => {
     setTrayUpdateCallback(() => updateTrayMenu())
 
     // Handle "start minimized to tray" setting
-    const startMinimized = await db.getSetting('start_minimized_to_tray')
-    if (startMinimized === 'true' && await db.getSetting('minimize_to_tray') === 'true') {
+    const startMinimized = await db.getSetting(SETTING_KEYS.start_minimized_to_tray)
+    if (startMinimized === 'true' && await db.getSetting(SETTING_KEYS.minimize_to_tray) === 'true') {
       win?.hide()
     }
 

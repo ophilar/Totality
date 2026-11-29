@@ -228,7 +228,7 @@ export function registerDatabaseHandlers() {
     try {
       const validKey = validateInput(SettingKeySchema, key, 'db:setSetting')
       const validValue = validateInput(SettingValueSchema, value, 'db:setSetting')
-      console.log('[IPC db:setSetting]', validKey, CREDENTIAL_SETTING_KEYS.has(validKey) || validKey === 'web_sessions' ? '(redacted)' : validValue)
+      console.log('[IPC db:setSetting]', validKey, CREDENTIAL_SETTING_KEYS.has(validKey) || validKey === SETTING_KEYS.web_sessions ? '(redacted)' : validValue)
       const webAccessPolicyChanged = validKey === SETTING_KEYS.web_access_pin || validKey === SETTING_KEYS.web_access_ip_allowlist
       const previousValue = webAccessPolicyChanged || validKey === SETTING_KEYS.optimization_default_target_profile_id || validKey.startsWith('quality_')
         ? await db.getSetting(validKey)
@@ -243,11 +243,11 @@ export function registerDatabaseHandlers() {
         getQualityAnalyzer().invalidateThresholdsCache()
       }
       if (targetProfileChanged) {
-        await db.setSetting('optimization.savings_reanalysis_pending', 'true')
+        await db.setSetting(SETTING_KEYS.optimization_savings_reanalysis_pending, 'true')
         getTaskQueueService().addTask({ type: 'media-analysis', label: 'Measure media files', options: { completedMediaItemIds: [] } })
       }
       if (mediaQualitySettingChanged) {
-        await db.setSetting('optimization.quality_reanalysis_pending', 'true')
+        await db.setSetting(SETTING_KEYS.optimization_quality_reanalysis_pending, 'true')
         getTaskQueueService().addTask({ type: 'quality-analysis', label: 'Refresh media quality' })
       }
 
@@ -279,7 +279,7 @@ export function registerDatabaseHandlers() {
   // NFS Mount Mappings (for Kodi NFS path conversion)
   createIpcHandler(IPC_CHANNELS.settingsGetNfsMappings, async () => {
     try {
-      const json = await db.getSetting('nfs_mount_mappings')
+      const json = await db.getSetting(SETTING_KEYS.nfs_mount_mappings)
       return json ? JSON.parse(json) : {}
     } catch (error) {
       console.error('Error getting NFS mappings:', error)
@@ -290,7 +290,7 @@ export function registerDatabaseHandlers() {
   createIpcHandler(IPC_CHANNELS.settingsSetNfsMappings, async (mappings: unknown) => {
     try {
       const validMappings = validateInput(NfsMappingsSchema, mappings, 'settings:setNfsMappings')
-      await db.setSetting('nfs_mount_mappings', JSON.stringify(validMappings))
+      await db.setSetting(SETTING_KEYS.nfs_mount_mappings, JSON.stringify(validMappings))
       invalidateNfsMappingsCache()
       return true
     } catch (error) {
@@ -553,7 +553,7 @@ export function registerDatabaseHandlers() {
   createIpcHandler(IPC_CHANNELS.syncPlexWatchlist, async () => {
     try {
       // Get Plex token from saved settings
-      const plexToken = await db.getSetting('plex_token')
+      const plexToken = await db.getSetting(SETTING_KEYS.plex_token)
       if (!plexToken) throw new Error('No Plex account connected. Add a Plex source first.')
       const { getWatchlistSyncService } = await import('../services/WatchlistSyncService')
       return await getWatchlistSyncService().syncPlex(plexToken)
@@ -578,7 +578,7 @@ export function registerDatabaseHandlers() {
 
   createIpcHandler(IPC_CHANNELS.syncFetchPlex, async () => {
     try {
-      const plexToken = await db.getSetting('plex_token')
+      const plexToken = await db.getSetting(SETTING_KEYS.plex_token)
       if (!plexToken) throw new Error('No Plex account connected.')
       const { getWatchlistSyncService } = await import('../services/WatchlistSyncService')
       return await getWatchlistSyncService().fetchPlex(plexToken)
@@ -641,7 +641,7 @@ export function registerDatabaseHandlers() {
       console.log('[movie:searchTMDB] Got', response.results.length, 'results')
 
       // Transform results and enrich with physical/digital release dates
-      const region = (await db.getSetting('store_region') || 'US').toUpperCase()
+      const region = (await db.getSetting(SETTING_KEYS.store_region) || 'US').toUpperCase()
       const results = await Promise.all(response.results.slice(0, 10).map(async movie => {
         let physical_release_date: string | null = null
         try {
