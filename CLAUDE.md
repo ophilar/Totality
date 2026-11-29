@@ -17,7 +17,8 @@ npm run preview          # Preview Vite production build
 npm run test             # Run Vitest in watch mode
 npm run test:run        # Portable Vitest suite
 npm run test:native     # Production SQLite tests with Electron ABI
-npm run verify          # Typecheck, lint, portable and native tests
+npm run test:benchmark  # Node benchmark-helper tests
+npm run verify          # Typecheck, lint, portable, native and benchmark-helper tests
 npm run test:coverage    # Run tests with coverage report
 npm run test:ui          # Open Vitest interactive UI in browser
 npm run generate-icons   # Generate app icons from source

@@ -8,6 +8,11 @@ on:
       - 'src/main/**'
       - 'src/preload/**'
       - 'scripts/visual-regression.mjs'
+      - 'scripts/benchmark-*.mjs'
+      - 'scripts/calibration-output-evaluation*.mjs'
+      - '.node-version'
+      - 'package.json'
+      - 'package-lock.json'
       - '.github/workflows/visual-regression.yml'
 
 concurrency:
@@ -31,31 +36,35 @@ jobs:
         uses: actions/checkout@v5
         with:
           path: candidate
-      - name: Set up Node
+      - name: Install system media, display and secure-keyring tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg xvfb dbus-x11 gnome-keyring libsecret-1-0
+      - name: Set up reference Node
         uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: |
-            baseline/package-lock.json
-            candidate/package-lock.json
-      - name: Install real application dependencies
+          cache-dependency-path: baseline/package-lock.json
+      - name: Install and build historical reference
         run: |
           npm ci --prefix baseline
-          npm ci --prefix candidate
+          (cd baseline && npx vite build)
+      - name: Set up candidate Node
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: candidate/.node-version
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Install candidate dependencies
+        run: npm ci --prefix candidate
       - name: Install Playwright runner without changing the application lockfile
         run: |
           npm install --prefix candidate --no-save --package-lock=false --ignore-scripts playwright@1.64.1
           cd candidate
           npx playwright install --with-deps chromium
-      - name: Install system media, display and secure-keyring tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb dbus-x11 gnome-keyring libsecret-1-0
-      - name: Build both real Electron applications
-        run: |
-          (cd baseline && npx vite build)
-          (cd candidate && npx vite build)
+      - name: Build candidate Electron application
+        run: npm run renderer:build --prefix candidate
       - name: Generate real local-media regression fixtures
         run: node candidate/scripts/visual-regression.mjs fixtures "$RUNNER_TEMP/visual-media"
       - name: Capture both versions with an ephemeral Linux secret service

@@ -22,12 +22,11 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: '26'
+          node-version-file: .node-version
           cache: npm
 
       - run: npm ci
-      - run: npm run test:run
-      - run: npm run typecheck
+      - run: npm run verify
 
   build:
     if: github.repository == 'bbidwell85/Totality'
@@ -43,7 +42,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: '26'
+          node-version-file: .node-version
           cache: npm
 
       - run: npm ci
