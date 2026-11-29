@@ -4,7 +4,7 @@
  */
 import { mkdir, mkdtemp, readFile, writeFile, copyFile, rename, rm, stat, realpath } from 'node:fs/promises'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, createReadStream } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -297,6 +297,22 @@ async function shootApp(appRoot, mediaRoot, outputDir, version, seedDb) {
   }
 }
 
+async function startDisposableApplication(appRoot, profile) {
+  const instance = await startApplication(appRoot, profile)
+  const relative = path.relative(await realpath(profile), await realpath(instance.userData))
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    await instance.electronApp.close()
+    throw new Error('Electron did not use the disposable profile: ' + instance.userData)
+  }
+  return instance
+}
+
+async function hashFile(file) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
 /** Real production IPC and FFmpeg, with a fresh disposable Linux profile. */
 async function safeOperation(appRoot, outputDir) {
   if (process.platform !== 'linux') throw new Error('Safe-operation harness currently requires Linux with isolated HOME/XDG_CONFIG_HOME')
@@ -309,7 +325,7 @@ async function safeOperation(appRoot, outputDir) {
   let instance
   let failure
   const writeReport = () => writeFile(path.join(root, 'acceptance.json'), JSON.stringify(report, null, 2))
-  const hash = async file => createHash('sha256').update(await readFile(file)).digest('hex')
+  const hash = hashFile
   const cli = (binary, arguments_) => {
     const result = spawnSync(binary, arguments_, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
     fail(binary, result)
@@ -327,16 +343,7 @@ async function safeOperation(appRoot, outputDir) {
       throw error
     }
   }
-  const start = async () => {
-    const app = await startApplication(appRoot, profile)
-    // Check the actual resolved profile before any IPC operation can mutate data.
-    const relative = path.relative(await realpath(profile), await realpath(app.userData))
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
-      await app.electronApp.close()
-      throw new Error('Electron did not use the disposable profile: ' + app.userData)
-    }
-    return app
-  }
+  const start = () => startDisposableApplication(appRoot, profile)
   const call = (method, ...values) => instance.page.evaluate(({ method, values }) => window.electronAPI[method](...values), { method, values })
   const waitTask = async taskId => {
     await instance.page.waitForFunction(async id => (await window.electronAPI.taskQueueGetState()).completedTasks.some(task => task.id === id), taskId,
@@ -493,6 +500,192 @@ async function safeOperation(appRoot, outputDir) {
   if (failure) throw failure
 }
 
+
+/** Paired production preflights on independent evaluation titles. Never imports
+ * or alters the user's original library or production calibration profile. */
+async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
+  if (process.platform !== 'linux') throw new Error('Calibration benchmark requires the isolated Linux launcher')
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  assert.ok(Array.isArray(manifest.training) && manifest.training.length >= 3 && Array.isArray(manifest.evaluation) && manifest.evaluation.length > 0,
+    'Provide at least three distinct training titles and an independent evaluation set')
+  const all = [...manifest.training, ...manifest.evaluation]
+  const names = new Set()
+  const digests = new Set()
+  const files = []
+  for (const entry of all) {
+    assert.ok(typeof entry.file === 'string' && path.isAbsolute(entry.file) && typeof entry.name === 'string' && entry.name === path.basename(entry.name) &&
+      /\.(mkv|mp4|m4v|mov)$/i.test(entry.name) && !names.has(entry.name.toLowerCase()), 'Use distinct movie filenames and absolute input paths')
+    const file = await realpath(entry.file)
+    assert.ok((await stat(file)).isFile(), 'Expected an ordinary input file')
+    const sha256 = await hashFile(file)
+    assert.ok(!digests.has(sha256), 'Training and evaluation content must be distinct')
+    names.add(entry.name.toLowerCase())
+    digests.add(sha256)
+    files.push({ ...entry, file, sha256, bytes: (await stat(file)).size })
+  }
+  const training = files.slice(0, manifest.training.length)
+  const evaluation = files.slice(training.length)
+  await mkdir(outputDir, { recursive: true })
+  const root = await mkdtemp(path.join(outputDir, 'calibration-benchmark-'))
+  const profile = path.join(root, 'profile')
+  const library = path.join(root, 'Movies')
+  await mkdir(path.join(profile, 'home'), { recursive: true })
+  await mkdir(path.join(profile, 'xdg'), { recursive: true })
+  await mkdir(library)
+  let instance
+  let failure
+  const report = { status: 'running', startedAt: new Date().toISOString(), training, evaluation, pairs: [], unavailable: [] }
+  const writeReport = () => writeFile(path.join(root, 'benchmark.json'), JSON.stringify(report, null, 2))
+  const call = (method, ...values) => instance.page.evaluate(({ method, values }) => window.electronAPI[method](...values), { method, values })
+  const waitTask = async taskId => {
+    await instance.page.waitForFunction(async id => (await window.electronAPI.taskQueueGetState()).completedTasks.some(task => task.id === id), taskId,
+      { timeout: 24 * 60 * 60_000, polling: 1000 })
+    return (await call('taskQueueGetState')).completedTasks.find(task => task.id === taskId)
+  }
+  const copyInputs = async inputs => {
+    for (const entry of inputs) {
+      const destination = path.join(library, entry.name)
+      assert.ok(!existsSync(destination), 'Benchmark fixture already exists')
+      await copyFile(entry.file, destination)
+      assert.equal(await hashFile(destination), entry.sha256, 'Source changed during fixture copy')
+    }
+  }
+  const scan = async (sourceId, libraryId) => {
+    const taskId = await call('taskQueueAddTask', { type: 'library-scan', label: 'Benchmark library scan', sourceId, libraryId })
+    const task = await waitTask(taskId)
+    assert.equal(task.status, 'completed', JSON.stringify(task))
+    return (await call('getMediaItems', { sourceId, libraryId, type: 'movie' }))
+  }
+  try {
+    const revision = spawnSync('git', ['-C', appRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
+    fail('benchmark revision', revision)
+    report.revision = revision.stdout.trim()
+    const config = JSON.parse(await readFile(path.join(appRoot, 'src/main/config/defaults.json'), 'utf8'))
+    report.qualityGates = config.transcoding.qualityGates
+    await copyInputs(training)
+    instance = await startDisposableApplication(appRoot, profile)
+    const source = await call('localAddSourceWithLibraries', { folderPath: library, displayName: 'Calibration benchmark',
+      libraries: [{ name: 'Movies', path: library, mediaType: 'movies', enabled: true }] })
+    const libraries = await call('sourcesGetLibraries', source.source_id)
+    assert.equal(libraries.length, 1)
+    const libraryId = libraries[0].id
+    const trainingItems = await scan(source.source_id, libraryId)
+    const trainingIds = new Set(trainingItems.map(item => item.id))
+    assert.equal(trainingIds.size, training.length, 'All distinct training titles must be indexed before calibration')
+    report.capabilities = await call('refreshCapabilities')
+    const calibration = await call('startOptimizationCalibration', randomUUID(), manifest.includeAv1 === true)
+    const calibrationTask = await waitTask(calibration.taskId)
+    report.calibration = calibrationTask
+    await writeReport()
+    const profilePath = path.join(instance.userData, 'optimization-profile.json')
+    const learned = JSON.parse(await readFile(profilePath, 'utf8'))
+    assert.ok(Array.isArray(learned.entries) && learned.entries.length > 0, 'Calibration produced no validated prior; benchmark coverage is unavailable')
+    await writeFile(path.join(root, 'learned-profile.json'), JSON.stringify(learned, null, 2))
+    await copyInputs(evaluation)
+    const items = await scan(source.source_id, libraryId)
+    const titleKey = item => item.tmdb_id ? 'tmdb:' + item.tmdb_id : item.imdb_id ? 'imdb:' + item.imdb_id : JSON.stringify([String(item.title).toLowerCase(), item.year ?? null])
+    const trainingTitles = new Set(items.filter(item => trainingIds.has(item.id)).map(titleKey))
+    const evaluatedTitles = new Set()
+    for (const entry of evaluation) {
+      const item = items.find(item => item.file_path === path.join(library, entry.name))
+      assert.ok(item?.id && !trainingIds.has(item.id) && !trainingTitles.has(titleKey(item)) && !evaluatedTitles.has(titleKey(item)), 'Evaluation titles must be independent of calibration and one another')
+      evaluatedTitles.add(titleKey(item))
+    }
+    const publish = async withPrior => {
+      const state = await call('taskQueueGetState')
+      assert.ok(!state.currentTask && !state.queue.length, 'Cannot change isolated calibration profile during a task')
+      const staging = profilePath + '.' + randomUUID() + '.tmp'
+      await writeFile(staging, JSON.stringify(withPrior ? learned : { ...learned, entries: [] }), { flag: 'wx', flush: true })
+      await rename(staging, profilePath)
+    }
+    const targets = manifest.includeAv1 === true ? ['hevc', 'av1'] : ['hevc']
+    const profiles = ['transparent', 'balanced', 'maximum_savings']
+    let pairIndex = 0
+    for (const entry of evaluation) {
+      const item = items.find(item => item.file_path === path.join(library, entry.name))
+      for (const targetCodec of targets) {
+        const sourceCodec = String(item.video_codec).toLowerCase().replace(/[^a-z0-9]/g, '')
+        if ((targetCodec === 'hevc' && ['hevc', 'h265', 'x265'].includes(sourceCodec)) ||
+            (targetCodec === 'av1' && ['av1', 'av01'].includes(sourceCodec))) continue
+        const caps = report.capabilities.deviceEncoders
+        const supported = targetCodec === 'hevc' ? ['nvenc_h265', 'qsv_h265', 'hevc_amf'] : ['nvenc_av1', 'qsv_av1', 'av1_amf']
+        const software = caps.software?.includes(targetCodec === 'hevc' ? 'x265' : 'svt_av1')
+        const hardware = report.capabilities.gpus.filter(gpu => caps[gpu.id]?.some(encoder => supported.includes(encoder)))
+        const policies = [...(software || hardware.length ? [{ encoderPolicy: 'automatic' }] : []),
+          ...(software ? [{ encoderPolicy: 'software' }] : []),
+          ...hardware.flatMap(gpu => [{ encoderPolicy: 'hardware', gpuId: gpu.id }, ...(software ? [{ encoderPolicy: 'compare', gpuId: gpu.id }] : [])])]
+        if (!policies.length) report.unavailable.push({ title: entry.name, targetCodec, reason: 'No verified measured encoder' })
+        for (const policy of policies) for (const qualityProfile of profiles) {
+          if (policy.gpuId) await call('setSelectedGpu', policy.gpuId)
+          const pair = { title: entry.name, sourceSha256: entry.sha256, targetCodec, qualityProfile, ...policy, arms: {} }
+          report.pairs.push(pair)
+          const order = pairIndex++ % 2 === 0 ? [false, true] : [true, false]
+          for (const withPrior of order) {
+            await publish(withPrior)
+            const arm = withPrior ? 'learned' : 'empty'
+            const started = performance.now()
+            const submitted = await call('startPreflightShow', {
+              requestId: randomUUID(), mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id, remeasure: true,
+              options: { ...policy, optimizationMode: 'transcode', outputMode: 'copy', targetCodec, qualityProfile,
+                targetProfileId: null, targetContainerSelection: 'automatic', playbackPolicy: 'allow-transcoding', transcodingEngine: 'ffmpeg' },
+            })
+            const task = await waitTask(submitted.taskId)
+            const saved = task.result?.preflightId ? await call('getShowPreflight', task.result.preflightId) : null
+            const plan = saved?.result?.episodes?.[0]
+            const measurement = plan?.sourceAnalysis?.optimizationMeasurement
+            const raw = measurement?.cacheKey ? await call('getSetting', 'transcoding.measurement.' + measurement.cacheKey) : null
+            const cache = raw ? JSON.parse(raw) : null
+            const candidates = cache?.candidates ?? []
+            const selected = plan?.params?.measuredCandidate
+            if (selected && plan.decisionStatus === 'sample_required') {
+              const gate = report.qualityGates[qualityProfile]
+              assert.ok(cache?.complete && cache.sourceSha256 === entry.sha256 && selected.vmafMean >= gate.vmafMean &&
+                selected.vmafP5 >= gate.vmafP5 && selected.cambiMean <= gate.cambiMean && !selected.incompleteMeasurement &&
+                !selected.qualityRejectedReason && !selected.playbackBlockers?.length && plan.estimatedSavingsBytes > 0,
+                'Accepted sample lacks matching complete quality and savings evidence')
+            }
+            assert.equal(await hashFile(path.join(library, entry.name)), entry.sha256)
+            pair.arms[arm] = { elapsedMs: Math.round(performance.now() - started), taskStatus: task.status, error: task.error,
+              preflightId: saved?.result?.preflightId, capabilityFingerprint: saved?.result?.capabilityFingerprint,
+              cacheKey: measurement?.cacheKey, complete: cache?.complete ?? false, decision: plan?.decisionStatus,
+              reason: plan?.reason, estimatedSavingsBytes: plan?.estimatedSavingsBytes, selected, candidates,
+              candidateCount: candidates.length, recordedEncodeMs: candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
+                ? candidates.reduce((sum, candidate) => sum + candidate.encodingDurationMs, 0) : null }
+            await writeReport()
+          }
+          const { empty, learned: prior } = pair.arms
+          assert.ok(!empty.cacheKey || !prior.cacheKey || empty.cacheKey !== prior.cacheKey, 'Paired runs reused the same measurement cache')
+          assert.equal(empty.capabilityFingerprint, prior.capabilityFingerprint, 'Device environment changed between paired runs')
+          pair.delta = { candidates: prior.candidateCount - empty.candidateCount, elapsedMs: prior.elapsedMs - empty.elapsedMs,
+            projectedSavingsBytes: Number.isFinite(prior.estimatedSavingsBytes) && Number.isFinite(empty.estimatedSavingsBytes)
+              ? prior.estimatedSavingsBytes - empty.estimatedSavingsBytes : null }
+          await writeReport()
+        }
+      }
+    }
+    await publish(true)
+    assert.ok(report.pairs.length > 0, 'No applicable evaluation pairs')
+    for (const entry of files) assert.equal(await hashFile(entry.file), entry.sha256, 'Original manifest source changed')
+    report.status = 'collected'
+  } catch (error) {
+    failure = error
+    report.status = 'failed'
+    report.error = String(error)
+  } finally {
+    if (instance) {
+      try { await instance.electronApp.close() } catch (error) {
+        report.status = 'failed'
+        report.shutdownError = String(error)
+        failure ??= error
+      }
+    }
+    report.finishedAt = new Date().toISOString()
+    await writeReport()
+    console.info('Calibration benchmark evidence: ' + path.join(root, 'benchmark.json'))
+  }
+  if (failure) throw failure
+}
+
 function escapeHtml(value) {
   return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 }
@@ -569,11 +762,14 @@ try {
   } else if (command === 'safe-operation') {
     requireArgs(2)
     await safeOperation(path.resolve(args[0]), path.resolve(args[1]))
+  } else if (command === 'calibration-benchmark') {
+    requireArgs(3)
+    await calibrationBenchmark(path.resolve(args[0]), path.resolve(args[1]), path.resolve(args[2]))
   } else if (command === 'report') {
     requireArgs(1)
     await report(path.resolve(args[0]))
   } else {
-    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | safe-operation APP_ROOT OUTPUT_DIR | report OUTPUT_DIR')
+    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | safe-operation APP_ROOT OUTPUT_DIR | calibration-benchmark APP_ROOT MANIFEST OUTPUT_DIR | report OUTPUT_DIR')
   }
 } catch (error) {
   console.error(error)

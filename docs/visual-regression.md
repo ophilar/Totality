@@ -23,3 +23,21 @@ xvfb-run -a node scripts/visual-regression.mjs safe-operation "$PWD" /tmp/totali
 ```
 
 The command creates a fresh disposable media library and isolated HOME/XDG profile; never point it at real media. It exercises actual renderer→preload→IPC→main, authorization rejection, capability refresh, same-codec preservation, stream pruning, measured software and every detected verified HEVC GPU encode (copy mode, sample approval, positive savings, output FFprobe, original SHA-256), preflight cancellation and clean restart. It saves JSON evidence and generated outputs under the unique run directory. Unsupported GPU paths are reported explicitly. A failed case exits nonzero and keeps its evidence. Synthetic fixtures are smoke coverage only; Windows/macOS, representative library quality, interruption at every publication phase, replacement/purge and paired calibration benchmarks remain separate acceptance gates. A GPU-unavailable run cannot satisfy hardware acceptance.
+
+## Paired calibration benchmark (R7)
+
+Use the same Linux/Electron prerequisites. Supply a JSON manifest with absolute paths to distinct movie titles; the runner copies them into a disposable library and never optimizes the original inputs. At least three training titles are needed per actual matching cohort, plus independent evaluation titles. Choose technically similar titles with a range of source rates, not duplicate editions or identical clips. Example manifest:
+
+```json
+{
+  "training": [{"file": "/media/film-a.mkv", "name": "Film A (2020).mkv"}, {"file": "/media/film-b.mkv", "name": "Film B (2021).mkv"}, {"file": "/media/film-c.mkv", "name": "Film C (2022).mkv"}],
+  "evaluation": [{"file": "/media/film-d.mkv", "name": "Film D (2023).mkv"}],
+  "includeAv1": true
+}
+```
+
+```sh
+xvfb-run -a node scripts/visual-regression.mjs calibration-benchmark "$PWD" /path/to/manifest.json /tmp/totality-acceptance
+```
+
+Calibrates before adding evaluation titles. Uses the same library identity, production preflight, empty/learned profile, alternating arm order, unique forced-remeasurement cache identities, all three quality profiles, verified automatic/software/per-GPU hardware/compare policies and applicable HEVC/opt-in AV1 targets. Stores the original hashes, validated profile, calibration task, candidate sequence and full measured sample evidence, elapsed time, encoded time, capability identity, decisions and paired differences. Rejections and unavailable encoders remain explicit. A collected report is not a pass: inspect exact prior applicability, profile coverage and rejection outcomes; complete real output size, independent-window validation, configured playback targets, resource high-water marks and device/platform acceptance separately. Allow ample disk for copied media and retained review samples. The manifest is a local user-controlled input, not a production library configuration.
