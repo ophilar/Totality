@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { randomInt, randomUUID, createHash } from 'node:crypto'
 import { _electron as electron, chromium } from 'playwright'
 import sharp from 'sharp'
+import { evaluateBenchmarkOutput } from './calibration-output-evaluation.mjs'
 
 const [command, ...args] = process.argv.slice(2)
 const viewportSizes = {
@@ -529,6 +530,8 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
   const root = await mkdtemp(path.join(outputDir, 'calibration-benchmark-'))
   const profile = path.join(root, 'profile')
   const library = path.join(root, 'Movies')
+  const outputs = path.join(root, 'outputs')
+  await mkdir(outputs)
   await mkdir(path.join(profile, 'home'), { recursive: true })
   await mkdir(path.join(profile, 'xdg'), { recursive: true })
   await mkdir(library)
@@ -562,6 +565,12 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
     report.revision = revision.stdout.trim()
     const config = JSON.parse(await readFile(path.join(appRoot, 'src/main/config/defaults.json'), 'utf8'))
     report.qualityGates = config.transcoding.qualityGates
+    report.productionSampling = { positions: config.transcoding.samplePositions, durationSeconds: config.transcoding.sampleDurationSeconds }
+    for (const binary of ['ffmpeg', 'ffprobe']) {
+      const version = spawnSync(binary, ['-version'], { encoding: 'utf8' })
+      fail(binary + ' version', version)
+      report[binary] = version.stdout
+    }
     await copyInputs(training)
     instance = await startDisposableApplication(appRoot, profile)
     const source = await call('localAddSourceWithLibraries', { folderPath: library, displayName: 'Calibration benchmark',
@@ -652,11 +661,55 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
               candidateCount: candidates.length, recordedEncodeMs: candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
                 ? candidates.reduce((sum, candidate) => sum + candidate.encodingDurationMs, 0) : null }
             await writeReport()
+            if (selected && plan.decisionStatus === 'sample_required') {
+              const armEvidence = pair.arms[arm]
+              const executionStarted = performance.now()
+              await call('setShowSampleApproval', saved.result.preflightId, JSON.stringify([plan.sampleRepresentativeMediaItemId ?? plan.mediaItemId, plan.sampleHashes]), true)
+              await call('approveShow', saved.result.preflightId)
+              const sourcePath = path.join(library, entry.name)
+              const extension = plan.options?.targetConversion?.container === 'mp4' || plan.options?.targetContainer === 'mp4' ? '.mp4' : '.mkv'
+              const sibling = path.join(library, path.basename(entry.name, path.extname(entry.name)) + ' - Transcoded' + extension)
+              assert.ok(!existsSync(sibling), 'Unexpected sibling output before benchmark execution')
+              const queued = await call('queueShow', saved.result.preflightId)
+              assert.equal(queued.queuedTaskIds.length, 1)
+              const execution = await waitTask(queued.queuedTaskIds[0])
+              armEvidence.execution = { task: execution, elapsedMs: Math.round(performance.now() - executionStarted) }
+              await writeReport()
+              assert.equal(await hashFile(sourcePath), entry.sha256)
+              if (execution.status === 'completed') {
+                const actualBytes = (await stat(sibling)).size
+                assert.ok(actualBytes < entry.bytes && actualBytes === execution.result?.outputBytes, 'Actual size does not match verified positive savings')
+                assert.ok(execution.result?.qualityVerification, 'Production output quality verification is missing')
+                const directory = path.join(outputs, String(pairIndex) + '-' + arm)
+                await mkdir(directory)
+                const output = path.join(directory, 'output' + extension)
+                await rename(sibling, output)
+                armEvidence.execution = { ...armEvidence.execution, actualBytes, actualSavingsBytes: entry.bytes - actualBytes,
+                  output, sha256: await hashFile(output) }
+                await writeReport()
+                try {
+                  armEvidence.execution.independent = await evaluateBenchmarkOutput({ source: sourcePath, output, directory,
+                    sampling: { positions: plan.options?.measurementSamplePositions ?? report.productionSampling.positions,
+                      durationSeconds: plan.options?.measurementSampleDurationSeconds ?? report.productionSampling.durationSeconds },
+                    gate: report.qualityGates[qualityProfile], options: plan.options ?? {}, targetCodec })
+                } catch (error) {
+                  armEvidence.execution.independent = { status: 'failed', error: String(error) }
+                }
+                assert.equal(await hashFile(sourcePath), entry.sha256)
+              } else {
+                assert.ok(!existsSync(sibling), 'Failed benchmark execution left an unexpected sibling output')
+              }
+              await writeReport()
+            }
           }
           const { empty, learned: prior } = pair.arms
           assert.ok(!empty.cacheKey || !prior.cacheKey || empty.cacheKey !== prior.cacheKey, 'Paired runs reused the same measurement cache')
           assert.equal(empty.capabilityFingerprint, prior.capabilityFingerprint, 'Device environment changed between paired runs')
           pair.delta = { candidates: prior.candidateCount - empty.candidateCount, elapsedMs: prior.elapsedMs - empty.elapsedMs,
+            actualSavingsBytes: Number.isFinite(prior.execution?.actualSavingsBytes) && Number.isFinite(empty.execution?.actualSavingsBytes)
+              ? prior.execution.actualSavingsBytes - empty.execution.actualSavingsBytes : null,
+            executionMs: Number.isFinite(prior.execution?.elapsedMs) && Number.isFinite(empty.execution?.elapsedMs)
+              ? prior.execution.elapsedMs - empty.execution.elapsedMs : null,
             projectedSavingsBytes: Number.isFinite(prior.estimatedSavingsBytes) && Number.isFinite(empty.estimatedSavingsBytes)
               ? prior.estimatedSavingsBytes - empty.estimatedSavingsBytes : null }
           await writeReport()
@@ -666,6 +719,12 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
     await publish(true)
     assert.ok(report.pairs.length > 0, 'No applicable evaluation pairs')
     for (const entry of files) assert.equal(await hashFile(entry.file), entry.sha256, 'Original manifest source changed')
+    const arms = report.pairs.flatMap(pair => Object.values(pair.arms))
+    report.outputCoverage = { arms: arms.length, accepted: arms.filter(arm => arm.decision === 'sample_required').length,
+      executed: arms.filter(arm => arm.execution?.task.status === 'completed').length,
+      independentPassed: arms.filter(arm => arm.execution?.independent?.status === 'passed').length,
+      independentUnavailable: arms.filter(arm => arm.execution?.independent?.status === 'unavailable').length,
+      independentFailed: arms.filter(arm => ['failed', 'quality_failed'].includes(arm.execution?.independent?.status)).length }
     report.status = 'collected'
   } catch (error) {
     failure = error
