@@ -1,3 +1,4 @@
+import { SETTING_KEYS } from '@shared/settingKeys'
 
 import { getErrorMessage, isNodeError } from './utils/errorUtils'
 import { retryWithBackoff } from './utils/retryWithBackoff'
@@ -689,8 +690,8 @@ export class MusicBrainzService extends CancellableOperation {
     // Calculate completeness (albums weighted more heavily)
     // Read settings for whether to include EPs and singles
     const db = getDatabase()
-    const includeEps = (await db.getSetting('completeness_include_eps')) !== 'false'
-    const includeSingles = (await db.getSetting('completeness_include_singles')) !== 'false'
+    const includeEps = (await db.getSetting(SETTING_KEYS.completeness_include_eps)) !== 'false'
+    const includeSingles = (await db.getSetting(SETTING_KEYS.completeness_include_singles)) !== 'false'
 
     const totalItems = discography.albums.length * 3
       + (includeEps ? discography.eps.length * 2 : 0)

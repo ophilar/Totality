@@ -81,11 +81,11 @@ export function GeneralTab() {
     const load = async () => {
       try {
         const [trayVal, startVal, version, uState, uSetting, weVal, wpVal, wpinVal, wtVal, subtitleLanguages, ipAllowlist] = await Promise.all([
-          window.electronAPI.getSetting('minimize_to_tray'),
-          window.electronAPI.getSetting('start_minimized_to_tray'),
+          window.electronAPI.getSetting(SETTING_KEYS.minimize_to_tray),
+          window.electronAPI.getSetting(SETTING_KEYS.start_minimized_to_tray),
           window.electronAPI.getAppVersion(),
           window.electronAPI.autoUpdateGetState(),
-          window.electronAPI.getSetting('auto_update_enabled'),
+          window.electronAPI.getSetting(SETTING_KEYS.auto_update_enabled),
           window.electronAPI.getSetting(SETTING_KEYS.web_access_enabled),
           window.electronAPI.getSetting(SETTING_KEYS.web_access_port),
           window.electronAPI.getSetting(SETTING_KEYS.web_access_pin),
@@ -160,10 +160,10 @@ export function GeneralTab() {
               checked={minimizeToTray}
               onChange={async (checked) => {
                 setMinimizeToTray(checked)
-                await window.electronAPI.setSetting('minimize_to_tray', String(checked))
+                await window.electronAPI.setSetting(SETTING_KEYS.minimize_to_tray, String(checked))
                 if (!checked) {
                   setStartMinimized(false)
-                  await window.electronAPI.setSetting('start_minimized_to_tray', 'false')
+                  await window.electronAPI.setSetting(SETTING_KEYS.start_minimized_to_tray, 'false')
                 }
               }}
             />
@@ -178,7 +178,7 @@ export function GeneralTab() {
                 checked={startMinimized}
                 onChange={async (checked) => {
                   setStartMinimized(checked)
-                  await window.electronAPI.setSetting('start_minimized_to_tray', String(checked))
+                  await window.electronAPI.setSetting(SETTING_KEYS.start_minimized_to_tray, String(checked))
                 }}
               />
             </div>
@@ -333,7 +333,7 @@ export function GeneralTab() {
               checked={autoUpdateEnabled}
               onChange={async (checked) => {
                 setAutoUpdateEnabled(checked)
-                await window.electronAPI.setSetting('auto_update_enabled', checked ? 'true' : 'false')
+                await window.electronAPI.setSetting(SETTING_KEYS.auto_update_enabled, checked ? 'true' : 'false')
               }}
             />
           </div>

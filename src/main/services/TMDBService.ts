@@ -1,3 +1,4 @@
+import { SETTING_KEYS } from '@shared/settingKeys'
 
 import {
   TMDBMovieDetails,
@@ -49,7 +50,7 @@ export class TMDBService {
    */
   async initialize(): Promise<void> {
     const db = getDatabase()
-    const setting = await db.getSetting('tmdb_api_key')
+    const setting = await db.getSetting(SETTING_KEYS.tmdb_api_key)
     this.apiKey = setting || null
 
     if (!this.apiKey || this.apiKey === '') {
@@ -66,7 +67,7 @@ export class TMDBService {
    */
   async refreshApiKey(): Promise<void> {
     const db = getDatabase()
-    const setting = await db.getSetting('tmdb_api_key')
+    const setting = await db.getSetting(SETTING_KEYS.tmdb_api_key)
     this.apiKey = setting || null
   }
 

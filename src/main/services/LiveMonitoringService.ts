@@ -1,3 +1,4 @@
+import { SETTING_KEYS } from '@shared/settingKeys'
 
 import { getErrorMessage } from './utils/errorUtils'
 /**
@@ -140,13 +141,13 @@ export class LiveMonitoringService {
     await detectWindowsNetworkDrivesAsync()
 
     const db = getDatabase()
-    const enabled = await db.getSetting('monitoring_enabled')
+    const enabled = await db.getSetting(SETTING_KEYS.monitoring_enabled)
     this.config.enabled = enabled === 'true'
 
-    const startOnLaunch = await db.getSetting('monitoring_start_on_launch')
+    const startOnLaunch = await db.getSetting(SETTING_KEYS.monitoring_start_on_launch)
     this.config.startOnLaunch = startOnLaunch !== 'false' // Default true
 
-    const pauseDuringManualScan = await db.getSetting('monitoring_pause_during_scan')
+    const pauseDuringManualScan = await db.getSetting(SETTING_KEYS.monitoring_pause_during_scan)
     this.config.pauseDuringManualScan = pauseDuringManualScan !== 'false' // Default true
 
     // Load per-provider intervals
@@ -200,13 +201,13 @@ export class LiveMonitoringService {
     // Persist to database
     const db = getDatabase()
     if (config.enabled !== undefined) {
-      await db.setSetting('monitoring_enabled', config.enabled.toString())
+      await db.setSetting(SETTING_KEYS.monitoring_enabled, config.enabled.toString())
     }
     if (config.startOnLaunch !== undefined) {
-      await db.setSetting('monitoring_start_on_launch', config.startOnLaunch.toString())
+      await db.setSetting(SETTING_KEYS.monitoring_start_on_launch, config.startOnLaunch.toString())
     }
     if (config.pauseDuringManualScan !== undefined) {
-      await db.setSetting('monitoring_pause_during_scan', config.pauseDuringManualScan.toString())
+      await db.setSetting(SETTING_KEYS.monitoring_pause_during_scan, config.pauseDuringManualScan.toString())
     }
     if (config.pollingIntervals) {
       for (const [provider, interval] of Object.entries(config.pollingIntervals)) {
@@ -1204,7 +1205,7 @@ export class LiveMonitoringService {
    */
   private async autoAnalyzeCompleteness(sourceId: string, events: SourceChangeEvent[]): Promise<void> {
     const db = getDatabase()
-    const tmdbApiKey = await db.getSetting('tmdb_api_key')
+    const tmdbApiKey = await db.getSetting(SETTING_KEYS.tmdb_api_key)
 
     const libraries = db.getSourceLibraries(sourceId) as Array<{
       libraryId: string; libraryName: string; libraryType: string; isEnabled: boolean

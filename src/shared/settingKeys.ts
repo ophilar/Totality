@@ -26,6 +26,8 @@ export const SETTING_KEYS = {
   dashboard_person_sort: 'dashboard_person_sort',
   optimization_quality_preferences: 'optimization_quality_preferences',
   optimization_calibration: 'optimization_calibration',
+  optimization_quality_reanalysis_pending: 'optimization.quality_reanalysis_pending',
+  optimization_savings_reanalysis_pending: 'optimization.savings_reanalysis_pending',
   task_queue_paused_on_shutdown: 'task_queue_paused_on_shutdown',
 
   // Quality settings
@@ -57,6 +59,8 @@ export const SETTING_KEYS = {
   subtitle_preferred_languages: 'subtitle_preferred_languages',
   optimization_default_target_profile_id: 'optimization_default_target_profile_id',
   transcoding_default_output_mode: 'transcoding_default_output_mode',
+  selected_transcoding_gpu_id: 'selected_transcoding_gpu_id',
+  transcoding_temp_directory: 'transcoding_temp_directory',
 
   // FFprobe settings
   ffprobe_enabled: 'ffprobe_enabled',
@@ -103,6 +107,7 @@ export const SETTING_KEYS = {
   web_access_session_timeout: 'web_access_session_timeout',
   web_access_https: 'web_access_https',
   web_access_ip_allowlist: 'web_access_ip_allowlist',
+  web_sessions: 'web_sessions',
 } as const
 
 export type SettingKey = typeof SETTING_KEYS[keyof typeof SETTING_KEYS]

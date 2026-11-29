@@ -1,3 +1,4 @@
+import { SETTING_KEYS } from '@shared/settingKeys'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import * as os from 'node:os'
@@ -38,7 +39,7 @@ export class EncoderCapabilityService {
         GpuDetector.detectGpus({ refresh: options.refresh || options.verifyEnvironment || !cacheFresh })
       ])
       const gpus = await this.resolveGpuEncoderDevices(detectedGpus)
-      const persistedSelection = await getDatabase().getSetting('selected_transcoding_gpu_id')
+      const persistedSelection = await getDatabase().getSetting(SETTING_KEYS.selected_transcoding_gpu_id)
       const selectedGpuId = resolveSelectedGpuId(gpus, persistedSelection)
       const fingerprint = await this.getCapabilitiesFingerprint(availability.ffmpeg, gpus)
       if (!options.refresh) {
@@ -290,7 +291,7 @@ export class EncoderCapabilityService {
     if (gpuId !== null && !capabilities.gpus.some(gpu => gpu.id === gpuId)) {
       throw new Error(`Requested GPU ID "${gpuId}" is not available.`)
     }
-    await getDatabase().setSetting('selected_transcoding_gpu_id', gpuId || '')
+    await getDatabase().setSetting(SETTING_KEYS.selected_transcoding_gpu_id, gpuId || '')
     this.capabilitiesPromise = Promise.resolve({ ...capabilities, selectedGpuId: gpuId })
     return this.capabilitiesPromise
   }
