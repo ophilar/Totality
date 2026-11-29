@@ -58,7 +58,7 @@ import { MediaRemuxJobRepository } from './repositories/MediaRemuxJobRepository'
 import { backfillSeriesIdentityKeys } from './SeriesIdentityMigration'
 import { deriveSeriesIdentityKey } from '../services/SeriesIdentityService'
 import { QUALITY_MODEL_VERSION } from '../constants/qualityModelVersion'
-import { SETTING_KEYS } from '../../shared/settingKeys'
+import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
 
 // Singleton instance
 let serviceInstance: BetterSQLiteService | null = null
@@ -6924,11 +6924,11 @@ export class BetterSQLiteService {
     this.compareAndSetOptimizationReview({ key, expected: row.value, value: JSON.stringify(review) })
   }
 
-  private clearFinishedPreflight(task: { type: string; status: string; preflightRequestId?: string }): void {
-    if (task.type !== 'optimization-preflight' || !task.preflightRequestId || !['completed', 'cancelled'].includes(task.status)) return
-    const prefix = `transcoding.preflightCheckpoint.${task.preflightRequestId}.`
-    this.db!.prepare('DELETE FROM settings WHERE key = ? OR substr(key, 1, ?) = ?')
-      .run(`transcoding.backgroundPreflight.${task.preflightRequestId}`, prefix.length, prefix)
+  clearPreflightRequestArtifacts(requestId: string): void {
+    if (!this.db) throw new Error('Database not initialized')
+    const prefix = `${PREFLIGHT_CHECKPOINT_SETTING_PREFIX}${requestId}.`
+    this.db.prepare('DELETE FROM settings WHERE key = ? OR substr(key, 1, ?) = ?')
+      .run(`${BACKGROUND_PREFLIGHT_SETTING_PREFIX}${requestId}`, prefix.length, prefix)
   }
 
   savePendingTasks(tasks: Array<{
@@ -6940,7 +6940,9 @@ export class BetterSQLiteService {
       for (const task of terminalHistory) {
         this.saveTaskHistory(task)
         this.recordOptimizationAttempt(task)
-        this.clearFinishedPreflight(task)
+        if (task.type === 'optimization-preflight' && task.preflightRequestId && ['completed', 'cancelled'].includes(task.status)) {
+          this.clearPreflightRequestArtifacts(task.preflightRequestId)
+        }
       }
       if (review) this.compareAndSetOptimizationReview(review)
       this.db!.prepare('DELETE FROM pending_tasks').run()

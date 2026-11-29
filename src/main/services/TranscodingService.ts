@@ -45,7 +45,7 @@ import { OperationFileHasher } from './transcoding/OperationFileHasher'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
-import { SETTING_KEYS } from '@shared/settingKeys'
+import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '@shared/settingKeys'
 import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
 import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { EncoderCapabilityService } from './transcoding/EncoderCapabilityService'
@@ -709,9 +709,9 @@ export class TranscodingService {
     const artifactSettingPrefixes = [
       MEASUREMENT_SETTING_PREFIX,
       SHOW_PREFLIGHT_SETTING_PREFIX,
-      'optimization.calibration.',
-      'transcoding.backgroundPreflight.',
-      'transcoding.preflightCheckpoint.',
+      CALIBRATION_CHECKPOINT_SETTING_PREFIX,
+      BACKGROUND_PREFLIGHT_SETTING_PREFIX,
+      PREFLIGHT_CHECKPOINT_SETTING_PREFIX,
     ]
     const artifactSettings = Object.keys(settings).filter(key => artifactSettingPrefixes.some(prefix => key.startsWith(prefix)))
     for (const key of artifactSettings) await db.deleteSetting(key)

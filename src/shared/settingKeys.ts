@@ -110,6 +110,11 @@ export const SETTING_KEYS = {
   web_sessions: 'web_sessions',
 } as const
 
+/** Persisted optimization request namespaces shared by queue, recovery and cleanup. */
+export const BACKGROUND_PREFLIGHT_SETTING_PREFIX = 'transcoding.backgroundPreflight.'
+export const PREFLIGHT_CHECKPOINT_SETTING_PREFIX = 'transcoding.preflightCheckpoint.'
+export const CALIBRATION_CHECKPOINT_SETTING_PREFIX = 'optimization.calibration.'
+
 export type SettingKey = typeof SETTING_KEYS[keyof typeof SETTING_KEYS]
 
 /** Credentials encrypted by the application's settings repository. */
