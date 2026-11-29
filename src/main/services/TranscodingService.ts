@@ -2834,7 +2834,7 @@ export class TranscodingService {
         sampleRepresentativeMediaItemId: failedQueuePayload.sampleRepresentativeMediaItemId,
         reason: msg,
       })
-      if (optimizationJobId !== null && !activated) await db.mediaRemuxJobs.update(optimizationJobId, { status: 'failed', error: msg })
+      if (optimizationJobId !== null && !activated && !activation) await db.mediaRemuxJobs.update(optimizationJobId, { status: 'failed', error: msg })
 
       onProgress?.({ percent: 0, status: 'failed', error: msg })
       if (controller.signal.aborted) return false
