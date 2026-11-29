@@ -171,13 +171,13 @@ export class MediaRemuxJobRepository {
     this.db().prepare(sql).run(...params)
   }
 
-  async getActivationCandidates(mediaItemId: number, sourcePath: string, jobId?: number): Promise<MediaRemuxJob[]> {
+  async getActivationCandidates(mediaItemId: number, sourcePath: string, jobId?: number, includeFailedRollback = false): Promise<MediaRemuxJob[]> {
     const rows = this.db().prepare(`
       SELECT * FROM media_optimization_jobs
       WHERE media_item_id = ? AND source_path = ?
-        AND status IN ('verified', 'promoted')
+        AND (status IN ('verified', 'promoted') OR (? = 1 AND status = 'failed' AND id = ?))
         AND (? IS NULL OR id = ?)
-    `).all(mediaItemId, sourcePath, jobId ?? null, jobId ?? null) as Record<string, unknown>[]
+    `).all(mediaItemId, sourcePath, includeFailedRollback ? 1 : 0, jobId ?? null, jobId ?? null, jobId ?? null) as Record<string, unknown>[]
     return rows.map(toCamelCaseJob)
   }
 

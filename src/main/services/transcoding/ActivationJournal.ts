@@ -4,7 +4,8 @@ import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 export interface ActivationJournal {
   mediaItemId: number
   jobId?: number
-  phase: 'prepared' | 'source_quarantined' | 'output_activated'
+  phase: 'prepared' | 'source_quarantined' | 'output_activated' | 'rolling_back'
+  rollbackReason?: string
   inputPath: string
   tempPath: string
   targetPath: string
@@ -19,12 +20,15 @@ export function resolveActivationJob(journal: ActivationJournal, candidates: Med
   const fingerprint = journal.outputStats.sourceFingerprint
   if (!fingerprint || !journal.outputStats.success || !/^[a-f0-9]{64}$/.test(fingerprint.sha256) || !Number.isFinite(fingerprint.size) || fingerprint.size <= 0) throw new Error('Activation journal has no verified output fingerprint')
   const matching = candidates.filter(job => {
+    const rollback = journal.phase === 'rolling_back'
+    const validStatus = rollback ? job.status === 'verified' || job.status === 'failed' : job.status === 'verified' || job.status === 'promoted'
     if (journal.jobId !== undefined && job.id !== journal.jobId || job.mediaItemId !== journal.mediaItemId || job.sourcePath !== journal.inputPath ||
-        job.status !== 'verified' && job.status !== 'promoted' || job.actualOutputBytes !== fingerprint.size ||
-        !job.outputAnalysis || job.quarantinePath !== journal.quarantinePath && !(journal.phase === 'prepared' && job.quarantinePath === null)) return false
+        !validStatus || job.actualOutputBytes !== fingerprint.size ||
+        !job.outputAnalysis || job.quarantinePath !== journal.quarantinePath && !((journal.phase === 'prepared' || rollback) && job.quarantinePath === null)) return false
+    if (job.status === 'failed' && (!rollback || journal.jobId === undefined || job.quarantinePath !== null)) return false
     const output = JSON.parse(job.outputAnalysis) as FileAnalysisResult
     return output.success && output.sourceFingerprint?.sha256 === fingerprint.sha256 && output.sourceFingerprint.size === fingerprint.size &&
-      (job.status === 'verified' ? output.filePath === journal.tempPath : output.filePath === journal.targetPath)
+      (job.status === 'promoted' ? output.filePath === journal.targetPath : output.filePath === journal.tempPath)
   })
   if (matching.length !== 1) throw new Error(`Activation recovery requires exactly one matching verified job for media item ${journal.mediaItemId}; found ${matching.length}`)
   return matching[0]
