@@ -1,5 +1,5 @@
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
-import { app } from 'electron'
+import { app, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { z } from 'zod'
@@ -20,6 +20,7 @@ import { getErrorMessage } from '../services/utils/errorUtils'
 import { getLoggingService } from '../services/LoggingService'
 import type { ITimelineRecipeProvider } from '../services/timelines/ITimelineRecipeProvider'
 import { operationRequestRegistry } from './utils/OperationRequestRegistry'
+import { assertReviewedTimeline } from '../services/timelines/ReviewedTimeline'
 import { createIpcHandler, createValidatedIpcHandler, createValidatedIpcHandlerWithEvent } from './utils/createHandler'
 
 const localProvider = new LocalTimelineRecipeProvider(path.join(app.getAppPath(), 'data', 'timelines'))
@@ -122,86 +123,45 @@ export function registerTimelinesHandlers(timelineProvider: ITimelineRecipeProvi
     if (!playlistProvider.listPlaylists) throw new Error(`Source '${id}' does not support playlist publication.`)
     return playlistProvider.listPlaylists()
   })
-  createValidatedIpcHandlerWithEvent(
-    IPC_CHANNELS.timelinesPublishPlaylist,
-    z.tuple([z.object({ sourceId: z.string().min(1), recipeId: z.string().min(1), playlistTitle: z.string().min(1), snapshotId: z.string().min(1), playlistRatingKey: z.string().optional(), allowStale: z.boolean().optional() }), z.string().min(1).max(100)]),
-    async (event, input, requestId) => {
+  const publishInput = z.object({ sourceId: z.string().min(1), recipeId: z.string().min(1), playlistTitle: z.string().min(1), snapshotId: z.string().min(1), playlistRatingKey: z.string().optional(), allowStale: z.boolean().optional() })
+  const publishArguments = z.tuple([publishInput, z.string().min(1).max(100)])
+  async function publish(sender: WebContents, input: z.infer<typeof publishInput>, requestId: string, plexOnly: boolean) {
+    const operation = operationRequestRegistry.register(sender, requestId, {
+      kind: 'plex-playlist', label: 'Publish timeline playlist', context: input.playlistTitle,
+    })
+    try {
+      operation.signal.throwIfAborted()
+      const db = getDatabase()
+      const raw = await db.getSetting(snapshotKey(input.snapshotId))
+      if (!raw) throw new Error('The reviewed timeline snapshot no longer exists; reopen the guide.')
+      const resolved = JSON.parse(raw) as ResolvedTimelineResult
+      assertReviewedTimeline(resolved, input, id => db.getMediaItemById(id))
       const source = getSourceManager().getProvider(input.sourceId)
+      operation.signal.throwIfAborted()
       if (source instanceof PlexProvider) {
         const server = source.getSelectedServer()
         if (!server?.uri || !server.accessToken || !server.machineIdentifier) throw new Error('The selected Plex server is missing connection metadata.')
-        const operation = operationRequestRegistry.register(event.sender, requestId, { kind: 'plex-playlist', label: 'Publish timeline playlist', context: input.playlistTitle })
-        try {
-          const raw = await getDatabase().getSetting(snapshotKey(input.snapshotId))
-          if (!raw) throw new Error('The reviewed timeline snapshot no longer exists; reopen the guide.')
-          const resolved = JSON.parse(raw) as ResolvedTimelineResult
-          if (resolved.timeline.id !== input.recipeId || resolved.sourceId !== input.sourceId) throw new Error('The reviewed timeline does not match the selected guide and source.')
-          if (resolved.timeline.refreshError && !input.allowStale) throw new Error('Explicit approval is required to publish a stale timeline snapshot.')
-          if (resolved.items.some(item => item.status === 'ambiguous')) throw new Error('Resolve ambiguous timeline matches before publishing.')
-          const result = await playlistSync.syncPlaylist({ serverUri: server.uri, accessToken: server.accessToken, machineIdentifier: server.machineIdentifier, playlistTitle: input.playlistTitle, items: resolved.items, sourceId: input.sourceId, playlistRatingKey: input.playlistRatingKey, signal: operation.signal, onCommitBeginning: operation.beginCommit, onPhase: phase => operation.update({ phase }) })
-          operation.complete('completed', `Published ${result.matchedItemsSynced} items to Plex.`, result)
-          return result
-        } finally { operation.dispose() }
-      }
-      if (!(source instanceof JellyfinEmbyBase)) throw new Error(`Source '${input.sourceId}' does not support playlist publication.`)
-      const raw = await getDatabase().getSetting(snapshotKey(input.snapshotId))
-      if (!raw) throw new Error('The reviewed timeline snapshot no longer exists; reopen the guide.')
-      const resolved = JSON.parse(raw) as ResolvedTimelineResult
-      if (resolved.timeline.id !== input.recipeId || resolved.sourceId !== input.sourceId) throw new Error('The reviewed timeline does not match the selected guide and source.')
-      if (resolved.timeline.refreshError && !input.allowStale) throw new Error('Explicit approval is required to publish a stale timeline snapshot.')
-      if (resolved.items.some(item => item.status === 'ambiguous')) throw new Error('Resolve ambiguous timeline matches before publishing.')
-      const operation = operationRequestRegistry.register(event.sender, requestId, { kind: 'plex-playlist', label: 'Publish timeline playlist', context: input.playlistTitle })
-      try {
-        const publisher = new JellyfinEmbyTimelinePlaylistPublisher(source)
-        const result = await publisher.publish({ sourceId: input.sourceId, title: input.playlistTitle, items: resolved.items, existingPlaylistId: input.playlistRatingKey, signal: operation.signal, onCommitBeginning: operation.beginCommit, onPhase: phase => operation.update({ phase }) })
-        operation.complete('completed', `Published ${result.matchedItems} items to ${source.providerType}.`, result)
+        const result = await playlistSync.syncPlaylist({
+          serverUri: server.uri, accessToken: server.accessToken, machineIdentifier: server.machineIdentifier,
+          playlistTitle: input.playlistTitle, items: resolved.items, sourceId: input.sourceId,
+          playlistRatingKey: input.playlistRatingKey, signal: operation.signal,
+          onCommitBeginning: operation.beginCommit, onPhase: phase => operation.update({ phase }),
+        })
+        operation.complete('completed', `Published ${result.matchedItemsSynced} items to Plex.`, result)
         return result
-      } catch (error) {
-        operation.complete('failed', getErrorMessage(error))
-        throw error
-      } finally { operation.dispose() }
-    }
-  )
-  createValidatedIpcHandlerWithEvent(
-    IPC_CHANNELS.timelinesSyncPlexPlaylist,
-    z.tuple([z.object({ sourceId: z.string().min(1), recipeId: z.string().min(1), playlistTitle: z.string().min(1), snapshotId: z.string().min(1), playlistRatingKey: z.string().optional(), allowStale: z.boolean().optional() }), z.string().min(1).max(100)]),
-    async (event, input, requestId) => {
-    const operation = operationRequestRegistry.register(event.sender, requestId, {
-      kind: 'plex-playlist',
-      label: 'Sync Plex timeline playlist',
-      context: input.playlistTitle,
-    })
-    try {
-    const raw = await getDatabase().getSetting(snapshotKey(input.snapshotId))
-    if (!raw) throw new Error('The reviewed timeline snapshot no longer exists; reopen the guide.')
-    const resolved = JSON.parse(raw) as ResolvedTimelineResult
-    if (resolved.timeline.id !== input.recipeId || resolved.sourceId !== input.sourceId) throw new Error('The reviewed timeline does not match the selected guide and source.')
-    if (resolved.timeline.refreshError && !input.allowStale) throw new Error('Explicit approval is required to sync a stale timeline snapshot.')
-    if (resolved.items.some(item => item.status === 'ambiguous')) throw new Error('Resolve ambiguous timeline matches before syncing.')
-    for (const item of resolved.items) {
-      const match = item.matchedMediaItem
-      if (!match) continue
-      const current = getDatabase().getMediaItemById(match.id)
-      if (!current || current.source_id !== input.sourceId || current.source_type !== match.sourceType || current.plex_id !== match.providerItemId) {
-        throw new Error('A timeline match changed after review; resolve the guide again before syncing.')
       }
-    }
-    const plex = getSourceManager().getProvider(input.sourceId)
-    if (!(plex instanceof PlexProvider)) throw new Error(`Source '${input.sourceId}' is not a connected Plex source.`)
-    const server = plex.getSelectedServer()
-    if (!server?.uri || !server.accessToken || !server.machineIdentifier) throw new Error('The selected Plex server is missing connection metadata.')
-    const result = await playlistSync.syncPlaylist({
-      serverUri: server.uri, accessToken: server.accessToken, machineIdentifier: server.machineIdentifier,
-      playlistTitle: input.playlistTitle, items: resolved.items, sourceId: input.sourceId,
-      playlistRatingKey: input.playlistRatingKey, signal: operation.signal,
-      onCommitBeginning: operation.beginCommit,
-      onPhase: phase => operation.update({ phase }),
-    })
-    operation.complete('completed', `Synced ${result.matchedItemsSynced} items to Plex.`, result)
-    return result
+      if (plexOnly || !(source instanceof JellyfinEmbyBase)) throw new Error(`Source '${input.sourceId}' does not support the requested playlist publication.`)
+      const publisher = new JellyfinEmbyTimelinePlaylistPublisher(source)
+      const result = await publisher.publish({
+        sourceId: input.sourceId, title: input.playlistTitle, items: resolved.items,
+        existingPlaylistId: input.playlistRatingKey, signal: operation.signal,
+        onCommitBeginning: operation.beginCommit, onPhase: phase => operation.update({ phase }),
+      })
+      operation.complete('completed', `Published ${result.matchedItems} items to ${source.providerType}.`, result)
+      return result
     } catch (error) {
       if (operation.signal.aborted && !(error instanceof PlexPlaylistCleanupError)) {
-        operation.complete('cancelled', 'Plex playlist sync cancelled.')
+        operation.complete('cancelled', 'Playlist publication cancelled.')
         return { cancelled: true as const }
       }
       operation.complete('failed', getErrorMessage(error))
@@ -209,5 +169,9 @@ export function registerTimelinesHandlers(timelineProvider: ITimelineRecipeProvi
     } finally {
       operation.dispose()
     }
-  })
+  }
+  createValidatedIpcHandlerWithEvent(IPC_CHANNELS.timelinesPublishPlaylist, publishArguments,
+    (event, input, requestId) => publish(event.sender, input, requestId, false))
+  createValidatedIpcHandlerWithEvent(IPC_CHANNELS.timelinesSyncPlexPlaylist, publishArguments,
+    (event, input, requestId) => publish(event.sender, input, requestId, true))
 }
