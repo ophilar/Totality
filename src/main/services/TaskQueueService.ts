@@ -985,7 +985,7 @@ export class TaskQueueService {
         const itemsScanned = typeof analysisResult === 'number' ? analysisResult : analysisResult.itemsScanned
         task.result = { itemsScanned, failedCount: errors.length, errors }
         if (errors.length === 0 && !this.cancelRequested) {
-          await getDatabase().deleteSetting('optimization.quality_reanalysis_pending')
+          await getDatabase().deleteSetting(SETTING_KEYS.optimization_quality_reanalysis_pending)
         }
         }
         this.sendLibraryUpdated()
@@ -1019,7 +1019,7 @@ export class TaskQueueService {
         if (typeof analysisResult !== 'number') this.taskYieldRequested = true
         task.result = { itemsScanned, failedCount: errors.size, errors: [...errors] }
         if (typeof analysisResult === 'number' && errors.size === 0 && !this.cancelRequested) {
-          await getDatabase().deleteSetting('optimization.savings_reanalysis_pending')
+          await getDatabase().deleteSetting(SETTING_KEYS.optimization_savings_reanalysis_pending)
         }
         this.sendLibraryUpdated()
         break
@@ -1868,7 +1868,7 @@ export class TaskQueueService {
             (l: { isEnabled: boolean }) => l.isEnabled
           )
 
-      const tmdbApiKey = await db.getSetting('tmdb_api_key')
+      const tmdbApiKey = await db.getSetting(SETTING_KEYS.tmdb_api_key)
 
       for (const lib of libraries) {
         if (lib.libraryType === 'show' && tmdbApiKey) {

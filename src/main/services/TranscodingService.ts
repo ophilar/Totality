@@ -775,7 +775,7 @@ export class TranscodingService {
     if (!request.sourceId.trim()) throw new Error('Source ID is required')
     if (request.mediaItemId === undefined && (!request.seriesTitle?.trim() || !request.seriesIdentityKey?.trim() || !request.libraryId?.trim())) throw new Error('TV series identity and library are required')
     const profileId = request.options.targetProfileId === undefined
-      ? await getDatabase().getSetting('optimization_default_target_profile_id')
+      ? await getDatabase().getSetting(SETTING_KEYS.optimization_default_target_profile_id)
       : request.options.targetProfileId
     const targetProfile = profileId == null ? undefined : (await getDatabase().playbackTargetProfiles.get(profileId) ?? undefined)
     if (profileId != null && !targetProfile) throw new Error(`Playback target profile ${profileId} was not found`)
@@ -2176,7 +2176,7 @@ export class TranscodingService {
 
       const outputExt = resolveOutputExtension(inputPath, options)
       let tempBaseDir = path.dirname(inputPath)
-      const configuredTempDir = options.tempDirectory || (await db.getSetting('transcoding_temp_directory'))
+      const configuredTempDir = options.tempDirectory || (await db.getSetting(SETTING_KEYS.transcoding_temp_directory))
       if (configuredTempDir && typeof configuredTempDir === 'string' && configuredTempDir.trim() !== '') {
         const sanitizedTemp = PathUtils.sanitizeAbsolutePath(configuredTempDir.trim())
         if (!existsSync(sanitizedTemp)) throw new Error(`Configured transcoding temporary directory does not exist: ${sanitizedTemp}`)

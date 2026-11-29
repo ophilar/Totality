@@ -545,7 +545,7 @@ export class BetterSQLiteService {
           ON CONFLICT(key) DO UPDATE SET value = excluded.value
         `).run()
         db.prepare(`
-          INSERT INTO settings (key, value) VALUES ('optimization.savings_reanalysis_pending', 'true')
+          INSERT INTO settings (key, value) VALUES ('${SETTING_KEYS.optimization_savings_reanalysis_pending}', 'true')
           ON CONFLICT(key) DO UPDATE SET value = excluded.value
         `).run()
       })()
@@ -567,7 +567,7 @@ export class BetterSQLiteService {
           WHERE q.media_item_id IS NULL LIMIT 1`).get()
       db.transaction(() => {
         if (clearedQualityScores) {
-          db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.quality_reanalysis_pending', 'true')
+          db.prepare(`INSERT INTO settings (key, value) VALUES ('${SETTING_KEYS.optimization_quality_reanalysis_pending}', 'true')
             ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run()
         }
         db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.quality_recovery_version', '1')
@@ -579,7 +579,7 @@ export class BetterSQLiteService {
       "SELECT value FROM settings WHERE key = 'optimization.quality_model_version'"
     ).get() as { value: string } | undefined
     if (qualityModelVersion && qualityModelVersion.value !== String(QUALITY_MODEL_VERSION)) {
-      db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.quality_reanalysis_pending', 'true')
+      db.prepare(`INSERT INTO settings (key, value) VALUES ('${SETTING_KEYS.optimization_quality_reanalysis_pending}', 'true')
         ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run()
       console.info(`[BetterSQLite] Quality model changed from ${qualityModelVersion.value} to ${QUALITY_MODEL_VERSION}; scheduled score refresh`)
     }
@@ -594,7 +594,7 @@ export class BetterSQLiteService {
           savings_coverage = NULL, evidence_status = NULL, confidence = NULL, savings_basis = NULL`).run()
         db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.savings_semantics_version', '7')
           ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run()
-        db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.savings_reanalysis_pending', 'true')
+        db.prepare(`INSERT INTO settings (key, value) VALUES ('${SETTING_KEYS.optimization_savings_reanalysis_pending}', 'true')
           ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run()
       })()
       console.info('[BetterSQLite] Scheduled savings recalculation with codec-aware modeled estimates and measured overrides; quality ratings retained')

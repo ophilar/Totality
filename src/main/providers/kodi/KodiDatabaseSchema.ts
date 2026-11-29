@@ -1,3 +1,4 @@
+import { SETTING_KEYS } from '@shared/settingKeys'
 /**
  * KodiDatabaseSchema
  *
@@ -36,7 +37,7 @@ function getNfsMountMappings(): Record<string, string> {
   if (cachedNfsMappings === null) {
     try {
       const db = getDatabase()
-      const mappingsJson = db.getRawSetting('nfs_mount_mappings')
+      const mappingsJson = db.getRawSetting(SETTING_KEYS.nfs_mount_mappings)
       cachedNfsMappings = mappingsJson ? JSON.parse(mappingsJson) : {}
     } catch {
       cachedNfsMappings = {}

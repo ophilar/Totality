@@ -139,12 +139,12 @@ export class WebServerService {
   /** Restore only encrypted sessions issued for the currently configured PIN. */
   private async loadPersistedSessions(): Promise<void> {
     const db = getDatabase()
-    const stored = await db.getSetting('web_sessions')
+    const stored = await db.getSetting(SETTING_KEYS.web_sessions)
     if (!stored) return
 
     const encryption = getCredentialEncryptionService()
     if (!encryption.isEncrypted(stored)) {
-      await db.deleteSetting('web_sessions')
+      await db.deleteSetting(SETTING_KEYS.web_sessions)
       console.warn('[WebServer] Revoked legacy plaintext web sessions')
       return
     }
@@ -165,7 +165,7 @@ export class WebServerService {
       this.sessions.clear()
       console.error('[WebServer] Persisted sessions are unreadable; fresh PIN login is required:', error)
       try {
-        await db.deleteSetting('web_sessions')
+        await db.deleteSetting(SETTING_KEYS.web_sessions)
       } catch (revokeError) {
         console.error('[WebServer] Could not remove unreadable persisted sessions:', revokeError)
       }
@@ -183,12 +183,12 @@ export class WebServerService {
   private persistSessions(): Promise<void> {
     const persist = async () => {
       if (this.sessions.size === 0) {
-        await getDatabase().deleteSetting('web_sessions')
+        await getDatabase().deleteSetting(SETTING_KEYS.web_sessions)
         return
       }
       const serialized = JSON.stringify(Array.from(this.sessions.entries()))
       const encrypted = await getCredentialEncryptionService().encrypt(serialized)
-      await getDatabase().setSetting('web_sessions', encrypted)
+      await getDatabase().setSetting(SETTING_KEYS.web_sessions, encrypted)
     }
     // Serialize writes so a slow earlier encryption cannot overwrite newer sessions.
     this.sessionPersistence = this.sessionPersistence.then(persist, persist)

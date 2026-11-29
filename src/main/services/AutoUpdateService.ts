@@ -1,3 +1,4 @@
+import { SETTING_KEYS } from '@shared/settingKeys'
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
 /**
  * AutoUpdateService - Handles automatic application updates via electron-updater
@@ -200,7 +201,7 @@ export class AutoUpdateService {
     // Read setting from database
     try {
       const db = getDatabaseServiceSync()
-      const setting = await db.getSetting('auto_update_enabled')
+      const setting = await db.getSetting(SETTING_KEYS.auto_update_enabled)
       // Default to enabled if setting not present
       if (setting === 'false') {
         return
