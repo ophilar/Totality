@@ -2515,63 +2515,9 @@ export class TranscodingService {
       if (!selectedHardware) throw new Error(`Select verified hardware supporting ${options.targetCodec.toUpperCase()} for measurement`)
     }
     if ((options.encoderPolicy === 'software' || options.encoderPolicy === 'compare') && !software) throw new Error(`Verified software encoding for ${options.targetCodec.toUpperCase()} is unavailable`)
-    const ladder = searchContext?.calibration
-      ? devices.flatMap(device => buildCandidateLadder(options.targetCodec!, device.gpuId === undefined ? 'software' : 'hardware', device.encoder).map(candidate => ({ ...candidate, gpuId: device.gpuId })))
-      : options.encoderPolicy === 'automatic'
-        ? hardware.length
-          ? buildCandidateLadder(options.targetCodec, 'automatic', undefined, hardware)
-          : software ? buildCandidateLadder(options.targetCodec, 'automatic', software.encoder) : []
-        : buildCandidateLadder(options.targetCodec, options.encoderPolicy, selectedHardware?.encoder)
-          .map(candidate => ({ ...candidate, gpuId: isMeasuredSoftwareEncoder(candidate.encoder) ? undefined : selectedHardware?.gpuId }))
-    if (!ladder.length) throw new Error('No verified optimization candidates are available')
     const measuredCandidates = [...previouslyMeasured]
     let measuredSamples = [...previouslyMeasuredSamples]
     let candidateSearchRounds = 0
-    const maxCandidatesPerPreset = searchContext?.calibration ? Math.max(...Object.values(APP_CONFIG.transcoding.sampleQualityDomains).map(domain => domain.length)) : options.measurementCandidateBudget ?? MAX_MEASURED_CANDIDATES_PER_PRESET
-    if (!Number.isInteger(maxCandidatesPerPreset) || maxCandidatesPerPreset <= 0) throw new Error('Measured candidate budget must be a positive integer')
-    const familyKeys = new Set(ladder.map(candidateFamilyKey))
-    const maximumCandidates = searchContext?.calibration ? ladder.length : familyKeys.size * maxCandidatesPerPreset
-    const budgetReached = () => !searchContext?.calibration && [...familyKeys].some(key =>
-      measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === key).length >= maxCandidatesPerPreset)
-    const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
-      const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
-      return {
-        encoder: device.encoder,
-        gpuId: device.gpuId,
-        presets: [...new Set(candidates.map(candidate => candidate.preset))],
-        qualities: [...new Set(candidates.map(candidate => candidate.quality))].sort((left, right) => left - right),
-        candidateCount: candidates.length,
-      }
-    })
-    getLoggingService().info('[TVOptimization]', 'Measured candidate search started', {
-      event: 'candidate-search.started',
-      qualityProfile: options.qualityProfile,
-      encoderPolicy: options.encoderPolicy,
-      targetCodec: options.targetCodec,
-      sourcePath: filePath,
-      preflightId: searchContext?.preflightId,
-      batchId: searchContext?.batchId,
-      mediaItemId: searchContext?.mediaItemId,
-      groupKey: searchContext?.groupKey,
-      candidateDomain,
-      previouslyMeasuredCount: measuredCandidates.length,
-    })
-    const isMeasured = (candidate: CandidateEncodingParameters) => measuredCandidates.some(measured => candidateEncodingKey(measured) === candidateEncodingKey(candidate))
-    const buildCandidates = (parameters: CandidateEncodingParameters[]) => parameters.filter(candidate => !isMeasured(candidate)).map(candidate => {
-      const useGpu = !isMeasuredSoftwareEncoder(candidate.encoder)
-      const candidateGpu = candidate.gpuId ? capabilities?.gpus.find(gpu => gpu.id === candidate.gpuId) : undefined
-      if (useGpu && !candidateGpu) throw new Error(`Measured candidate ${candidate.encoder} has no verified GPU assignment.`)
-      const candidateOptions = {
-        ...options,
-        useGpu,
-        gpuId: useGpu ? candidateGpu?.id : undefined,
-        gpuDeviceSelector: useGpu ? candidateGpu?.encoderDeviceSelector : undefined,
-        encoder: candidate.encoder,
-        crf: candidate.quality,
-        preset: candidate.preset
-      }
-      return { ...candidate, outputBytes: 0, sampledDurationSeconds: 0, encodingDurationMs: 0, vmafMean: 0, vmafP5: 0, cambiMean: 0, ffmpegArgs: TranscodeCommandFactory.buildCommandTemplate(candidateGpu?.vendor, candidateOptions, analysis, resolveOutputExtension(filePath, candidateOptions)) }
-    })
     const outputDirectory = sampleDirectory ?? path.join(app.getPath('userData'), 'transcoding-samples', randomUUID())
     try {
       const stat = await fs.stat(filePath)
@@ -2627,6 +2573,63 @@ export class TranscodingService {
         targetConversionHdr: options.targetConversion?.hdrFormat,
       }) : undefined
       const calibration = scopedCalibrationEntries(activeCalibration, calibrationScopeKey, rateLimits)
+      const automaticPrior = { entries: calibration, profile: options.qualityProfile, maximumOutputBytesPerSecond }
+      const ladder = searchContext?.calibration
+        ? devices.flatMap(device => buildCandidateLadder(options.targetCodec!, device.gpuId === undefined ? 'software' : 'hardware', device.encoder).map(candidate => ({ ...candidate, gpuId: device.gpuId })))
+        : options.encoderPolicy === 'automatic'
+          ? hardware.length
+            ? buildCandidateLadder(options.targetCodec, 'automatic', undefined, hardware, automaticPrior)
+            : software ? buildCandidateLadder(options.targetCodec, 'automatic', software.encoder, undefined, automaticPrior) : []
+          : buildCandidateLadder(options.targetCodec, options.encoderPolicy, selectedHardware?.encoder)
+            .map(candidate => ({ ...candidate, gpuId: isMeasuredSoftwareEncoder(candidate.encoder) ? undefined : selectedHardware?.gpuId }))
+      if (!ladder.length) throw new Error('No verified optimization candidates are available')
+      const maxCandidatesPerPreset = searchContext?.calibration ? Math.max(...Object.values(APP_CONFIG.transcoding.sampleQualityDomains).map(domain => domain.length)) : options.measurementCandidateBudget ?? MAX_MEASURED_CANDIDATES_PER_PRESET
+      if (!Number.isInteger(maxCandidatesPerPreset) || maxCandidatesPerPreset <= 0) throw new Error('Measured candidate budget must be a positive integer')
+      const familyKeys = new Set(ladder.map(candidateFamilyKey))
+      const maximumCandidates = searchContext?.calibration ? ladder.length : familyKeys.size * maxCandidatesPerPreset
+      const budgetReached = () => !searchContext?.calibration && [...familyKeys].some(key =>
+        measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === key).length >= maxCandidatesPerPreset)
+      const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
+        const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
+        return {
+          encoder: device.encoder,
+          gpuId: device.gpuId,
+          presets: [...new Set(candidates.map(candidate => candidate.preset))],
+          qualities: [...new Set(candidates.map(candidate => candidate.quality))].sort((left, right) => left - right),
+          candidateCount: candidates.length,
+        }
+      })
+      getLoggingService().info('[TVOptimization]', 'Measured candidate search started', {
+        event: 'candidate-search.started',
+        qualityProfile: options.qualityProfile,
+        encoderPolicy: options.encoderPolicy,
+        targetCodec: options.targetCodec,
+        sourcePath: filePath,
+        preflightId: searchContext?.preflightId,
+        batchId: searchContext?.batchId,
+        mediaItemId: searchContext?.mediaItemId,
+        groupKey: searchContext?.groupKey,
+        candidateDomain,
+        previouslyMeasuredCount: measuredCandidates.length,
+        scopedPriorCount: calibration.length,
+        automaticPresetSelection: options.encoderPolicy === 'automatic' && !searchContext?.calibration ? candidateDomain.map(device => ({ encoder: device.encoder, gpuId: device.gpuId, presets: device.presets })) : undefined,
+      })
+      const isMeasured = (candidate: CandidateEncodingParameters) => measuredCandidates.some(measured => candidateEncodingKey(measured) === candidateEncodingKey(candidate))
+      const buildCandidates = (parameters: CandidateEncodingParameters[]) => parameters.filter(candidate => !isMeasured(candidate)).map(candidate => {
+        const useGpu = !isMeasuredSoftwareEncoder(candidate.encoder)
+        const candidateGpu = candidate.gpuId ? capabilities?.gpus.find(gpu => gpu.id === candidate.gpuId) : undefined
+        if (useGpu && !candidateGpu) throw new Error(`Measured candidate ${candidate.encoder} has no verified GPU assignment.`)
+        const candidateOptions = {
+          ...options,
+          useGpu,
+          gpuId: useGpu ? candidateGpu?.id : undefined,
+          gpuDeviceSelector: useGpu ? candidateGpu?.encoderDeviceSelector : undefined,
+          encoder: candidate.encoder,
+          crf: candidate.quality,
+          preset: candidate.preset
+        }
+        return { ...candidate, outputBytes: 0, sampledDurationSeconds: 0, encodingDurationMs: 0, vmafMean: 0, vmafP5: 0, cambiMean: 0, ffmpegArgs: TranscodeCommandFactory.buildCommandTemplate(candidateGpu?.vendor, candidateOptions, analysis, resolveOutputExtension(filePath, candidateOptions)) }
+      })
       const nextCandidates = () => searchContext?.calibration
         ? ladder.filter(candidate => !isMeasured(candidate)).slice(0, 1)
         : nextCandidateSearch(ladder, measuredCandidates, options.qualityProfile!, maxCandidatesPerPreset, calibration)
