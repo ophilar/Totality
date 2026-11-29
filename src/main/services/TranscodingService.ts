@@ -49,6 +49,7 @@ import { pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheReten
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
 import { SETTING_KEYS } from '@shared/settingKeys'
 import { resolveActivationJob, type ActivationJournal } from './transcoding/ActivationJournal'
+import type { MediaRemuxJob } from '../database/repositories/MediaRemuxJobRepository'
 
 export class TranscodeError extends Error {
   constructor(message: string, public readonly exitCode?: number, public readonly stderr?: string) {
@@ -1889,6 +1890,45 @@ export class TranscodingService {
     await fs.unlink(tempPath)
   }
 
+  private async finishActivationRollback(journal: ActivationJournal, job: MediaRemuxJob, reason: string): Promise<void> {
+    const db = getDatabase()
+    const rollback: ActivationJournal = { ...journal, jobId: job.id, phase: 'rolling_back', rollbackReason: reason }
+    await this.writeActivationJournal(rollback)
+    const ordinaryFile = async (filePath: string): Promise<Stats | undefined> => {
+      try {
+        const stat = await fs.lstat(filePath)
+        if (!stat.isFile()) throw new Error(`Activation path is not an ordinary file: ${filePath}`)
+        return stat
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+        throw error
+      }
+    }
+    const verifyOriginal = async (filePath: string, stat: Stats) => {
+      if (stat.size !== job.sourceSize || await sha256File(filePath) !== job.sourceSha256) throw new Error(`Original source differs from recorded fingerprint: ${filePath}`)
+    }
+    const [input, quarantine, temp] = await Promise.all([ordinaryFile(rollback.inputPath), ordinaryFile(rollback.quarantinePath), ordinaryFile(rollback.tempPath)])
+    if (input) await verifyOriginal(rollback.inputPath, input)
+    if (quarantine) {
+      await verifyOriginal(rollback.quarantinePath, quarantine)
+      if (input && (input.dev !== quarantine.dev || input.ino !== quarantine.ino)) throw new Error('Rollback source and quarantine are distinct files; preserve both')
+      await this.publishActivationOutput(rollback.quarantinePath, rollback.inputPath)
+    } else if (!input) {
+      throw new Error('Rollback original is missing; preserve recovery evidence')
+    }
+    const restored = await ordinaryFile(rollback.inputPath)
+    if (!restored) throw new Error('Rollback original could not be restored')
+    await verifyOriginal(rollback.inputPath, restored)
+    if (temp) {
+      await this.verifyActivationOutput(rollback.tempPath, rollback.outputStats)
+      await fs.unlink(rollback.tempPath)
+    }
+    // Keep the rolling_back journal until the terminal job record is durable.
+    // A crash after the update can resume using the exact failed job.
+    await db.mediaRemuxJobs.update(job.id, { status: 'failed', quarantinePath: null, error: reason })
+    await db.deleteSetting(`transcoding.activation.${rollback.mediaItemId}`)
+  }
+
   private async recoverActivationJournals(): Promise<void> {
     const db = getDatabase()
     const journals = await db.getSettingsByPrefix('transcoding.activation.')
@@ -1896,7 +1936,7 @@ export class TranscodingService {
       const journal = JSON.parse(value as string) as ActivationJournal
       if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 || key !== `transcoding.activation.${journal.mediaItemId}` ||
           journal.jobId !== undefined && (!Number.isSafeInteger(journal.jobId) || journal.jobId <= 0) ||
-          !['prepared', 'source_quarantined', 'output_activated'].includes(journal.phase) || !['replace', 'quarantine-replace'].includes(journal.mode) ||
+          !['prepared', 'source_quarantined', 'output_activated', 'rolling_back'].includes(journal.phase) || !['replace', 'quarantine-replace'].includes(journal.mode) ||
           ![journal.inputPath, journal.tempPath, journal.targetPath, journal.quarantinePath].every(file => typeof file === 'string' && path.isAbsolute(file)) ||
           path.dirname(journal.inputPath) !== path.dirname(journal.targetPath) || path.dirname(journal.inputPath) !== path.dirname(journal.quarantinePath) ||
           new Set([path.resolve(journal.tempPath), path.resolve(journal.quarantinePath), path.resolve(journal.inputPath)]).size !== 3 ||
@@ -1913,11 +1953,15 @@ export class TranscodingService {
       let quarantineExists = await exists(journal.quarantinePath)
       let tempExists = await exists(journal.tempPath)
 
-      const job = resolveActivationJob(journal, await db.mediaRemuxJobs.getActivationCandidates(journal.mediaItemId, journal.inputPath, journal.jobId))
+      const job = resolveActivationJob(journal, await db.mediaRemuxJobs.getActivationCandidates(journal.mediaItemId, journal.inputPath, journal.jobId, journal.phase === 'rolling_back'))
       if (journal.jobId === undefined) {
         getLoggingService().info('[TranscodingService]', `Identified existing activation journal's verified job ${job.id} for media item ${journal.mediaItemId}`)
         journal.jobId = job.id
         await this.writeActivationJournal(journal)
+      }
+      if (journal.phase === 'rolling_back') {
+        await this.finishActivationRollback(journal, job, journal.rollbackReason ?? 'Activation interrupted; original restored')
+        continue
       }
       if (quarantineExists && await sha256File(journal.quarantinePath!) !== job.sourceSha256) throw new Error('Quarantined source differs from its recorded fingerprint')
 
@@ -1937,10 +1981,7 @@ export class TranscodingService {
 
       // Crash occurred after source was quarantined but before target was placed
       if ((journal.phase === 'source_quarantined' || journal.phase === 'prepared') && !targetExists && quarantineExists && !inputExists) {
-        await this.publishActivationOutput(journal.quarantinePath!, journal.inputPath)
-        if (tempExists) await fs.unlink(journal.tempPath!)
-        await db.mediaRemuxJobs.update(job.id, { status: 'failed', quarantinePath: null, error: 'Activation interrupted; original restored' })
-        await db.deleteSetting(key)
+        await this.finishActivationRollback(journal, job, 'Activation interrupted; original restored')
         getLoggingService().info('[TranscodingService]', `Rollback completed for media item ${journal.mediaItemId} from quarantine`)
         continue
       }
@@ -1971,10 +2012,7 @@ export class TranscodingService {
 
       // Crash in prepared phase where neither source was quarantined nor target placed
       if (journal.phase === 'prepared' && inputExists && !quarantineExists) {
-        if (await sha256File(journal.inputPath) !== job.sourceSha256) throw new Error('Source changed before prepared activation rollback')
-        if (tempExists) await fs.unlink(journal.tempPath!)
-        await db.mediaRemuxJobs.update(job.id, { status: 'failed', quarantinePath: null, error: 'Activation interrupted before source quarantine' })
-        await db.deleteSetting(key)
+        await this.finishActivationRollback(journal, job, 'Activation interrupted before source quarantine')
         getLoggingService().info('[TranscodingService]', `Discarded prepared activation journal for media item ${journal.mediaItemId}`)
         continue
       }
@@ -2469,7 +2507,7 @@ export class TranscodingService {
     let tempPath: string | undefined
     let activated = false
     let optimizationJobId: number | null = null
-    let activation: { inputPath: string; tempPath: string; targetPath: string; quarantinePath: string; sourceSha256: string } | undefined
+    let activation: ActivationJournal | undefined
 
     try {
       onProgress?.({ percent: 0, status: 'initializing' })
@@ -2706,9 +2744,9 @@ export class TranscodingService {
         commit()
         const quarantinePath = path.join(path.dirname(inputPath), `${origBase}.${effectiveOutputMode === 'replace' ? 'activation' : 'quarantine'}-${Date.now()}-${randomUUID()}${origExt}`)
         const outputStats = { ...outputAnalysis, filePath: targetSamePath }
-        activation = { inputPath, tempPath, targetPath: targetSamePath, quarantinePath, sourceSha256 }
         const journal = { mediaItemId, jobId: optimizationJobId!, inputPath, tempPath, targetPath: targetSamePath, quarantinePath, outputStats, mode: effectiveOutputMode }
-        await this.writeActivationJournal({ ...journal, phase: 'prepared' })
+        activation = { ...journal, phase: 'prepared' }
+        await this.writeActivationJournal(activation)
         await db.mediaRemuxJobs.update(optimizationJobId!, { quarantinePath })
         await fs.rename(inputPath, quarantinePath)
         await this.writeActivationJournal({ ...journal, phase: 'source_quarantined' })
@@ -2775,16 +2813,10 @@ export class TranscodingService {
               const [temp, target] = await Promise.all([fs.stat(activation.tempPath), fs.lstat(activation.targetPath)])
               if (temp.dev === target.dev && temp.ino === target.ino) throw new Error('Published output requires activation recovery')
             }
-            if (!(await fs.lstat(activation.quarantinePath)).isFile() || await sha256File(activation.quarantinePath) !== activation.sourceSha256) {
-              throw new Error('Quarantined source differs from its recorded fingerprint; preserve recovery evidence')
-            }
-            await this.publishActivationOutput(activation.quarantinePath, activation.inputPath)
           }
-          if (!(await fs.lstat(activation.inputPath)).isFile() || await sha256File(activation.inputPath) !== activation.sourceSha256) {
-            throw new Error('Original source could not be verified after rollback; preserve recovery evidence')
-          }
-          if (optimizationJobId !== null) await db.mediaRemuxJobs.update(optimizationJobId, { status: 'failed', quarantinePath: null, error: getErrorMessage(error) })
-          await db.deleteSetting(`transcoding.activation.${mediaItemId}`)
+          const rollback = { ...activation, phase: 'rolling_back' as const }
+          const job = resolveActivationJob(rollback, await db.mediaRemuxJobs.getActivationCandidates(mediaItemId, activation.inputPath, activation.jobId, true))
+          await this.finishActivationRollback(rollback, job, getErrorMessage(error))
         } catch (rollbackError) {
           throw new Error(`Activation failed (${getErrorMessage(error)}) and could not restore the original (${getErrorMessage(rollbackError)}); the recorded journal requires recovery`)
         }
