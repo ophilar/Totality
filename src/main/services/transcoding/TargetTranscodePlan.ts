@@ -6,6 +6,7 @@ import { getPlaybackTargetContainers } from '@main/types/playbackTarget'
 import { buildStreamSelectionPlan } from './StreamSelectionPlan'
 import { APP_CONFIG } from '@main/config'
 import { normalizeAudioCodec, normalizeSubtitleFormat, normalizeVideoCodec } from '../MediaNormalizer'
+import { assertVideoCodecConversion } from './OptimizationCodecPolicy'
 
 // Main-tier bitrate limits in bits/s: ITU-T H.265 Annex A and AV1 Annex A.
 const MAIN_TIER_BITRATE_LIMITS: Record<string, Record<number, number>> = {
@@ -36,6 +37,7 @@ export function validateTargetTranscodeBitrate(plan: TargetTranscodePlan, analys
 
 export function buildTargetTranscodePlan(analysis: FileAnalysisResult, profile: PlaybackTargetProfile, options: TranscodeOptions): TargetTranscodePlan {
   const video = analysis.video!
+  assertVideoCodecConversion(video?.codec, options.targetCodec)
   const definition = profile.definition
   const streams = buildStreamSelectionPlan(analysis, options)
   if (!definition.video.codecs.some(codec => normalizeVideoCodec(codec) === normalizeVideoCodec(options.targetCodec))) throw new Error(`Select a video codec supported by ${profile.name}`)
