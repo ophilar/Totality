@@ -2469,7 +2469,7 @@ export class TranscodingService {
     let tempPath: string | undefined
     let activated = false
     let optimizationJobId: number | null = null
-    let activation: { inputPath: string; tempPath: string; targetPath: string; quarantinePath: string } | undefined
+    let activation: { inputPath: string; tempPath: string; targetPath: string; quarantinePath: string; sourceSha256: string } | undefined
 
     try {
       onProgress?.({ percent: 0, status: 'initializing' })
@@ -2706,7 +2706,7 @@ export class TranscodingService {
         commit()
         const quarantinePath = path.join(path.dirname(inputPath), `${origBase}.${effectiveOutputMode === 'replace' ? 'activation' : 'quarantine'}-${Date.now()}-${randomUUID()}${origExt}`)
         const outputStats = { ...outputAnalysis, filePath: targetSamePath }
-        activation = { inputPath, tempPath, targetPath: targetSamePath, quarantinePath }
+        activation = { inputPath, tempPath, targetPath: targetSamePath, quarantinePath, sourceSha256 }
         const journal = { mediaItemId, jobId: optimizationJobId!, inputPath, tempPath, targetPath: targetSamePath, quarantinePath, outputStats, mode: effectiveOutputMode }
         await this.writeActivationJournal({ ...journal, phase: 'prepared' })
         await db.mediaRemuxJobs.update(optimizationJobId!, { quarantinePath })
@@ -2775,7 +2775,13 @@ export class TranscodingService {
               const [temp, target] = await Promise.all([fs.stat(activation.tempPath), fs.lstat(activation.targetPath)])
               if (temp.dev === target.dev && temp.ino === target.ino) throw new Error('Published output requires activation recovery')
             }
+            if (!(await fs.lstat(activation.quarantinePath)).isFile() || await sha256File(activation.quarantinePath) !== activation.sourceSha256) {
+              throw new Error('Quarantined source differs from its recorded fingerprint; preserve recovery evidence')
+            }
             await this.publishActivationOutput(activation.quarantinePath, activation.inputPath)
+          }
+          if (!(await fs.lstat(activation.inputPath)).isFile() || await sha256File(activation.inputPath) !== activation.sourceSha256) {
+            throw new Error('Original source could not be verified after rollback; preserve recovery evidence')
           }
           if (optimizationJobId !== null) await db.mediaRemuxJobs.update(optimizationJobId, { status: 'failed', quarantinePath: null, error: getErrorMessage(error) })
           await db.deleteSetting(`transcoding.activation.${mediaItemId}`)
@@ -2802,8 +2808,11 @@ export class TranscodingService {
       if (controller.signal.aborted) return false
       throw error
     } finally {
-      this.activeJobs.delete(mediaItemId)
-      if (tempPath && !activated && !await db.getSetting(`transcoding.activation.${mediaItemId}`)) await fs.rm(tempPath, { force: true })
+      try {
+        if (tempPath && !activated && !await db.getSetting(`transcoding.activation.${mediaItemId}`)) await fs.rm(tempPath, { force: true })
+      } finally {
+        this.activeJobs.delete(mediaItemId)
+      }
     }
   }
 
