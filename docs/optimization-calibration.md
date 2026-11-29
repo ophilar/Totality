@@ -392,3 +392,19 @@ User decision: no same-codec video recompression. This supersedes the previous s
 ### R2 checkpoint — align verification toolchains
 
 - The candidate and release workflows consume the same `.node-version` (26). The pinned historical visual reference keeps Node 22, with separate install/build and lockfile caches. The standard `npm run verify` includes the native Node benchmark-helper tests; the release test gate invokes the complete verify command. No package dependency ranges or lockfile changed. Existing dependencies are already modern; registry resolution and executable compatibility remain to be verified before further upgrades. No workflow dispatched.
+
+### R1 checkpoint — historical deletion and replacement inventory
+
+Compared complete recursive file trees at master (`e3e2fd8`), 0.4.7 (`70d7be6`), 0.5.0 (`5a86fc6`), 0.6.0 (`629435f`), 0.7.0 (`1cb77c5`), 0.8.0 (`951fc0b`) and pre-change 0.9.0 (`7f508fc`). No absent blob paths from the 0.6/0.7/0.8 snapshots. This is a branch-snapshot audit, not an exhaustive audit of every intermediate commit or changed function.
+
+| Earlier removed path | Current replacement / disposition |
+|---|---|
+| eslint.config.js, postcss.config.js, vite.config.ts, vitest.config.ts | .oxlintrc.json, postcss.config.mjs, vite.config.mts, vitest.config.mts; toolchain modernization |
+| src/main/database/schema.sql | schema.ts, expanded database schema; migration verification pending |
+| PlexService.ts and PlexService.test.ts | PlexProvider authentication/server/library/episode/music/scanning APIs, PlexProvider and metadata tests; collection poster fetch remains in MovieCollectionService; historical collection children and authentication behavior require runtime parity checks |
+| useGlobalSearch.ts | Desktop TopBar and MobileSearchOverlay all-six-category IPC search; now share debounced search lifecycle and IPC result type; latest-input ownership prevents stale response races, clear and unmount invalidate pending work |
+| useTVShows.ts | useTVShowPagination and TVShowsView source/library/series-identity selection, season ordering; old title-only in-memory grouping is superseded |
+| totality_anim_black.webm | totality_anim.webm is actively used by SplashScreen; visual parity remains to be verified |
+| timelineChannels.ts | shared ipcChannels.ts timeline registry; verify historical handler parity with real application |
+
+The historical visual comparison referenced a tag absent from the fork. The upstream tag `v0.4.4` resolves to `fe33666e8e6a1df99ef91c5177f386599ac74e98`; explicitly pin the upstream repository and commit. No prior removed file restored blindly. The shared search hook preserves desktop/mobile minimum lengths and debounce settings, all result categories and navigation; stale results are cleared at input change. No runtime or full deletion audit acceptance claimed.

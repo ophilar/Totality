@@ -1,15 +1,7 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useRef, useEffect } from 'react'
+import { useLibrarySearch } from '../../hooks/useLibrarySearch'
 import { Search, X, Film, Tv, Music, User, Disc3 } from 'lucide-react'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
-
-interface SearchResults {
-  movies: Array<{ id: number; title: string; year?: number; poster_url?: string }>
-  tvShows: Array<{ id: number; title: string; poster_url?: string }>
-  episodes: Array<{ id: number; title: string; series_title?: string; season_number?: number; episode_number?: number; poster_url?: string }>
-  artists: Array<{ id: number; name: string; thumb_url?: string }>
-  albums: Array<{ id: number; title: string; artist_name?: string; thumb_url?: string }>
-  tracks: Array<{ id: number; title: string; artist_name?: string; album_id?: number; album_thumb_url?: string }>
-}
 
 interface MobileSearchOverlayProps {
   onClose: () => void
@@ -28,40 +20,12 @@ export function MobileSearchOverlay({
   onSelectArtist,
   onSelectAlbum,
 }: MobileSearchOverlayProps) {
-  const [query, setQuery] = useState('')
-  const [results, setResults] = useState<SearchResults | null>(null)
-  const [loading, setLoading] = useState(false)
+  const { query, setQuery, results, loading } = useLibrarySearch(300, 1)
   const inputRef = useRef<HTMLInputElement>(null)
-  const debounceRef = useRef<number>(0)
 
   useEffect(() => {
-    setTimeout(() => inputRef.current?.focus(), 100)
-  }, [])
-
-  const performSearch = useCallback(async (q: string) => {
-    if (!q.trim()) {
-      setResults(null)
-      return
-    }
-    setLoading(true)
-    try {
-      const res = await window.electronAPI.mediaSearch(q)
-      setResults(res as SearchResults)
-    } catch {
-      setResults(null)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  const handleInputChange = (value: string) => {
-    setQuery(value)
-    clearTimeout(debounceRef.current)
-    debounceRef.current = window.setTimeout(() => performSearch(value), 300)
-  }
-
-  useEffect(() => {
-    return () => clearTimeout(debounceRef.current)
+    const timer = setTimeout(() => inputRef.current?.focus(), 100)
+    return () => clearTimeout(timer)
   }, [])
 
   const hasResults = results && (
@@ -89,13 +53,13 @@ export function MobileSearchOverlay({
           <input
             ref={inputRef}
             value={query}
-            onChange={(e) => handleInputChange(e.target.value)}
+            onChange={(e) => setQuery(e.target.value)}
             placeholder="Search all libraries..."
             className="w-full pl-12 pr-10 py-3.5 bg-white/10 border border-white/15 rounded-full text-body text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-white/30 focus:border-white/25 shadow-2xl backdrop-blur-sm"
             autoComplete="off"
           />
           {query ? (
-            <button onClick={() => { setQuery(''); setResults(null) }} className="absolute right-4 top-1/2 -translate-y-1/2 text-white/50 p-1">
+            <button onClick={() => setQuery('')} className="absolute right-4 top-1/2 -translate-y-1/2 text-white/50 p-1">
               <X className="w-5 h-5" />
             </button>
           ) : (

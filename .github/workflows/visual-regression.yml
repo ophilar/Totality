@@ -30,7 +30,8 @@ jobs:
       - name: Checkout 0.4.4 reference
         uses: actions/checkout@v5
         with:
-          ref: v0.4.4
+          repository: bbidwell85/Totality
+          ref: fe33666e8e6a1df99ef91c5177f386599ac74e98 # upstream v0.4.4
           path: baseline
       - name: Checkout candidate
         uses: actions/checkout@v5

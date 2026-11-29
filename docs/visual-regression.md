@@ -53,3 +53,5 @@ Optionally add `"playbackProfiles": [{"name": "...", "definition": {...}}]` to t
 GPU resource sampling now reads NVIDIA device-wide utilization (including encode/decode) and used memory via `nvidia-smi`, separately from benchmark-PID compute memory; on DRM drivers exposing fdinfo it records per-client engine-time deltas and sampled resident bytes by region. GPU identities, missing counters and query failures are retained. Device-wide counters include unrelated activity, and process/client metrics can miss short-lived clients or double-count shared allocations. Run `node --test scripts/benchmark-gpu-resources.test.mjs` for parser regressions. Hardware support requires real device verification.
 
 Run `npm run test:benchmark` to exercise the resource parsers and independent-window geometry as part of `npm run verify`. The candidate and release workflows now consume `.node-version`; the historical reference retains its independent Node 22 environment.
+
+The historical checkout is pinned to upstream `bbidwell85/Totality` commit `fe33666e8e6a1df99ef91c5177f386599ac74e98` (annotated tag `v0.4.4`); the fork need not contain that tag.

@@ -11,21 +11,12 @@ import { useSources } from '../../contexts/SourceContext'
 import { useWishlist } from '../../contexts/WishlistContext'
 import { useNavigation } from '../../contexts/NavigationContext'
 import { useMenuClose } from '../../hooks/useMenuClose'
+import { useLibrarySearch } from '../../hooks/useLibrarySearch'
 import { NotificationBell } from '../ui/NotificationBell'
 import { ActivityPanel } from '../ui/ActivityPanel'
 import logoImage from '../../assets/totality_header_logo.png'
 import type { MediaViewType } from '../library/types'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
-
-// Search results type
-interface SearchResults {
-  movies: Array<{ id: number; title: string; year?: number; poster_url?: string }>
-  tvShows: Array<{ id: number; title: string; poster_url?: string }>
-  episodes: Array<{ id: number; title: string; series_title: string; season_number: number; episode_number: number; poster_url?: string }>
-  artists: Array<{ id: number; name: string; thumb_url?: string }>
-  albums: Array<{ id: number; title: string; artist_name: string; year?: number; thumb_url?: string }>
-  tracks: Array<{ id: number; title: string; album_id?: number; album_title?: string; artist_name?: string; album_thumb_url?: string }>
-}
 
 interface TopBarProps {
   currentView: 'dashboard' | 'library' | 'timelines'
@@ -145,48 +136,16 @@ export function TopBar({
   const showEmptyState = sources.length === 0
 
   // Search state
-  const [searchInput, setSearchInput] = useState('')
-  const [searchResults, setSearchResults] = useState<SearchResults | null>(null)
+  const { query: searchInput, setQuery: setSearchInput, results: searchResults, loading: isSearching } = useLibrarySearch(200, 2)
   const [showSearchResults, setShowSearchResults] = useState(false)
   const [searchResultIndex, setSearchResultIndex] = useState(-1)
-  const [isSearching, setIsSearching] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const closeSearchResults = useCallback(() => setShowSearchResults(false), [])
   const searchContainerRef = useMenuClose({ isOpen: showSearchResults, onClose: closeSearchResults })
-  const searchDebounceRef = useRef<NodeJS.Timeout | undefined>(undefined)
-
-  // Debounced search
-  const performSearch = useCallback(async (query: string) => {
-    if (!query || query.length < 2) {
-      setSearchResults(null)
-      return
-    }
-
-    setIsSearching(true)
-    try {
-      const results = await window.electronAPI.mediaSearch(query)
-      setSearchResults(results)
-    } catch (error) {
-      console.error('Search failed:', error)
-      setSearchResults(null)
-    } finally {
-      setIsSearching(false)
-    }
-  }, [])
-
-  // Handle search input change with debounce
   const handleSearchInputChange = (value: string) => {
     setSearchInput(value)
     setShowSearchResults(true)
     setSearchResultIndex(-1)
-
-    if (searchDebounceRef.current) {
-      clearTimeout(searchDebounceRef.current)
-    }
-
-    searchDebounceRef.current = setTimeout(() => {
-      performSearch(value)
-    }, 200)
   }
 
   // Check if we have any results
@@ -213,7 +172,6 @@ export function TopBar({
   const handleResultClick = (type: 'movie' | 'tv' | 'episode' | 'artist' | 'album' | 'track', id: number, extra?: { series_title?: string; season_number?: number; album_id?: number; title?: string; name?: string }) => {
     setShowSearchResults(false)
     setSearchInput('')
-    setSearchResults(null)
 
     // Navigate to appropriate library tab and item
     if (type === 'movie') {
@@ -309,8 +267,7 @@ export function TopBar({
               <button
                 onClick={() => {
                   setSearchInput('')
-                  setSearchResults(null)
-                  setShowSearchResults(false)
+                                setShowSearchResults(false)
                 }}
                 className="absolute right-3 top-1/2 transform -translate-y-1/2 text-white/50 hover:text-white z-10"
                 aria-label="Clear search"
