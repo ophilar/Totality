@@ -336,3 +336,7 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 
 - Extracted persisted journal parsing, identity/path-role validation and the setting-key namespace into the journal authority. Recovery now checks the recorded target and verified fingerprint before filesystem access; path-role comparisons use platform-aware relative paths. Existing replacement and copy journal shapes remain supported. Added validation cases. Integrated verification pending.
 - Quarantine purge uses the identical journal parser and setting namespace; malformed journals block removal rather than being interpreted by a weaker parallel validator. Existing journal fixtures now carry complete persisted evidence.
+
+### R1 checkpoint — publication service decomposition
+
+- Extracted publication, rollback, staging repair and restart reconciliation into MediaPublicationService. TranscodingService retains scheduling, admission, encoding, quality measurement and cache ownership; publication receives the existing digest implementation and media-publication cache invalidation callback. Preserved the existing public transcoding interface and journal keys, all three output modes, and existing filesystem regression entry points. Source-only refactor; integrated verification pending.
