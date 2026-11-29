@@ -44,6 +44,7 @@ import type {
   PlexUser,
   PlexServer,
   PlexLibrary,
+  PlexCollection,
   PlexMediaItem,
   PlexMusicArtist,
   PlexMusicAlbum,
@@ -950,6 +951,31 @@ export class PlexProvider implements MediaProvider {
     }
 
     return allItems
+  }
+
+  /** Enumerate Plex collections using the historical type=18 inventory API. */
+  async getLibraryCollections(libraryId: string): Promise<PlexCollection[]> {
+    if (!this.selectedServer) throw new Error('No server selected')
+    return this.paginatedPlexFetch<PlexCollection>(`${this.selectedServer.uri}/library/sections/${encodeURIComponent(libraryId)}/all`, { type: 18 })
+  }
+
+  async getCollectionChildren(collectionId: string): Promise<PlexMediaItem[]> {
+    if (!this.selectedServer) throw new Error('No server selected')
+    return this.paginatedPlexFetch<PlexMediaItem>(`${this.selectedServer.uri}/library/collections/${encodeURIComponent(collectionId)}/children`)
+  }
+
+  async getCollectionPosters(libraryId?: string): Promise<Map<string, string>> {
+    if (!this.selectedServer) throw new Error('No server selected')
+    const server = this.selectedServer
+    const libraries = libraryId ? [libraryId] : (await this.getLibraries()).filter(library => library.type === 'movie').map(library => library.id)
+    const posters = new Map<string, string>()
+    for (const id of libraries) {
+      const collections = await this.getLibraryCollections(id)
+      for (const collection of collections) {
+        if (collection.thumb) posters.set(collection.title.toLowerCase(), buildUrl(`${server.uri}${collection.thumb}`, { 'X-Plex-Token': server.accessToken }))
+      }
+    }
+    return posters
   }
 
   private async getPlexLibraryItems(libraryKey: string, sinceTimestamp?: Date): Promise<PlexMediaItem[]> {

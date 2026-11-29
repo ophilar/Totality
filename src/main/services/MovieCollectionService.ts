@@ -2,7 +2,7 @@
 import { getDatabase } from '../database/getDatabase'
 import { getTMDBService } from './TMDBService'
 import { getLoggingService } from './LoggingService'
-import { fetchJSON } from './utils/httpClient'
+import { getSourceManager } from './SourceManager'
 import {
   CancellableOperation,
   wasRecentlyAnalyzed,
@@ -158,51 +158,20 @@ export class MovieCollectionService extends CancellableOperation {
     sourceId: string,
     libraryId?: string
   ): Promise<Map<string, string>> {
-    const posterMap = new Map<string, string>()
-    const db = getDatabase()
-
+    const source = await getDatabase().getMediaSourceById(sourceId)
+    if (!source || source.source_type !== 'plex') return new Map()
     try {
-      const source = await db.getMediaSourceById(sourceId)
-      if (!source || source.source_type !== 'plex') return posterMap
-
-      const config = JSON.parse(source.connection_config)
-      if (!config.serverUrl || !config.token) return posterMap
-
-      // Fetch all libraries to find movie libraries
-      const libraryIds: string[] = []
-      if (libraryId) {
-        libraryIds.push(libraryId)
-      } else {
-        const sectionsData = await fetchJSON<{ MediaContainer?: { Directory?: Array<{ key: string; type: string }> } }>(
-          `${config.serverUrl}/library/sections`,
-          { headers: { Accept: 'application/json', 'X-Plex-Token': config.token }, timeoutMs: 10_000 }
-        )
-        for (const dir of sectionsData?.MediaContainer?.Directory || []) {
-          if (dir.type === 'movie') libraryIds.push(dir.key)
-        }
-      }
-
-      for (const libId of libraryIds) {
-        const data = await fetchJSON<{ MediaContainer?: { Metadata?: Array<{ title: string; thumb?: string }> } }>(
-          `${config.serverUrl}/library/sections/${libId}/collections`,
-          { headers: { Accept: 'application/json', 'X-Plex-Token': config.token }, timeoutMs: 30_000 }
-        )
-        for (const coll of data?.MediaContainer?.Metadata || []) {
-          if (coll.thumb) {
-            posterMap.set(
-              coll.title.toLowerCase(),
-              `${config.serverUrl}${coll.thumb}?X-Plex-Token=${config.token}`
-            )
-          }
-        }
-      }
-
-      console.log(`[MovieCollectionService] Fetched ${posterMap.size} Plex collection posters`)
+      const manager = getSourceManager()
+      await manager.initialize()
+      const provider = manager.getPlexProvider(sourceId)
+      if (!provider) throw new Error('Plex provider is not initialized for this source')
+      return await provider.getCollectionPosters(libraryId)
     } catch (error) {
+      // Artwork enrichment is optional; collection membership is still derived
+      // from TMDB, never from an incomplete Plex inventory.
       console.warn('[MovieCollectionService] Failed to fetch Plex collection posters:', error)
+      return new Map()
     }
-
-    return posterMap
   }
 
   /**

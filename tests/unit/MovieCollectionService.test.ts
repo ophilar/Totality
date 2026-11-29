@@ -20,8 +20,12 @@ vi.mock('../../src/main/services/LoggingService', () => ({
   })),
 }))
 
-vi.mock('../../src/main/services/utils/httpClient', () => ({
-  fetchJSON: vi.fn(),
+const mockPlexPosters = vi.hoisted(() => vi.fn())
+vi.mock('../../src/main/services/SourceManager', () => ({
+  getSourceManager: () => ({
+    initialize: vi.fn(),
+    getPlexProvider: () => ({ getCollectionPosters: mockPlexPosters }),
+  }),
 }))
 
 const mockDb = {
@@ -58,6 +62,14 @@ describe('MovieCollectionService', () => {
     service = getMovieCollectionService()
     // Reset cancellation state
     service.resetCancellation()
+  })
+
+  it('delegates Plex collection artwork to the source-scoped provider', async () => {
+    mockDb.getMediaSourceById.mockResolvedValueOnce({ source_type: 'plex' } as never)
+    mockPlexPosters.mockResolvedValueOnce(new Map([['collection', '/art']]))
+    const result = await (service as unknown as { fetchPlexCollectionPosters(sourceId: string, libraryId: string): Promise<Map<string, string>> }).fetchPlexCollectionPosters('plex-source', 'library')
+    expect(mockPlexPosters).toHaveBeenCalledWith('library')
+    expect(result.get('collection')).toBe('/art')
   })
 
   describe('lookupCollectionCompleteness', () => {
