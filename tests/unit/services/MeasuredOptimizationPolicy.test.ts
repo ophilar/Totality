@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
+import { buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('calibration observation acceptance', () => {
   it('retains complete observations even when one profile has no suitable candidate', () => {
@@ -110,6 +110,14 @@ describe('selectMeasuredCandidate', () => {
       })))
     const timestamp = new Date().toISOString()
     const entries = buildValidatedCalibrationEntries(evidence, timestamp)
+    const coverage = summarizeCalibrationCoverage([...evidence, { scopeKey: 'failed-scope' }, { scopeKey: 'failed-scope' }], entries)
+    expect(coverage.observedScopeCount).toBe(2)
+    expect(coverage.validatedScopeCount).toBe(1)
+    expect(coverage.uncoveredScopes).toEqual(['failed-scope'])
+    expect(coverage.missingProfiles).toEqual([])
+    expect(coverage.candidateObservations).toBe(evidence.length)
+    expect(coverage.recordedSampleSeconds).toEqual({ total: evidence.length * 30, observations: evidence.length })
+    expect(coverage.recordedEncodeMs.observations).toBe(0)
     expect(buildValidatedCalibrationEntries(evidence.map(entry => ({ ...entry, sourceCodec: 'H.265' })), timestamp)).toEqual([])
     expect(buildValidatedCalibrationEntries(evidence.map((entry, index) => index === 0 ? { ...entry, sourceCodec: 'AV1' } : entry), timestamp)).toEqual([])
     expect(entries).toHaveLength(3)
