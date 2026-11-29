@@ -7,9 +7,21 @@ import {
   playbackProfileSupportsOptimizationCodec,
   calibrationCodecStages,
   calibrationStagesForSource,
+  assertVideoCodecConversion,
+  isSameVideoCodec,
 } from '@main/services/transcoding/OptimizationCodecPolicy'
 
 describe('optimization codec policy', () => {
+  it('rejects normalized same-codec conversions, regardless of alias', () => {
+    for (const source of ['hevc', 'H.265', 'x265', 'h265']) {
+      expect(isSameVideoCodec(source, 'hevc')).toBe(true)
+      expect(() => assertVideoCodecConversion(source, 'hevc')).toThrow('Same-codec video recompression is prohibited')
+    }
+    expect(() => assertVideoCodecConversion('av01', 'av1')).toThrow('Same-codec video recompression is prohibited')
+    expect(() => assertVideoCodecConversion('h264', 'hevc')).not.toThrow()
+    expect(() => assertVideoCodecConversion('hevc', 'av1')).not.toThrow()
+    expect(() => assertVideoCodecConversion(undefined, 'hevc')).toThrow('verified source video codec')
+  })
   it('calibrates forward conversions without enabling AV1 implicitly', () => {
     expect(calibrationCodecStages(false).map(stage => stage.stage)).toEqual(['measuring-h264-to-hevc'])
     expect(calibrationCodecStages(true).map(stage => stage.stage)).toEqual([

@@ -22,7 +22,7 @@ describe('buildTargetTranscodePlan audio compatibility', () => {
       durationMs: 3_600_000,
       fileSizeBytes: 1_000_000_000,
       overallBitrateKbps: 2_000,
-      video: { index: 0, codec: 'hevc', width: 1920, height: 1080, bitDepth: 8, hdrFormat: 'SDR' },
+      video: { index: 0, codec: 'h264', width: 1920, height: 1080, bitDepth: 8, hdrFormat: 'SDR' },
       audioTracks: [{ index: 1, codec: 'dca', profile: 'DTS-HD MA', channels: 6, bitrateKbps: 2_000, isDefault: true, hasObjectAudio: false }],
       subtitleTracks: [],
     }

@@ -7,6 +7,8 @@ import { AmdCommandBuilder } from './AmdCommandBuilder'
 import { AppleCommandBuilder } from './AppleCommandBuilder'
 import { SoftwareCommandBuilder } from './SoftwareCommandBuilder'
 import { StreamRemuxCommandBuilder } from './StreamRemuxCommandBuilder'
+import { assertVideoCodecConversion, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
+import { ENCODER_PROBES } from '../TranscodingCapabilities'
 
 export class TranscodeCommandFactory {
   private static readonly GPU_BUILDERS: Record<string, () => ITranscodeCommandBuilder> = {
@@ -25,8 +27,19 @@ export class TranscodeCommandFactory {
     return requestedOutputMode
   }
 
+  /** A persisted encoding command must still identify its reviewed encoder. */
+  static assertEncodingCommand(args: string[] | undefined, encoder: string, target: OptimizationVideoCodec | undefined): void {
+    const probe = ENCODER_PROBES[encoder]
+    if (!probe || probe.codec !== target || !args?.length) throw new Error('Reviewed command has no matching video encoder')
+    const videoFlags = args.flatMap((arg, index) =>
+      /^-(?:c|codec)(?::.*)?$|^-vcodec$/.test(arg) && !/^-(?:c|codec):[as](?::\d+)?$/.test(arg) ? [index] : [])
+    if (videoFlags.length !== 1 || args[videoFlags[0]] !== '-c:v' || args[videoFlags[0] + 1] !== probe.ffmpegName) throw new Error('Reviewed command does not match its approved video encoder')
+  }
+
   /** Build the exact reviewed command using the actual container extension. */
   static buildCommandTemplate(vendor: string | undefined, options: TranscodeOptions, analysis: FileAnalysisResult, outputExtension: string): string[] {
+    const remux = options.optimizationMode === 'remux_only' || options.encoder === 'remux' || options.encoder === 'copy'
+    if (!remux) assertVideoCodecConversion(analysis.video?.codec, options.targetCodec)
     const output = `<output>${outputExtension}`
     const args = this.getBuilder(vendor, options).buildFFmpegArgs('<input>', output, options, analysis)
     if (args[args.length - 1] !== output) throw new Error('Transcode command did not identify its output')
@@ -39,13 +52,13 @@ export class TranscodeCommandFactory {
       if (cleaned.some(part => !part || !safeRegex.test(part))) throw new Error('Custom FFmpeg arguments contain an unsupported token')
       // The measured workflow must retain its generated encoder, mapping, timing and filter semantics.
       // Only output metadata and muxer queue options have no effect on those planned parameters.
-      if (options.optimizationMode !== 'remux_only' && options.encoder !== 'remux' && options.encoder !== 'copy') {
-        for (let index = 0; index < cleaned.length; index += 2) {
-          const flag = cleaned[index]
-          const value = cleaned[index + 1]
-          if (!/^-(?:metadata(?::[a-zA-Z0-9:]+)?|max_muxing_queue_size|muxing_queue_data_threshold)$/.test(flag) || value === undefined || value.startsWith('-')) {
-            throw new Error(`Custom FFmpeg option ${flag} is not supported by measured optimization; use the explicit optimization settings`)
-          }
+      for (let index = 0; index < cleaned.length; index += 2) {
+        const flag = cleaned[index]
+        const value = cleaned[index + 1]
+        const safeOutputOption = /^-(?:metadata(?::[a-zA-Z0-9:]+)?|max_muxing_queue_size|muxing_queue_data_threshold)$/.test(flag)
+        const safeRemuxOption = remux && /^-(?:movflags|tag:v|map_metadata|map_chapters|disposition:[as](?::\d+)?)$/.test(flag)
+        if ((!safeOutputOption && !safeRemuxOption) || value === undefined || value.startsWith('-')) {
+          throw new Error(`Custom FFmpeg option ${flag} is not supported by ${remux ? 'stream-copy policy' : 'measured optimization'}; use the explicit optimization settings`)
         }
       }
       args.splice(args.length - 1, 0, ...cleaned)

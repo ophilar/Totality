@@ -38,7 +38,7 @@ import { getTaskQueueService } from './TaskQueueService'
 import { getSourceManager } from './SourceManager'
 import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredOutputBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
-import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
+import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
@@ -1014,14 +1014,15 @@ export class TranscodingService {
           : undefined
         const playbackCompatible = isCompatibleWithPlaybackPolicy(request.options.playbackPolicy ?? 'allow-transcoding', sourceCompatibility)
         const preserveDynamicHdr = ['Dolby Vision', 'HDR10+'].includes(analysis.video.hdrFormat ?? '')
-        const preserveCompatibleHevc = normalizeVideoCodec(analysis.video.codec) === 'HEVC' && normalizeVideoCodec(request.options.targetCodec) === 'HEVC' && playbackCompatible
-        const shouldEncode = request.options.optimizationMode === 'transcode' || (request.options.optimizationMode === 'smart' && !preserveDynamicHdr && !preserveCompatibleHevc && (advice.action === 'video_transcode' || !playbackCompatible && request.options.playbackPolicy === 'direct-play'))
+        const preserveSameCodec = isSameVideoCodec(analysis.video.codec, request.options.targetCodec)
+        const shouldEncode = !preserveSameCodec && (request.options.optimizationMode === 'transcode' || (request.options.optimizationMode === 'smart' && !preserveDynamicHdr && (advice.action === 'video_transcode' || !playbackCompatible && request.options.playbackPolicy === 'direct-play')))
         const options: TranscodeOptions = { ...request.options, targetProfileId: targetProfile?.id, targetContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv', optimizationMode: shouldEncode ? 'transcode' : 'remux_only', audioConversions: shouldEncode && targetProfile ? undefined : plannedAudioConversions, encoderPolicy: request.options.encoderPolicy, useGpu: shouldEncode && request.options.encoderPolicy !== 'software', gpuId: shouldEncode && request.options.encoderPolicy !== 'software' ? resolvedGpuId : undefined }
         if (!shouldEncode && !streamsChanged && !containerChanged && plannedAudioConversions.length === 0) {
           const compatible = playbackCompatible
-          return { mediaItemId, label, compatible, audioPlan, reason: compatible ? undefined : 'Retained streams do not satisfy the selected playback profile', hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, operations: [], decisionStatus: compatible ? 'already_optimized' : 'incompatible', targetCompatibility: sourceCompatibility, sourceTier: advice.sourceTier, adviceReason: preserveCompatibleHevc ? 'Compatible H.265 video is preserved; no same-codec recompression was measured.' : advice.reason }
+          return { mediaItemId, label, compatible, audioPlan, reason: compatible ? undefined : preserveSameCodec ? 'Same-codec video recompression is prohibited; select another codec or compatible playback target' : 'Retained streams do not satisfy the selected playback profile', hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, operations: [], decisionStatus: compatible ? 'already_optimized' : 'incompatible', targetCompatibility: sourceCompatibility, sourceTier: advice.sourceTier, adviceReason: preserveSameCodec ? 'Existing video is preserved; same-codec recompression is prohibited.' : advice.reason }
         }
         if (shouldEncode) {
+          assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
           options.maxOutputBytes = stat.size
           if (targetProfile && request.options.playbackPolicy !== 'allow-transcoding' && request.options.targetProfileMode !== 'advisory') options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
         }
@@ -1362,7 +1363,7 @@ export class TranscodingService {
               ? reusableRepresentativePlan
                 ? `Representative sample from ${reusableRepresentativePlan.label} passed the selected quality gates; savings are projected for this episode.`
                 : 'Measured encoding passed the selected quality gates. Review the samples before approval.'
-              : preserveCompatibleHevc ? 'Compatible H.265 video is preserved; only selected stream or container changes are applied.' : advice.reason,
+              : preserveSameCodec ? 'Existing video is preserved; only selected stream or container changes are applied.' : advice.reason,
           targetCompatibility, options, params, sourceAnalysis: analysis, targetProfile,
           samplingRole: shouldEncode ? reusableRepresentativePlan ? 'projected' : 'measured' : undefined,
           sampleRepresentativeMediaItemId: reusableRepresentativePlan?.mediaItemId,
@@ -1637,6 +1638,7 @@ export class TranscodingService {
       if (await hasher.hashStable(item.file_path!, fileIdentity(stat)) !== episode.sourceSha256) throw new Error(`Source file contents changed after reviewing ${episode.label}; run preflight again`)
       if (episode.targetProfile && JSON.stringify(await getDatabase().playbackTargetProfiles.get(episode.targetProfile.id)) !== JSON.stringify(episode.targetProfile)) throw new Error('Playback profile changed after review; run preflight again')
       if (episode.decisionStatus === 'sample_required') {
+        assertVideoCodecConversion(episode.sourceAnalysis?.video?.codec, episode.options?.targetCodec)
         const representative = this.getReviewedSampleGroup(preflight.result, episode)!.representative
         const hashes = await Promise.all(representative.samplePaths!.map(sample => hasher.hashStable(sample)))
         if (hashes.some((hash, index) => hash !== representative.sampleHashes![index])) throw new Error('Reviewed samples changed; run preflight again')
@@ -1957,6 +1959,7 @@ export class TranscodingService {
     validateHdrTranscode(analysis, effectiveOptions)
     const targetCodec = effectiveOptions.targetCodec
     if (!targetCodec) throw new Error('Target video codec must be explicitly selected.')
+    assertVideoCodecConversion(analysis.video?.codec, targetCodec)
     if (!effectiveOptions.qualityProfile) throw new Error('Quality profile must be explicitly selected.')
     if (!effectiveOptions.encoderPolicy) throw new Error('Encoder policy must be explicitly selected.')
     if (effectiveOptions.encoderPolicy === 'compare' && !effectiveOptions.encoder) throw new Error('Compare policy requires measured candidates before a transcode can be submitted.')
@@ -2130,6 +2133,17 @@ export class TranscodingService {
       const params = queuePayload?.params ?? await this.getTranscodeParameters(inputPath, options)
       if (params.encoder !== 'copy' && (!queuePayload?.params?.measuredCandidate || !queuePayload.preflightId)) throw new Error('Video encoding requires an approved measured library preflight')
       const sourceAnalysis = queuePayload?.sourceAnalysis ?? await getMediaFileAnalyzer().analyzeFile(inputPath)
+      const currentAnalysis = queuePayload?.sourceAnalysis ? await getMediaFileAnalyzer().analyzeFile(inputPath) : sourceAnalysis
+      if (!currentAnalysis.success || !currentAnalysis.video || !sourceAnalysis.success || !sourceAnalysis.video ||
+          normalizeVideoCodec(currentAnalysis.video.codec) !== normalizeVideoCodec(sourceAnalysis.video.codec)) throw new Error('Current source video codec does not match reviewed evidence')
+      if (params.encoder === 'copy') {
+        const copyOptions: TranscodeOptions = { ...options, encoder: 'copy', audioConversions: options.audioConversions ?? buildAudioConversions(sourceAnalysis, options) }
+        const expected = TranscodeCommandFactory.buildCommandTemplate(undefined, copyOptions, sourceAnalysis, resolveOutputExtension(inputPath, copyOptions))
+        if (JSON.stringify(params.ffmpegArgs) !== JSON.stringify(expected)) throw new Error('Reviewed remux command no longer matches the stream-copy policy; run preflight again')
+      } else {
+        assertVideoCodecConversion(currentAnalysis.video.codec, options.targetCodec)
+        TranscodeCommandFactory.assertEncodingCommand(params.ffmpegArgs, params.encoder, options.targetCodec)
+      }
       const encoderProfile = `${params.encoder}:${params.preset}:${params.crf}`
       const measured = params.measuredCandidate
       const predictedOutputBytes = measured && sourceAnalysis.durationMs && !measured.incompleteMeasurement
@@ -2448,6 +2462,8 @@ export class TranscodingService {
       throw new Error(`Transcoded output verification failed: expected ${expectedSubtitleCount} subtitle streams, found ${outputAnalysis.subtitleTracks.length}`)
     }
     this.verifyPlannedVideo(outputAnalysis, options)
+    if (params.encoder === 'copy' && !isSameVideoCodec(sourceAnalysis.video?.codec, outputAnalysis.video.codec)) throw new Error('Stream-copy output changed the video codec')
+    if (params.encoder !== 'copy' && isSameVideoCodec(sourceAnalysis.video?.codec, outputAnalysis.video.codec)) throw new Error('Same-codec video recompression is prohibited')
     const streamPlan = buildStreamSelectionPlan(sourceAnalysis, options)
     for (const [index, sourceIndex] of streamPlan.audioStreamIndexes.entries()) {
       const source = sourceAnalysis.audioTracks.find(track => track.index === sourceIndex)!
@@ -2483,6 +2499,7 @@ export class TranscodingService {
     signal?.throwIfAborted()
     const analysis = await this.analysisCache.get(filePath, () => getMediaFileAnalyzer().analyzeFile(filePath))
     if (!analysis.success || !analysis.video || !analysis.durationMs) throw new Error(analysis.error || 'Complete media analysis is required for measurement')
+    assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
     if (!analysis.video.frameRate) throw new Error('A source frame rate is required for measured quality analysis')
     const activeCalibration = searchContext?.activeCalibration ?? await this.loadOptimizationCalibration()
     const media = !searchContext && activeCalibration.length ? await getDatabase().media.getItemByPath(filePath) : undefined

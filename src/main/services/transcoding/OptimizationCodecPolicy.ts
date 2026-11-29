@@ -51,8 +51,19 @@ export function playbackProfileSupportsOptimizationCodec(
     normalizeVideoCodec(value) === getOptimizationVideoCodec(codec).normalizedCodec)
 }
 
-/** Calibration covers forward codec conversions only. Explicit same-codec
- * recompression remains a current-file measured workflow, not a learned prior.
+/** Video recompression into the same normalized codec is forbidden. */
+export function isSameVideoCodec(source: string | null | undefined, target: string | null | undefined): boolean {
+  const normalized = normalizeVideoCodec(source)
+  return Boolean(normalized && normalized === normalizeVideoCodec(target))
+}
+
+export function assertVideoCodecConversion(source: string | null | undefined, target: OptimizationVideoCodec | undefined): void {
+  if (!target) throw new Error('Target video codec must be explicitly selected.')
+  if (!normalizeVideoCodec(source)) throw new Error('A verified source video codec is required for encoding')
+  if (isSameVideoCodec(source, target)) throw new Error('Same-codec video recompression is prohibited; select a different video codec or remux')
+}
+
+/** Calibration covers forward codec conversions only.
  * AV1 coverage is opt-in and includes both eligible source codecs. */
 const CALIBRATION_CODEC_STAGES = [
   { sourceCodec: 'H.264', targetCodec: 'hevc', stage: 'measuring-h264-to-hevc' },
