@@ -327,3 +327,7 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R6 checkpoint — interrupted copy-stage repair
 
 - A prepared sibling copy can rebuild a private partial stage only when the full temporary output has already passed verification, the stage is a regular single-link file strictly shorter than the temporary output, its SHA-256 equals the corresponding prefix, and both file identities remain unchanged. Exclusive recreation and final verification precede publication. Empty/prefix interruptions are recoverable; mismatching, complete-but-corrupt or linked staging files preserve evidence. Four additional regression cases authored. Fresh local git resolution failed; Node v22.16.0 available. Application verification remains pending; no CI or user media touched.
+
+### R1/R6 checkpoint — publication evidence consolidation
+
+- Shared ordinary-file probing and promoted-job evidence/accounting across live/startup replacement, rollback, and sibling-copy finalization. Removed duplicated filesystem absence handling and promotion payload assembly, preserving existing modes, quality evidence and storage semantics. Added parameterized accounting coverage for all three modes. No historical capabilities removed. Integrated verification pending.
