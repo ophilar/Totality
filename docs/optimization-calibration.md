@@ -380,3 +380,7 @@ User decision: no same-codec video recompression. This supersedes the previous s
 ### R7 checkpoint — sampled resource accounting
 
 - Added Linux process-tree and disposable-run directory resource instrumentation, with per-phase evidence for calibration, paired preflight, production execution and independent evaluation. Records observed CPU seconds lower bound, peak summed RSS, process count, logical and allocated disk bytes, baseline-relative peaks and sampling errors. Sampling is approximate; it is not exact CPU accounting, unique physical memory or instantaneous disk high-water. GPU utilization and GPU memory remain explicitly unavailable. Authored focused process parsing/tree tests. No optimization algorithm, encoder policy or quality gate changed.
+
+### R7 checkpoint — playback-target benchmark matrix
+
+- Isolated benchmark accepts validated profile definitions via manifest, creates them through production IPC before calibration and evaluates every configured profile/policy and the unbounded context. Records rejection and accepted/executed coverage, planned compatibility and exact profile identity. Production output playback findings now survive job publication/recovery and are included in terminal task results; the existing policy check is unchanged. No same-codec encoding allowance or quality-gate change. Physical-client playback and executed matrix evidence remain acceptance gates. Profile-transform independent metric verification remains explicitly unavailable until reference transformation validation.

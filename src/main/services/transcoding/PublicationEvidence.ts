@@ -19,7 +19,7 @@ export async function readOrdinaryPublicationFile(filePath: string): Promise<Sta
 export function buildPublishedJobUpdate(journal: PublicationJournal, job: MediaRemuxJob): Partial<MediaRemuxJob> {
   const analysis = journal.outputStats
   if (!analysis.success || !analysis.sourceFingerprint || !job.outputAnalysis) throw new Error('Publication requires verified output evidence')
-  const { qualityVerification } = JSON.parse(job.outputAnalysis) as { qualityVerification?: unknown }
+  const { qualityVerification, playbackVerification } = JSON.parse(job.outputAnalysis) as { qualityVerification?: unknown; playbackVerification?: unknown }
   const size = analysis.sourceFingerprint.size
   const encodedReductionBytes = job.sourceSize - size
   const replacesOriginal = journal.mode === 'replace'
@@ -36,6 +36,7 @@ export function buildPublishedJobUpdate(journal: PublicationJournal, job: MediaR
       retainedOriginalBytes: replacesOriginal ? 0 : job.sourceSize,
       physicallyReclaimedBytes: replacesOriginal ? encodedReductionBytes : 0,
       qualityVerification,
+      playbackVerification,
     }),
   }
 }
