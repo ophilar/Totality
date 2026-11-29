@@ -31,7 +31,7 @@ import { getWishlistCompletionService } from './WishlistCompletionService'
 import { getTMDBService } from './TMDBService'
 import { getTranscodingService } from './TranscodingService'
 import { getLoggingService } from './LoggingService'
-import { buildValidatedCalibrationEntries, isCompleteCalibrationObservation, candidateEncodingKey, calibrationInventoryKey, selectCalibrationRepresentatives, OPTIMIZATION_QUALITY_PROFILES, calibrationEntrySupportsProfile, type CalibrationCandidateEvidence, type EncoderRateLimits, type MeasuredCandidate } from './MeasuredOptimizationPolicy'
+import { buildValidatedCalibrationEntries, isCompleteCalibrationObservation, candidateEncodingKey, calibrationInventoryKey, selectCalibrationRepresentatives, summarizeCalibrationCoverage, type CalibrationCandidateEvidence, type EncoderRateLimits, type MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import type { OptimizationCandidateScanSummary, ShowTranscodeRequest, ShowTranscodePreflight, ShowTranscodeEpisodeCheckpoint } from './TranscodingService'
 import { getQualityAnalyzer } from './QualityAnalyzer'
 import { normalizeVideoCodec } from './MediaNormalizer'
@@ -1114,6 +1114,9 @@ export class TaskQueueService {
       reason: string
     }
     const measurements: Array<MeasuredCalibrationRecord | UnvalidatedCalibrationRecord> = []
+    const startedAt = performance.now()
+    const attemptedMediaIds = new Set<number>()
+    const stageExecution: Array<{ stage: string; groups: number; eligibleGroups: number; plannedObservations: number; completedObservations: number; elapsedMs: number }> = []
     for (const source of sources) {
       signal.throwIfAborted()
       const sourceLibraries = await getSourceManager().getLibraries(source.source_id)
@@ -1139,6 +1142,7 @@ export class TaskQueueService {
       stages: stages.map(stage => stage.stage),
     })
     const measureRepresentatives = async (items: typeof mediaItems, targetCodec: 'hevc' | 'av1', stage: string): Promise<void> => {
+      const stageStartedAt = performance.now()
       const groups = new Map<string, typeof mediaItems>()
       for (const item of items) {
         const key = calibrationInventoryKey(item)
@@ -1172,6 +1176,7 @@ export class TaskQueueService {
       }
       const processRepresentative = async ({ item, groupKey, role, context, index }: typeof jobs[number]): Promise<void> => {
           signal.throwIfAborted()
+          if (item.id !== undefined) attemptedMediaIds.add(item.id)
           const contextKey = JSON.stringify([context.targetProfileId, context.playbackPolicy])
           const measurementKeyPrefix = JSON.stringify([stage, groupKey, contextKey, role, item.id])
           onProgress({ phase: stage, current: completedRepresentatives, total: jobs.length, currentItem: item.title })
@@ -1217,7 +1222,11 @@ export class TaskQueueService {
             signal.throwIfAborted()
             const episode = preflight.episodes[0]
             preflightValidated = isCompleteCalibrationObservation(preflightValidated, episode)
-            if (!preflightValidated) failureReason = episode?.reason ?? 'Calibration did not complete a valid candidate catalogue'
+            if (preflightValidated && normalizeVideoCodec(episode?.sourceAnalysis?.video?.codec) !== normalizeVideoCodec(item.video_codec)) {
+              preflightValidated = false
+              failureReason = 'Analyzed source codec differs from calibration inventory; refresh the library before calibration'
+            }
+            if (!preflightValidated) failureReason ??= episode?.reason ?? 'Calibration did not complete a valid candidate catalogue'
             else if (!calibrationScopeKey || maximumOutputBytesPerSecond === undefined || !Number.isFinite(maximumOutputBytesPerSecond) || measuredCandidates.length === 0) {
               preflightValidated = false
               failureReason = 'Calibration has no complete scoped candidate evidence'
@@ -1252,6 +1261,8 @@ export class TaskQueueService {
       const failed = results.find(result => result.status === 'rejected')
       if (failed?.status === 'rejected') throw failed.reason
       signal.throwIfAborted()
+      stageExecution.push({ stage, groups: groups.size, eligibleGroups: [...titleCounts.values()].filter(count => count >= 3).length,
+        plannedObservations: jobs.length, completedObservations: completedRepresentatives, elapsedMs: Math.round(performance.now() - stageStartedAt) })
     }
     const stageInventory = stages.map(stage => ({
       ...stage,
@@ -1288,10 +1299,8 @@ export class TaskQueueService {
     const failedGroups = new Set(measurements.filter(measurement => measurement.status === 'unvalidated' && measurement.role !== 'unvalidated').map(measurement => JSON.stringify([measurement.stage, measurement.groupKey, measurement.contextKey])))
     const evidence = measurements.filter((measurement): measurement is MeasuredCalibrationRecord => measurement.status === 'measured' && !failedGroups.has(JSON.stringify([measurement.stage, measurement.groupKey, measurement.contextKey])))
     const entries = buildValidatedCalibrationEntries(evidence, new Date().toISOString())
-    const observedScopes = new Set(evidence.map(entry => entry.scopeKey))
-    const validatedScopes = new Set(entries.map(entry => entry.scopeKey))
-    const uncoveredScopes = [...observedScopes].filter(scope => !validatedScopes.has(scope))
-    const missingProfiles = [...validatedScopes].flatMap(scope => OPTIMIZATION_QUALITY_PROFILES.filter(profile => !entries.some(entry => entry.scopeKey === scope && calibrationEntrySupportsProfile(entry, profile))).map(profile => ({ scope, profile })))
+    const coverage = summarizeCalibrationCoverage(measurements, entries)
+    const { uncoveredScopes, missingProfiles } = coverage
     const sparseCount = measurements.filter(measurement => measurement.role === 'unvalidated' && measurement.stage !== 'unsupported-source').length
     const incompleteCount = failedGroups.size + sparseCount + uncoveredScopes.length + missingProfiles.length
     const profileStatus = entries.length > 0 ? incompleteCount ? 'partial' : 'validated' : 'unvalidated'
@@ -1299,8 +1308,11 @@ export class TaskQueueService {
     this.taskCommitStarted = true
     await getTranscodingService().saveOptimizationCalibration(entries)
     await getDatabase().deleteSetting(checkpointKey)
-    const representatives = new Set(measurements.map(measurement => measurement.mediaItemId).filter(id => id !== undefined)).size
-    task.result = { libraries, libraryCount: libraries.length, representatives, measurements, stageCoverage, excludedSourceFormats: excludedFormats.size, calibrationEntries: entries.length, calibrationStatus: profileStatus, status: entries.length ? incompleteCount ? 'partial' : 'completed' : 'failed', validation: entries.length ? 'holdout-measured' : 'unvalidated', failedCount: incompleteCount, sparseCount, uncoveredScopes, missingProfiles, unvalidated: measurements.filter(measurement => measurement.status !== 'measured').length }
+    task.result = { libraries, libraryCount: libraries.length, representatives: attemptedMediaIds.size, measurements, stageCoverage, stageExecution,
+      coverage, elapsedMs: Math.round(performance.now() - startedAt), excludedSourceFormats: excludedFormats.size,
+      calibrationEntries: entries.length, calibrationStatus: profileStatus, status: entries.length ? incompleteCount ? 'partial' : 'completed' : 'failed',
+      validation: entries.length ? 'holdout-measured' : 'unvalidated', failedCount: incompleteCount, sparseCount, uncoveredScopes, missingProfiles,
+      unvalidated: measurements.filter(measurement => measurement.status !== 'measured').length }
     if (!entries.length) throw new Error('Calibration produced no validated quality-profile priors; inspect representative evidence')
     getLoggingService().info('[OptimizationCalibration]', 'Calibration completed', {
       taskId: task.id,

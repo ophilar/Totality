@@ -168,6 +168,33 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
   return result.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
 }
 
+/** Include observed scopes even when incomplete observations prevent publication. */
+export function summarizeCalibrationCoverage(
+  observations: readonly { scopeKey?: string; measuredCandidate?: MeasuredCandidate }[],
+  entries: readonly OptimizationCalibrationEntry[],
+) {
+  const observedScopes = [...new Set(observations.flatMap(item => item.scopeKey ? [item.scopeKey] : []))].sort()
+  const validatedScopes = [...new Set(entries.map(entry => entry.scopeKey))].sort()
+  const validated = new Set(validatedScopes)
+  const candidates = observations.flatMap(item => item.measuredCandidate ? [item.measuredCandidate] : [])
+  const sumKnown = (values: Array<number | undefined>) => {
+    const known = values.filter((value): value is number => value !== undefined && Number.isFinite(value) && value >= 0)
+    return { total: known.reduce((sum, value) => sum + value, 0), observations: known.length }
+  }
+  return {
+    observedScopeCount: observedScopes.length,
+    validatedScopeCount: validatedScopes.length,
+    uncoveredScopes: observedScopes.filter(scope => !validated.has(scope)),
+    missingProfiles: validatedScopes.flatMap(scope => OPTIMIZATION_QUALITY_PROFILES.filter(profile =>
+      !entries.some(entry => entry.scopeKey === scope && calibrationEntrySupportsProfile(entry, profile))).map(profile => ({ scope, profile }))),
+    candidateObservations: candidates.length,
+    incompleteCandidateObservations: candidates.filter(candidate => candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length).length,
+    recordedEncodeMs: sumKnown(candidates.map(candidate => candidate.encodingDurationMs)),
+    recordedSampleSeconds: sumKnown(candidates.map(candidate => candidate.sampledDurationSeconds)),
+    recordedSampleOutputBytes: sumKnown(candidates.map(candidate => candidate.outputBytes)),
+  }
+}
+
 export interface ContinuousLowVmafRun {
   frameCount: number
   startTimestampSeconds: number
