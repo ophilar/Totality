@@ -340,3 +340,7 @@ R0 retry returned Node v22.16.0/npm 10.9.2 and git ls-remote exit 128 (DNS canno
 ### R1 checkpoint — publication service decomposition
 
 - Extracted publication, rollback, staging repair and restart reconciliation into MediaPublicationService. TranscodingService retains scheduling, admission, encoding, quality measurement and cache ownership; publication receives the existing digest implementation and media-publication cache invalidation callback. Preserved the existing public transcoding interface and journal keys, all three output modes, and existing filesystem regression entry points. Source-only refactor; integrated verification pending.
+
+### R1 checkpoint — encoder capability service decomposition
+
+- Extracted FFmpeg version and encoder probing, OS GPU mapping, capability cache/fingerprints and selected GPU persistence into EncoderCapabilityService. TranscodingService retains its public methods and initialization/recovery gate via a callback; all existing device-probe policies and persistence keys preserved. Source-only refactor; integrated verification pending.
