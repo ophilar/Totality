@@ -8,7 +8,7 @@ The HTML report artifact is `totality-visual-comparison` (retained for **3 days*
 
 ## Local Linux verification
 
-Install Node 22, FFmpeg/FFprobe, Xvfb, Chromium/Playwright 1.64.1 and Sharp. Build both checkouts using `npx vite build`, then use `scripts/visual-regression.mjs fixtures`, `capture`, and `report` as configured in the workflow. The workflow provides the tested setup, including an ephemeral keyring and the database handoff.
+Install FFmpeg/FFprobe, Xvfb, Chromium/Playwright 1.64.1 and Sharp. Install/build the historical reference with Node 22 and the candidate with the version in `.node-version` (26), each using its own lockfile. Then use `scripts/visual-regression.mjs fixtures`, `capture`, and `report` as configured in the workflow. The workflow provides the tested setup, including an ephemeral keyring and the database handoff.
 
 ## Coverage
 
@@ -51,3 +51,5 @@ Resource evidence is sampled separately for calibration, each preflight, each pr
 Optionally add `"playbackProfiles": [{"name": "...", "definition": {...}}]` to the benchmark manifest, using exact capability definitions from the configured playback targets (the production profile-creation schema validates them). They are created via real IPC before calibration, never copied into the production user profile. The runner exercises the unbounded context and each isolated profile under allow-transcoding, avoid-video-transcoding and direct-play policies; unsupported or incompatible contexts retain their actual rejection outcomes. Each pair records the exact profile, planned compatibility and final production output playback verification. Profile definitions and per-context coverage are recorded. The matrix can multiply runtime substantially. An empty profile list explicitly leaves configured-target acceptance unavailable. Local compatibility evidence is not proof of playback on physical clients.
 
 GPU resource sampling now reads NVIDIA device-wide utilization (including encode/decode) and used memory via `nvidia-smi`, separately from benchmark-PID compute memory; on DRM drivers exposing fdinfo it records per-client engine-time deltas and sampled resident bytes by region. GPU identities, missing counters and query failures are retained. Device-wide counters include unrelated activity, and process/client metrics can miss short-lived clients or double-count shared allocations. Run `node --test scripts/benchmark-gpu-resources.test.mjs` for parser regressions. Hardware support requires real device verification.
+
+Run `npm run test:benchmark` to exercise the resource parsers and independent-window geometry as part of `npm run verify`. The candidate and release workflows now consume `.node-version`; the historical reference retains its independent Node 22 environment.

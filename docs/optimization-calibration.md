@@ -388,3 +388,7 @@ User decision: no same-codec video recompression. This supersedes the previous s
 ### R7 checkpoint — GPU resource evidence
 
 - The benchmark resource sampler records NVIDIA device-wide utilization, encode/decode utilization and memory separately from PID-filtered compute memory, plus standard Linux DRM client engine-time lower bounds and resident-memory peaks by region where exposed. Unsupported metrics and failed queries remain explicit; no inferred GPU cost or zero-filled missing counters. CPU and disk evidence retained. Added parser tests; physical device telemetry validation remains pending.
+
+### R2 checkpoint — align verification toolchains
+
+- The candidate and release workflows consume the same `.node-version` (26). The pinned historical visual reference keeps Node 22, with separate install/build and lockfile caches. The standard `npm run verify` includes the native Node benchmark-helper tests; the release test gate invokes the complete verify command. No package dependency ranges or lockfile changed. Existing dependencies are already modern; registry resolution and executable compatibility remain to be verified before further upgrades. No workflow dispatched.
