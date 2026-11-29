@@ -12,6 +12,7 @@ import { getErrorMessage } from './utils'
 import { getTaskQueueService } from '@main/services/TaskQueueService'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 import { SHOW_PREFLIGHT_SETTING_PREFIX } from '@main/services/MeasuredOptimizationPolicy'
+import { BACKGROUND_PREFLIGHT_SETTING_PREFIX } from '@shared/settingKeys'
 
 const showQuarantineIdentityFields = [
   NonEmptyStringSchema,
@@ -37,8 +38,6 @@ const FindShowPreflightSchema = z.tuple([
   z.number().int().positive().optional(),
   z.number().int().nonnegative().optional(),
 ])
-
-const BACKGROUND_PREFLIGHT_SETTING_PREFIX = 'transcoding.backgroundPreflight.'
 
 interface PersistedBackgroundPreflight {
   request: ShowTranscodeRequest

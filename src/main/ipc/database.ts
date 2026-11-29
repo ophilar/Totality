@@ -32,10 +32,7 @@ export function registerDatabaseHandlers() {
   createValidatedIpcHandlerWithEvent(IPC_CHANNELS.operationsGetResult, z.string().min(1).max(100), async (event, requestId) => operationRequestRegistry.getResult(event.sender.id, requestId))
   createValidatedIpcHandlerWithEvent(IPC_CHANNELS.operationsDismiss, z.string().min(1).max(100), async (event, requestId) => {
     operationRequestRegistry.dismiss(event.sender.id, requestId)
-    await db.config.deleteSetting(`transcoding.backgroundPreflight.${requestId}`)
-    for (const key of Object.keys(db.config.getAllSettings()).filter(key => key.startsWith(`transcoding.preflightCheckpoint.${requestId}.`))) {
-      await db.config.deleteSetting(key)
-    }
+    db.clearPreflightRequestArtifacts(requestId)
   })
   createValidatedIpcHandlerWithEvent(IPC_CHANNELS.operationsSetPaused, z.tuple([z.string().min(1).max(100), z.boolean()]), async (event, requestId, paused) => ({
     status: operationRequestRegistry.setPaused(event.sender.id, requestId, paused),

@@ -35,6 +35,7 @@ export interface DatabaseServiceInterface {
   getDbPath(): string
 
   // --- Settings ---
+  readonly config: Pick<DatabaseServiceInterface, 'getSetting' | 'setSetting' | 'getAllSettings' | 'deleteSetting' | 'getSettingsByPrefix'>
   getSetting(key: string): Promise<string | null>
   setSetting(key: string, value: string): void | Promise<void>
   deleteSetting(key: string): void | Promise<void>
@@ -269,6 +270,7 @@ export interface DatabaseServiceInterface {
   savePendingTasks(tasks: any[], paused: boolean, terminalHistory?: Parameters<DatabaseServiceInterface['saveTaskHistory']>[0][], review?: QueueReviewUpdate): void
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getPendingTasks(): any[]
+  clearPreflightRequestArtifacts(requestId: string): void
   compareAndSetOptimizationReview(update: QueueReviewUpdate): void
   clearPendingTasks(): void
 
