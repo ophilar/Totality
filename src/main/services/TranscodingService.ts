@@ -229,6 +229,8 @@ export interface QuarantinedShowFile {
   owned: boolean
 }
 
+export type QuarantinePurgeSelection = Pick<QuarantinedShowFile, 'mediaItemId' | 'path' | 'size' | 'modifiedAt'>
+
 function buildAudioConversions(analysis: FileAnalysisResult, options: TranscodeOptions): NonNullable<TranscodeOptions['audioConversions']> {
   if (!options.targetAudioCodec) return []
   const codec = options.targetAudioCodec
@@ -3333,7 +3335,7 @@ export class TranscodingService {
     return files
   }
 
-  async purgeShowQuarantine(seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string): Promise<{ purged: number }> {
+  async purgeShowQuarantine(seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]): Promise<{ purged: number }> {
     return getSourceManager().withExclusiveSourceOperation(sourceId, async () => {
       assertOptimizationArtifactsAvailable()
       if (this.activeJobs.size > 0 || this.activePreflights > 0 || getTaskQueueService().getTasks().some(task =>
@@ -3344,6 +3346,12 @@ export class TranscodingService {
       try {
         const db = getDatabase()
         const files = await this.listShowQuarantine(seriesTitle, sourceId, seriesIdentityKey, libraryId)
+        const selectionKey = (file: QuarantinePurgeSelection) => JSON.stringify([file.mediaItemId, file.path, file.size, file.modifiedAt])
+        const expected = confirmed.map(selectionKey).sort()
+        const actual = files.map(selectionKey).sort()
+        if (expected.length === 0 || expected.length !== actual.length || expected.some((key, index) => key !== actual[index])) {
+          throw new Error('Original backup selection changed; refresh and confirm the current backups before deletion')
+        }
         const journals = Object.values(await db.getSettingsByPrefix('transcoding.activation.')).map(value => {
           const journal = JSON.parse(value) as ActivationJournal
           if (!Number.isSafeInteger(journal.mediaItemId) || journal.mediaItemId <= 0 || typeof journal.quarantinePath !== 'string' || !path.isAbsolute(journal.quarantinePath)) {

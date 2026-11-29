@@ -433,12 +433,17 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
   }
 
   const purgeQuarantine = async () => {
-    if (quarantineFiles.length === 0 || !window.confirm(`Permanently delete ${quarantineFiles.length} original backup${quarantineFiles.length === 1 ? '' : 's'} for this show?`)) return
+    if (loadingBackups || quarantineFiles.length === 0 || !window.confirm(`Permanently delete ${quarantineFiles.length} original backup${quarantineFiles.length === 1 ? '' : 's'} for this show?`)) return
+    setLoadingBackups(true)
     try {
-      const result = await window.electronAPI.purgeShowQuarantine(show.series_title, sourceId, seriesIdentityKey, libraryId)
+      const confirmed = quarantineFiles.map(({ mediaItemId, path, size, modifiedAt }) => ({ mediaItemId, path, size, modifiedAt }))
+      const result = await window.electronAPI.purgeShowQuarantine(show.series_title, sourceId, seriesIdentityKey, libraryId, confirmed)
       setQuarantineFiles([])
       addToast({ type: 'success', title: 'Backups deleted', message: `Deleted ${result.purged} original backup${result.purged === 1 ? '' : 's'}.` })
-    } catch (error) { addToast({ type: 'error', title: 'Could not delete backups', message: String(error) }) }
+    } catch (error) {
+      setQuarantineFiles([])
+      addToast({ type: 'error', title: 'Could not delete backups', message: String(error) })
+    } finally { setLoadingBackups(false) }
   }
 
   // Auto-detect available audio languages and provider original language from series metadata / episodes
@@ -1095,7 +1100,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
               <button type="button" onClick={() => void loadQuarantine()} disabled={loadingBackups} className="text-xs text-primary underline disabled:opacity-50">{loadingBackups ? 'Loading backups…' : 'View backups'}</button>
             </div>
             {quarantineFiles.length > 0 && <section className="space-y-3 rounded-xl border border-border/40 bg-muted/20 p-3" aria-label="Original backups">
-              <div className="flex items-center justify-between gap-3"><div className="min-w-0"><div className="text-xs font-bold">Original backups</div><div className="text-[11px] text-muted-foreground">{quarantineFiles.length} file{quarantineFiles.length === 1 ? '' : 's'} · {formatBytes(quarantineFiles.reduce((total, file) => total + file.size, 0))}</div></div><button type="button" onClick={() => void purgeQuarantine()} disabled={quarantineFiles.some(file => !file.owned)} className="shrink-0 rounded-lg border border-red-500/40 px-2.5 py-1.5 text-xs text-red-300 disabled:opacity-40">Delete backups</button></div>
+              <div className="flex items-center justify-between gap-3"><div className="min-w-0"><div className="text-xs font-bold">Original backups</div><div className="text-[11px] text-muted-foreground">{quarantineFiles.length} file{quarantineFiles.length === 1 ? '' : 's'} · {formatBytes(quarantineFiles.reduce((total, file) => total + file.size, 0))}</div></div><button type="button" onClick={() => void purgeQuarantine()} disabled={loadingBackups || quarantineFiles.some(file => !file.owned)} className="shrink-0 rounded-lg border border-red-500/40 px-2.5 py-1.5 text-xs text-red-300 disabled:opacity-40">Delete backups</button></div>
               <ul className="divide-y divide-border/40 text-xs">{quarantineFiles.map(file => <li key={`${file.mediaItemId}:${file.path}`} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2 first:pt-0 last:pb-0"><span className="min-w-0 break-all">{file.label}</span><span className="shrink-0 text-muted-foreground">{formatBytes(file.size)} · {new Date(file.modifiedAt).toLocaleString()}</span></li>)}</ul>
             </section>}
             <OptimizationSettingsLayout profiles={targetProfiles} targetProfileId={targetProfileId} targetError={targetProfileError} qualityProfile={qualityProfile} targetCodec={codec} supportedTargetCodecs={supportedTargetCodecs} unsupportedTargetCodecReasons={unsupportedTargetCodecReasons} videoRequired={optimizationMode !== 'remux_only'} playbackPolicy={playbackPolicy} onPlaybackPolicyChange={value => { logOptimizationDiagnostic('TVOptimizationUI', 'info', 'playback.policy.selected', { playbackPolicy: value }); updateConfiguration({ playbackPolicy: value }) }} trackSummary={optimizationTrackSummary(configuration)} trackSettingsOpen={trackSettingsOpen} onTrackSettingsOpenChange={setTrackSettingsOpen} encodingSummary={`${encoderPolicy === 'software' ? 'Software' : gpus.find(gpu => gpu.id === gpuId)?.name ?? 'Automatic encoder'} · ${codec === 'hevc' ? 'H.265' : codec.toUpperCase()} · ${targetContainer?.toUpperCase() || 'Automatic container'}`} onQualityProfileChange={value => { logOptimizationDiagnostic('TVOptimizationUI', 'info', 'quality.preference.selected', { qualityProfile: value }); setQualityProfile(value) }} onTargetCodecChange={value => { if (value) logOptimizationDiagnostic('TVOptimizationUI', 'info', 'video.codec.selected', { targetCodec: value }); setCodec(value) }} audioConversion={{ enabled: audioTranscodeEnabled, codec: targetAudioCodec, sourceCodec: episode?.audio_codec, options: optimizationAudioCodecOptions(targetProfile?.definition.audio.codecs), onEnabledChange: enabled => { if (!enabled) setTargetAudioCodec(''); else updateConfiguration({ audioTranscodeEnabled: true }) }, onCodecChange: value => { const selectedCodec = value as typeof targetAudioCodec; logOptimizationDiagnostic('TVOptimizationUI', 'info', 'audio.conversion.selected', { targetAudioCodec: selectedCodec }); setTargetAudioCodec(selectedCodec) } }} loadingTargets={targetProfilesLoading} disabled={busy} onTargetProfileChange={profileId => {

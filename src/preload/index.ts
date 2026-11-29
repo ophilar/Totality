@@ -10,7 +10,7 @@ import type { PlexPlaylistSummary, PlexPlaylistSyncResult } from '@main/services
 import type { TimelinePlaylistPublishResult, TimelinePlaylistSummary } from '@main/services/timelines/TimelinePlaylistPublisher'
 import type { TranscodingCapabilities } from '@main/services/TranscodingCapabilities'
 import type { TranscodeOptions, TranscodeProgress, TranscodingParams } from '@main/services/TranscodingService'
-import type { ShowTranscodeRequest, ShowTranscodePreflight, ShowOptimizationDiscovery } from '@main/services/TranscodingService'
+import type { ShowTranscodeRequest, ShowTranscodePreflight, ShowOptimizationDiscovery, QuarantinedShowFile, QuarantinePurgeSelection } from '@main/services/TranscodingService'
 import type { OptimizationCandidateScanSummary } from '@main/services/TranscodingService'
 import type { MediaDuplicate, MediaSource as DatabaseMediaSource, WishlistFilters, WishlistItem } from '@main/types/database'
 import type { ActivityLogEntry, QueueState, QueuedTask, TaskDefinition, TaskQueueHistory } from '@main/types/taskQueue'
@@ -815,7 +815,7 @@ const electronAPI = {
   discardShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingDiscardShow, preflightId),
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingOpenShowSample, preflightId, mediaItemId, index),
   listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingListShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId),
-  purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPurgeShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId),
+  purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPurgeShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId, confirmed),
 
   // Single-Item Optimization & Transcoding Aliases
   getMediaItem: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItemById, id),
@@ -1915,8 +1915,8 @@ interface ExistingElectronAPI {
   approveShow: (preflightId: string) => Promise<ShowTranscodePreflight>
   discardShow: (preflightId: string) => Promise<any>
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => Promise<void>
-  listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<any[]>
-  purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<{ purged: number }>
+  listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<QuarantinedShowFile[]>
+  purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => Promise<{ purged: number }>
   getMediaItem: (id: number) => Promise<any>
   getCapabilities: () => Promise<TranscodingCapabilities>
   refreshCapabilities: () => Promise<TranscodingCapabilities>
