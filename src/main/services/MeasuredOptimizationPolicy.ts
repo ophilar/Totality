@@ -1,7 +1,7 @@
 import { measuredOptimizationEncoderSpec } from './transcoding/OptimizationEncoderPolicy'
 
 import { APP_CONFIG } from '@main/config'
-import { getOptimizationVideoCodec, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
+import { getOptimizationVideoCodec, isSameVideoCodec, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import type { MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
@@ -9,7 +9,7 @@ import { normalizeVideoCodec } from './MediaNormalizer'
 export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
 
 export const MEASUREMENT_VERSION = 20
-export const OPTIMIZATION_SEARCH_VERSION = 12
+export const OPTIMIZATION_SEARCH_VERSION = 13
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
 export const VMAF_LOW_PERCENTILE = 0.05
@@ -53,6 +53,7 @@ export function isValidOptimizationCalibrationEntry(value: unknown): value is Op
        typeof entry.rateLimitMax === 'number' && Number.isFinite(entry.rateLimitMax) && entry.rateLimitMax >= entry.rateLimitMin)) &&
     typeof entry.sourceCodec === 'string' && entry.sourceCodec.length > 0 &&
     (entry.targetCodec === 'hevc' || entry.targetCodec === 'av1') &&
+    !isSameVideoCodec(entry.sourceCodec, entry.targetCodec) &&
     typeof entry.encoder === 'string' && entry.encoder.length > 0 &&
     typeof entry.preset === 'string' && entry.preset.length > 0 &&
     typeof entry.quality === 'number' && Number.isFinite(entry.quality) &&
@@ -117,6 +118,10 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
   const contexts = groupCalibrationEvidence(evidence, entry => entry.scopeKey)
   const result: OptimizationCalibrationEntry[] = []
   for (const [scopeKey, observations] of [...contexts].sort(([a], [b]) => a.localeCompare(b))) {
+    const sourceCodec = normalizeVideoCodec(observations[0].sourceCodec)
+    const targetCodec = observations[0].targetCodec
+    if (!sourceCodec || observations.some(entry => normalizeVideoCodec(entry.sourceCodec) !== sourceCodec ||
+      entry.targetCodec !== targetCodec || isSameVideoCodec(entry.sourceCodec, entry.targetCodec))) continue
     const training = new Set(observations.filter(entry => entry.role === 'calibration').map(entry => entry.mediaItemId))
     const holdouts = new Set(observations.filter(entry => entry.role === 'holdout').map(entry => entry.mediaItemId))
     if (training.size < 2 || !holdouts.size || training.has(undefined) || holdouts.has(undefined) || [...training].some(id => holdouts.has(id))) continue

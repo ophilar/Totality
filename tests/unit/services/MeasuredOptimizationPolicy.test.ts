@@ -110,6 +110,8 @@ describe('selectMeasuredCandidate', () => {
       })))
     const timestamp = new Date().toISOString()
     const entries = buildValidatedCalibrationEntries(evidence, timestamp)
+    expect(buildValidatedCalibrationEntries(evidence.map(entry => ({ ...entry, sourceCodec: 'H.265' })), timestamp)).toEqual([])
+    expect(buildValidatedCalibrationEntries(evidence.map((entry, index) => index === 0 ? { ...entry, sourceCodec: 'AV1' } : entry), timestamp)).toEqual([])
     expect(entries).toHaveLength(3)
     const domain = candidates.map(({ encoder, preset, quality }) => ({ encoder, preset, quality }))
     for (const [profile, quality] of [['transparent', 18], ['balanced', 22], ['maximum_savings', 26]] as const) {
