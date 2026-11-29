@@ -6,6 +6,8 @@ import type {
   TaskType as DatabaseTaskType,
 } from './database'
 
+import type { PlaybackTargetEvaluation } from './playbackTarget'
+
 export type TaskType = `${DatabaseTaskType}`
 
 export type TaskStatus = `${DatabaseTaskStatus}` | 'interrupted'
@@ -43,6 +45,7 @@ export interface TaskResult {
   retainedOriginalBytes?: number
   physicallyReclaimedBytes?: number
   qualityVerification?: { vmafMean: number; vmafP5: number; cambiMean: number; sampleCount: number; frameCount: number }
+  playbackVerification?: PlaybackTargetEvaluation
   [key: string]: unknown
 }
 

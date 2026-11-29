@@ -2267,7 +2267,8 @@ export class TranscodingService {
         const toleranceMs = converted ? 2 * (output.codec === 'aac' ? 1024 : 1536) * 1000 / output.sampleRate! : Math.max(source.timestampPrecisionMs!, output.timestampPrecisionMs!)
         if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new Error(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
       }
-      if (queuePayload?.targetProfile && !isCompatibleWithPlaybackPolicy(options.playbackPolicy ?? 'direct-play', evaluatePlaybackTarget(queuePayload.targetProfile, outputAnalysis))) throw new Error('Verified output is incompatible with the approved playback policy')
+      const playbackVerification = queuePayload?.targetProfile ? evaluatePlaybackTarget(queuePayload.targetProfile, outputAnalysis) : undefined
+      if (playbackVerification && !isCompatibleWithPlaybackPolicy(options.playbackPolicy ?? 'direct-play', playbackVerification)) throw new Error('Verified output is incompatible with the approved playback policy')
       controller.signal.throwIfAborted()
       if (await sha256File(inputPath) !== sourceSha256) throw new Error('Source file changed during transcoding')
 
@@ -2326,7 +2327,7 @@ export class TranscodingService {
       if ((effectiveOutputMode === 'quarantine-replace' || effectiveOutputMode === 'replace') && stats.size > sourceStat.size) {
         throw new Error(`Transcoded output (${Math.round(stats.size / (1024 * 1024))} MB) is larger than original source (${Math.round(sourceStat.size / (1024 * 1024))} MB). Aborting replacement to protect storage.`)
       }
-      await db.mediaRemuxJobs.update(optimizationJobId!, { status: 'verified', actualOutputBytes: stats.size, outputDurationMs: outputAnalysis.durationMs, outputAnalysis: JSON.stringify({ ...outputAnalysis, qualityVerification: outputQualityVerification }) })
+      await db.mediaRemuxJobs.update(optimizationJobId!, { status: 'verified', actualOutputBytes: stats.size, outputDurationMs: outputAnalysis.durationMs, outputAnalysis: JSON.stringify({ ...outputAnalysis, qualityVerification: outputQualityVerification, playbackVerification }) })
 
       const origExt = path.extname(inputPath)
       const origBase = path.basename(inputPath, origExt)

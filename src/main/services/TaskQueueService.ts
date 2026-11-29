@@ -1356,13 +1356,14 @@ export class TaskQueueService {
       const db = getDatabase()
       const job = await db.mediaRemuxJobs.getLatest(task.mediaItemId)
       if (job?.outputAnalysis) {
-        const output = JSON.parse(job.outputAnalysis) as { encodedReductionBytes?: number; retainedOriginalBytes?: number; physicallyReclaimedBytes?: number; qualityVerification?: NonNullable<QueuedTask['result']>['qualityVerification'] }
+        const output = JSON.parse(job.outputAnalysis) as { encodedReductionBytes?: number; retainedOriginalBytes?: number; physicallyReclaimedBytes?: number; qualityVerification?: NonNullable<QueuedTask['result']>['qualityVerification']; playbackVerification?: NonNullable<QueuedTask['result']>['playbackVerification'] }
         task.result = {
           encodedReductionBytes: output.encodedReductionBytes,
           outputBytes: job.actualOutputBytes ?? undefined,
           retainedOriginalBytes: output.retainedOriginalBytes,
           physicallyReclaimedBytes: output.physicallyReclaimedBytes,
           qualityVerification: output.qualityVerification,
+          playbackVerification: output.playbackVerification,
         }
       }
     } else if (!this.cancelRequested) {

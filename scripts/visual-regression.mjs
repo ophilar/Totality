@@ -589,6 +589,19 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
     const libraries = await call('sourcesGetLibraries', source.source_id)
     assert.equal(libraries.length, 1)
     const libraryId = libraries[0].id
+    const suppliedProfiles = manifest.playbackProfiles ?? []
+    assert.ok(Array.isArray(suppliedProfiles), 'playbackProfiles must be an array of profile inputs')
+    const profileNames = new Set((await call('listPlaybackTargetProfiles')).map(profile => profile.name))
+    for (const profile of suppliedProfiles) {
+      assert.ok(typeof profile.name === 'string' && profile.name.trim() && !profileNames.has(profile.name.trim()), 'Playback profile names must be unique')
+      const created = await call('createPlaybackTargetProfile', { name: profile.name, definition: profile.definition })
+      profileNames.add(created.name)
+    }
+    report.playbackProfiles = (await call('listPlaybackTargetProfiles')).sort((a, b) => a.id.localeCompare(b.id))
+    const playbackContexts = [{ targetProfileId: null, playbackPolicy: 'allow-transcoding' },
+      ...report.playbackProfiles.flatMap(profile => ['allow-transcoding', 'avoid-video-transcoding', 'direct-play'].map(playbackPolicy => ({ targetProfileId: profile.id, playbackPolicy })))]
+    report.playbackContexts = playbackContexts
+    if (!report.playbackProfiles.length) report.unavailable.push({ reason: 'No playback profiles supplied; only unbounded context is evaluated' })
     const trainingItems = await scan(source.source_id, libraryId)
     const trainingIds = new Set(trainingItems.map(item => item.id))
     assert.equal(trainingIds.size, training.length, 'All distinct training titles must be indexed before calibration')
@@ -637,9 +650,11 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
           ...(software ? [{ encoderPolicy: 'software' }] : []),
           ...hardware.flatMap(gpu => [{ encoderPolicy: 'hardware', gpuId: gpu.id }, ...(software ? [{ encoderPolicy: 'compare', gpuId: gpu.id }] : [])])]
         if (!policies.length) report.unavailable.push({ title: entry.name, targetCodec, reason: 'No verified measured encoder' })
-        for (const policy of policies) for (const qualityProfile of profiles) {
-          if (policy.gpuId) await call('setSelectedGpu', policy.gpuId)
-          const pair = { title: entry.name, sourceSha256: entry.sha256, targetCodec, qualityProfile, ...policy, arms: {} }
+        for (const context of playbackContexts) for (const policy of policies) for (const qualityProfile of profiles) {
+          // Reset implicit GPU selection between contexts. Explicit policies
+          // retain their requested device, while automatic searches all devices.
+          await call('setSelectedGpu', policy.gpuId ?? null)
+          const pair = { title: entry.name, sourceSha256: entry.sha256, targetCodec, qualityProfile, ...context, ...policy, arms: {} }
           report.pairs.push(pair)
           const order = pairIndex++ % 2 === 0 ? [false, true] : [true, false]
           for (const withPrior of order) {
@@ -650,7 +665,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
             const submitted = await call('startPreflightShow', {
               requestId: randomUUID(), mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id, remeasure: true,
               options: { ...policy, optimizationMode: 'transcode', outputMode: 'copy', targetCodec, qualityProfile,
-                targetProfileId: null, targetContainerSelection: 'automatic', playbackPolicy: 'allow-transcoding', transcodingEngine: 'ffmpeg' },
+                ...context, targetContainerSelection: 'automatic', transcodingEngine: 'ffmpeg' },
             })
             const task = await waitTask(submitted.taskId)
             const saved = task.result?.preflightId ? await call('getShowPreflight', task.result.preflightId) : null
@@ -672,6 +687,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
               preflightId: saved?.result?.preflightId, capabilityFingerprint: saved?.result?.capabilityFingerprint,
               cacheKey: measurement?.cacheKey, complete: cache?.complete ?? false, decision: plan?.decisionStatus,
               reason: plan?.reason, estimatedSavingsBytes: plan?.estimatedSavingsBytes, selected, candidates,
+              playbackTarget: plan?.targetProfile, plannedPlaybackCompatibility: plan?.targetCompatibility,
               resources: await endResources(),
               candidateCount: candidates.length, recordedEncodeMs: candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
                 ? candidates.reduce((sum, candidate) => sum + candidate.encodingDurationMs, 0) : null }
@@ -696,6 +712,9 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
                 const actualBytes = (await stat(sibling)).size
                 assert.ok(actualBytes < entry.bytes && actualBytes === execution.result?.outputBytes, 'Actual size does not match verified positive savings')
                 assert.ok(execution.result?.qualityVerification, 'Production output quality verification is missing')
+                if (context.targetProfileId !== null) {
+                  assert.equal(execution.result?.playbackVerification?.profileId, context.targetProfileId, 'Production output playback evidence is missing')
+                }
                 const directory = path.join(outputs, String(pairIndex) + '-' + arm)
                 await mkdir(directory)
                 const output = path.join(directory, 'output' + extension)
@@ -744,6 +763,14 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
       independentPassed: arms.filter(arm => arm.execution?.independent?.status === 'passed').length,
       independentUnavailable: arms.filter(arm => arm.execution?.independent?.status === 'unavailable').length,
       independentFailed: arms.filter(arm => ['failed', 'quality_failed'].includes(arm.execution?.independent?.status)).length }
+    report.playbackCoverage = playbackContexts.map(context => {
+      const matchingPairs = report.pairs.filter(pair => pair.targetProfileId === context.targetProfileId && pair.playbackPolicy === context.playbackPolicy)
+      const outcomes = matchingPairs.flatMap(pair => Object.values(pair.arms))
+      return { ...context, pairs: matchingPairs.length, accepted: outcomes.filter(arm => arm.decision === 'sample_required').length,
+        executed: outcomes.filter(arm => arm.execution?.task.status === 'completed').length,
+        rejected: outcomes.filter(arm => arm.decision !== 'sample_required').length,
+        playbackVerified: outcomes.filter(arm => arm.execution?.task.result?.playbackVerification?.profileId === context.targetProfileId).length }
+    })
     report.status = 'collected'
   } catch (error) {
     failure = error
