@@ -5,6 +5,7 @@ import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { TranscodingService } from '@main/services/TranscodingService'
 import { getDatabase } from '@main/database/getDatabase'
+import { getQualityAnalyzer } from '@main/services/QualityAnalyzer'
 import type { ActivationJournal, SiblingCopyJournal } from '@main/services/transcoding/ActivationJournal'
 import type { MediaRemuxJob } from '@main/database/repositories/MediaRemuxJobRepository'
 
@@ -13,6 +14,12 @@ vi.mock('@main/services/StatsCacheService', () => ({
 }))
 
 vi.mock('@main/database/getDatabase')
+vi.mock('@main/services/QualityAnalyzer', () => ({
+  getQualityAnalyzer: vi.fn(() => ({
+    loadThresholdsFromDatabase: vi.fn(async () => undefined),
+    analyzeMediaItem: vi.fn(async () => ({ media_item_id: 7, tier_score: 85 })),
+  })),
+}))
 vi.mock('@main/services/LoggingService', () => ({
   getLoggingService: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }))
@@ -42,6 +49,7 @@ describe('Activation rollback recovery', () => {
     vi.mocked(getDatabase).mockReturnValue({
       isInitialized: true,
       media: { updatePathAndStats: vi.fn(async () => undefined) },
+      getMediaItem: vi.fn(() => ({ id: 7, file_path: inputPath })),
       getSettingsByPrefix: vi.fn(async () => ({ ...settings })),
       setSetting: vi.fn(async (name: string, value: string) => { settings[name] = value }),
       deleteSetting: vi.fn(async (name: string) => { if (failDelete) throw new Error('Injected journal deletion failure'); delete settings[name] }),
@@ -205,6 +213,23 @@ describe('Activation rollback recovery', () => {
     await expect(recover()).resolves.toEqual({ ffmpeg: true })
     expect(settings[key]).toBeUndefined()
     await expect(fs.readFile(journal.targetPath, 'utf8')).resolves.toBe('output')
+    expect(getDatabase().media.updatePathAndStats).toHaveBeenCalledWith(7, journal.inputPath, journal.targetPath, expect.objectContaining({ filePath: journal.targetPath, fileSizeBytes: 6, fileAnalysisFingerprint: expect.objectContaining({ size: 6 }) }), expect.objectContaining({ media_item_id: 7, tier_score: 85 }))
+  })
+  it('does not promote or remove the original when scoring fails, and retries recovery', async () => {
+    journal.phase = 'output_activated'
+    settings[key] = JSON.stringify(journal)
+    await fs.writeFile(journal.targetPath, 'output')
+    await fs.writeFile(journal.quarantinePath, 'original')
+    const analyzer = getQualityAnalyzer()
+    vi.mocked(analyzer.analyzeMediaItem).mockRejectedValueOnce(new Error('score rejected'))
+    vi.mocked(getQualityAnalyzer).mockReturnValueOnce(analyzer)
+    await expect(recover()).rejects.toThrow('score rejected')
+    expect(job.status).toBe('verified')
+    expect(settings[key]).toBeDefined()
+    await expect(fs.readFile(journal.quarantinePath, 'utf8')).resolves.toBe('original')
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    expect(job.status).toBe('promoted')
+    expect(settings[key]).toBeUndefined()
   })
   it('does not reactivate a source already restored by an older rollback', async () => {
     journal.phase = 'source_quarantined'
