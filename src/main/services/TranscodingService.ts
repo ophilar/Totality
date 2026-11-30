@@ -26,6 +26,7 @@ import type { QueuedTask } from '@main/types/taskQueue'
 import { getStatsCacheService } from './StatsCacheService'
 import { getQualityAnalyzer } from './QualityAnalyzer'
 import { OptimizationCandidateService, type OptimizationCandidateReason } from './OptimizationCandidateService'
+import { resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
 import { buildCandidateLadder, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, nextCandidateSearch, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MAX_MEASURED_CANDIDATES_PER_PRESET, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
@@ -469,14 +470,8 @@ export class TranscodingService {
   }
 
   async discoverShowOptimization(request: ShowTranscodeRequest): Promise<ShowOptimizationDiscovery> {
-    if (!request.sourceId.trim()) throw new Error('Source ID is required')
-    if (request.mediaItemId === undefined && (!request.seriesTitle?.trim() || !request.seriesIdentityKey?.trim() || !request.libraryId?.trim())) throw new Error('TV series identity and library are required')
     const discoveryStartedAt = performance.now()
-    const items: MediaItem[] = request.mediaItemId === undefined
-      ? getDatabase().getMediaItems({ type: 'episode', sourceId: request.sourceId, libraryId: request.libraryId })
-        .filter(item => item.series_identity_key === request.seriesIdentityKey &&
-          (request.seasonNumber === undefined || item.season_number === request.seasonNumber))
-      : [getDatabase().getMediaItem(request.mediaItemId)].filter((item): item is MediaItem => item !== null)
+    const items: MediaItem[] = resolveOptimizationScope(getDatabase(), request)
     const capabilities = await this.getCapabilities()
     await getQualityAnalyzer().loadThresholdsFromDatabase()
     const av1CodecCapabilities = capabilities.encodingMatrix.codecs.find(codec => codec.codec === 'av1')
@@ -772,30 +767,18 @@ export class TranscodingService {
         return saved.result
       }
     }
-    if (!request.sourceId.trim()) throw new Error('Source ID is required')
-    if (request.mediaItemId === undefined && (!request.seriesTitle?.trim() || !request.seriesIdentityKey?.trim() || !request.libraryId?.trim())) throw new Error('TV series identity and library are required')
+    validateOptimizationScope(request)
     const profileId = request.options.targetProfileId === undefined
       ? await getDatabase().getSetting(SETTING_KEYS.optimization_default_target_profile_id)
       : request.options.targetProfileId
     const targetProfile = profileId == null ? undefined : (await getDatabase().playbackTargetProfiles.get(profileId) ?? undefined)
     if (profileId != null && !targetProfile) throw new Error(`Playback target profile ${profileId} was not found`)
     if (!targetProfile && request.options.targetHdrFormat && request.options.optimizationMode !== 'remux_only') throw new Error('HDR format conversion requires a selected playback target.')
-    const scopedItems: MediaItem[] = request.mediaItemId === undefined
-      ? getDatabase().getMediaItems({ type: 'episode', sourceId: request.sourceId, libraryId: request.libraryId })
-        .filter(item => item.series_identity_key === request.seriesIdentityKey &&
-          (request.seasonNumber === undefined || item.season_number === request.seasonNumber))
-      : [getDatabase().getMediaItem(request.mediaItemId)].filter((item): item is MediaItem => item !== null)
+    const scopedItems: MediaItem[] = resolveOptimizationScope(getDatabase(), request)
     const selectedMediaItemIds = request.selectedMediaItemIds === undefined ? undefined : new Set(request.selectedMediaItemIds)
     const episodes = selectedMediaItemIds ? scopedItems.filter(item => item.id !== undefined && selectedMediaItemIds.has(item.id)) : scopedItems
     if (selectedMediaItemIds && episodes.length !== selectedMediaItemIds.size) throw new Error('One or more selected optimization candidates no longer belong to this scope. Discover candidates again.')
     if (episodes.length === 0) throw new Error(request.seasonNumber === undefined ? 'No local episodes were found for the selected show' : `No local episodes were found for season ${request.seasonNumber}`)
-    if (request.mediaItemId !== undefined && (
-      episodes[0].source_id !== request.sourceId ||
-      (request.libraryId !== undefined && episodes[0].library_id !== request.libraryId) ||
-      (request.seriesIdentityKey !== undefined && episodes[0].series_identity_key !== request.seriesIdentityKey)
-    )) {
-      throw new Error('The selected episode does not belong to the requested series and source')
-    }
     const scope = request.mediaItemId === undefined ? request.seasonNumber === undefined ? 'series' : 'season' : episodes[0].type === 'movie' ? 'movie' : 'episode'
     getLoggingService().info('[TVOptimization]', `Preflight started: scope=${scope}, series=${request.seriesIdentityKey ?? 'n/a'}, season=${request.seasonNumber ?? 'all'}, mediaItem=${request.mediaItemId ?? 'all'}, source=${request.sourceId}, library=${request.libraryId ?? 'n/a'}, mode=${request.options.optimizationMode ?? 'unspecified'}, codec=${request.options.targetCodec ?? 'unspecified'}, qualityProfile=${request.options.qualityProfile ?? 'unspecified'}, encoderPolicy=${request.options.encoderPolicy ?? 'unspecified'}, container=${request.options.targetContainer ?? 'automatic'}, containerSelection=${request.options.targetContainerSelection ?? 'unspecified'}, gpu=${request.options.gpuId ?? 'selected'}`)
     const batchId = operation?.batchId ?? `batch_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
