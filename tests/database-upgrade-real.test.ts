@@ -181,3 +181,41 @@ test('clears only the exact preflight request artifacts through the shared produ
     service.close()
   }
 })
+
+test('publication persists verified output size and current stream metadata through the typed database accessor', () => {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-publication-metadata-'))
+  const databasePath = join(temporaryDirectory, 'totality-v2.db')
+  const service = new BetterSQLiteService(databasePath)
+  service.initialize()
+  const inspect = new Database(databasePath)
+  try {
+    inspect.prepare('INSERT INTO media_sources (source_id, source_type, display_name) VALUES (?, ?, ?)').run('publication-source', 'plex', 'Test Source')
+    const row = inspect.prepare(`INSERT INTO media_items (
+      source_id, source_type, plex_id, title, type, file_path, file_size_bytes, duration_ms,
+      resolution, width, height, video_codec, video_bitrate_kbps, audio_codec, audio_channels,
+      audio_bitrate_kbps, subtitle_tracks
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      'publication-source', 'plex', 'film-1', 'Film', 'movie', '/old.mkv', 10000, 1000,
+      '1080p', 1920, 1080, 'h264', 6000, 'aac', 2, 192, '[{"index":5,"codec":"subrip"}]',
+    )
+    const id = Number(row.lastInsertRowid)
+    const analysis = {
+      success: true, filePath: '/temporary.mkv', fileSizeBytes: 7000, durationMs: 1000,
+      sourceFingerprint: { size: 7000, mtimeMs: 1, sha256: 'a'.repeat(64) },
+      video: { index: 0, codec: 'hevc', width: 1920, height: 1080, bitrateKbps: 4000 },
+      audioTracks: [{ index: 1, codec: 'aac', channels: 2, bitrateKbps: 128, isDefault: true, hasObjectAudio: false }],
+      subtitleTracks: [],
+    }
+    service.media.updatePathAndStats(id, '/new.mkv', analysis)
+    const updated = service.getMediaItem(id)!
+    expect(updated).toMatchObject({ file_path: '/new.mkv', file_size_bytes: 7000, video_codec: 'hevc', audio_bitrate_kbps: 128 })
+    expect(JSON.parse(updated.audio_tracks!)[0]).toMatchObject({ index: 1, streamIndex: 1, bitrate: 128 })
+    expect(JSON.parse(updated.subtitle_tracks!)).toEqual([])
+    expect(JSON.parse(updated.deep_analysis!)).toMatchObject({ filePath: '/new.mkv', fileSizeBytes: 7000 })
+    expect(() => service.media.updatePathAndStats(id, '/invalid.mkv', { ...analysis, sourceFingerprint: undefined, fileSizeBytes: undefined })).toThrow('valid file size')
+    expect(service.getMediaItem(id)?.file_path).toBe('/new.mkv')
+  } finally {
+    inspect.close()
+    service.close()
+  }
+})

@@ -55,10 +55,11 @@ function queuePreflight(requestId: string, preflightRequest: ShowTranscodeReques
   const mediaItem = preflightRequest.mediaItemId === undefined
     ? null
     : getDatabase().media.getItemById(preflightRequest.mediaItemId)
+  if (preflightRequest.mediaItemId !== undefined && !mediaItem) throw new Error('Optimization media item was not found')
   const seriesTitle = preflightRequest.seriesTitle ?? mediaItem?.series_title
   const target = mediaItem?.type === 'movie'
     ? `movie: ${formatMediaDisplayName(mediaItem)}${mediaItem.year ? ` (${mediaItem.year})` : ''}`
-    : preflightRequest.mediaItemId !== undefined
+    : mediaItem
       ? `TV episode: ${formatMediaDisplayName(mediaItem, seriesTitle) || `media item ${preflightRequest.mediaItemId}`}`
       : preflightRequest.seasonNumber !== undefined
         ? `TV season: ${seriesTitle ? `${seriesTitle} · ` : ''}Season ${preflightRequest.seasonNumber}`
