@@ -535,3 +535,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.3 checkpoint — typed mutation and recovery contracts
 
 - Twelve additional flat write, notification, search and statistics contracts now use the actual SQLite implementation signatures. Seven previously implicit optimization and completeness operations are explicitly typed. Removed unnecessary casts on series completeness writes using the existing typed identity field. Reviewed relevant validation schemas, quality/completeness and queue callers. Remaining broad media-query types and catch-all removal require complete consumer reconciliation; checkout retry again failed to resolve github.com, so compile and runtime verification remain pending.
+
+### R1.3 checkpoint — explicit database API surface
+
+- Media item query/count types now derive from BetterSQLiteService. Removed the unrestricted database index signature and explicitly typed fifteen remaining public backend methods that were previously reachable only through it. Existing named contracts and capabilities are retained. Compared the interface against the backend method inventory and reviewed representative media-query, queue, provider and completeness consumers. This completes the explicit flat API surface at source level; executable checking may reveal consumers relying on previously unchecked calls. No native tests were run because this environment cannot resolve github.com and has Node 22 rather than the branch's required Node 26.

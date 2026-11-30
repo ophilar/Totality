@@ -51,14 +51,12 @@ export interface DatabaseServiceInterface {
   setTmdbCache(key: string, data: string): void | Promise<void>
 
   // --- Media Items ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getMediaItems(filters?: any, projection?: 'card'): any[]
+  getMediaItems: BetterSQLiteService['getMediaItems']
   getMediaItem(id: number): MediaItem | null
   getMediaItemByPath: BetterSQLiteService['getMediaItemByPath']
   getMediaItemByProviderId(providerId: string, sourceId?: string): MediaItem | null
   getMediaItemsByTmdbIds(tmdbIds: string[]): Map<string, MediaItem>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  countMediaItems(filters?: any): number
+  countMediaItems: BetterSQLiteService['countMediaItems']
   getMediaItemsCountBySource(sourceId: string): number
   upsertMediaItem: BetterSQLiteService['upsertMediaItem']
   deleteMediaItem(id: number): void | Promise<void>
@@ -274,7 +272,19 @@ export interface DatabaseServiceInterface {
   getQualityScoresForSource: BetterSQLiteService['getQualityScoresForSource']
   getSeriesCompletenessByIdentity: BetterSQLiteService['getSeriesCompletenessByIdentity']
 
-  // Catch-all for remaining untyped methods — gradually remove as methods are typed above
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  [key: string]: any
+  updatePathAndStats: BetterSQLiteService['updatePathAndStats']
+  updateDeepAnalysisByPath: BetterSQLiteService['updateDeepAnalysisByPath']
+  getRawSettings: BetterSQLiteService['getRawSettings']
+  getPendingDuplicates: BetterSQLiteService['getPendingDuplicates']
+  upsertDuplicate: BetterSQLiteService['upsertDuplicate']
+  resolveDuplicate: BetterSQLiteService['resolveDuplicate']
+  getDuplicateById: BetterSQLiteService['getDuplicateById']
+  cleanupOrphanedMusicData: BetterSQLiteService['cleanupOrphanedMusicData']
+  upsertQualityScores: BetterSQLiteService['upsertQualityScores']
+  getRawMediaSources: BetterSQLiteService['getRawMediaSources']
+  getMusicTracksByAlbumIds: BetterSQLiteService['getMusicTracksByAlbumIds']
+  setSeriesOriginalLanguage: BetterSQLiteService['setSeriesOriginalLanguage']
+  updateMovieWithTMDBId: BetterSQLiteService['updateMovieWithTMDBId']
+  removeStaleMediaItems: BetterSQLiteService['removeStaleMediaItems']
+  pruneNotifications: BetterSQLiteService['pruneNotifications']
 }
