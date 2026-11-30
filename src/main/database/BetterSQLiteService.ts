@@ -110,7 +110,7 @@ export class BetterSQLiteService {
       getItemById: (id: number) => this.getMediaItemById(id),
       getItemByPath: (filePath: string) => this.getMediaItemByPath(filePath),
       setSeriesOriginalLanguage: (tmdbId: string, language: string) => this.setSeriesOriginalLanguage(tmdbId, language),
-      updatePathAndStats: (id: number, filePath: string, analysis: FileAnalysisResult) => this.updatePathAndStats(id, filePath, analysis),
+      updatePathAndStats: (id: number, sourcePath: string, targetPath: string, analysis: FileAnalysisResult) => this.updatePathAndStats(id, sourcePath, targetPath, analysis),
       getQualityScoreByMediaId: (id: number) => this.getQualityScore(id),
       upsertQualityScore: (score: QualityScore) => this.upsertQualityScore(score),
       upsertQualityScores: (scores: QualityScore[]) => this.upsertQualityScores(scores),
@@ -123,42 +123,70 @@ export class BetterSQLiteService {
     }
   }
 
-  updatePathAndStats(mediaItemId: number, newPath: string, analysis: FileAnalysisResult): void {
+  /** Apply a journal-verified replacement to the canonical record and exact edition atomically. */
+  updatePathAndStats(mediaItemId: number, sourcePath: string, newPath: string, analysis: FileAnalysisResult): void {
     if (!this.db) throw new Error('Database not initialized')
     const size = analysis.sourceFingerprint?.size ?? analysis.fileSizeBytes
     if (!analysis.success || size === undefined || !Number.isSafeInteger(size) || size <= 0) {
       throw new Error('Media publication requires successful analysis and a valid file size')
     }
+    if (!path.isAbsolute(sourcePath) || !path.isAbsolute(newPath)) {
+      throw new Error('Media publication requires absolute source and target paths')
+    }
     const video = analysis.video
     const audio = analysis.audioTracks[0]
     const deepAnalysis = JSON.stringify({ ...analysis, filePath: newPath, fileSizeBytes: size })
     const audioTracks = analysis.audioTracks.map(track => ({ ...track, streamIndex: track.index, bitrate: track.bitrateKbps ?? 0 }))
-    this.db.prepare(`
-      UPDATE media_items SET
-        file_path = ?, file_size_bytes = ?, duration_ms = ?, resolution = ?, width = ?, height = ?,
-        video_codec = ?, video_bitrate_kbps = ?, audio_codec = ?, audio_channels = ?, audio_bitrate_kbps = ?,
-        deep_analysis = COALESCE(?, deep_analysis),
-        deep_analysis_at = CASE WHEN ? IS NOT NULL THEN datetime('now') ELSE deep_analysis_at END,
-        audio_tracks = ?, subtitle_tracks = ?, updated_at = datetime('now')
-      WHERE id = ?
-    `).run(
-      newPath,
-      size,
-      analysis.durationMs ?? 0,
-      video?.width && video.height ? `${video.width}x${video.height}` : 'unknown',
-      video?.width ?? 0,
-      video?.height ?? 0,
-      video?.codec ?? 'unknown',
-      video?.bitrateKbps ?? 0,
-      audio?.codec ?? 'unknown',
-      audio?.channels ?? 0,
-      audio?.bitrateKbps ?? 0,
-      deepAnalysis,
-      deepAnalysis,
-      JSON.stringify(audioTracks),
-      JSON.stringify(analysis.subtitleTracks),
-      mediaItemId,
-    )
+    // Identical stream/file evidence for parent and edition. Optional values are
+    // cleared when absent from the verified output rather than inherited from the input.
+    const metadata = {
+      file_path: newPath,
+      file_size_bytes: size,
+      duration_ms: analysis.durationMs ?? 0,
+      resolution: video?.width && video.height ? `${video.width}x${video.height}` : 'unknown',
+      width: video?.width ?? 0,
+      height: video?.height ?? 0,
+      video_codec: video?.codec ?? 'unknown',
+      video_bitrate_kbps: video?.bitrateKbps ?? 0,
+      audio_codec: audio?.codec ?? 'unknown',
+      audio_channels: audio?.channels ?? 0,
+      audio_bitrate_kbps: audio?.bitrateKbps ?? 0,
+      video_frame_rate: video?.frameRate ?? null,
+      color_bit_depth: video?.bitDepth ?? null,
+      hdr_format: video?.hdrFormat ?? null,
+      color_space: video?.colorSpace ?? null,
+      video_profile: video?.profile ?? null,
+      video_level: video?.level ?? null,
+      audio_profile: audio?.profile ?? null,
+      audio_sample_rate: audio?.sampleRate ?? null,
+      has_object_audio: analysis.audioTracks.some(track => track.hasObjectAudio) ? 1 : 0,
+      audio_tracks: JSON.stringify(audioTracks),
+      subtitle_tracks: JSON.stringify(analysis.subtitleTracks),
+      container: analysis.container ?? null,
+      file_mtime: analysis.sourceFingerprint?.mtimeMs ?? null,
+    }
+    const assignments = Object.keys(metadata).map(column => `${column} = ?`).join(', ')
+    const values = Object.values(metadata)
+    const samePath = (left: string, right: string) => path.relative(left, right) === ''
+    const db = this.db
+    db.transaction(() => {
+      const parent = this.getMediaItem(mediaItemId)
+      if (!parent || (!samePath(parent.file_path, sourcePath) && !samePath(parent.file_path, newPath))) {
+        throw new Error('Media publication source no longer owns the canonical media record')
+      }
+      const versions = this.getMediaItemVersions(mediaItemId)
+      const matching = versions.filter(version => samePath(version.file_path, sourcePath) || samePath(version.file_path, newPath))
+      if (matching.length > 1 || (versions.length > 0 && matching.length !== 1)) {
+        throw new Error('Media publication has conflicting or missing edition ownership')
+      }
+      if (matching.length === 1) {
+        db.prepare(`UPDATE media_item_versions SET ${assignments}, updated_at = datetime('now') WHERE id = ? AND media_item_id = ?`)
+          .run(...values, matching[0].id, mediaItemId)
+      }
+      db.prepare(`UPDATE media_items SET ${assignments}, dolby_vision_profile = ?, deep_analysis = ?,
+        deep_analysis_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`)
+        .run(...values, video?.dolbyVisionProfile ?? null, deepAnalysis, mediaItemId)
+    })()
   }
 
   updateDeepAnalysisByPath(filePath: string, analysis: unknown, timestamp?: string): void {
