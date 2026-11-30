@@ -1833,14 +1833,8 @@ export class TranscodingService {
     return undefined
   }
 
-  private async assertAuthorizedItem(mediaItemId: number): Promise<MediaItem> {
-    const db = getDatabase()
-    const item = db.getMediaItem(mediaItemId)
-    if (!item?.file_path || !item.source_id) throw new Error('Media item has no local source path')
-    const source = await db.getMediaSource(item.source_id)
-    if (!source) throw new Error('Media source was not found')
-    MediaPathAuthorization.assertMediaAuthorized(item, source)
-    return item
+  private assertAuthorizedItem(mediaItemId: number): Promise<MediaItem> {
+    return MediaPathAuthorization.resolveAuthorizedMediaItem(getDatabase(), mediaItemId)
   }
 
   private async ensureInitialized(): Promise<void> {
