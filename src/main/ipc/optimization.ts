@@ -20,6 +20,8 @@ const pendingRecord = z.object({
   state: z.string()
 })
 
+export type PendingOptimizationRecord = { key: string; value: z.infer<typeof pendingRecord> }
+
 async function readCurrentAnalysis(item: MediaItem): Promise<{
   analysis?: FileAnalysisResult
   rejectionReason: string
@@ -40,7 +42,7 @@ async function readCurrentAnalysis(item: MediaItem): Promise<{
 export function registerOptimizationHandlers() {
   const db = getDatabase()
 
-  createIpcHandler(IPC_CHANNELS.optimizationGetPending, async () => {
+  createIpcHandler(IPC_CHANNELS.optimizationGetPending, async (): Promise<PendingOptimizationRecord[]> => {
     const settings = await db.config.getAllSettings()
     return Object.entries(settings)
       .filter(([key]) => key.startsWith('optimization.pending.'))

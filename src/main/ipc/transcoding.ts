@@ -134,8 +134,8 @@ export function registerTranscodingHandlers(): void {
     return await getTranscodingService().checkAvailability()
   })
 
-  createIpcHandler(IPC_CHANNELS.transcodingGetCapabilities, async () => {
-    return await getTranscodingService().getCapabilities()
+  createValidatedIpcHandler(IPC_CHANNELS.transcodingGetCapabilities, z.boolean().optional(), async (refresh) => {
+    return await getTranscodingService().getCapabilities({ refresh })
   })
 
   createIpcHandler(IPC_CHANNELS.transcodingRefreshCapabilities, async () => {

@@ -547,3 +547,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.4 checkpoint — renderer subscription ownership and typed responses
 
 - Web event subscriptions now retain separate registrations even for the same callback or aliases of one channel, matching Electron's listener ownership and cleanup semantics. Dispatch snapshots listeners; cleanup is idempotent and removes empty channel entries. Reconnect and session validation use shared IPC channel constants. Typed existing remux preflight, retention recommendation, discard and availability responses against their implementation. Added web transport subscription regression. Compile and live Electron/browser verification remain pending.
+
+### R1.4 checkpoint — optimization renderer response and refresh contracts
+
+- The existing optional capability-refresh argument now reaches the service through boolean validation, preserving the dedicated refresh route. Pending optimization responses derive from the persisted record schema; decision, scoped episode, completeness, and media lookup results use existing domain types. Corrected the quality-score write response to void (actual backend behavior), removed redundant single-item decision/media casts. Added capability route contract regression. No new UI, channels, or optimization policies. Compile and native acceptance pending.
