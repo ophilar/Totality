@@ -579,3 +579,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.2 checkpoint — refreshed grouped movie ownership
 
 - Scoped parent indexes now include stored disabled-library entries and replace stale identity keys when metadata changes. Incremental merges retain edition path and provider aliases; complete replacements refresh them. Kodi and Jellyfin/Emby reject a second distinct full-inventory group resolving to an already persisted parent rather than overwriting its edition inventory. Added ownership refresh regression. These are source-level corrections; native verification remains pending.
+
+### R3 checkpoint — discovery/preflight scope parity
+
+- Consolidated registered media scope resolution across metadata discovery and reviewed preflight. Single-item discovery now rejects missing or mismatched source/library/series/season identity before reporting candidates; the same checks govern preflight. Existing series/season filters, candidate selection and execution authorization remain in place. Added shared scope regressions. Executable verification is still blocked (GitHub DNS and Node 22 versus required Node 26); no codec or quality policy changes made.
