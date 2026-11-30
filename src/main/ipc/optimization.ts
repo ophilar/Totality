@@ -11,6 +11,7 @@ import { getLoggingService } from '@main/services/LoggingService'
 import { getQualityAnalyzer } from '@main/services/QualityAnalyzer'
 import { validatePersistedFileAnalysis } from '@main/services/utils/PersistedFileAnalysis'
 import type { FileAnalysisResult } from '@main/services/MediaFileAnalyzer'
+import type { MediaItem } from '@main/types/database'
 
 const pendingRecord = z.object({
   requestedAt: z.string(),
@@ -19,15 +20,7 @@ const pendingRecord = z.object({
   state: z.string()
 })
 
-async function getMediaItemAndSource(db: ReturnType<typeof getDatabase>, mediaItemId: number) {
-  const item = await db.media.getItemById(mediaItemId)
-  if (!item || !item.file_path || !item.source_id) throw new Error('Media item has no local source path')
-  const source = await db.sources.getSourceById(item.source_id)
-  if (!source) throw new Error('Media source was not found')
-  return { item: item as typeof item & { id: number; file_path: string }, source }
-}
-
-async function readCurrentAnalysis(item: Awaited<ReturnType<ReturnType<typeof getDatabase>['media']['getItemById']>> & { file_path: string }): Promise<{
+async function readCurrentAnalysis(item: MediaItem): Promise<{
   analysis?: FileAnalysisResult
   rejectionReason: string
 }> {
@@ -64,7 +57,7 @@ export function registerOptimizationHandlers() {
   createValidatedIpcHandler(IPC_CHANNELS.optimizationGetRemuxJob, z.number().int().positive(), async mediaItemId => db.mediaRemuxJobs.getLatest(mediaItemId))
 
   createValidatedIpcHandler(IPC_CHANNELS.optimizationGetDecision, z.number().int().positive(), async mediaItemId => {
-    const { item, source } = await getMediaItemAndSource(db, mediaItemId)
+    const { item, source } = await MediaPathAuthorization.resolveMediaSource(db, mediaItemId)
 
     try {
       MediaPathAuthorization.assertMediaAuthorized(item, source)

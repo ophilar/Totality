@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { MediaItem, MediaSource } from '@main/types/database'
 import { MediaPathAuthorization } from '@main/services/MediaPathAuthorization'
 
 describe('MediaPathAuthorization', () => {
@@ -107,5 +108,33 @@ describe('MediaPathAuthorization', () => {
     const authorization = new MediaPathAuthorization(['C:/media'])
     expect(authorization.isAuthorized('C:/movie\0.mkv')).toBe(false)
     expect(() => authorization.assertAuthorized('C:/movie\0.mkv')).toThrow('contains null bytes')
+  })
+})
+
+describe('registered media authorization', () => {
+  const item = { id: 7, source_id: 'registered', file_path: 'C:/library/movie.mkv' } as MediaItem
+  const source = { source_id: 'registered', connection_config: JSON.stringify({ folderPath: 'C:/library' }) } as MediaSource
+
+  it('uses the item owning source and the same path authorization for execution and preview', async () => {
+    const db = { getMediaItem: vi.fn(() => item), getMediaSource: vi.fn(async () => source) }
+    await expect(MediaPathAuthorization.resolveMediaSource(db, 7)).resolves.toEqual({ item, source })
+    await expect(MediaPathAuthorization.resolveAuthorizedMediaItem(db, 7)).resolves.toBe(item)
+    expect(db.getMediaItem).toHaveBeenCalledWith(7)
+    expect(db.getMediaSource).toHaveBeenCalledWith('registered')
+  })
+
+  it('rejects missing media or source without authorizing an unrelated path', async () => {
+    const absentItem = { getMediaItem: vi.fn(() => null), getMediaSource: vi.fn(async () => source) }
+    await expect(MediaPathAuthorization.resolveAuthorizedMediaItem(absentItem, 7)).rejects.toThrow('no local source path')
+    expect(absentItem.getMediaSource).not.toHaveBeenCalled()
+    const absentSource = { getMediaItem: vi.fn(() => item), getMediaSource: vi.fn(async () => null) }
+    await expect(MediaPathAuthorization.resolveAuthorizedMediaItem(absentSource, 7)).rejects.toThrow('Media source was not found')
+  })
+
+  it('allows decision callers to report an unauthorized item but rejects execution', async () => {
+    const outside = { ...item, file_path: 'C:/library-private/movie.mkv' }
+    const db = { getMediaItem: vi.fn(() => outside), getMediaSource: vi.fn(async () => source) }
+    await expect(MediaPathAuthorization.resolveMediaSource(db, 7)).resolves.toEqual({ item: outside, source })
+    await expect(MediaPathAuthorization.resolveAuthorizedMediaItem(db, 7)).rejects.toThrow('outside registered library roots')
   })
 })
