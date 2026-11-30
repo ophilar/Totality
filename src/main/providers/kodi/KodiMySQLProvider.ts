@@ -35,7 +35,7 @@ import type {
   SourceConfig,
   ProviderType,
 } from '../base/MediaProvider'
-import type { MediaItemVersion, MusicArtist, MusicAlbum, MusicTrack } from '../../types/database'
+import type { MediaItemVersion, MusicTrack } from '../../types/database'
 import { extractVersionNames } from '../utils/VersionNaming'
 import {
   KodiMovieWithDetails,
