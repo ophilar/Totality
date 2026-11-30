@@ -54,7 +54,7 @@ export interface DatabaseServiceInterface {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getMediaItems(filters?: any, projection?: 'card'): any[]
   getMediaItem(id: number): MediaItem | null
-  getMediaItemByPath(filePath: string): MediaItem | null
+  getMediaItemByPath: BetterSQLiteService['getMediaItemByPath']
   getMediaItemByProviderId(providerId: string, sourceId?: string): MediaItem | null
   getMediaItemsByTmdbIds(tmdbIds: string[]): Map<string, MediaItem>
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
