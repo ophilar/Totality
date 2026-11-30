@@ -120,10 +120,8 @@ export interface DatabaseServiceInterface {
 
   // --- TV Shows ---
   readonly tvShows: BetterSQLiteService['tvShows']
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getTVShows(filters?: any): any[]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  countTVShows(filters?: any): number
+  getTVShows: BetterSQLiteService['getTVShows']
+  countTVShows: BetterSQLiteService['countTVShows']
   countTVEpisodes(filters?: TVShowFilters): number
   getEpisodes(seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string): MediaItem[]
   getLetterOffset(schema: string, letter: string, filters?: Record<string, unknown>): number
@@ -164,10 +162,8 @@ export interface DatabaseServiceInterface {
 
   // --- Music Albums ---
   upsertMusicAlbum(album: Partial<MusicAlbum> & { title: string; source_id: string; provider_id: string }): number | Promise<number>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getMusicAlbums(filters?: any): MusicAlbum[]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  countMusicAlbums(filters?: any): number
+  getMusicAlbums: BetterSQLiteService['getMusicAlbums']
+  countMusicAlbums: BetterSQLiteService['countMusicAlbums']
   getMusicAlbumById(id: number): MusicAlbum | null
   getMusicAlbumByName(title: string, artistId: number): MusicAlbum | null
   updateMusicAlbumMbid(albumId: number, musicbrainzId: string): void | Promise<void>
@@ -175,8 +171,7 @@ export interface DatabaseServiceInterface {
 
   // --- Music Tracks ---
   upsertMusicTrack(track: Partial<MusicTrack> & { title: string; source_id: string; provider_id: string }): number | Promise<number>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getMusicTracks(filters?: any): any[]
+  getMusicTracks: BetterSQLiteService['getMusicTracks']
   countMusicTracks(filters?: MusicFilters): number
   getMusicTrackById(id: number): MusicTrack | null
   getMusicTrackByPath(filePath: string): MusicTrack | null
@@ -189,10 +184,8 @@ export interface DatabaseServiceInterface {
   // --- Music Quality ---
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   upsertMusicQualityScore(score: any): void | Promise<void>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getMusicQualityScore(albumId: number): any
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getAlbumsNeedingUpgrade(limit?: number, sourceId?: string): any[]
+  getMusicQualityScore: BetterSQLiteService['getMusicQualityScore']
+  getAlbumsNeedingUpgrade: BetterSQLiteService['getAlbumsNeedingUpgrade']
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getMusicStats(sourceId?: string, libraryId?: string): any
 
@@ -207,15 +200,11 @@ export interface DatabaseServiceInterface {
   getIncompleteAlbums(): AlbumCompleteness[]
 
   // --- Wishlist ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  addWishlistItem(item: any): number | Promise<number>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  addWishlistItemsBulk(items: any[]): number | Promise<number>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  updateWishlistItem(id: number, updates: any): void | Promise<void>
+  addWishlistItem: BetterSQLiteService['addWishlistItem']
+  addWishlistItemsBulk: BetterSQLiteService['addWishlistItemsBulk']
+  updateWishlistItem: BetterSQLiteService['updateWishlistItem']
   removeWishlistItem(id: number): void | Promise<void>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getWishlistItems(filters?: any): WishlistItem[]
+  getWishlistItems: BetterSQLiteService['getWishlistItems']
   getWishlistItemById(id: number): WishlistItem | null
   getWishlistCount(): number
   getWishlistCountsByReason(): Record<string, number>
@@ -243,20 +232,14 @@ export interface DatabaseServiceInterface {
   isExcluded(exclusionType: string, referenceId?: number, referenceKey?: string, parentKey?: string): boolean
 
   // --- Task History & Monitoring ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  saveTaskHistory(task: any): void
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getTaskHistory(limit?: number, offset?: number): any[]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  saveActivityLogEntry(entry: any): void
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getActivityLog(entryType?: string, limit?: number, offset?: number): any[]
+  saveTaskHistory: BetterSQLiteService['saveTaskHistory']
+  getTaskHistory: BetterSQLiteService['getTaskHistory']
+  saveActivityLogEntry: BetterSQLiteService['saveActivityLogEntry']
+  getActivityLog: BetterSQLiteService['getActivityLog']
   clearTaskHistory(): void
   clearActivityLog(entryType?: string): void
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  savePendingTasks(tasks: any[], paused: boolean, terminalHistory?: Parameters<DatabaseServiceInterface['saveTaskHistory']>[0][], review?: QueueReviewUpdate): void
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getPendingTasks(): any[]
+  savePendingTasks: BetterSQLiteService['savePendingTasks']
+  getPendingTasks: BetterSQLiteService['getPendingTasks']
   clearPreflightRequestArtifacts(requestId: string): void
   compareAndSetOptimizationReview(update: QueueReviewUpdate): void
   clearPendingTasks(): void

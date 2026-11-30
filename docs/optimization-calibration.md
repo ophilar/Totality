@@ -527,3 +527,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.3 checkpoint — authoritative database statistics and inventory types
 
 - Thirteen existing flat read methods now derive their signatures directly from the sole BetterSQLiteService backend instead of duplicate any return declarations. Includes library, storage, duplicates, health, recent media, source, completeness and wishlist reads. No runtime behavior changes. Remaining filter/write/history contracts and catch-all removal require consumer reconciliation and executable TypeScript verification; retain explicit evidence of the blocked checkout.
+
+### R1.3 checkpoint — typed query and queue persistence contracts
+
+- Seventeen TV, music, wishlist and task history/pending queue methods now inherit the sole backend's exact typed signatures. Validated IPC filter schemas and queue persistence/restoration call sites were inspected. This is source-level contract consolidation, not new behavior. Executable TypeScript verification is still blocked; remaining media write contracts and catch-all removal require checking their consumers.
