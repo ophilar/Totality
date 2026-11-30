@@ -523,3 +523,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.2 checkpoint — Kodi targeted edition persistence
 
 - Targeted SQLite Kodi scans now reuse the shared Kodi video inventory persistence, retaining the existing scoped movie-parent index throughout the request, merging edition rows rather than bypassing them, and scoring the canonical parent. Existing FFprobe enrichment, progress, per-file errors and cancellation remain. Added targeted-edition regression and completed shared inventory mocks for scan-safety tests. Executable verification pending.
+
+### R1.3 checkpoint — authoritative database statistics and inventory types
+
+- Thirteen existing flat read methods now derive their signatures directly from the sole BetterSQLiteService backend instead of duplicate any return declarations. Includes library, storage, duplicates, health, recent media, source, completeness and wishlist reads. No runtime behavior changes. Remaining filter/write/history contracts and catch-all removal require consumer reconciliation and executable TypeScript verification; retain explicit evidence of the blocked checkout.
