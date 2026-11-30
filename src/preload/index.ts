@@ -1,4 +1,5 @@
 import { IPC_CHANNELS } from '../shared/ipcChannels'
+import { RPC_ARGUMENTS } from '../shared/ipcArguments'
 import { contextBridge, ipcRenderer } from 'electron'
 // Import shared types from main process (type-only, no runtime code)
 import type { ConnectionTestResult } from '@main/types/ipc'
@@ -380,7 +381,7 @@ const electronAPI = {
   seriesGetAll: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetAll, sourceId),
   seriesGetIncomplete: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetIncomplete, sourceId),
   seriesGetStats: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetStats, sourceId),
-  seriesGetEpisodes: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodes, seriesIdentityKey, sourceId, undefined, libraryId),
+  seriesGetEpisodes: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodes, ...RPC_ARGUMENTS.seriesGetEpisodes(seriesIdentityKey, sourceId, libraryId)),
   seriesDelete: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.seriesDelete, id),
   tmdbGetMovieDetails: (tmdbId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.tmdbGetMovieDetails, tmdbId) as Promise<{ overview: string | null; releaseDate: string | null; runtime: number | null } | null>,
@@ -735,7 +736,7 @@ const electronAPI = {
   setVerboseLogging: (enabled: boolean) => ipcRenderer.invoke(IPC_CHANNELS.logsSetVerbose, enabled),
   isVerboseLogging: () => ipcRenderer.invoke(IPC_CHANNELS.logsIsVerbose),
   clientLog: (level: 'info' | 'warn' | 'error', source: string, message: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.logsClientLog, { level, source, message }),
+    ipcRenderer.invoke(IPC_CHANNELS.logsClientLog, ...RPC_ARGUMENTS.clientLog(level, source, message)),
   getFileLoggingSettings: () => ipcRenderer.invoke(IPC_CHANNELS.logsGetFileLoggingSettings),
   setFileLoggingSettings: (settings: { enabled?: boolean; retentionDays?: number }) =>
     ipcRenderer.invoke(IPC_CHANNELS.logsSetFileLoggingSettings, settings),
@@ -792,14 +793,14 @@ const electronAPI = {
   listPlaybackTargetProfiles: () => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesList),
   createPlaybackTargetProfile: (input: { name: string; definition: PlaybackTargetDefinition }) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesCreate, input),
   updatePlaybackTargetProfile: (input: { id: string; name: string; definition: PlaybackTargetDefinition }) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesUpdate, input),
-  duplicatePlaybackTargetProfile: (sourceId: string, name: string) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesDuplicate, { sourceId, name }),
+  duplicatePlaybackTargetProfile: (sourceId: string, name: string) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesDuplicate, ...RPC_ARGUMENTS.duplicatePlaybackTargetProfile(sourceId, name)),
   deletePlaybackTargetProfile: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesDelete, id),
   evaluatePlaybackCompatibility: (input: { mediaItemId: number; profileId: string }) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackCompatibilityEvaluate, input),
 
   // Optimization
   optimizationGetPending: () => ipcRenderer.invoke(IPC_CHANNELS.optimizationGetPending),
   optimizationGetDecision: (mediaItemId: number) => ipcRenderer.invoke(IPC_CHANNELS.optimizationGetDecision, mediaItemId),
-  startOptimizationCalibration: (requestId: string, includeAv1: boolean) => ipcRenderer.invoke(IPC_CHANNELS.transcodingStartCalibration, { requestId, includeAv1 }),
+  startOptimizationCalibration: (requestId: string, includeAv1: boolean) => ipcRenderer.invoke(IPC_CHANNELS.transcodingStartCalibration, ...RPC_ARGUMENTS.startOptimizationCalibration(requestId, includeAv1)),
   cleanupOptimizationArtifacts: () => ipcRenderer.invoke(IPC_CHANNELS.transcodingCleanupArtifacts),
 
   // TV Show Optimization & Preflight

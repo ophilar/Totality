@@ -8,6 +8,7 @@
 
 import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP, WEB_DENIED_CHANNELS } from '../../../shared/ipcChannelMap'
 import { IPC_CHANNELS } from '../../../shared/ipcChannels'
+import { RPC_ARGUMENTS, encodeRpcArguments } from '../../../shared/ipcArguments'
 
 // Image URL fields that may contain local server URLs needing proxy
 const IMAGE_URL_FIELDS = new Set([
@@ -170,7 +171,7 @@ function dispatchEvent(channel: string, args: unknown[]): void {
   }
 }
 
-function sendRpc(channel: string, args: unknown[]): Promise<unknown> {
+function sendRpc(channel: string, args: readonly unknown[]): Promise<unknown> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       reject(new Error('Not connected'))
@@ -182,7 +183,7 @@ function sendRpc(channel: string, args: unknown[]): Promise<unknown> {
       type: 'rpc',
       id,
       channel,
-      args,
+      ...encodeRpcArguments(args),
       token: sessionToken,
     }))
   })
@@ -273,7 +274,10 @@ function createApiProxy(): unknown {
       if (prop in RPC_CHANNEL_MAP) {
         const channel = RPC_CHANNEL_MAP[prop]
         if (WEB_DENIED_CHANNELS.has(channel)) return () => Promise.reject(new Error('Not available in web mode'))
-        return (...args: unknown[]) => sendRpc(channel, args)
+        const encode = Object.hasOwn(RPC_ARGUMENTS, prop)
+          ? RPC_ARGUMENTS[prop as keyof typeof RPC_ARGUMENTS] as (...args: never[]) => readonly unknown[]
+          : undefined
+        return (...args: unknown[]) => sendRpc(channel, encode ? encode(...args as never[]) : args)
       }
 
       // Unknown method — return a function that rejects
