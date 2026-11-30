@@ -539,3 +539,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.3 checkpoint — explicit database API surface
 
 - Media item query/count types now derive from BetterSQLiteService. Removed the unrestricted database index signature and explicitly typed fifteen remaining public backend methods that were previously reachable only through it. Existing named contracts and capabilities are retained. Compared the interface against the backend method inventory and reviewed representative media-query, queue, provider and completeness consumers. This completes the explicit flat API surface at source level; executable checking may reveal consumers relying on previously unchecked calls. No native tests were run because this environment cannot resolve github.com and has Node 22 rather than the branch's required Node 26.
+
+### R1.4 checkpoint — IPC application lifetime and desktop/web registration parity
+
+- Moved app-version RPC registration out of per-window construction into the once-per-application handler registration pass captured by web transport. This preserves desktop and web version lookup and prevents repeat registration on window recreation. Web settings/source filtering now uses the shared channel identifiers rather than repeated strings. Added a source-level regression comparing mapped invoke channels against main handler registrations and checking version registration within the capture pass. Remaining renderer request/response and historical channel audit, executable verification and real window/web acceptance remain open.
