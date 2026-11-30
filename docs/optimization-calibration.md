@@ -437,3 +437,8 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1/R6 checkpoint — unified registered media authorization
 
 - Optimization recommendations, direct parameter previews and measured execution now resolve the item and owning source through one typed lookup and use the existing path-authorization policy. Decision callers retain their structured unavailable result for authorization failure; execution/preview reject it. No root rules, source scope or IPC channel changed. Added regressions for owning-source identity, missing item/source and the decision/execution boundary. Integrated tests remain pending.
+
+### R1 checkpoint — Kodi database provider mapping consolidation
+
+- SQLite and MySQL/MariaDB Kodi providers now share one typed database-row metadata mapper for movies, episodes, audio streams, artists, albums and tracks. Preserved provider/source IDs, movie runtime fallback, episode coordinates, music IDs/mood/album classification and local versus remote artwork behavior. The SQLite provider alone supplies file size and derived bitrate evidence; MySQL remains metadata-only. Scanning, database connections, targeted updates and local FFprobe enhancement remain provider-owned.
+- Existing callers migrated to the shared mapper after comparing both implementations. Regression cases cover provider-specific output and common metadata. Source review only; full native/provider verification pending.

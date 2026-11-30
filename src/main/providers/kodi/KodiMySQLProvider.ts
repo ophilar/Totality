@@ -34,47 +34,26 @@ import type {
   ScanOptions,
   SourceConfig,
   ProviderType,
-  AudioStreamInfo,
 } from '../base/MediaProvider'
-import type { MediaItemVersion, MusicArtist, MusicAlbum, MusicTrack, AlbumType } from '../../types/database'
+import type { MediaItemVersion, MusicArtist, MusicAlbum, MusicTrack } from '../../types/database'
 import { extractVersionNames } from '../utils/VersionNaming'
 import {
   KodiMovieWithDetails,
   KodiEpisodeWithDetails,
   KodiSetWithDetails,
-  buildFilePath,
 } from './KodiDatabaseSchema'
 import {
   KodiMusicArtistResult,
   KodiMusicAlbumResult,
   KodiMusicSongResult,
-  parseTrackNumber,
-  buildMusicFilePath,
 } from './KodiMusicDatabaseSchema'
 import {
-  isLosslessCodec,
   calculateAlbumStats,
-  parseKodiMoodString,
-  guessCodecFromExtension,
 } from '../base/MusicScannerUtils'
-import {
-  normalizeVideoCodec,
-  normalizeAudioCodec,
-  normalizeResolution,
-  normalizeHdrFormat,
-  normalizeAudioChannels,
-  hasObjectAudio,
-} from '../../services/MediaNormalizer'
 import { MediaConverter } from '../../services/MediaConverter'
-import { estimateAudioBitrate, groupByMediaIdentity, selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
+import { groupByMediaIdentity, scoreVersion } from '../utils/ProviderUtils'
 
-// Type for audio stream query result
-interface KodiAudioStream {
-  idFile: number
-  codec: string | null
-  channels: number | null
-  language: string | null
-}
+import { KodiDatabaseMetadataMapper, type KodiAudioStream } from './KodiDatabaseMetadataMapper'
 
 // SQL Queries for MySQL (same as SQLite, both use standard SQL)
 const QUERY_MOVIES_WITH_DETAILS = `
@@ -247,6 +226,7 @@ const QUERY_MUSIC_SONG_COUNT = `SELECT COUNT(*) as count FROM song`
 export class KodiMySQLProvider implements MediaProvider {
   readonly providerType: ProviderType = 'kodi-mysql' as ProviderType
   readonly sourceId: string
+  private readonly metadataMapper: KodiDatabaseMetadataMapper
 
   private mysqlConfig: KodiMySQLConfig | null = null
   private readonly poolOwner = randomUUID()
@@ -258,6 +238,7 @@ export class KodiMySQLProvider implements MediaProvider {
 
   constructor(config: SourceConfig) {
     this.sourceId = config.sourceId || this.generateSourceId()
+    this.metadataMapper = new KodiDatabaseMetadataMapper(this.sourceId, 'kodi-mysql')
 
     // Load from connection config if provided
     if (config.connectionConfig) {
@@ -524,7 +505,7 @@ export class KodiMySQLProvider implements MediaProvider {
 
     return movies.map((movie) => {
       const audioStreams = audioStreamsByFile.get(movie.idFile)
-      return this.convertMovieToMetadata(movie, audioStreams)
+      return this.metadataMapper.convertMovieToMetadata(movie, audioStreams)
     })
   }
 
@@ -538,7 +519,7 @@ export class KodiMySQLProvider implements MediaProvider {
 
     return episodes.map((episode) => {
       const audioStreams = audioStreamsByFile.get(episode.idFile)
-      return this.convertEpisodeToMetadata(episode, audioStreams)
+      return this.metadataMapper.convertEpisodeToMetadata(episode, audioStreams)
     })
   }
 
@@ -552,14 +533,14 @@ export class KodiMySQLProvider implements MediaProvider {
       if (movies.length === 0) {
         throw new Error(`Movie not found: ${numId}`)
       }
-      return this.convertMovieToMetadata(movies[0])
+      return this.metadataMapper.convertMovieToMetadata(movies[0])
     } else if (type === 'episode') {
       const query = QUERY_EPISODES_WITH_DETAILS + ` WHERE e.idEpisode = ?`
       const episodes = await this.queryVideo<KodiEpisodeWithDetails>(query, [numId])
       if (episodes.length === 0) {
         throw new Error(`Episode not found: ${numId}`)
       }
-      return this.convertEpisodeToMetadata(episodes[0])
+      return this.metadataMapper.convertEpisodeToMetadata(episodes[0])
     }
 
     throw new Error(`Unknown item type: ${type}`)
@@ -740,234 +721,15 @@ export class KodiMySQLProvider implements MediaProvider {
   // AUDIO STREAM HELPERS
   // ============================================================================
 
-  // NOTE: detectObjectAudio and estimateAudioBitrate are now imported from
-  // MediaNormalizer/ProviderUtils. The duplicate private methods were removed.
-
-  private convertAudioStreams(
-    streams: KodiAudioStream[] | undefined,
-    title?: string
-  ): AudioStreamInfo[] {
-    if (!streams || streams.length === 0) return []
-
-    return streams.map((stream, index) => {
-      const hasObjAudio = hasObjectAudio(stream.codec, null, title, null)
-      const bitrate = estimateAudioBitrate(stream.codec, stream.channels)
-
-      return {
-        codec: normalizeAudioCodec(stream.codec) || 'Unknown',
-        channels: normalizeAudioChannels(stream.channels, undefined) || 2,
-        language: stream.language || undefined,
-        isDefault: index === 0,
-        bitrate,
-        hasObjectAudio: hasObjAudio,
-      }
-    })
-  }
-
   // ============================================================================
   // CONVERSION HELPERS
   // ============================================================================
-
-  private convertMovieToMetadata(movie: KodiMovieWithDetails, audioStreams?: KodiAudioStream[]): MediaMetadata {
-    const filePath = buildFilePath(movie.filepath || '', movie.filename || '')
-
-    const width = movie.videoWidth || 0
-    const height = movie.videoHeight || 0
-    const resolution = normalizeResolution(width, height)
-    const hdrFormat = normalizeHdrFormat(movie.hdrType, undefined, undefined, undefined, undefined)
-    const videoCodec = normalizeVideoCodec(movie.videoCodec)
-
-    let durationSeconds = movie.videoDuration || 0
-    if (!durationSeconds && movie.runtime && movie.runtime > 0) {
-      durationSeconds = movie.runtime * 60
-    }
-    const duration = durationSeconds > 0 ? durationSeconds * 1000 : undefined
-
-    const audioTracks = this.convertAudioStreams(audioStreams, movie.title)
-
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
-
-    const audioCodec = bestAudio?.codec || normalizeAudioCodec(movie.audioCodec) || undefined
-    const audioChannels = bestAudio?.channels || normalizeAudioChannels(movie.audioChannels, undefined) || undefined
-    const audioBitrate = bestAudio?.bitrate || undefined
-
-    // Debug logging for year extraction
-    const extractedYear = movie.year || undefined
-    if (extractedYear) {
-      console.log(`[KodiMySQLProvider] Movie "${movie.title}" - year from DB: ${extractedYear}`)
-    } else {
-      console.log(`[KodiMySQLProvider] Movie "${movie.title}" - no year in DB (c07: "${movie.c07_raw || ''}", premiered: "${movie.premiered_raw || ''}")`)
-    }
-
-    return {
-      providerId: this.sourceId,
-      providerType: 'kodi-mysql' as ProviderType,
-      itemId: `movie_${movie.idMovie}`,
-      title: movie.title,
-      sortTitle: movie.sortTitle || undefined,
-      type: 'movie',
-      year: extractedYear,
-      imdbId: movie.imdbId || undefined,
-      tmdbId: movie.tmdbId ? parseInt(movie.tmdbId, 10) : undefined,
-      filePath,
-      duration,
-      resolution,
-      width: width || undefined,
-      height: height || undefined,
-      videoCodec: videoCodec || undefined,
-      hdrFormat: hdrFormat || undefined,
-      audioCodec: audioCodec || undefined,
-      audioChannels: audioChannels || undefined,
-      audioBitrate: audioBitrate,
-      hasObjectAudio: hasAnyObjectAudio,
-      audioTracks: audioTracks.length > 0 ? audioTracks : undefined,
-      posterUrl: movie.posterUrl || undefined,
-      backdropUrl: movie.fanartUrl || undefined,
-      tmdbRating: movie.rating || undefined,
-      playCount: movie.playCount || 0,
-      lastWatched: movie.lastPlayed || undefined,
-    }
-  }
-
-  private convertEpisodeToMetadata(episode: KodiEpisodeWithDetails, audioStreams?: KodiAudioStream[]): MediaMetadata {
-    const filePath = buildFilePath(episode.filepath || '', episode.filename || '')
-
-    const width = episode.videoWidth || 0
-    const height = episode.videoHeight || 0
-    const resolution = normalizeResolution(width, height)
-    const hdrFormat = normalizeHdrFormat(episode.hdrType, undefined, undefined, undefined, undefined)
-    const videoCodec = normalizeVideoCodec(episode.videoCodec)
-
-    const durationSeconds = episode.videoDuration || 0
-    const duration = durationSeconds > 0 ? durationSeconds * 1000 : undefined
-
-    const audioTracks = this.convertAudioStreams(audioStreams, episode.title)
-
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
-
-    const audioCodec = bestAudio?.codec || normalizeAudioCodec(episode.audioCodec) || undefined
-    const audioChannels = bestAudio?.channels || normalizeAudioChannels(episode.audioChannels, undefined) || undefined
-    const audioBitrate = bestAudio?.bitrate || undefined
-
-    return {
-      providerId: this.sourceId,
-      providerType: 'kodi-mysql' as ProviderType,
-      itemId: `episode_${episode.idEpisode}`,
-      title: episode.title,
-      sortTitle: episode.showSortTitle || undefined,
-      type: 'episode',
-      seriesTitle: episode.showTitle,
-      seasonNumber: episode.seasonNumber || undefined,
-      episodeNumber: episode.episodeNumber || undefined,
-      imdbId: episode.showImdbId || undefined,
-      filePath,
-      duration,
-      resolution,
-      width: width || undefined,
-      height: height || undefined,
-      videoCodec: videoCodec || undefined,
-      hdrFormat: hdrFormat || undefined,
-      audioCodec: audioCodec || undefined,
-      audioChannels: audioChannels || undefined,
-      audioBitrate: audioBitrate,
-      hasObjectAudio: hasAnyObjectAudio,
-      audioTracks: audioTracks.length > 0 ? audioTracks : undefined,
-      episodeThumbUrl: episode.thumbUrl || undefined,
-      posterUrl: episode.seasonPosterUrl || episode.showPosterUrl || undefined,
-      seasonPosterUrl: episode.seasonPosterUrl || undefined,
-      playCount: episode.playCount || 0,
-      lastWatched: episode.lastPlayed || undefined,
-    }
-  }
-
-
 
   // scoreVersion extracted to ProviderUtils.scoreVersion
 
   // ============================================================================
   // MUSIC LIBRARY SUPPORT
   // ============================================================================
-
-  private convertToMusicArtist(item: KodiMusicArtistResult): MusicArtist {
-    return {
-      source_id: this.sourceId,
-      source_type: 'kodi-mysql',
-      library_id: 'music',
-      provider_id: String(item.idArtist),
-      name: item.strArtist,
-      sort_name: item.strSortName || undefined,
-      musicbrainz_id: item.strMusicBrainzArtistID || undefined,
-      genres: item.strGenres || undefined,
-      biography: item.strBiography || undefined,
-      thumb_url: item.thumbUrl || undefined,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    }
-  }
-
-  private convertToMusicAlbum(item: KodiMusicAlbumResult, artistId?: number): MusicAlbum {
-    // Map Kodi album types to our AlbumType
-    const kodiType = (item.strType || '').toLowerCase()
-    let albumType: AlbumType | undefined = undefined
-    if (kodiType === 'album') albumType = 'album'
-    else if (kodiType === 'ep') albumType = 'ep'
-    else if (kodiType === 'single') albumType = 'single'
-    else if (kodiType === 'compilation') albumType = 'compilation'
-    else if (kodiType === 'live') albumType = 'live'
-    else if (kodiType === 'soundtrack') albumType = 'soundtrack'
-    else if (kodiType) albumType = 'unknown'
-
-    return {
-      source_id: this.sourceId,
-      source_type: 'kodi-mysql',
-      library_id: 'music',
-      provider_id: String(item.idAlbum),
-      artist_id: artistId,
-      artist_name: item.strArtistDisp || 'Unknown Artist',
-      title: item.strAlbum,
-      // Note: year field removed for compatibility with older Kodi database versions
-      musicbrainz_id: item.strMusicBrainzAlbumID || undefined,
-      musicbrainz_release_group_id: item.strReleaseGroupMBID || undefined,
-      genres: item.strGenres || undefined,
-      studio: item.strLabel || undefined,
-      album_type: albumType,
-      thumb_url: item.thumbUrl || undefined,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    }
-  }
-
-  private convertToMusicTrack(item: KodiMusicSongResult, albumId?: number, artistId?: number): MusicTrack {
-    const { disc, track } = parseTrackNumber(item.iTrack)
-    const filePath = buildMusicFilePath(item.strPath, item.strFileName)
-    const audioCodec = guessCodecFromExtension(item.strFileName)
-    const lossless = isLosslessCodec(audioCodec)
-
-    return {
-      source_id: this.sourceId,
-      source_type: 'kodi-mysql',
-      library_id: 'music',
-      provider_id: String(item.idSong),
-      album_id: albumId,
-      artist_id: artistId,
-      album_name: item.albumTitle || undefined,
-      artist_name: item.artistDisp || 'Unknown Artist',
-      title: item.strTitle,
-      track_number: track,
-      disc_number: disc,
-      duration: item.iDuration ? item.iDuration * 1000 : undefined,
-      file_path: filePath,
-      audio_codec: audioCodec,
-      is_lossless: lossless,
-      is_hi_res: false,
-      musicbrainz_id: item.strMusicBrainzTrackID || undefined,
-      mood: parseKodiMoodString(item.mood),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    }
-  }
 
   async scanMusicLibrary(
     onProgress?: (progress: { current: number; total: number; phase: string; currentItem?: string; percentage: number }) => void
@@ -1004,7 +766,7 @@ export class KodiMySQLProvider implements MediaProvider {
         artistId: number | undefined,
         artistName?: string
       ): Promise<{ trackCount: number }> => {
-        const albumData = this.convertToMusicAlbum(kodiAlbum, artistId)
+        const albumData = this.metadataMapper.convertToMusicAlbum(kodiAlbum, artistId)
 
         if (artistName && !albumData.artist_name) {
           albumData.artist_name = artistName
@@ -1014,7 +776,7 @@ export class KodiMySQLProvider implements MediaProvider {
 
         const trackDataList: MusicTrack[] = []
         for (const kodiSong of songs) {
-          const trackData = this.convertToMusicTrack(kodiSong, undefined, artistId)
+          const trackData = this.metadataMapper.convertToMusicTrack(kodiSong, undefined, artistId)
           trackDataList.push(trackData)
         }
 
@@ -1058,7 +820,7 @@ export class KodiMySQLProvider implements MediaProvider {
         }
 
         try {
-          const artistData = this.convertToMusicArtist(kodiArtist)
+          const artistData = this.metadataMapper.convertToMusicArtist(kodiArtist)
           const artistId = await db.upsertMusicArtist(artistData)
           scannedArtistIds.add(String(kodiArtist.idArtist))
 
