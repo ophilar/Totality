@@ -3685,32 +3685,74 @@ export class BetterSQLiteService {
   /**
    * Get music artists with filters
    */
-  getMusicArtists(filters?: MusicFilters): MusicArtist[] {
-    if (!this.db) throw new Error('Database not initialized')
-
-    let sql = 'SELECT * FROM music_artists WHERE 1=1'
+  /** Shared selection predicates for music list and count queries. */
+  private buildMusicWhere(kind: 'artist' | 'album' | 'track', filters?: MusicFilters): { where: string; params: unknown[] } {
+    let where = ' WHERE 1=1'
     const params: unknown[] = []
-
+    if (kind === 'album') {
+      if (filters?.artistId && filters.artistName) {
+        where += ' AND (artist_id = ? OR artist_name = ?)'
+        params.push(filters.artistId, filters.artistName)
+      } else if (filters?.artistId) {
+        where += ' AND artist_id = ?'
+        params.push(filters.artistId)
+      } else if (filters?.artistName) {
+        where += ' AND artist_name = ?'
+        params.push(filters.artistName)
+      }
+    } else if (kind === 'track') {
+      if (filters?.albumId) {
+        where += ' AND album_id = ?'
+        params.push(filters.albumId)
+      }
+      if (filters?.artistId) {
+        where += ' AND artist_id = ?'
+        params.push(filters.artistId)
+      }
+    }
     if (filters?.sourceId) {
-      sql += ' AND source_id = ?'
+      where += ' AND source_id = ?'
       params.push(filters.sourceId)
     }
+    if (filters?.sourceType) {
+      where += ' AND source_type = ?'
+      params.push(filters.sourceType)
+    }
     if (filters?.libraryId) {
-      sql += ' AND library_id = ?'
+      where += ' AND library_id = ?'
       params.push(filters.libraryId)
     }
     if (filters?.searchQuery) {
-      sql += ' AND id IN (SELECT rowid FROM music_artist_fts WHERE music_artist_fts MATCH ?)'
+      const fts = `music_${kind}_fts`
+      where += ` AND id IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)`
       params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery))
     }
     if (filters?.alphabetFilter) {
+      const column = kind === 'artist' ? 'name' : 'title'
       if (filters.alphabetFilter === '#') {
-        sql += " AND name NOT GLOB '[A-Za-z]*'"
+        where += ` AND ${column} NOT GLOB '[A-Za-z]*'`
       } else {
-        sql += ' AND UPPER(SUBSTR(name, 1, 1)) = ?'
+        where += ` AND UPPER(SUBSTR(${column}, 1, 1)) = ?`
         params.push(filters.alphabetFilter.toUpperCase())
       }
     }
+    if (kind === 'album' && filters?.excludeAlbumTypes?.length) {
+      const placeholders = filters.excludeAlbumTypes.map(() => '?').join(',')
+      where += ` AND (album_type IS NULL OR album_type NOT IN (${placeholders}))`
+      params.push(...filters.excludeAlbumTypes)
+    }
+    if (kind === 'track' && filters?.hasTagField) {
+      const column = filters.hasTagField === 'genre' ? 'genres' : 'mood'
+      where += ` AND ${column} IS NOT NULL AND ${column} != '' AND ${column} != '[]'`
+    }
+    return { where, params }
+  }
+
+  getMusicArtists(filters?: MusicFilters): MusicArtist[] {
+    if (!this.db) throw new Error('Database not initialized')
+
+    const { where, params } = this.buildMusicWhere('artist', filters)
+    let sql = 'SELECT * FROM music_artists' + where
 
     const artistSortMap: Record<string, string> = { 'name': 'sort_name', 'title': 'sort_name', 'added_at': 'created_at' }
     const sortCol = artistSortMap[filters?.sortBy || ''] || 'sort_name'
@@ -3732,15 +3774,8 @@ export class BetterSQLiteService {
 
   countMusicArtists(filters?: MusicFilters): number {
     if (!this.db) throw new Error('Database not initialized')
-    let sql = 'SELECT COUNT(*) as count FROM music_artists WHERE 1=1'
-    const params: unknown[] = []
-    if (filters?.sourceId) { sql += ' AND source_id = ?'; params.push(filters.sourceId) }
-    if (filters?.libraryId) { sql += ' AND library_id = ?'; params.push(filters.libraryId) }
-    if (filters?.searchQuery) { sql += ' AND id IN (SELECT rowid FROM music_artist_fts WHERE music_artist_fts MATCH ?)'; params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery)) }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND name NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(name, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
+    const { where, params } = this.buildMusicWhere('artist', filters)
+    const sql = 'SELECT COUNT(*) as count FROM music_artists' + where
     const stmt = this.db.prepare(sql)
     const row = stmt.get(...params) as { count: number } | undefined
     return row?.count || 0
@@ -3770,40 +3805,8 @@ export class BetterSQLiteService {
   getMusicAlbums(filters?: MusicFilters): MusicAlbum[] {
     if (!this.db) throw new Error('Database not initialized')
 
-    let sql = 'SELECT * FROM music_albums WHERE 1=1'
-    const params: unknown[] = []
-
-    if (filters?.artistId && filters?.artistName) {
-      sql += ' AND (artist_id = ? OR artist_name = ?)'
-      params.push(filters.artistId, filters.artistName)
-    } else if (filters?.artistId) {
-      sql += ' AND artist_id = ?'
-      params.push(filters.artistId)
-    } else if (filters?.artistName) {
-      sql += ' AND artist_name = ?'
-      params.push(filters.artistName)
-    }
-    if (filters?.sourceId) {
-      sql += ' AND source_id = ?'
-      params.push(filters.sourceId)
-    }
-    if (filters?.libraryId) {
-      sql += ' AND library_id = ?'
-      params.push(filters.libraryId)
-    }
-    if (filters?.searchQuery) {
-      sql += ' AND id IN (SELECT rowid FROM music_album_fts WHERE music_album_fts MATCH ?)'
-      params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery))
-    }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND title NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(title, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
-    if (filters?.excludeAlbumTypes?.length) {
-      const placeholders = filters.excludeAlbumTypes.map(() => '?').join(',')
-      sql += ` AND (album_type IS NULL OR album_type NOT IN (${placeholders}))`
-      params.push(...filters.excludeAlbumTypes)
-    }
+    const { where, params } = this.buildMusicWhere('album', filters)
+    let sql = 'SELECT * FROM music_albums' + where
 
     const albumSortMap: Record<string, string> = { 'title': 'COALESCE(sort_title, title)', 'artist': 'artist_name', 'year': 'year', 'added_at': 'created_at' }
     const sortCol = albumSortMap[filters?.sortBy || ''] || 'artist_name'
@@ -3829,24 +3832,8 @@ export class BetterSQLiteService {
 
   countMusicAlbums(filters?: MusicFilters): number {
     if (!this.db) throw new Error('Database not initialized')
-    let sql = 'SELECT COUNT(*) as count FROM music_albums WHERE 1=1'
-    const params: unknown[] = []
-    if (filters?.artistId && filters?.artistName) {
-      sql += ' AND (artist_id = ? OR artist_name = ?)'; params.push(filters.artistId, filters.artistName)
-    } else if (filters?.artistId) { sql += ' AND artist_id = ?'; params.push(filters.artistId) }
-    else if (filters?.artistName) { sql += ' AND artist_name = ?'; params.push(filters.artistName) }
-    if (filters?.sourceId) { sql += ' AND source_id = ?'; params.push(filters.sourceId) }
-    if (filters?.libraryId) { sql += ' AND library_id = ?'; params.push(filters.libraryId) }
-    if (filters?.searchQuery) { sql += ' AND id IN (SELECT rowid FROM music_album_fts WHERE music_album_fts MATCH ?)'; params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery)) }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND title NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(title, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
-    if (filters?.excludeAlbumTypes?.length) {
-      const placeholders = filters.excludeAlbumTypes.map(() => '?').join(',')
-      sql += ` AND (album_type IS NULL OR album_type NOT IN (${placeholders}))`
-      params.push(...filters.excludeAlbumTypes)
-    }
+    const { where, params } = this.buildMusicWhere('album', filters)
+    const sql = 'SELECT COUNT(*) as count FROM music_albums' + where
     const stmt = this.db.prepare(sql)
     const row = stmt.get(...params) as { count: number } | undefined
     return row?.count || 0
@@ -3885,33 +3872,8 @@ export class BetterSQLiteService {
   getMusicTracks(filters?: MusicFilters): MusicTrack[] {
     if (!this.db) throw new Error('Database not initialized')
 
-    let sql = 'SELECT * FROM music_tracks WHERE 1=1'
-    const params: unknown[] = []
-
-    if (filters?.albumId) {
-      sql += ' AND album_id = ?'
-      params.push(filters.albumId)
-    }
-    if (filters?.artistId) {
-      sql += ' AND artist_id = ?'
-      params.push(filters.artistId)
-    }
-    if (filters?.sourceId) {
-      sql += ' AND source_id = ?'
-      params.push(filters.sourceId)
-    }
-    if (filters?.searchQuery) {
-      sql += ' AND id IN (SELECT rowid FROM music_track_fts WHERE music_track_fts MATCH ?)'
-      params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery))
-    }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND title NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(title, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
-        if (filters?.hasTagField) {
-      const col = filters.hasTagField === 'genre' ? 'genres' : 'mood'
-      sql += ` AND ${col} IS NOT NULL AND ${col} != '' AND ${col} != '[]'`
-    }
+    const { where, params } = this.buildMusicWhere('track', filters)
+    let sql = 'SELECT * FROM music_tracks' + where
 
     const trackSortMap: Record<string, string> = { 'title': 'title', 'artist': 'artist_name', 'album': 'album_name', 'codec': 'audio_codec', 'duration': 'duration', 'added_at': 'created_at' }
     if (filters?.sortBy && trackSortMap[filters.sortBy]) {
@@ -3964,20 +3926,8 @@ export class BetterSQLiteService {
 
   countMusicTracks(filters?: MusicFilters): number {
     if (!this.db) throw new Error('Database not initialized')
-    let sql = 'SELECT COUNT(*) as count FROM music_tracks WHERE 1=1'
-    const params: unknown[] = []
-    if (filters?.albumId) { sql += ' AND album_id = ?'; params.push(filters.albumId) }
-    if (filters?.artistId) { sql += ' AND artist_id = ?'; params.push(filters.artistId) }
-    if (filters?.sourceId) { sql += ' AND source_id = ?'; params.push(filters.sourceId) }
-    if (filters?.searchQuery) { sql += ' AND id IN (SELECT rowid FROM music_track_fts WHERE music_track_fts MATCH ?)'; params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery)) }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND title NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(title, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
-        if (filters?.hasTagField) {
-      const col = filters.hasTagField === 'genre' ? 'genres' : 'mood'
-      sql += ` AND ${col} IS NOT NULL AND ${col} != '' AND ${col} != '[]'`
-    }
+    const { where, params } = this.buildMusicWhere('track', filters)
+    const sql = 'SELECT COUNT(*) as count FROM music_tracks' + where
     const stmt = this.db.prepare(sql)
     const row = stmt.get(...params) as { count: number } | undefined
     return row?.count || 0

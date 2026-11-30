@@ -433,6 +433,12 @@ describe('IPC Validation Schemas', () => {
       }, 'test')
       expect(result?.qualityTier).toBe('LOSSLESS')
     })
+
+    it('preserves album exclusion and track tag filters', () => {
+      const filters = { excludeAlbumTypes: ['single', 'ep'], hasTagField: 'genre' as const }
+      expect(validateInput(MusicFiltersSchema, filters, 'test')).toEqual(filters)
+      expect(() => validateInput(MusicFiltersSchema, { hasTagField: 'invalid' }, 'test')).toThrow('Validation failed')
+    })
   })
 
   describe('WishlistFiltersSchema', () => {
