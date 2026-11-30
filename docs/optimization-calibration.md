@@ -551,3 +551,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.4 checkpoint — optimization renderer response and refresh contracts
 
 - The existing optional capability-refresh argument now reaches the service through boolean validation, preserving the dedicated refresh route. Pending optimization responses derive from the persisted record schema; decision, scoped episode, completeness, and media lookup results use existing domain types. Corrected the quality-score write response to void (actual backend behavior), removed redundant single-item decision/media casts. Added capability route contract regression. No new UI, channels, or optimization policies. Compile and native acceptance pending.
+
+### R1.4 checkpoint — shared desktop/web RPC arguments
+
+- Consolidated the four non-identity renderer argument mappings (scoped episodes, log entries, playback-profile duplication, calibration) in a shared module used by both transports. Web RPC now preserves omitted positional arguments through JSON without conflating explicit null values, with validated decoding on the authenticated server. Added browser-proxy wire regression for all four mappings and explicit null/invalid indices. No public API or channel removed. Full executable acceptance pending.
