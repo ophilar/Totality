@@ -29,8 +29,8 @@ export async function persistKodiVideoInventory(
   scannedProviderIds: Set<string>,
   onProgress?: ScanOptions['onProgress'],
   isCancelled?: () => boolean,
+  movieParents = context.libraryId === 'movies' ? MovieParentIndex.load(db, context.sourceId, context.libraryId) : undefined,
 ): Promise<void> {
-  const movieParents = context.libraryId === 'movies' ? MovieParentIndex.load(db, context.sourceId, context.libraryId) : undefined
   const groups = context.libraryId === 'movies' ? groupByMediaIdentity(items, item => item) : items.map(item => [item])
   const multiVersionGroups = groups.filter(group => group.length > 1).length
   if (multiVersionGroups > 0) {

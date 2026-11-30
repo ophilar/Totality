@@ -1,4 +1,5 @@
 import { persistKodiVideoInventory, reconcileKodiVideoInventory } from './KodiVideoInventory'
+import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
  * KodiLocalProvider
@@ -69,7 +70,6 @@ import {
   normalizeAudioCodec,
   normalizeResolution,
 } from '../../services/MediaNormalizer'
-import { MediaConverter } from '../../services/MediaConverter'
 import { AudioCodecRanker } from '../../services/AudioCodecRanker'
 
 import { KodiDatabaseMetadataMapper, type KodiAudioStream } from './KodiDatabaseMetadataMapper'
@@ -878,8 +878,11 @@ export class KodiLocalProvider implements MediaProvider {
       await this.openDatabase()
 
       try {
-        // Get audio streams for all files at once
+        // Targeted events are partial inventories; retain unobserved editions.
         const audioStreamsByFile = this.getAudioStreamsByFileId()
+        const context = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi_local', label: 'KodiLocalProvider', isIncremental: true }
+        const movieParents = libraryId === 'movies' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
+        const scannedProviderIds = new Set<string>()
 
         for (let i = 0; i < filePaths.length; i++) {
           if (this.scanCancelled) {
@@ -962,19 +965,12 @@ export class KodiLocalProvider implements MediaProvider {
               break
             }
 
-            // Convert to MediaItem and save
-            const mediaItem = MediaConverter.toMediaItem(metadata, { sourceId: this.sourceId, sourceType: this.providerType, libraryId })
-
-              const id = await db.upsertMediaItem(mediaItem)
-
-              // Analyze quality
-              mediaItem.id = id
-              const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-              await db.upsertQualityScore(qualityScore)
-
-              result.itemsScanned++
+            const before = result.itemsScanned
+            await persistKodiVideoInventory(db, analyzer, [metadata], context, result, scannedProviderIds, undefined, () => this.scanCancelled, movieParents)
+            if (result.itemsScanned > before) {
               result.itemsUpdated++
               console.log(`[KodiLocalProvider ${this.sourceId}] Updated: ${metadata.title}`)
+            }
           } catch (error: unknown) {
             result.errors.push(`Failed to process ${inputFilePath}: ${getErrorMessage(error)}`)
           }

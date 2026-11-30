@@ -519,3 +519,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.2 checkpoint — grouped Jellyfin/Emby incremental inventory
 
 - Normal movie incremental scans now validate stored edition paths against the complete paginated media-source inventory, rather than comparing server item counts to grouped parent counts. Missing paths trigger a complete grouped scan; unchanged inventories remain incremental. Missing source/path evidence and conflicting empty inventories fail without deletion or successful timestamps. BoxSet enumeration already fetches every collection and now uses full-inventory synchronization even for scheduled incremental requests. Added equal/greater-count deletion and unchanged-inventory regression cases; live provider verification remains pending.
+
+### R1.2 checkpoint — Kodi targeted edition persistence
+
+- Targeted SQLite Kodi scans now reuse the shared Kodi video inventory persistence, retaining the existing scoped movie-parent index throughout the request, merging edition rows rather than bypassing them, and scoring the canonical parent. Existing FFprobe enrichment, progress, per-file errors and cancellation remain. Added targeted-edition regression and completed shared inventory mocks for scan-safety tests. Executable verification pending.
