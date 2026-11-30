@@ -85,6 +85,8 @@ describe('web RPC argument parity', () => {
     await browser.electronAPI.musicGetAlbumsByArtist(42)
     await browser.electronAPI.musicGetTracksByAlbum(17)
     await browser.electronAPI.refreshCapabilities()
+    await browser.electronAPI.getMediaItemsSlim(undefined)
+    await browser.electronAPI.seriesAnalyzeByIdentity('tmdb:42', 'source', 'library')
 
     expect(TestSocket.current.sent.map(request => [request.channel, decodeRpcArguments(request.args, request.omittedArgs)])).toEqual([
       [IPC_CHANNELS.seriesGetEpisodes, ['tmdb:42', undefined, undefined, 'library']],
@@ -95,6 +97,8 @@ describe('web RPC argument parity', () => {
       [IPC_CHANNELS.musicGetAlbums, [{ artistId: 42 }]],
       [IPC_CHANNELS.musicGetTracks, [{ albumId: 17 }]],
       [IPC_CHANNELS.transcodingGetCapabilities, [true]],
+      [IPC_CHANNELS.dbGetMediaItems, [undefined, 'card']],
+      [IPC_CHANNELS.seriesAnalyze, ['tmdb:42', 'source', 'library']],
     ])
   })
 

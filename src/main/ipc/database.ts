@@ -42,9 +42,11 @@ export function registerDatabaseHandlers() {
   // MEDIA ITEMS
   // ============================================================================
 
-  createIpcHandler(IPC_CHANNELS.dbGetMediaItems, async (filters?: unknown) => {
+  createIpcHandler(IPC_CHANNELS.dbGetMediaItems, async (filters?: unknown, projection?: unknown) => {
     try {
       const validFilters = filters !== undefined ? validateInput(MediaItemFiltersSchema, filters, 'db:getMediaItems') : undefined
+      const validProjection = projection === undefined ? undefined : validateInput(z.literal('card'), projection, 'db:getMediaItems.projection')
+      if (validProjection === 'card') return db.getMediaItems(validFilters, validProjection)
       const items = db.getMediaItems(validFilters) as MediaItem[]
       // Debug logging for movies without year data
       const moviesWithoutYear = items.filter((i: MediaItem) => i.type === 'movie' && !i.year)
@@ -60,13 +62,6 @@ export function registerDatabaseHandlers() {
       console.error('Error getting media items:', error)
       throw error
     }
-  })
-
-  createIpcHandler(IPC_CHANNELS.dbGetMediaItemsSlim, async (filters?: unknown) => {
-    const validFilters = filters !== undefined
-      ? validateInput(MediaItemFiltersSchema, filters, 'db:getMediaItemsSlim')
-      : undefined
-    return db.getMediaItems(validFilters, 'card')
   })
 
   createIpcHandler(IPC_CHANNELS.dbCountMediaItems, async (filters?: unknown) => {

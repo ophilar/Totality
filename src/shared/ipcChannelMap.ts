@@ -120,7 +120,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
 
   // Database - Media Items
   getMediaItems: IPC_CHANNELS.dbGetMediaItems,
-  getMediaItemsSlim: IPC_CHANNELS.dbGetMediaItemsSlim,
+  getMediaItemsSlim: IPC_CHANNELS.dbGetMediaItems,
   countMediaItems: IPC_CHANNELS.dbCountMediaItems,
   getOptimizationMetrics: IPC_CHANNELS.dbGetOptimizationMetrics,
   musicGetTrackById: IPC_CHANNELS.musicGetTrackById,
@@ -140,7 +140,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   cleanupOptimizationArtifacts: IPC_CHANNELS.transcodingCleanupArtifacts,
   seriesGetEpisodesByIdentity: IPC_CHANNELS.seriesGetEpisodesByIdentity,
   seriesGetAudioLanguagesByIdentity: IPC_CHANNELS.seriesGetAudioLanguagesByIdentity,
-  seriesAnalyzeByIdentity: IPC_CHANNELS.seriesAnalyzeByIdentity,
+  seriesAnalyzeByIdentity: IPC_CHANNELS.seriesAnalyze,
   preflightShow: IPC_CHANNELS.transcodingPreflightShow,
   discoverShowOptimization: IPC_CHANNELS.transcodingDiscoverShow,
   startPreflightShow: IPC_CHANNELS.transcodingStartPreflightShow,

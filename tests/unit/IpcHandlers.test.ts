@@ -158,6 +158,16 @@ describe('IPC Handler Registration', () => {
       expect(Array.isArray(result)).toBe(true)
     })
 
+    it('db:getMediaItems preserves the slim projection and rejects invalid projections', async () => {
+      const handler = handlers.get('db:getMediaItems')!
+      const event = { senderFrame: { url: 'file:///test' } } as never
+      sharedMockDb.getMediaItems.mockClear()
+      await handler(event, { type: 'movie' }, 'card')
+      expect(sharedMockDb.getMediaItems).toHaveBeenCalledWith(expect.objectContaining({ type: 'movie' }), 'card')
+      await expect(handler(event, undefined, 'invalid')).rejects.toThrow('Validation failed')
+      expect(sharedMockDb.getMediaItems).toHaveBeenCalledTimes(1)
+    })
+
     it('db:getTVShows rejects invalid sortBy', async () => {
       const handler = handlers.get('db:getTVShows')!
       await expect(handler({ senderFrame: { url: 'file:///test' } } as never, { sortBy: 'DROP TABLE' })).rejects.toThrow('Validation failed')
