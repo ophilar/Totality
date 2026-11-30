@@ -67,17 +67,6 @@ export function registerSeriesHandlers() {
   /**
    * Analyze a single series by canonical identity key
    */
-  createIpcHandler(IPC_CHANNELS.seriesAnalyzeByIdentity, async (seriesIdentityKey: unknown, sourceId?: unknown, libraryId?: unknown) => {
-    const validIdentityKey = validateInput(NonEmptyStringSchema, seriesIdentityKey, 'series:analyzeByIdentity.seriesIdentityKey')
-    const validSourceId = sourceId !== undefined ? validateInput(NonEmptyStringSchema, sourceId, 'series:analyzeByIdentity.sourceId') : undefined
-    const validLibraryId = libraryId !== undefined ? validateInput(NonEmptyStringSchema, libraryId, 'series:analyzeByIdentity.libraryId') : undefined
-    const service = getSeriesCompletenessService()
-    return service.analyzeSeries(validIdentityKey, validSourceId, validLibraryId)
-  })
-
-  /**
-   * Analyze a single series by canonical identity key
-   */
   createIpcHandler(IPC_CHANNELS.seriesAnalyze, async (seriesIdentityKey: unknown, sourceId?: unknown, libraryId?: unknown) => {
     const validKey = validateInput(NonEmptyStringSchema, seriesIdentityKey, 'series:analyze.seriesIdentityKey')
     const validSourceId = sourceId !== undefined ? validateInput(NonEmptyStringSchema, sourceId, 'series:analyze.sourceId') : undefined

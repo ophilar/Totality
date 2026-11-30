@@ -324,7 +324,7 @@ const electronAPI = {
 
   // Database - Media Items
   getMediaItems: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItems, filters),
-  getMediaItemsSlim: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItemsSlim, filters),
+  getMediaItemsSlim: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItems, ...RPC_ARGUMENTS.getMediaItemsSlim(filters)),
   countMediaItems: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbCountMediaItems, filters),
   getOptimizationMetrics: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetOptimizationMetrics, filters),
   getTVShows: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetTVShows, filters),
@@ -806,7 +806,7 @@ const electronAPI = {
   // TV Show Optimization & Preflight
   seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodesByIdentity, seriesTitle, sourceId, seriesIdentityKey, libraryId),
   seriesGetAudioLanguagesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetAudioLanguagesByIdentity, seriesTitle, sourceId, seriesIdentityKey, libraryId),
-  seriesAnalyzeByIdentity: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesAnalyzeByIdentity, seriesIdentityKey, sourceId, libraryId),
+  seriesAnalyzeByIdentity: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesAnalyze, seriesIdentityKey, sourceId, libraryId),
   preflightShow: (request: ShowTranscodeRequest & { requestId: string }) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPreflightShow, request),
   discoverShowOptimization: (request: ShowTranscodeRequest & { requestId: string }) => ipcRenderer.invoke(IPC_CHANNELS.transcodingDiscoverShow, request),
   startPreflightShow: (request: ShowTranscodeRequest & { requestId: string }) => ipcRenderer.invoke(IPC_CHANNELS.transcodingStartPreflightShow, request),
