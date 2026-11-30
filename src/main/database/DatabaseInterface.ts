@@ -71,6 +71,7 @@ export interface DatabaseServiceInterface {
   // --- Media Item Versions ---
   upsertMediaItemVersion(version: MediaItemVersion): number
   getMediaItemVersions(mediaItemId: number): MediaItemVersion[]
+  getItemVersionsForMediaIds(mediaItemIds: number[]): Map<number, MediaItemVersion[]>
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   updateMediaItemVersionQuality(versionId: number, scores: any): void
   deleteMediaItemVersions(mediaItemId: number): void

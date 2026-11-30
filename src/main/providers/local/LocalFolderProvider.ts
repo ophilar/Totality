@@ -35,7 +35,8 @@ import type {
 } from '../base/MediaProvider'
 import type { MediaItem, MediaItemVersion, AudioTrack } from '../../types/database'
 import { extractVersionNames } from '../utils/VersionNaming'
-import { getMediaGroupingKey, groupByMediaIdentity, scoreVersion } from '../utils/ProviderUtils'
+import { groupByMediaIdentity, scoreVersion } from '../utils/ProviderUtils'
+import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { AudioCodecRanker } from '../../services/AudioCodecRanker'
 import { APP_CONFIG } from '../../config'
 import { reconcileLocalInventory } from './reconcileLocalInventory'
@@ -531,7 +532,7 @@ export class LocalFolderProvider implements MediaProvider {
         fileMtime: number
         analysis?: import('../../services/MediaFileAnalyzer').FileAnalysisResult
       }
-      const existingMovieIndex = scanType === 'movie' ? this.getMovieParentIndex(db, libraryId) : undefined
+      const existingMovieIndex = scanType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
 
       try {
         // Process in batches for parallel FFprobe analysis
@@ -679,22 +680,10 @@ export class LocalFolderProvider implements MediaProvider {
 
             mediaItem.file_mtime = bestItem.fileMtime
             mediaItem.version_count = versions.length
-            // Reuse the parent of an already-known edition, even when the best file is absent.
-            const parents = versions
-              .map(version => db.getMediaItemByPath(version.file_path))
-              .filter((item): item is MediaItem => !!item && item.source_id === this.sourceId && item.library_id === libraryId)
-            if (parents.some(parent => parent.id !== parents[0].id)) {
-              throw new Error('Conflicting existing movie version parents')
-            }
-            mediaItem.plex_id = parents[0]?.plex_id ?? group[0].metadata.itemId
-
+            const parent = existingMovieIndex?.resolve(group[0].metadata, versions.map(version => version.file_path), group.map(item => item.metadata.itemId))
+              ?? (scanType !== 'movie' ? db.getMediaItemByPath(bestItem.metadata.filePath || '') : undefined)
+            mediaItem.plex_id = parent?.source_id === this.sourceId && parent.library_id === libraryId ? parent.plex_id : group[0].metadata.itemId
             const id = await db.upsertMediaItem(mediaItem)
-            if (existingMovieIndex) {
-              const key = getMediaGroupingKey(group[0].metadata)
-              if (!existingMovieIndex.has(key) || existingMovieIndex.get(key) !== null) {
-                existingMovieIndex.set(key, { ...mediaItem, id } as MediaItem)
-              }
-            }
 
             // A scan cannot authorize deletion of editions that are temporarily unobserved.
             const scoredVersions = versions.map(version => {
@@ -705,6 +694,7 @@ export class LocalFolderProvider implements MediaProvider {
 
             const canonical = db.getMediaItem(id)
             if (!canonical) throw new Error('Updated local media parent is missing')
+            existingMovieIndex?.remember(canonical, versions.map(version => version.file_path), group.map(item => item.metadata.itemId))
             const qualityScore = await analyzer.analyzeMediaItem(canonical)
             await db.upsertQualityScore(qualityScore)
 
@@ -854,7 +844,7 @@ export class LocalFolderProvider implements MediaProvider {
 
       // Cache for movie TMDB lookups - avoids redundant searches for same movie
       const movieTmdbCache: MovieMetadataCache = new Map()
-      const existingMovieIndex = scanType === 'movie' ? this.getMovieParentIndex(db, libraryId) : undefined
+      const existingMovieIndex = scanType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
 
       try {
         for (let i = 0; i < validFiles.length; i++) {
@@ -910,17 +900,12 @@ export class LocalFolderProvider implements MediaProvider {
 
               mediaItem.file_mtime = fileMtime
 
-              const existingParent = db.getMediaItemByPath(filePath)
+              const existingParent = existingMovieIndex?.resolve(metadata, [filePath], [metadata.itemId])
+                ?? (scanType !== 'movie' ? db.getMediaItemByPath(filePath) : undefined)
               if (existingParent?.source_id === this.sourceId && existingParent.library_id === libraryId) {
                 mediaItem.plex_id = existingParent.plex_id
               }
               const id = await db.upsertMediaItem(mediaItem)
-              if (existingMovieIndex) {
-                const key = getMediaGroupingKey(metadata)
-                if (!existingMovieIndex.has(key) || existingMovieIndex.get(key) !== null) {
-                  existingMovieIndex.set(key, { ...mediaItem, id } as MediaItem)
-                }
-              }
 
               // Targeted inventories are partial; retain sibling editions.
               const version = this.convertMetadataToVersion(metadata, parsed as ParsedMovieInfo | ParsedEpisodeInfo, fileMtime)
@@ -930,6 +915,7 @@ export class LocalFolderProvider implements MediaProvider {
               // Analyze the canonical parent, not the last updated lower-quality edition.
               const canonical = db.getMediaItem(id)
               if (!canonical) throw new Error('Updated local media parent is missing')
+              existingMovieIndex?.remember(canonical, [filePath], [metadata.itemId])
               const qualityScore = await analyzer.analyzeMediaItem(canonical)
               await db.upsertQualityScore(qualityScore)
 
@@ -1810,18 +1796,6 @@ export class LocalFolderProvider implements MediaProvider {
     }
 
     return enhanced
-  }
-
-  /** One authoritative lookup for local movie parents, including secondary version files.
-   * Ambiguous existing identity groups are deliberately not selected by title alone.
-   */
-  private getMovieParentIndex(db: ReturnType<typeof getDatabase>, libraryId: string): Map<string, MediaItem | null> {
-    const index = new Map<string, MediaItem | null>()
-    for (const item of db.getMediaItems({ sourceId: this.sourceId, libraryId, type: 'movie' })) {
-      const key = getMediaGroupingKey({ tmdbId: item.tmdb_id, imdbId: item.imdb_id, title: item.title, year: item.year })
-      index.set(key, index.has(key) ? null : item)
-    }
-    return index
   }
 
   private generateItemId(filePath: string): string {
