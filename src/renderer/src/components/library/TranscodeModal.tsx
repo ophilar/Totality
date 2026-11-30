@@ -257,7 +257,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       setTargetProfileError(!initialPreflightId ? preferences.targetProfileError : null)
 
       if (item) {
-        const loadedMedia = item as MediaItem
+        const loadedMedia = item
         setMedia(loadedMedia)
         const loadedOriginalAudioLanguage = toIso639_2(loadedMedia.original_language) || loadedMedia.original_language || ''
         if (!initialPreflightId) updateConfiguration({ originalAudioLanguage: loadedOriginalAudioLanguage })
@@ -269,7 +269,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       setAvailability(avail)
       setCapabilities(capabilities)
       try {
-        const decision = await window.electronAPI.optimizationGetDecision(mediaId) as OptimizationDecision
+        const decision = await window.electronAPI.optimizationGetDecision(mediaId)
         const originalLanguage = decision.trackRemoval.originalLanguage
         if (originalLanguage) {
           updateConfiguration({ originalAudioLanguage: toIso639_2(originalLanguage) || originalLanguage })
