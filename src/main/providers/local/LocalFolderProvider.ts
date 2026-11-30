@@ -39,7 +39,7 @@ import { groupByMediaIdentity, scoreVersion } from '../utils/ProviderUtils'
 import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { AudioCodecRanker } from '../../services/AudioCodecRanker'
 import { APP_CONFIG } from '../../config'
-import { reconcileLocalInventory } from './reconcileLocalInventory'
+import { reconcileLocalInventory, isUnchangedVideoFile } from './reconcileLocalInventory'
 
 /** Reject invalid batch settings rather than enter a non-advancing scan loop. */
 export function readFfprobeBatchSize(setting: string | null | undefined, defaultSize: number): number {
@@ -567,9 +567,14 @@ export class LocalFolderProvider implements MediaProvider {
               // Check if file is unchanged (skip expensive re-analysis)
               const stat = await fsPromises.stat(filePath)
               const fileMtime = stat.mtime.getTime()
-              const existingItem = db.getMediaItemByPath(filePath)
+              const existingItem = db.getMediaItemByPath(filePath, { sourceId: this.sourceId, libraryId })
 
-              if (existingItem?.file_mtime === fileMtime && existingItem.file_size_bytes === stat.size && (!ffprobeAvailable || Boolean(existingItem.video_codec))) {
+              const existingFile = existingItem?.id !== undefined
+                ? db.getMediaItemVersions(existingItem.id).find(version => version.file_path === filePath)
+                  ?? (existingItem.file_path === filePath ? existingItem : undefined)
+                : undefined
+
+              if (isUnchangedVideoFile(existingFile, fileMtime, stat.size, ffprobeAvailable)) {
                 // File unchanged, mark as present and skip processing
                 result.itemsScanned++
                 continue
@@ -681,7 +686,7 @@ export class LocalFolderProvider implements MediaProvider {
             mediaItem.file_mtime = bestItem.fileMtime
             mediaItem.version_count = versions.length
             const parent = existingMovieIndex?.resolve(group[0].metadata, versions.map(version => version.file_path), group.map(item => item.metadata.itemId))
-              ?? (scanType !== 'movie' ? db.getMediaItemByPath(bestItem.metadata.filePath || '') : undefined)
+              ?? (scanType !== 'movie' ? db.getMediaItemByPath(bestItem.metadata.filePath || '', { sourceId: this.sourceId, libraryId }) : undefined)
             mediaItem.plex_id = parent?.source_id === this.sourceId && parent.library_id === libraryId ? parent.plex_id : group[0].metadata.itemId
             const id = await db.upsertMediaItem(mediaItem)
 
@@ -824,7 +829,7 @@ export class LocalFolderProvider implements MediaProvider {
       // successful full scan is authorized to reconcile missing media.
       const deletedFiles = filePaths.filter(filePath => !fs.existsSync(filePath))
       for (const filePath of deletedFiles) {
-        if (db.getMediaItemByPath(filePath)) {
+        if (db.getMediaItemByPath(filePath, { sourceId: this.sourceId, libraryId })) {
           result.errors.push(`Cannot verify deletion of ${path.basename(filePath)} from a targeted event. Stored media retained; run a full library scan to reconcile.`)
         }
       }
@@ -865,7 +870,7 @@ export class LocalFolderProvider implements MediaProvider {
             const fileMtime = stat.mtime.getTime()
 
             // Check if this is a new file or existing
-            const existingItem = db.getMediaItemByPath(filePath)
+            const existingItem = db.getMediaItemByPath(filePath, { sourceId: this.sourceId, libraryId })
             const isNew = !existingItem
 
             const prepared = await this.prepareVideoMetadata(filePath, relativePath, stat.size, scanType, tmdbConfigured, tmdb, movieTmdbCache, seriesTmdbCache)
@@ -901,7 +906,7 @@ export class LocalFolderProvider implements MediaProvider {
               mediaItem.file_mtime = fileMtime
 
               const existingParent = existingMovieIndex?.resolve(metadata, [filePath], [metadata.itemId])
-                ?? (scanType !== 'movie' ? db.getMediaItemByPath(filePath) : undefined)
+                ?? (scanType !== 'movie' ? db.getMediaItemByPath(filePath, { sourceId: this.sourceId, libraryId }) : undefined)
               if (existingParent?.source_id === this.sourceId && existingParent.library_id === libraryId) {
                 mediaItem.plex_id = existingParent.plex_id
               }
