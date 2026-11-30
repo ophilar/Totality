@@ -507,3 +507,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 - R1.3: edition upserts now persist the complete existing split quality score contract (including unknown/null evidence), replacing stale scores when rescanned. The single/bulk row decoder already preserves these fields. Added insert, rescan and unknown-evidence regression; SQL column/placeholder counts checked.
 
 - The promoted replacement job now retains the same destination-bound analysis as the library record. Added native trigger-injected failure of the final score update to verify that metadata and edition writes roll back with it.
+
+### R1.2 checkpoint — scoped local file ownership and edition-specific scan evidence
+
+- Local scans now resolve path ownership within their actual source/library, including secondary editions even when another library owns the same direct path. Full scan skip decisions use the exact version's persisted size, mtime and codec, not the parent edition's statistics. Full-inventory reconciliation uses one bulk version load, validates database identities and preserves existing non-destructive partial-inventory policy. Added scoped ownership and exact-stat/bulk reconciliation regressions; executable acceptance pending.

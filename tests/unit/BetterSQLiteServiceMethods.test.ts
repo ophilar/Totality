@@ -420,6 +420,20 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getMediaItemVersions(id)).toHaveLength(2)
   })
 
+  it('resolves exact version paths within a source and library, without cross-source ownership', () => {
+    const first = service.upsertMediaItem(makeMediaItem({ plex_id: 'scoped-one', library_id: 'one', file_path: '/movies/one.mkv' }))
+    const second = service.upsertMediaItem(makeMediaItem({ plex_id: 'scoped-two', library_id: 'two', file_path: '/movies/shared.mkv' }))
+    const owner = service.getMediaItem(first)!
+    service.upsertMediaItemVersion({
+      media_item_id: first, version_source: 'local_file', file_path: '/movies/shared.mkv',
+      file_size_bytes: 1000, duration_ms: 7200, resolution: '1080p', width: 1920, height: 1080,
+      video_codec: 'hevc', video_bitrate_kbps: 2000, audio_codec: 'aac', audio_channels: 2, audio_bitrate_kbps: 128,
+    })
+    expect(service.getMediaItemByPath('/movies/shared.mkv', { sourceId: owner.source_id!, libraryId: 'one' })?.id).toBe(first)
+    expect(service.getMediaItemByPath('/movies/shared.mkv', { sourceId: owner.source_id!, libraryId: 'two' })?.id).toBe(second)
+    expect(service.getMediaItemByPath('/movies/shared.mkv', { sourceId: owner.source_id!, libraryId: 'missing' })).toBeNull()
+  })
+
   it('decodes single-parent and bulk version reads through the same stored row contract', () => {
     const id = service.upsertMediaItem(makeMediaItem())
     const versionId = service.upsertMediaItemVersion({

@@ -109,7 +109,7 @@ export class BetterSQLiteService {
   get media() {
     return {
       getItemById: (id: number) => this.getMediaItemById(id),
-      getItemByPath: (filePath: string) => this.getMediaItemByPath(filePath),
+      getItemByPath: (filePath: string, scope?: { sourceId: string; libraryId: string }) => this.getMediaItemByPath(filePath, scope),
       setSeriesOriginalLanguage: (tmdbId: string, language: string) => this.setSeriesOriginalLanguage(tmdbId, language),
       updatePathAndStats: (id: number, sourcePath: string, targetPath: string, analysis: FileAnalysisResult, score: QualityScore) => this.updatePathAndStats(id, sourcePath, targetPath, analysis, score),
       getQualityScoreByMediaId: (id: number) => this.getQualityScore(id),
@@ -1836,8 +1836,20 @@ export class BetterSQLiteService {
   /**
    * Get media item by file path
    */
-  getMediaItemByPath(filePath: string): MediaItem | null {
+  getMediaItemByPath(filePath: string, scope?: { sourceId: string; libraryId: string }): MediaItem | null {
     if (!this.db) throw new Error('Database not initialized')
+
+    if (scope) {
+      const parents = this.db.prepare(`
+        SELECT m.* FROM media_items m JOIN (
+          SELECT id FROM media_items WHERE file_path = ?
+          UNION SELECT media_item_id AS id FROM media_item_versions WHERE file_path = ?
+        ) owned ON owned.id = m.id
+        WHERE m.source_id = ? AND m.library_id = ? LIMIT 2
+      `).all(filePath, filePath, scope.sourceId, scope.libraryId) as Record<string, unknown>[]
+      if (parents.length > 1) throw new Error(`Multiple media parents own version path ${filePath} in the requested library`)
+      return parents.length ? this.mapMediaItem(parents[0]) : null
+    }
 
     const direct = this.db.prepare('SELECT * FROM media_items WHERE file_path = ?')
       .get(filePath) as MediaItem | undefined
