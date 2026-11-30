@@ -158,6 +158,20 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
       expect(mockUpdateSourceScanTime).not.toHaveBeenCalled()
     })
 
+    it.each([
+      { pages: [{ Items: [{ Id: 'film-1' }], TotalRecordCount: 2 }, { Items: [{ Id: 'film-1' }], TotalRecordCount: 2 }], reason: 'repeated item ID' },
+      { pages: [{ Items: [{ Id: 'film-1' }], TotalRecordCount: 2 }, { Items: [], TotalRecordCount: 1 }], reason: 'count changed' },
+      { pages: [{ Items: [{ Id: 'film-1' }, { Id: 'film-2' }], TotalRecordCount: 1 }], reason: '2 of 1' },
+    ])('rejects unstable or overlapping video inventory: $reason', async ({ pages, reason }) => {
+      vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
+      for (const page of pages) mockFetchJSON.mockResolvedValueOnce(page)
+      const result = await provider.scanLibrary('lib-1')
+      expect(result.success).toBe(false)
+      expect(result.errors.join(' ')).toContain(reason)
+      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
+      expect(mockUpdateSourceScanTime).not.toHaveBeenCalled()
+    })
+
     it('rejects empty inventories that conflict with stored media', async () => {
       vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
       mockFetchJSON.mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
@@ -200,6 +214,14 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
       await expect((provider as any).getAllLibraryItemIds('lib-1', 'movie'))
         .rejects.toThrow('Incomplete deletion inventory')
       expect(mockDeleteMediaItem).not.toHaveBeenCalled()
+    })
+
+    it('rejects repeated IDs in the lightweight deletion inventory', async () => {
+      mockFetchJSON
+        .mockResolvedValueOnce({ Items: [{ Id: 'film-1' }], TotalRecordCount: 2 })
+        .mockResolvedValueOnce({ Items: [{ Id: 'film-1' }], TotalRecordCount: 2 })
+      await expect((provider as any).getAllLibraryItemIds('lib-1', 'movie'))
+        .rejects.toThrow('repeated item ID')
     })
 
     it('requests subsequent pages of movies in large BoxSets', async () => {

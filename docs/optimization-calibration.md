@@ -511,3 +511,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.2 checkpoint — scoped local file ownership and edition-specific scan evidence
 
 - Local scans now resolve path ownership within their actual source/library, including secondary editions even when another library owns the same direct path. Full scan skip decisions use the exact version's persisted size, mtime and codec, not the parent edition's statistics. Full-inventory reconciliation uses one bulk version load, validates database identities and preserves existing non-destructive partial-inventory policy. Added scoped ownership and exact-stat/bulk reconciliation regressions; executable acceptance pending.
+
+### R1.2 checkpoint — complete Jellyfin/Emby video pagination
+
+- Normal video scans, BoxSet enumeration, each collection's child inventory and lightweight deletion-ID enumeration now use one strict pagination contract. Reject missing/repeated item IDs, inconsistent counts, overfull and truncated pages before authorizing media reconciliation. Distinct collections can still share a movie. Added scan and deletion-inventory regressions; runtime tests remain pending. Grouped edition disappearance with equal or greater server item counts remains a separate reconciliation task.
