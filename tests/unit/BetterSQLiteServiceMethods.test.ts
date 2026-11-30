@@ -437,6 +437,23 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(single).toMatchObject({ has_object_audio: false, is_best: true, bitrate_tier_score: 91, audio_tier_score: 92 })
   })
 
+  it('persists split quality evidence on edition insertion and rescans without retaining stale scores', () => {
+    const id = service.upsertMediaItem(makeMediaItem())
+    const version = {
+      media_item_id: id, version_source: 'local_file', file_path: '/versions/quality.mkv',
+      file_size_bytes: 1_000_000, duration_ms: 7200, resolution: '1080p', width: 1920, height: 1080,
+      video_codec: 'hevc', video_bitrate_kbps: 2000, audio_codec: 'aac', audio_channels: 2,
+      audio_bitrate_kbps: 128, quality_tier: '1080p', tier_quality: 'HIGH' as const,
+      tier_score: 85, bitrate_tier_score: 86, audio_tier_score: 82,
+    }
+    const versionId = service.upsertMediaItemVersion(version)
+    expect(service.getMediaItemVersions(id)[0]).toMatchObject({ id: versionId, bitrate_tier_score: 86, audio_tier_score: 82 })
+    service.syncMediaItemVersions(id, [{ ...version, tier_score: 72, bitrate_tier_score: 73, audio_tier_score: 71 }], 'merge')
+    expect(service.getMediaItemVersions(id)[0]).toMatchObject({ id: versionId, tier_score: 72, bitrate_tier_score: 73, audio_tier_score: 71 })
+    service.upsertMediaItemVersion({ ...version, tier_score: null, bitrate_tier_score: null, audio_tier_score: null })
+    expect(service.getMediaItemVersions(id)[0]).toMatchObject({ id: versionId, tier_score: null, bitrate_tier_score: null, audio_tier_score: null })
+  })
+
   it('maps SQLite integer flags to booleans when loading versions in batches', () => {
     const mediaItemId = service.upsertMediaItem(makeMediaItem())
     const versionId = service.upsertMediaItemVersion({

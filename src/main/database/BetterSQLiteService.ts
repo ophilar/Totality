@@ -2549,9 +2549,9 @@ export class BetterSQLiteService {
         video_frame_rate, color_bit_depth, hdr_format, color_space,
         video_profile, video_level, audio_profile, audio_sample_rate,
         has_object_audio, audio_tracks, subtitle_tracks, container, file_mtime,
-        quality_tier, tier_quality, tier_score, is_best
+        quality_tier, tier_quality, tier_score, bitrate_tier_score, audio_tier_score, is_best
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
       ON CONFLICT(media_item_id, file_path) DO UPDATE SET
         version_source = excluded.version_source,
@@ -2583,6 +2583,8 @@ export class BetterSQLiteService {
         quality_tier = excluded.quality_tier,
         tier_quality = excluded.tier_quality,
         tier_score = excluded.tier_score,
+        bitrate_tier_score = excluded.bitrate_tier_score,
+        audio_tier_score = excluded.audio_tier_score,
         is_best = excluded.is_best,
         updated_at = datetime('now')
     `)
@@ -2619,6 +2621,8 @@ export class BetterSQLiteService {
       version.quality_tier || null,
       version.tier_quality || null,
       version.tier_score ?? null,
+      version.bitrate_tier_score ?? null,
+      version.audio_tier_score ?? null,
       version.is_best ? 1 : 0
     )
 
