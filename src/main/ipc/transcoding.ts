@@ -115,16 +115,6 @@ export async function resumeBackgroundPreflights(): Promise<void> {
   }
 }
 
-async function authorizedMediaPath(mediaItemId: number): Promise<string> {
-  const db = getDatabase()
-  const item = await db.media.getItemById(mediaItemId)
-  if (!item?.file_path || !item.source_id) throw new Error('Media item has no local source path')
-  const source = await db.sources.getSourceById(item.source_id)
-  if (!source) throw new Error('Media source was not found')
-  MediaPathAuthorization.assertMediaAuthorized(item, source)
-  return item.file_path
-}
-
 export function registerTranscodingHandlers(): void {
   createValidatedIpcHandler(IPC_CHANNELS.transcodingStartCalibration, z.object({ requestId: z.string().min(1).max(100), includeAv1: z.boolean() }), async ({ requestId, includeAv1 }) => {
     const taskId = getTaskQueueService().addTask({
@@ -157,7 +147,7 @@ export function registerTranscodingHandlers(): void {
   })
 
   createValidatedIpcHandler(IPC_CHANNELS.transcodingGetParameters, GetTranscodeParamsByMediaItemSchema, async (mediaItemId, options) => {
-    const filePath = await authorizedMediaPath(mediaItemId)
+    const { file_path: filePath } = await MediaPathAuthorization.resolveAuthorizedMediaItem(getDatabase(), mediaItemId)
     return await getTranscodingService().getTranscodeParameters(filePath, options as TranscodeOptions)
   })
 

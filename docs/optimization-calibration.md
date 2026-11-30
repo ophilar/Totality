@@ -433,3 +433,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 
 - The sole application backend now owns the inferred grouped settings, media, source and TV accessor contracts, rather than repeating weaker signatures or allowing implicit any through grouped access. Existing method names and data ownership retained; missing media item requests fail explicitly at preflight admission.
 - Publication now consumes FileAnalysisResult directly. Fixed a legacy fileSize lookup that could record zero bytes for verified outputs; the verified fingerprint size is authoritative, with analysis fileSizeBytes used when no fingerprint is supplied. Persist the current audio and subtitle tracks (including database bitrate/stream index fields), rather than retaining removed subtitles. Missing/invalid size fails before metadata mutation. Added a native SQLite regression. Source review only; full application verification pending.
+
+### R1/R6 checkpoint — unified registered media authorization
+
+- Optimization recommendations, direct parameter previews and measured execution now resolve the item and owning source through one typed lookup and use the existing path-authorization policy. Decision callers retain their structured unavailable result for authorization failure; execution/preview reject it. No root rules, source scope or IPC channel changed. Added regressions for owning-source identity, missing item/source and the decision/execution boundary. Integrated tests remain pending.
