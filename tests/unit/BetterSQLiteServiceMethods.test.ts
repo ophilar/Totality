@@ -420,6 +420,23 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getMediaItemVersions(id)).toHaveLength(2)
   })
 
+  it('decodes single-parent and bulk version reads through the same stored row contract', () => {
+    const id = service.upsertMediaItem(makeMediaItem())
+    const versionId = service.upsertMediaItemVersion({
+      media_item_id: id, version_source: 'local_file', file_path: '/versions/evidence.mkv',
+      file_size_bytes: 1_000_000, duration_ms: 7200, resolution: '1080p', width: 1920, height: 1080,
+      video_codec: 'hevc', video_bitrate_kbps: 2000, audio_codec: 'aac', audio_channels: 2,
+      audio_bitrate_kbps: 128, has_object_audio: false, is_best: true,
+    })
+    service.updateMediaItemVersionQuality(versionId, {
+      quality_tier: '1080p', tier_quality: 'HIGH', tier_score: 90, bitrate_tier_score: 91, audio_tier_score: 92,
+    })
+    const single = service.getMediaItemVersions(id)[0]
+    const bulk = service.getItemVersionsForMediaIds([id]).get(id)?.[0]
+    expect(single).toEqual(bulk)
+    expect(single).toMatchObject({ has_object_audio: false, is_best: true, bitrate_tier_score: 91, audio_tier_score: 92 })
+  })
+
   it('maps SQLite integer flags to booleans when loading versions in batches', () => {
     const mediaItemId = service.upsertMediaItem(makeMediaItem())
     const versionId = service.upsertMediaItemVersion({
