@@ -1,3 +1,4 @@
+import { persistKodiVideoInventory, reconcileKodiVideoInventory } from './KodiVideoInventory'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
  * KodiProvider
@@ -26,8 +27,7 @@ import type {
   SourceConfig,
   AudioStreamInfo,
 } from '../base/MediaProvider'
-import type { MediaItemVersion, MusicArtist, MusicAlbum, MusicTrack } from '../../types/database'
-import { extractVersionNames } from '../utils/VersionNaming'
+import type { MusicArtist, MusicAlbum, MusicTrack } from '../../types/database'
 import {
   isLosslessCodec,
   isHiRes,
@@ -39,14 +39,11 @@ import {
   normalizeHdrFormat,
   hasObjectAudio,
 } from '../../services/MediaNormalizer'
-import { MediaConverter } from '../../services/MediaConverter'
 import {
   estimateAudioBitrate,
   calculateAudioBitrateFromFile,
   isEstimatedBitrate,
-  groupByMediaIdentity,
   selectBestAudioTrack,
-  scoreVersion,
 } from '../utils/ProviderUtils'
 
 // Kodi JSON-RPC types
@@ -537,6 +534,7 @@ export class KodiProvider implements MediaProvider {
       await analyzer.loadThresholdsFromDatabase()
 
       const scannedProviderIds = new Set<string>()
+      const scanContext = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi', label: 'KodiProvider' }
       let items: MediaMetadata[]
 
       // Log incremental scan info
@@ -566,14 +564,14 @@ export class KodiProvider implements MediaProvider {
       // Start batch mode
       db.startBatch()
 
-      // Check if ffprobe is available for metadata enhancement
-      const fileAnalyzer = getMediaFileAnalyzer()
-      const ffprobeAvailable = await fileAnalyzer.isAvailable()
-      if (ffprobeAvailable) {
-        console.log(`[KodiProvider ${this.sourceId}] FFprobe available - will enhance metadata for accessible files`)
-      }
-
       try {
+        // Check if ffprobe is available for metadata enhancement
+        const fileAnalyzer = getMediaFileAnalyzer()
+        const ffprobeAvailable = await fileAnalyzer.isAvailable()
+        if (ffprobeAvailable) {
+          console.log(`[KodiProvider ${this.sourceId}] FFprobe available - will enhance metadata for accessible files`)
+        }
+
         // Phase 1: Enhance items with FFprobe
         for (let i = 0; i < items.length; i++) {
           try {
@@ -589,65 +587,7 @@ export class KodiProvider implements MediaProvider {
         }
 
         // Phase 2: Group movies by TMDB/IMDB ID, process groups with versions
-        type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
-        const isMovieLib = libraryId === 'movies'
-
-        const groups = isMovieLib
-          ? groupByMediaIdentity(items, item => item)
-          : items.map(item => [item])
-
-        const multiVersionGroups = groups.filter(g => g.length > 1).length
-        if (multiVersionGroups > 0) {
-          console.log(`[KodiProvider ${this.sourceId}] Grouped ${items.length} items into ${groups.length} entries (${multiVersionGroups} with multiple versions)`)
-        }
-
-        let itemIndex = 0
-        for (const group of groups) {
-          try {
-            const versions: VersionData[] = group.map(m => MediaConverter.toMediaItemVersion(m, 'kodi'))
-
-            if (versions.length > 1) {
-              extractVersionNames(versions)
-            }
-
-            const bestIdx = versions.reduce((bi, v, i) => scoreVersion(v) > scoreVersion(versions[bi]) ? i : bi, 0)
-            const bestMetadata = group[bestIdx]
-
-            const mediaItem = MediaConverter.toMediaItem(bestMetadata, { sourceId: this.sourceId, sourceType: this.providerType, libraryId })
-
-            mediaItem.version_count = versions.length
-            mediaItem.plex_id = group[0].itemId
-
-            const id = await db.upsertMediaItem(mediaItem)
-            scannedProviderIds.add(mediaItem.plex_id)
-
-            const scoredVersions = versions.map(version => {
-              const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
-              return { ...version, media_item_id: id, ...vScore } as MediaItemVersion
-            })
-            db.syncMediaItemVersions(id, scoredVersions)
-
-            mediaItem.id = id
-            const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-            await db.upsertQualityScore(qualityScore)
-
-            result.itemsScanned++
-          } catch (error: unknown) {
-            const names = group.map(g => g.title).join(', ')
-            result.errors.push(`Failed to process ${names}: ${getErrorMessage(error)}`)
-          }
-
-          for (const item of group) {
-            itemIndex++
-            if (onProgress) {
-              onProgress({ current: itemIndex, total: totalItems, phase: 'processing', currentItem: item.title, percentage: (itemIndex / totalItems) * 100 })
-            }
-          }
-
-          if (result.itemsScanned % 50 === 0 && result.itemsScanned > 0) {
-            await db.forceSave()
-          }
-        }
+        await persistKodiVideoInventory(db, analyzer, items, scanContext, result, scannedProviderIds, onProgress)
       } finally {
         await db.endBatch()
       }
@@ -658,25 +598,7 @@ export class KodiProvider implements MediaProvider {
         return result
       }
 
-      // Remove stale items (only for full scans, not incremental)
-      if (!isIncremental) {
-        const itemType = libraryId === 'movies' ? 'movie' : 'episode'
-        const existingItems = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
-
-        // Safety guard: refuse deletion when API returned 0 IDs but DB has items
-        if (scannedProviderIds.size === 0 && existingItems.length > 0) {
-          throw new Error(`Incomplete KodiProvider inventory: server returned no items while ${existingItems.length} are stored`)
-        } else if (scannedProviderIds.size > 0) {
-          for (const item of existingItems) {
-            if (!scannedProviderIds.has(item.plex_id)) {
-              if (item.id) {
-                await db.deleteMediaItem(item.id)
-                result.itemsRemoved++
-              }
-            }
-          }
-        }
-      }
+      await reconcileKodiVideoInventory(db, scanContext, scannedProviderIds, result, isIncremental)
 
       // Update scan time
       await db.updateSourceScanTime(this.sourceId)
@@ -926,7 +848,6 @@ export class KodiProvider implements MediaProvider {
 
 
 
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   // NOTE: normalizeResolution and detectHdrFormat are now imported from MediaNormalizer.
   // The duplicate private methods were removed.
