@@ -57,6 +57,14 @@ export function isSameVideoCodec(source: string | null | undefined, target: stri
   return Boolean(normalized && normalized === normalizeVideoCodec(target))
 }
 
+/** Storage-saving advice must preserve AV1 rather than suggest a codec downgrade.
+ * Explicit compatibility conversions remain subject to execution validation.
+ */
+export function preservesVideoForSavings(source: string | null | undefined, target: string | null | undefined): boolean {
+  return isSameVideoCodec(source, target) ||
+    (normalizeVideoCodec(source) === 'AV1' && normalizeVideoCodec(target) === 'HEVC')
+}
+
 export function assertVideoCodecConversion(source: string | null | undefined, target: OptimizationVideoCodec | undefined): void {
   if (!target) throw new Error('Target video codec must be explicitly selected.')
   if (!normalizeVideoCodec(source)) throw new Error('A verified source video codec is required for encoding')

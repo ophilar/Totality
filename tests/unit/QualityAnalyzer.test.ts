@@ -194,6 +194,16 @@ describe('QualityAnalyzer', () => {
     expect((await analyzer.getOptimizationAdvice(createMediaItem({ video_codec: 'av01' }), undefined, 'av1')).action).not.toBe('video_transcode')
   })
 
+  it('preserves AV1 in storage-saving advice even when HEVC is selected', async () => {
+    const item = createMediaItem({ video_codec: 'av01', video_bitrate_kbps: 8000, duration_ms: 3_600_000 })
+    for (const target of [undefined, 'hevc'] as const) {
+      const savings = await analyzer.getOptimizationSavingsBreakdown(item, undefined, target)
+      expect(savings.videoSavingsBytes).toBe(0)
+      expect(savings.videoTargetCodec).toBeNull()
+      expect((await analyzer.getOptimizationAdvice(item, undefined, target)).action).not.toBe('video_transcode')
+    }
+  })
+
   it.each([
     ['h264', 'hevc', 500_000_000],
     ['h264', 'av1', 600_000_000],
