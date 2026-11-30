@@ -206,13 +206,33 @@ test('publication persists verified output size and current stream metadata thro
       audioTracks: [{ index: 1, codec: 'aac', channels: 2, bitrateKbps: 128, isDefault: true, hasObjectAudio: false }],
       subtitleTracks: [],
     }
-    service.media.updatePathAndStats(id, '/new.mkv', analysis)
+    const edition = (file_path: string, is_best: boolean) => ({
+      media_item_id: id, version_source: 'test', file_path, file_size_bytes: 10000, duration_ms: 1000,
+      resolution: '1080p', width: 1920, height: 1080, video_codec: 'h264', video_bitrate_kbps: 6000,
+      audio_codec: 'aac', audio_channels: 2, audio_bitrate_kbps: 192, is_best,
+    })
+    const oldVersionId = service.upsertMediaItemVersion(edition('/old.mkv', true))
+    service.upsertMediaItemVersion(edition('/sibling.mkv', false))
+    const sibling = service.getMediaItemVersions(id).find(v => v.file_path === '/sibling.mkv')
+    inspect.exec("CREATE TRIGGER reject_publication BEFORE UPDATE ON media_items WHEN NEW.file_path = '/new.mkv' BEGIN SELECT RAISE(ABORT, 'publication rejected'); END")
+    expect(() => service.media.updatePathAndStats(id, '/old.mkv', '/new.mkv', analysis)).toThrow('publication rejected')
+    expect(service.getMediaItemVersions(id).find(v => v.id === oldVersionId)?.file_path).toBe('/old.mkv')
+    expect(service.getMediaItem(id)?.file_path).toBe('/old.mkv')
+    inspect.exec("DROP TRIGGER reject_publication")
+    service.media.updatePathAndStats(id, '/old.mkv', '/new.mkv', analysis)
+    expect(service.getMediaItemVersions(id).find(v => v.id === oldVersionId)).toMatchObject({ file_path: '/new.mkv', file_size_bytes: 7000, video_codec: 'hevc', is_best: true })
+    expect(service.getMediaItemVersions(id).find(v => v.file_path === '/sibling.mkv')).toEqual(sibling)
+    // Recovery repeats the exact source/target transition without creating another edition.
+    service.media.updatePathAndStats(id, '/old.mkv', '/new.mkv', analysis)
+    expect(service.getMediaItemVersions(id)).toHaveLength(2)
+    expect(() => service.media.updatePathAndStats(id, '/new.mkv', '/sibling.mkv', analysis)).toThrow('conflicting or missing edition ownership')
+    expect(() => service.media.updatePathAndStats(id, '/unrelated.mkv', '/another.mkv', analysis)).toThrow('no longer owns')
     const updated = service.getMediaItem(id)!
     expect(updated).toMatchObject({ file_path: '/new.mkv', file_size_bytes: 7000, video_codec: 'hevc', audio_bitrate_kbps: 128 })
     expect(JSON.parse(updated.audio_tracks!)[0]).toMatchObject({ index: 1, streamIndex: 1, bitrate: 128 })
     expect(JSON.parse(updated.subtitle_tracks!)).toEqual([])
     expect(JSON.parse(updated.deep_analysis!)).toMatchObject({ filePath: '/new.mkv', fileSizeBytes: 7000 })
-    expect(() => service.media.updatePathAndStats(id, '/invalid.mkv', { ...analysis, sourceFingerprint: undefined, fileSizeBytes: undefined })).toThrow('valid file size')
+    expect(() => service.media.updatePathAndStats(id, '/new.mkv', '/invalid.mkv', { ...analysis, sourceFingerprint: undefined, fileSizeBytes: undefined })).toThrow('valid file size')
     expect(service.getMediaItem(id)?.file_path).toBe('/new.mkv')
   } finally {
     inspect.close()

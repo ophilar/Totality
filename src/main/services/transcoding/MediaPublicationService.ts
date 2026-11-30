@@ -86,7 +86,7 @@ export class MediaPublicationService {
     // Persist the forward decision before promotion or original removal.
     // Recovery must never interpret a promoted job as an unpublished output.
     await this.writeActivationJournal({ ...journal, jobId: job.id, phase: 'output_activated' })
-    await db.media.updatePathAndStats(journal.mediaItemId, journal.targetPath, { ...analysis, filePath: journal.targetPath })
+    await db.media.updatePathAndStats(journal.mediaItemId, journal.inputPath, journal.targetPath, { ...analysis, filePath: journal.targetPath })
     this.onMediaPublished(journal.inputPath, journal.targetPath)
     await db.mediaRemuxJobs.update(job.id, buildPublishedJobUpdate(journal, job))
     if (journal.mode === 'replace' && quarantine) {
