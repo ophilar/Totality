@@ -44,7 +44,7 @@ import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOpt
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
-import { pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
+import { collectProtectedSampleKeys, pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
 import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '@shared/settingKeys'
 import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
@@ -620,32 +620,14 @@ export class TranscodingService {
     const prune = (async () => {
       const db = getDatabase()
       const root = path.join(app.getPath('userData'), 'transcoding-samples', 'cache')
-      const [records, reviews] = await Promise.all([
+      const [records, reviews, checkpoints] = await Promise.all([
         db.getSettingsByPrefix(MEASUREMENT_SETTING_PREFIX),
         db.getSettingsByPrefix(SHOW_PREFLIGHT_SETTING_PREFIX),
+        db.getSettingsByPrefix(PREFLIGHT_CHECKPOINT_SETTING_PREFIX),
       ])
-      const protectedKeys = new Set<string>()
-      const retainPath = (samplePath: string) => {
-        const relative = path.relative(root, path.resolve(samplePath))
-        if (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)) {
-          const key = relative.split(path.sep)[0]
-          if (/^[a-f0-9]{64}$/.test(key)) protectedKeys.add(key)
-        }
-      }
-      for (const raw of Object.values(reviews)) {
-        // Corrupt reviews are not proof samples are unused. Fail closed.
-        const review = JSON.parse(raw) as { result?: { episodes?: Array<{ samplePaths?: string[]; sourceAnalysis?: { optimizationMeasurement?: { cacheKey?: string } } }> } }
-        if (!Array.isArray(review.result?.episodes)) throw new Error('Unrecognized stored review; sample-cache eviction deferred')
-        for (const episode of review.result.episodes) {
-          const key = episode.sourceAnalysis?.optimizationMeasurement?.cacheKey
-          if (key) protectedKeys.add(key)
-          for (const sample of episode.samplePaths ?? []) retainPath(sample)
-        }
-      }
-      for (const task of getTaskQueueService().getTasks()) {
-        const samples = (task.options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload?.samplePaths
-        for (const sample of samples ?? []) retainPath(sample)
-      }
+      const queuedSamples = getTaskQueueService().getTasks().flatMap(task =>
+        (task.options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload?.samplePaths ?? [])
+      const protectedKeys = collectProtectedSampleKeys(root, reviews, checkpoints, queuedSamples)
       const removed = await pruneMeasuredSampleCache({
         root, records, protectedKeys,
         settingPrefix: MEASUREMENT_SETTING_PREFIX,

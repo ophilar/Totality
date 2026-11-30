@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, mkdir, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pruneMeasuredSampleCache } from '@main/services/transcoding/MeasuredSampleCacheRetention'
+import { collectProtectedSampleKeys, pruneMeasuredSampleCache } from '@main/services/transcoding/MeasuredSampleCacheRetention'
 import { APP_CONFIG } from '@main/config'
 
 describe('measured-sample disk cache retention', () => {
@@ -26,6 +26,27 @@ describe('measured-sample disk cache retention', () => {
   }
   afterEach(async () => {
     await Promise.all(roots.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
+  })
+
+  it('protects samples from reviews, resumable checkpoints and queued jobs', async () => {
+    const dir = await root()
+    const reviewed = key('a'), checkpoint = key('b'), queued = key('c'), referenced = key('d'), expired = key('e')
+    for (const name of [reviewed, checkpoint, queued, referenced, expired]) await sample(dir, name)
+    const reviews = { review: JSON.stringify({ result: { episodes: [{ samplePaths: [join(dir, reviewed, 'sample.mkv')] }] } }) }
+    const checkpoints = { checkpoint: JSON.stringify({ version: 1, plan: {
+      samplePaths: [join(dir, checkpoint, 'sample.mkv')],
+      sourceAnalysis: { optimizationMeasurement: { cacheKey: referenced } },
+    } }) }
+    const protectedKeys = collectProtectedSampleKeys(dir, reviews, checkpoints, [join(dir, queued, 'sample.mkv')])
+    expect(protectedKeys).toEqual(new Set([reviewed, checkpoint, queued, referenced]))
+    const records = Object.fromEntries([reviewed, checkpoint, queued, referenced, expired].map(name =>
+      [prefix + name, JSON.stringify({ cacheKey: name, complete: true })]))
+    const deleteRecord = vi.fn(async () => undefined)
+    const result = await pruneMeasuredSampleCache({ root: dir, records, protectedKeys, settingPrefix: prefix, deleteRecord, now, maxBytes: 0 })
+    expect(result.removed).toBe(1)
+    expect(deleteRecord).toHaveBeenCalledExactlyOnceWith(prefix + expired)
+    expect(() => collectProtectedSampleKeys(dir, reviews, { broken: '{"version":1}' }, [])).toThrow('Unrecognized preflight checkpoint')
+    expect(() => collectProtectedSampleKeys(dir, reviews, { broken: '{"version":1,"plan":{"samplePaths":"invalid"}}' }, [])).toThrow('Invalid sample owner paths')
   })
 
   it('reclaims only old unreferenced completed and orphaned cache entries', async () => {
