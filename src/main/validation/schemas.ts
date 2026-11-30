@@ -127,6 +127,8 @@ export const MusicFiltersSchema = z.object({
   sortBy: z.enum(['title', 'artist', 'album', 'codec', 'duration', 'added_at', 'name', 'year']).optional(),
   sortOrder: z.enum(['asc', 'desc']).optional(),
   alphabetFilter: z.string().max(1).optional(),
+  excludeAlbumTypes: z.array(z.string()).optional(),
+  hasTagField: z.enum(['mood', 'genre']).optional(),
 }).optional()
 
 /**

@@ -555,3 +555,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.4 checkpoint — shared desktop/web RPC arguments
 
 - Consolidated the four non-identity renderer argument mappings (scoped episodes, log entries, playback-profile duplication, calibration) in a shared module used by both transports. Web RPC now preserves omitted positional arguments through JSON without conflating explicit null values, with validated decoding on the authenticated server. Added browser-proxy wire regression for all four mappings and explicit null/invalid indices. No public API or channel removed. Full executable acceptance pending.
+
+### R1.3/R1.4 checkpoint — music query/filter consolidation
+
+- Shared a single scoped predicate builder between music artist, album and track list/count pairs. Preserved existing search, sort, album exclusion, tag presence and artist ID/name OR behavior; enforced the already declared source-type and track-library filters consistently. IPC validation now retains the existing album-exclusion and tag-presence fields instead of silently discarding them. Added validation and actual SQLite-service query regressions for scope, exclusions, tags and count/list agreement. No new schema or renderer operations. Executable acceptance pending.
