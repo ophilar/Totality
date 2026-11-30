@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../../src/shared/ipcChannels'
 import { decodeRpcArguments } from '../../src/shared/ipcArguments'
+import type { ElectronAPI } from '../../src/preload/index'
 
 class TestSocket {
   static current: TestSocket
@@ -27,7 +28,7 @@ describe('web transport event subscription parity', () => {
   })
 
   it('retains independent subscriptions and makes cleanup idempotent, including aliases', async () => {
-    const browser = {} as Window
+    const browser = {} as { electronAPI: ElectronAPI }
     vi.stubGlobal('window', browser)
     vi.stubGlobal('location', { protocol: 'http:', host: 'localhost' })
     vi.stubGlobal('sessionStorage', { getItem: () => null })
@@ -66,7 +67,7 @@ describe('web RPC argument parity', () => {
   })
 
   it('sends the same positional and object arguments as desktop', async () => {
-    const browser = {} as Window
+    const browser = {} as { electronAPI: ElectronAPI }
     vi.stubGlobal('window', browser)
     vi.stubGlobal('location', { protocol: 'http:', host: 'localhost' })
     vi.stubGlobal('sessionStorage', { getItem: () => null })
