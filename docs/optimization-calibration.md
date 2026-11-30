@@ -531,3 +531,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.3 checkpoint — typed query and queue persistence contracts
 
 - Seventeen TV, music, wishlist and task history/pending queue methods now inherit the sole backend's exact typed signatures. Validated IPC filter schemas and queue persistence/restoration call sites were inspected. This is source-level contract consolidation, not new behavior. Executable TypeScript verification is still blocked; remaining media write contracts and catch-all removal require checking their consumers.
+
+### R1.3 checkpoint — typed mutation and recovery contracts
+
+- Twelve additional flat write, notification, search and statistics contracts now use the actual SQLite implementation signatures. Seven previously implicit optimization and completeness operations are explicitly typed. Removed unnecessary casts on series completeness writes using the existing typed identity field. Reviewed relevant validation schemas, quality/completeness and queue callers. Remaining broad media-query types and catch-all removal require complete consumer reconciliation; checkout retry again failed to resolve github.com, so compile and runtime verification remain pending.
