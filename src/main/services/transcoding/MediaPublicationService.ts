@@ -109,7 +109,7 @@ export class MediaPublicationService {
     if (!current.isFile() || !matchesFileIdentity(verified, current)) throw new Error('Activation output changed during quality analysis')
     await db.media.updatePathAndStats(journal.mediaItemId, journal.inputPath, journal.targetPath, output, score)
     this.onMediaPublished(journal.inputPath, journal.targetPath)
-    await db.mediaRemuxJobs.update(job.id, buildPublishedJobUpdate(journal, job))
+    await db.mediaRemuxJobs.update(job.id, buildPublishedJobUpdate({ ...journal, outputStats: output }, job))
     if (journal.mode === 'replace' && quarantine) {
       await this.verifyActivationOutput(journal.targetPath, analysis)
       const currentQuarantine = await fs.lstat(journal.quarantinePath)
