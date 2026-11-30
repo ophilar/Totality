@@ -7,6 +7,7 @@ const mockFetchResponse = vi.hoisted(() => vi.fn())
 const mockGetMediaItems = vi.hoisted(() => vi.fn((): Array<{ id: number; plex_id: string }> => []))
 const mockDeleteMediaItem = vi.hoisted(() => vi.fn())
 const mockCountMediaItems = vi.hoisted(() => vi.fn(() => 0))
+const mockGetVersions = vi.hoisted(() => vi.fn((): Map<number, Array<{ file_path: string }>> => new Map()))
 const mockUpdateSourceScanTime = vi.hoisted(() => vi.fn())
 
 vi.mock('../../src/main/services/utils/httpClient', () => ({
@@ -30,7 +31,7 @@ vi.mock('../../src/main/database/getDatabase', () => ({
     getSetting: vi.fn(() => null),
     setSetting: vi.fn(),
     getMediaItems: mockGetMediaItems,
-    getItemVersionsForMediaIds: vi.fn(() => new Map()),
+    getItemVersionsForMediaIds: mockGetVersions,
     upsertMediaItem: vi.fn(),
     deleteMediaItem: mockDeleteMediaItem,
     countMediaItems: mockCountMediaItems,
@@ -107,6 +108,7 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
     vi.clearAllMocks()
     mockGetMediaItems.mockReset().mockReturnValue([])
     mockCountMediaItems.mockReset().mockReturnValue(0)
+    mockGetVersions.mockReset().mockReturnValue(new Map())
     mockFetchResponse.mockReset().mockResolvedValue(new Response(null, { status: 204 }))
     provider = new JellyfinProvider(makeConfig())
   })
@@ -182,16 +184,34 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
       expect(mockDeleteMediaItem).not.toHaveBeenCalled()
     })
 
-    it('escalates a movie deletion count mismatch to a complete grouped inventory', async () => {
+    it.each([1, 2])('reconciles a missing edition even when server has %i items for one stored parent', async serverCount => {
       vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
-      mockCountMediaItems.mockReturnValueOnce(2)
+      mockGetMediaItems.mockReturnValue([{ id: 1, plex_id: 'stored-1' }])
+      mockGetVersions.mockReturnValue(new Map([[1, [{ file_path: '/retained.mkv' }, { file_path: '/removed.mkv' }]]]))
+      const inventory = Array.from({ length: serverCount }, (_, i) => ({
+        Id: `film-${i}`, MediaSources: [{ Path: i === 0 ? '/retained.mkv' : '/another.mkv' }],
+      }))
       mockFetchJSON
         .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
-        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 1 })
+        .mockResolvedValueOnce({ Items: inventory, TotalRecordCount: serverCount })
         .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
       const spy = vi.spyOn(provider, 'scanLibrary')
       await provider.scanLibrary('lib-1', { sinceTimestamp: new Date('2026-01-01') })
       expect(spy).toHaveBeenCalledWith('lib-1', expect.objectContaining({ forceFullScan: true }))
+      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
+    })
+
+    it('keeps an unchanged grouped edition inventory incremental', async () => {
+      vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
+      mockGetMediaItems.mockReturnValue([{ id: 1, plex_id: 'stored-1' }])
+      mockGetVersions.mockReturnValue(new Map([[1, [{ file_path: '/a.mkv' }, { file_path: '/b.mkv' }]]]))
+      mockFetchJSON
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
+        .mockResolvedValueOnce({ Items: [{ Id: 'film-1', MediaSources: [{ Path: '/a.mkv' }, { Path: '/b.mkv' }] }], TotalRecordCount: 1 })
+      const spy = vi.spyOn(provider, 'scanLibrary')
+      const result = await provider.scanLibrary('lib-1', { sinceTimestamp: new Date('2026-01-01') })
+      expect(result.success).toBe(true)
+      expect(spy).toHaveBeenCalledTimes(1)
       expect(mockDeleteMediaItem).not.toHaveBeenCalled()
     })
 
@@ -238,7 +258,7 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
 
     it('fails an incremental scan when an empty server count conflicts with stored media', async () => {
       vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
-      mockCountMediaItems.mockReturnValueOnce(1)
+      mockGetMediaItems.mockReturnValue([{ id: 1, plex_id: 'stored-1' }])
       mockFetchJSON
         .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
         .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })

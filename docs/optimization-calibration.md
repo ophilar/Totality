@@ -515,3 +515,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.2 checkpoint — complete Jellyfin/Emby video pagination
 
 - Normal video scans, BoxSet enumeration, each collection's child inventory and lightweight deletion-ID enumeration now use one strict pagination contract. Reject missing/repeated item IDs, inconsistent counts, overfull and truncated pages before authorizing media reconciliation. Distinct collections can still share a movie. Added scan and deletion-inventory regressions; runtime tests remain pending. Grouped edition disappearance with equal or greater server item counts remains a separate reconciliation task.
+
+### R1.2 checkpoint — grouped Jellyfin/Emby incremental inventory
+
+- Normal movie incremental scans now validate stored edition paths against the complete paginated media-source inventory, rather than comparing server item counts to grouped parent counts. Missing paths trigger a complete grouped scan; unchanged inventories remain incremental. Missing source/path evidence and conflicting empty inventories fail without deletion or successful timestamps. BoxSet enumeration already fetches every collection and now uses full-inventory synchronization even for scheduled incremental requests. Added equal/greater-count deletion and unchanged-inventory regression cases; live provider verification remains pending.
