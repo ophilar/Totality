@@ -1323,6 +1323,25 @@ describe('BetterSQLiteService — Music', () => {
     expect(albums.length).toBeGreaterThanOrEqual(2)
   })
 
+  it('uses identical scoped music predicates for lists and counts', () => {
+    for (const [id, library, sourceType] of [['one', 'music', 'plex'], ['two', 'other', 'plex'], ['three', 'music', 'jellyfin']]) {
+      service.upsertMusicArtist(makeMusicArtist({ provider_id: id, library_id: library, source_type: sourceType }))
+      service.upsertMusicAlbum(makeMusicAlbum({ provider_id: id, library_id: library, source_type: sourceType, album_type: 'album' }))
+      service.upsertMusicTrack(makeMusicTrack({ provider_id: id, library_id: library, source_type: sourceType, genres: '["Rock"]' }))
+    }
+    service.upsertMusicAlbum(makeMusicAlbum({ provider_id: 'single', library_id: 'music', album_type: 'single' }))
+    service.upsertMusicTrack(makeMusicTrack({ provider_id: 'untagged', library_id: 'music', genres: '[]' }))
+    const scope = { sourceId: 'src-1', sourceType: 'plex' as const, libraryId: 'music' }
+    const albums = { ...scope, excludeAlbumTypes: ['single'] }
+    const tracks = { ...scope, hasTagField: 'genre' as const }
+    expect(service.getMusicArtists(scope).map(item => item.provider_id)).toEqual(['one'])
+    expect(service.countMusicArtists(scope)).toBe(1)
+    expect(service.getMusicAlbums(albums).map(item => item.provider_id)).toEqual(['one'])
+    expect(service.countMusicAlbums(albums)).toBe(1)
+    expect(service.getMusicTracks(tracks).map(item => item.provider_id)).toEqual(['one'])
+    expect(service.countMusicTracks(tracks)).toBe(1)
+  })
+
   it('getMusicStats returns correct counts', () => {
     service.upsertMusicArtist(makeMusicArtist())
     service.upsertMusicAlbum(makeMusicAlbum())
