@@ -6,9 +6,10 @@ import { getDatabase } from '@main/database/getDatabase'
 import { getLoggingService } from '@main/services/LoggingService'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { MediaRemuxJob } from '../../database/repositories/MediaRemuxJobRepository'
-import { matchesFileIdentity } from '../utils/FileIdentity'
+import { getQualityAnalyzer } from '../QualityAnalyzer'
+import { fileIdentity, matchesFileIdentity } from '../utils/FileIdentity'
 import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type PublicationJournal, type SiblingCopyJournal } from './ActivationJournal'
-import { readOrdinaryPublicationFile, buildPublishedJobUpdate } from './PublicationEvidence'
+import { readOrdinaryPublicationFile, buildPublishedJobUpdate, buildPublishedMediaMetadata } from './PublicationEvidence'
 
 /** Owns filesystem publication, durable activation journals and restart reconciliation. */
 export class MediaPublicationService {
@@ -21,11 +22,17 @@ export class MediaPublicationService {
     await getDatabase().setSetting(publicationJournalKey(state.mediaItemId), JSON.stringify({ ...state, updatedAt: new Date().toISOString() }))
   }
 
-  async verifyActivationOutput(filePath: string, analysis: FileAnalysisResult): Promise<void> {
+  async verifyActivationOutput(filePath: string, analysis: FileAnalysisResult): Promise<Stats> {
     const fingerprint = analysis.sourceFingerprint
-    if (!analysis.success || !fingerprint || !(await fs.lstat(filePath)).isFile() || (await fs.stat(filePath)).size !== fingerprint.size || await this.digest(filePath) !== fingerprint.sha256) {
+    const before = await fs.lstat(filePath)
+    if (!analysis.success || !fingerprint || !before.isFile() || before.size !== fingerprint.size || await this.digest(filePath) !== fingerprint.sha256) {
       throw new Error(`Activation output differs from verified evidence: ${filePath}`)
     }
+    const after = await fs.lstat(filePath)
+    if (!after.isFile() || !matchesFileIdentity(before, after)) {
+      throw new Error(`Activation output changed during verification: ${filePath}`)
+    }
+    return after
   }
 
   async publishActivationOutput(tempPath: string, targetPath: string): Promise<void> {
@@ -82,11 +89,25 @@ export class MediaPublicationService {
     if (quarantine && (!quarantine.isFile() || quarantine.size !== job.sourceSize || await this.digest(journal.quarantinePath) !== job.sourceSha256)) {
       throw new Error('Quarantined source differs from its recorded fingerprint')
     }
-    await this.verifyActivationOutput(journal.targetPath, analysis)
+    const verified = await this.verifyActivationOutput(journal.targetPath, analysis)
     // Persist the forward decision before promotion or original removal.
     // Recovery must never interpret a promoted job as an unpublished output.
     await this.writeActivationJournal({ ...journal, jobId: job.id, phase: 'output_activated' })
-    await db.media.updatePathAndStats(journal.mediaItemId, journal.inputPath, journal.targetPath, { ...analysis, filePath: journal.targetPath })
+    // Hard-link publication changes filesystem identity. Bind the verified
+    // analysis to the actual destination, never the former temporary name.
+    const output: FileAnalysisResult = {
+      ...analysis, filePath: journal.targetPath, fileSizeBytes: verified.size,
+      sourceFingerprint: { ...analysis.sourceFingerprint!, size: verified.size, mtimeMs: verified.mtimeMs },
+      fileAnalysisFingerprint: fileIdentity(verified), optimizationMeasurement: undefined,
+    }
+    const parent = db.getMediaItem(journal.mediaItemId)
+    if (!parent) throw new Error('Media publication requires an existing canonical media record')
+    const analyzer = getQualityAnalyzer()
+    await analyzer.loadThresholdsFromDatabase()
+    const score = await analyzer.analyzeMediaItem({ ...parent, ...buildPublishedMediaMetadata(journal.targetPath, output) }, output)
+    const current = await fs.lstat(journal.targetPath)
+    if (!current.isFile() || !matchesFileIdentity(verified, current)) throw new Error('Activation output changed during quality analysis')
+    await db.media.updatePathAndStats(journal.mediaItemId, journal.inputPath, journal.targetPath, output, score)
     this.onMediaPublished(journal.inputPath, journal.targetPath)
     await db.mediaRemuxJobs.update(job.id, buildPublishedJobUpdate(journal, job))
     if (journal.mode === 'replace' && quarantine) {

@@ -1,5 +1,6 @@
 import { lstat } from 'node:fs/promises'
 import type { Stats } from 'node:fs'
+import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { MediaRemuxJob } from '../../database/repositories/MediaRemuxJobRepository'
 import type { PublicationJournal } from './ActivationJournal'
 
@@ -38,5 +39,43 @@ export function buildPublishedJobUpdate(journal: PublicationJournal, job: MediaR
       qualityVerification,
       playbackVerification,
     }),
+  }
+}
+
+
+/** One metadata projection for scoring and durable parent/edition publication. */
+export function buildPublishedMediaMetadata(filePath: string, analysis: FileAnalysisResult) {
+  const size = analysis.sourceFingerprint?.size ?? analysis.fileSizeBytes
+  if (!analysis.success || size === undefined || !Number.isSafeInteger(size) || size <= 0) {
+    throw new Error('Media publication requires successful analysis and a valid file size')
+  }
+  const video = analysis.video
+  const audio = analysis.audioTracks[0]
+  const audioTracks = analysis.audioTracks.map(track => ({ ...track, streamIndex: track.index, bitrate: track.bitrateKbps ?? 0 }))
+  return {
+    file_path: filePath,
+    file_size_bytes: size,
+    duration_ms: analysis.durationMs ?? 0,
+    resolution: video?.width && video.height ? `${video.width}x${video.height}` : 'unknown',
+    width: video?.width ?? 0,
+    height: video?.height ?? 0,
+    video_codec: video?.codec ?? 'unknown',
+    video_bitrate_kbps: video?.bitrateKbps ?? 0,
+    audio_codec: audio?.codec ?? 'unknown',
+    audio_channels: audio?.channels ?? 0,
+    audio_bitrate_kbps: audio?.bitrateKbps ?? 0,
+    video_frame_rate: video?.frameRate,
+    color_bit_depth: video?.bitDepth,
+    hdr_format: video?.hdrFormat,
+    color_space: video?.colorSpace,
+    video_profile: video?.profile,
+    video_level: video?.level,
+    audio_profile: audio?.profile,
+    audio_sample_rate: audio?.sampleRate,
+    has_object_audio: analysis.audioTracks.some(track => track.hasObjectAudio),
+    audio_tracks: JSON.stringify(audioTracks),
+    subtitle_tracks: JSON.stringify(analysis.subtitleTracks),
+    container: analysis.container,
+    file_mtime: analysis.sourceFingerprint?.mtimeMs,
   }
 }
