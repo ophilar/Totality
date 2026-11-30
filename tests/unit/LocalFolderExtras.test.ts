@@ -33,6 +33,7 @@ vi.mock('../../src/main/database/getDatabase', () => ({
     deleteMusicTrack: mockDeleteMusicTrack,
     updateSourceScanTime: mockUpdateSourceScanTime,
     getMediaItems: mockGetMediaItems,
+    getItemVersionsForMediaIds: vi.fn(() => new Map()),
     startBatch: vi.fn(),
     endBatch: vi.fn(),
   })),
