@@ -744,7 +744,6 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
   async scanLibrary(libraryId: string, options?: ScanOptions): Promise<ScanResult> {
     this.scanCancelled = false
     const { onProgress, sinceTimestamp, forceFullScan } = options || {}
-    const isIncremental = !!sinceTimestamp && !forceFullScan
 
     const startTime = Date.now()
     const result: ScanResult = {
@@ -768,6 +767,8 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         throw new Error(`Cannot scan ${this.providerType} library ${libraryId} with type ${libraryType} as video`)
       }
       const isBoxsets = library.collectionType === 'boxsets'
+      // BoxSet enumeration always reads the complete collection inventory.
+      const isIncremental = !!sinceTimestamp && !forceFullScan && !isBoxsets
 
       // Get all items in library
       const allItems: JellyfinMediaItem[] = []
@@ -1127,41 +1128,46 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
           }
         }
       } else {
-        // Incremental scan: lightweight count check to detect deletions
-        // Only do full reconciliation if server count < DB count
         try {
-          const itemType = libraryType === 'show' ? 'episode' : 'movie'
-          const serverCount = await this.getLibraryItemCount(libraryId, libraryType)
-          const dbCount = db.countMediaItems({ type: itemType, sourceId: this.sourceId, libraryId, includeDisabledLibraries: true })
-
-          if (serverCount === 0 && dbCount > 0) {
-            throw new Error(`Incomplete ${this.providerType} inventory: server reported no items while ${dbCount} are stored`)
-          }
-          if (serverCount > 0 && serverCount < dbCount) {
-            // A grouped movie parent can retain the ID of an edition that no longer exists.
-            // Only the complete grouped inventory can establish that the movie is absent.
-            if (libraryType === 'movie') {
-              return await this.scanLibrary(libraryId, { ...options, forceFullScan: true })
+          if (libraryType === 'movie') {
+            // Movie parents and server items have different cardinalities. Only
+            // exact edition-path evidence can determine whether a full scan is needed.
+            const needsFullScan = await this.hasMissingMovieEditions(libraryId)
+            if (this.scanCancelled) {
+              result.cancelled = true
+              result.durationMs = Date.now() - startTime
+              return result
             }
-            console.log(`[${this.providerType}Provider ${this.sourceId}] Server has ${serverCount} items but DB has ${dbCount} — reconciling deletions`)
+            if (needsFullScan) return await this.scanLibrary(libraryId, { ...options, forceFullScan: true })
+          } else {
+            const itemType = 'episode'
+            const serverCount = await this.getLibraryItemCount(libraryId, libraryType)
+            const dbCount = db.countMediaItems({ type: itemType, sourceId: this.sourceId, libraryId, includeDisabledLibraries: true })
 
-            // Fetch all current server IDs to find deletions
-            const serverIds = await this.getAllLibraryItemIds(libraryId, libraryType)
-            const items = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
+            if (serverCount === 0 && dbCount > 0) {
+              throw new Error(`Incomplete ${this.providerType} inventory: server reported no items while ${dbCount} are stored`)
+            }
+            if (serverCount > 0 && serverCount < dbCount) {
+              console.log(`[${this.providerType}Provider ${this.sourceId}] Server has ${serverCount} items but DB has ${dbCount} — reconciling deletions`)
 
-            if (serverIds.size === 0) throw new Error('Incomplete deletion inventory: server returned no IDs')
-            {
-              for (const item of items) {
-                if (!serverIds.has(item.plex_id)) {
-                  if (item.id) {
-                    await db.deleteMediaItem(item.id)
-                    result.itemsRemoved++
+              // Fetch all current server IDs to find deletions
+              const serverIds = await this.getAllLibraryItemIds(libraryId, libraryType)
+              const items = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
+
+              if (serverIds.size === 0) throw new Error('Incomplete deletion inventory: server returned no IDs')
+              {
+                for (const item of items) {
+                  if (!serverIds.has(item.plex_id)) {
+                    if (item.id) {
+                      await db.deleteMediaItem(item.id)
+                      result.itemsRemoved++
+                    }
                   }
                 }
               }
-            }
-            if (result.itemsRemoved > 0) {
-              console.log(`[${this.providerType}Provider ${this.sourceId}] Removed ${result.itemsRemoved} deleted items during incremental scan`)
+              if (result.itemsRemoved > 0) {
+                console.log(`[${this.providerType}Provider ${this.sourceId}] Removed ${result.itemsRemoved} deleted items during incremental scan`)
+              }
             }
           }
         } catch (err) {
@@ -1230,6 +1236,41 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         throw new Error(`Incomplete ${label}: ${items.length} of ${count}`)
       }
     }
+  }
+
+  private async hasMissingMovieEditions(libraryId: string): Promise<boolean> {
+    const db = getDatabase()
+    const stored: MediaItem[] = db.getMediaItems({
+      type: 'movie', sourceId: this.sourceId, libraryId, includeDisabledLibraries: true,
+    })
+    const inventory = await this.fetchCompleteVideoInventory<Pick<JellyfinMediaItem, 'Id' | 'MediaSources'>>({
+      ParentId: libraryId,
+      Recursive: true,
+      IncludeItemTypes: 'Movie',
+      Fields: 'MediaSources',
+    }, 100, 'movie edition inventory')
+    if (inventory.length === 0 && stored.length > 0) {
+      throw new Error(`Incomplete ${this.providerType} inventory: server reported no items while ${stored.length} are stored`)
+    }
+    const currentPaths = new Set<string>()
+    for (const item of inventory) {
+      if (!item.MediaSources?.length) throw new Error(`Incomplete movie edition inventory: missing media sources for ${item.Id}`)
+      for (const source of item.MediaSources) {
+        if (!source.Path) throw new Error(`Incomplete movie edition inventory: missing path for ${item.Id}`)
+        currentPaths.add(source.Path)
+      }
+    }
+    const ids = stored.map(item => {
+      if (item.id === undefined) throw new Error('Cannot reconcile media without a database ID')
+      return item.id
+    })
+    const versions = db.getItemVersionsForMediaIds(ids)
+    return stored.some(item => {
+      const editions = versions.get(item.id!) ?? []
+      return editions.length
+        ? editions.some(edition => !currentPaths.has(edition.file_path))
+        : !currentPaths.has(item.file_path)
+    })
   }
 
   /**
