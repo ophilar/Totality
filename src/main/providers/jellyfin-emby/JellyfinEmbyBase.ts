@@ -1041,9 +1041,6 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
       const scannedProviderIds = new Set<string>()
 
-      // Start batch mode
-      db.startBatch()
-
       // Group movie items by TMDB ID so multiple versions of the same movie
       // (e.g. colorized vs B&W) become one media_items record with multiple versions.
       const groups = this.groupMovieVersions(allItems, libraryType)
@@ -1053,6 +1050,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         console.log(`[${this.providerType}Provider ${this.sourceId}] Grouped ${totalItems} items into ${groups.length} entries (${multiVersionGroups} with multiple versions)`)
       }
 
+      db.startBatch()
       try {
         type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
         let itemIndex = 0
@@ -1205,6 +1203,11 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
             throw new Error(`Incomplete ${this.providerType} inventory: server reported no items while ${dbCount} are stored`)
           }
           if (serverCount > 0 && serverCount < dbCount) {
+            // A grouped movie parent can retain the ID of an edition that no longer exists.
+            // Only the complete grouped inventory can establish that the movie is absent.
+            if (libraryType === 'movie') {
+              return await this.scanLibrary(libraryId, { ...options, forceFullScan: true })
+            }
             console.log(`[${this.providerType}Provider ${this.sourceId}] Server has ${serverCount} items but DB has ${dbCount} — reconciling deletions`)
 
             // Fetch all current server IDs to find deletions

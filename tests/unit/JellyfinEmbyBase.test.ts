@@ -30,6 +30,7 @@ vi.mock('../../src/main/database/getDatabase', () => ({
     getSetting: vi.fn(() => null),
     setSetting: vi.fn(),
     getMediaItems: mockGetMediaItems,
+    getItemVersionsForMediaIds: vi.fn(() => new Map()),
     upsertMediaItem: vi.fn(),
     deleteMediaItem: mockDeleteMediaItem,
     countMediaItems: mockCountMediaItems,
@@ -164,6 +165,19 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
       const result = await provider.scanLibrary('lib-1')
       expect(result.success).toBe(false)
       expect(result.errors.join(' ')).toContain('server returned no items while 1 are stored')
+      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
+    })
+
+    it('escalates a movie deletion count mismatch to a complete grouped inventory', async () => {
+      vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
+      mockCountMediaItems.mockReturnValueOnce(2)
+      mockFetchJSON
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 1 })
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
+      const spy = vi.spyOn(provider, 'scanLibrary')
+      await provider.scanLibrary('lib-1', { sinceTimestamp: new Date('2026-01-01') })
+      expect(spy).toHaveBeenCalledWith('lib-1', expect.objectContaining({ forceFullScan: true }))
       expect(mockDeleteMediaItem).not.toHaveBeenCalled()
     })
 

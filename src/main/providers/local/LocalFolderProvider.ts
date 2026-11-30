@@ -508,6 +508,7 @@ export class LocalFolderProvider implements MediaProvider {
       }
 
       // Phase 2: Process each file
+      const existingMovieIndex = scanType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
       db.startBatch()
 
       // Cache for series TMDB lookups - avoids searching for same series 50+ times
@@ -532,7 +533,6 @@ export class LocalFolderProvider implements MediaProvider {
         fileMtime: number
         analysis?: import('../../services/MediaFileAnalyzer').FileAnalysisResult
       }
-      const existingMovieIndex = scanType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
 
       try {
         // Process in batches for parallel FFprobe analysis
@@ -837,6 +837,7 @@ export class LocalFolderProvider implements MediaProvider {
 
       console.log(`[LocalFolderProvider ${this.sourceId}] Scanning ${validFiles.length} targeted files`)
 
+      const existingMovieIndex = scanType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
       db.startBatch()
 
       // Cache for series TMDB lookups - avoids searching for same series multiple times
@@ -844,7 +845,6 @@ export class LocalFolderProvider implements MediaProvider {
 
       // Cache for movie TMDB lookups - avoids redundant searches for same movie
       const movieTmdbCache: MovieMetadataCache = new Map()
-      const existingMovieIndex = scanType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
 
       try {
         for (let i = 0; i < validFiles.length; i++) {
