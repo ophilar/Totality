@@ -472,6 +472,14 @@ describe('PlexProvider', () => {
       expect(result).toBeNull()
     })
 
+    it('rejects a partial edition inventory instead of dropping the missing-path sibling', () => {
+      const item = makeMovieItem()
+      const complete = item.Media![0]
+      item.Media = [complete, { ...complete, Part: [] }]
+      const provider = createProviderWithServer()
+      expect(() => (provider as any).convertToMediaItem(item)).toThrow('Incomplete Plex edition inventory')
+    })
+
     it('converts movie with single version', () => {
       const provider = createProviderWithServer()
       const result = (provider as any).convertToMediaItem(makeMovieItem())
