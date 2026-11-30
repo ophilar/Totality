@@ -1,8 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../../src/shared/ipcChannels'
+import { decodeRpcArguments } from '../../src/shared/ipcArguments'
 
 class TestSocket {
   static current: TestSocket
+  static OPEN = 1
+  readyState = TestSocket.OPEN
+  sent: Array<{ id: number; channel: string; args: unknown[]; omittedArgs?: number[] }> = []
+  send(data: string) {
+    const request = JSON.parse(data)
+    this.sent.push(request)
+    this.onmessage?.({ data: JSON.stringify({ type: 'response', id: request.id, result: null }) })
+  }
   onopen?: () => void
   onmessage?: (event: { data: string }) => void
   constructor() { TestSocket.current = this }
@@ -46,5 +55,46 @@ describe('web transport event subscription parity', () => {
     third()
     TestSocket.current.emit(IPC_CHANNELS.transcodingProgress, event)
     expect(callback).toHaveBeenCalledTimes(4)
+  })
+})
+
+
+describe('web RPC argument parity', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  it('sends the same positional and object arguments as desktop', async () => {
+    const browser = {} as Window
+    vi.stubGlobal('window', browser)
+    vi.stubGlobal('location', { protocol: 'http:', host: 'localhost' })
+    vi.stubGlobal('sessionStorage', { getItem: () => null })
+    vi.stubGlobal('WebSocket', TestSocket)
+    const { initWebTransport } = await import('../../src/renderer/src/services/webTransport')
+    const initialization = initWebTransport()
+    TestSocket.current.onopen?.()
+    await initialization
+
+    await browser.electronAPI.seriesGetEpisodes('tmdb:42', undefined, 'library')
+    await browser.electronAPI.duplicatePlaybackTargetProfile('profile', 'Copy')
+    await browser.electronAPI.startOptimizationCalibration('request', true)
+    await browser.electronAPI.clientLog('info', 'Test', 'Message')
+    await browser.electronAPI.setSelectedGpu(null)
+
+    expect(TestSocket.current.sent.map(request => [request.channel, decodeRpcArguments(request.args, request.omittedArgs)])).toEqual([
+      [IPC_CHANNELS.seriesGetEpisodes, ['tmdb:42', undefined, undefined, 'library']],
+      [IPC_CHANNELS.dbPlaybackTargetProfilesDuplicate, [{ sourceId: 'profile', name: 'Copy' }]],
+      [IPC_CHANNELS.transcodingStartCalibration, [{ requestId: 'request', includeAv1: true }]],
+      [IPC_CHANNELS.logsClientLog, [{ level: 'info', source: 'Test', message: 'Message' }]],
+      [IPC_CHANNELS.transcodingSetSelectedGpu, [null]],
+    ])
+  })
+
+  it('rejects malformed omitted argument positions and preserves explicit nulls', () => {
+    expect(decodeRpcArguments([null, null], [1])).toEqual([null, undefined])
+    expect(() => decodeRpcArguments(['value'], [0])).toThrow()
+    expect(() => decodeRpcArguments([null], [1])).toThrow()
+    expect(() => decodeRpcArguments([null], [0, 0])).toThrow()
   })
 })

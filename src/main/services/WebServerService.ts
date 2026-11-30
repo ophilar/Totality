@@ -26,6 +26,7 @@ import selfsigned from 'selfsigned'
 import { WebSocketServer, WebSocket } from 'ws'
 import { WEB_DENIED_CHANNELS, WEB_PROTECTED_SETTINGS, WEB_SENSITIVE_SETTINGS } from '../../shared/ipcChannelMap'
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
+import { decodeRpcArguments } from '../../shared/ipcArguments'
 import { getDatabase } from '../database/getDatabase'
 import { getCredentialEncryptionService } from './CredentialEncryptionService'
 import { SETTING_KEYS } from '../../shared/settingKeys'
@@ -38,6 +39,7 @@ interface RpcMessage {
   id: number
   channel: string
   args: unknown[]
+  omittedArgs?: number[]
   token?: string
 }
 
@@ -885,7 +887,14 @@ export class WebServerService {
   }
 
   private async handleRpc(ws: AuthenticatedWebSocket, msg: RpcMessage): Promise<void> {
-    const { id, channel, args } = msg
+    const { id, channel } = msg
+    let args: unknown[]
+    try {
+      args = decodeRpcArguments(msg.args, msg.omittedArgs)
+    } catch (error) {
+      ws.send(JSON.stringify({ type: 'response', id, error: error instanceof Error ? error.message : String(error) }))
+      return
+    }
 
     // Check denylist
     if (WEB_DENIED_CHANNELS.has(channel)) {
