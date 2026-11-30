@@ -1,3 +1,4 @@
+import { persistKodiVideoInventory, reconcileKodiVideoInventory } from './KodiVideoInventory'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
  * KodiLocalProvider
@@ -35,8 +36,7 @@ import type {
   SourceConfig,
   ProviderType,
 } from '../base/MediaProvider'
-import type { MediaItemVersion, MusicTrack } from '../../types/database'
-import { extractVersionNames } from '../utils/VersionNaming'
+import type { MusicTrack } from '../../types/database'
 import {
   QUERY_MOVIES_WITH_DETAILS,
   QUERY_EPISODES_WITH_DETAILS,
@@ -70,10 +70,6 @@ import {
   normalizeResolution,
 } from '../../services/MediaNormalizer'
 import { MediaConverter } from '../../services/MediaConverter'
-import {
-  groupByMediaIdentity,
-  scoreVersion,
-} from '../utils/ProviderUtils'
 import { AudioCodecRanker } from '../../services/AudioCodecRanker'
 
 import { KodiDatabaseMetadataMapper, type KodiAudioStream } from './KodiDatabaseMetadataMapper'
@@ -730,6 +726,7 @@ export class KodiLocalProvider implements MediaProvider {
       await analyzer.loadThresholdsFromDatabase()
 
       const scannedProviderIds = new Set<string>()
+      const scanContext = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi_local', label: 'KodiLocalProvider' }
       let items: MediaMetadata[]
 
       // Log incremental scan info
@@ -809,86 +806,19 @@ export class KodiLocalProvider implements MediaProvider {
         }
 
         // Phase 2: Group movies by TMDB/IMDB ID, process groups with versions
-        type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
-        const isMovieLib = libraryId === 'movies'
-
-        const groups = isMovieLib
-          ? groupByMediaIdentity(items, item => item)
-          : items.map(item => [item])
-
-        const multiVersionGroups = groups.filter(g => g.length > 1).length
-        if (multiVersionGroups > 0) {
-          console.log(`[KodiLocalProvider ${this.sourceId}] Grouped ${items.length} items into ${groups.length} entries (${multiVersionGroups} with multiple versions)`)
-        }
-
-        for (const group of groups) {
-          try {
-            const versions: VersionData[] = group.map(m => MediaConverter.toMediaItemVersion(m, 'kodi_local'))
-
-            if (versions.length > 1) {
-              extractVersionNames(versions)
-            }
-
-            const bestIdx = versions.reduce((bi, v, i) => scoreVersion(v) > scoreVersion(versions[bi]) ? i : bi, 0)
-            const bestMetadata = group[bestIdx]
-
-            const mediaItem = MediaConverter.toMediaItem(bestMetadata, { sourceId: this.sourceId, sourceType: this.providerType, libraryId })
-
-            mediaItem.version_count = versions.length
-            mediaItem.plex_id = group[0].itemId
-
-            const id = await db.upsertMediaItem(mediaItem)
-            scannedProviderIds.add(mediaItem.plex_id)
-
-            const scoredVersions = versions.map(version => {
-              const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
-              return { ...version, media_item_id: id, ...vScore } as MediaItemVersion
-            })
-            db.syncMediaItemVersions(id, scoredVersions)
-
-            mediaItem.id = id
-            const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-            await db.upsertQualityScore(qualityScore)
-
-            result.itemsScanned++
-          } catch (error: unknown) {
-            const msg = getErrorMessage(error)
-            if (/cancel/i.test(msg)) throw error
-            const names = group.map(g => g.title).join(', ')
-            result.errors.push(`Failed to process ${names}: ${msg}`)
-          }
-
-          if (result.itemsScanned % 50 === 0 && result.itemsScanned > 0) {
-            await db.forceSave()
-          }
-        }
+        await persistKodiVideoInventory(db, analyzer, items, scanContext, result, scannedProviderIds, undefined, () => this.scanCancelled)
       } finally {
         await db.endBatch()
       }
 
       // Failed or cancelled inventories cannot authorize destructive reconciliation.
-      if (result.errors.length > 0 || this.scanCancelled) {
+      if (result.errors.length > 0 || this.scanCancelled || result.cancelled) {
+        if (this.scanCancelled) result.cancelled = true
         result.durationMs = Date.now() - startTime
         return result
       }
 
-      // Remove stale items (only for full scans, not incremental)
-      if (!isIncremental) {
-        const itemType = libraryId === 'movies' ? 'movie' : 'episode'
-        const existingItems = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
-
-        // Safety guard: refuse deletion when scan returned 0 items but DB has items
-        if (scannedProviderIds.size === 0 && existingItems.length > 0) {
-          throw new Error(`Incomplete KodiLocalProvider inventory: server returned no items while ${existingItems.length} are stored`)
-        } else for (const item of existingItems) {
-          if (!scannedProviderIds.has(item.plex_id)) {
-            if (item.id) {
-              await db.deleteMediaItem(item.id)
-              result.itemsRemoved++
-            }
-          }
-        }
-      }
+      await reconcileKodiVideoInventory(db, scanContext, scannedProviderIds, result, isIncremental)
 
       // Update scan time
       await db.updateSourceScanTime(this.sourceId)
@@ -1270,7 +1200,6 @@ export class KodiLocalProvider implements MediaProvider {
   // CONVERSION HELPERS
   // ============================================================================
 
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   // ============================================================================
   // MUSIC LIBRARY SUPPORT
