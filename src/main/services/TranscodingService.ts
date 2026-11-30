@@ -1153,6 +1153,7 @@ export class TranscodingService {
                   undefined,
                   { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration },
                   sourceSha256,
+                  analysis,
                 ))
               } else {
                 publishPreflightProgress(episode, 'Measuring encode samples for this episode')
@@ -1222,6 +1223,7 @@ export class TranscodingService {
                   },
                   { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration, calibration: operation?.calibration },
                   sourceSha256,
+                  analysis,
                 )
                 Object.assign(options, measuredParameters)
               }
@@ -1229,7 +1231,7 @@ export class TranscodingService {
             options.useGpu = !isMeasuredSoftwareEncoder(options.encoder ?? '')
             if (!options.useGpu) options.gpuId = undefined
           }
-          params = await this.getTranscodeParameters(episode.file_path, options)
+          params = await this.getTranscodeParameters(episode.file_path, options, analysis)
           if (shouldEncode) {
             params.measuredCandidate = reusableRepresentativePlan
               ? { ...reusableRepresentativePlan.params!.measuredCandidate!, samplePaths: undefined }
@@ -1873,7 +1875,15 @@ export class TranscodingService {
   /**
    * Build transcoding parameters from explicit settings or measured samples.
    */
-  async getTranscodeParameters(filePath: string, options: TranscodeOptions = {}): Promise<TranscodingParams> {
+  private async getPlanningAnalysis(filePath: string, reviewed?: FileAnalysisResult): Promise<FileAnalysisResult> {
+    if (reviewed && !PathUtils.arePathsEqual(reviewed.filePath, filePath)) {
+      throw new Error('Reviewed source analysis belongs to a different path')
+    }
+    return this.analysisCache.get(filePath, () => getMediaFileAnalyzer().analyzeFile(filePath),
+      reviewed ? { identity: reviewed.fileAnalysisFingerprint, value: reviewed } : undefined)
+  }
+
+  async getTranscodeParameters(filePath: string, options: TranscodeOptions = {}, reviewedAnalysis?: FileAnalysisResult): Promise<TranscodingParams> {
     if ((options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') && !options.encoder && options.qualityProfile && options.targetCodec && options.encoderPolicy) {
       const item = await getDatabase().media.getItemByPath(filePath)
       if (!item?.id || !item.source_id || !item.library_id) throw new Error('Measured optimization requires an authorized library item')
@@ -1885,8 +1895,7 @@ export class TranscodingService {
       if (!plan?.compatible || !plan.params || !['sample_required', 'actionable'].includes(plan.decisionStatus ?? '')) throw new Error(plan?.reason ?? 'No validated optimization parameters are available')
       return plan.params
     }
-    const analyzer = getMediaFileAnalyzer()
-    const analysis = await this.analysisCache.get(filePath, () => analyzer.analyzeFile(filePath))
+    const analysis = await this.getPlanningAnalysis(filePath, reviewedAnalysis)
     if (!analysis.success) throw new Error(`Failed to analyze file: ${analysis.error}`)
     const effectiveOptions: TranscodeOptions = { ...options }
 
@@ -1906,7 +1915,7 @@ export class TranscodingService {
         height: analysis.video?.height
       }
       await getQualityAnalyzer().loadThresholdsFromDatabase()
-      const advice = await getQualityAnalyzer().getOptimizationAdvice(itemToAnalyze as MediaItem, analysis)
+      const advice = await getQualityAnalyzer().getOptimizationAdvice(itemToAnalyze as MediaItem, analysis, effectiveOptions.targetCodec)
       if (advice.action === 'stream_pruning') {
         effectiveOptions.optimizationMode = 'remux_only'
         if (!effectiveOptions.streamSelection) {
@@ -2474,12 +2483,13 @@ export class TranscodingService {
     onSourcePrepared?: (preparation: MeasurementSourcePreparation) => Promise<void>,
     searchContext?: { preflightId: string; batchId: string; mediaItemId: number; groupKey?: string; sourceId?: string; libraryId?: string; mediaType?: MediaItem['type']; activeCalibration?: OptimizationCalibrationEntry[]; calibration?: boolean },
     sourceSha256?: string,
+    reviewedAnalysis?: FileAnalysisResult,
   ): Promise<Pick<TranscodingParams, 'encoder' | 'crf' | 'preset' | 'measuredCandidate'> & Pick<TranscodeOptions, 'gpuId' | 'useGpu'>> {
     if (!options.targetCodec) throw new Error('Measurement requires a target codec')
     if (!options.qualityProfile) throw new Error('Measurement requires a quality profile')
     if (!options.encoderPolicy) throw new Error('Measurement requires an encoder policy')
     signal?.throwIfAborted()
-    const analysis = await this.analysisCache.get(filePath, () => getMediaFileAnalyzer().analyzeFile(filePath))
+    const analysis = await this.getPlanningAnalysis(filePath, reviewedAnalysis)
     if (!analysis.success || !analysis.video || !analysis.durationMs) throw new Error(analysis.error || 'Complete media analysis is required for measurement')
     assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
     if (!analysis.video.frameRate) throw new Error('A source frame rate is required for measured quality analysis')

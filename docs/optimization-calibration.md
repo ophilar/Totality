@@ -591,3 +591,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R3 checkpoint — reviewed optimization membership through execution
 
 - Shared the registered media membership predicate between discovery, preflight, saved-review lookup, queue admission and execution. A media item moved to another series or season (or a different single-item identity) cannot execute an obsolete reviewed scope solely because its source/library and bytes are unchanged. Saved-review lookup now excludes out-of-scope items, handles missing IDs explicitly and skips inventory lookup when no saved review matches. Added membership and queue regressions; existing review identity, sample approval, fingerprint, playback and hardware checks remain intact. Executable verification pending.
+
+### R3 checkpoint — measured planning evidence parity
+
+- Measurement and final command construction now receive the same complete, inspected source analysis explicitly. The bounded hot cache remains available for other requests, but eviction cannot replace inspected evidence with a less complete probe during large-show preflight. Each use rechecks the source identity and path, rejecting stale evidence instead of silently reloading it. Smart parameter previews also respect the selected target codec. Added an eviction/staleness regression. Executable verification pending.
