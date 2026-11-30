@@ -563,3 +563,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.3/R1.4 checkpoint — scoped TV query and pagination consolidation
 
 - TV show lists, group counts, episode counts and letter navigation share a single scoped selection builder and canonical grouping expression. Replaced concatenated distinct keys and title-only letter counts with actual identity/source/library groups; letter navigation uses the list title sort expression. Added deterministic group tie-breakers for pagination and regression coverage for identical titles in multiple libraries and identities. Retained existing filtering, aggregate scores and sort options. Executable verification pending.
+
+### R1.2/R1.5 checkpoint — exact incremental provider inventories
+
+- Removed the remaining Jellyfin/Emby count-only episode deletion shortcut. Both movie edition paths and episode provider identities are compared in both directions against a complete paginated inventory after incremental persistence; discrepancies escalate through the existing complete scan, with cancellation and empty-inventory safeguards retained. This catches equal-count episode replacements and newly appearing editions missed by timestamp filters without authorizing deletion from partial metadata. Added regression scenarios for new editions, replaced/added episodes and unchanged episode inventories. Runtime provider acceptance remains pending. The full identity check adds lightweight episode enumeration to incremental scans; its cost needs measurement on representative libraries.
