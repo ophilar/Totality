@@ -575,3 +575,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.2/R1.3/R1.5 checkpoint — Plex persistence and cancellation
 
 - Consolidated normal scan and missing-item recovery edition persistence into one Plex path. Quality is recomputed against the actual canonical parent after SQLite selects the edition, matching the existing grouped provider policy. Added cancellation checks before subsequent metadata writes, incremental additions, and stale-item reconciliation; cancelled inventory discovery does not advance the scan timestamp. Added regressions for canonical scoring and cancellation. Full executable/provider acceptance remains pending.
+
+### R1.2 checkpoint — refreshed grouped movie ownership
+
+- Scoped parent indexes now include stored disabled-library entries and replace stale identity keys when metadata changes. Incremental merges retain edition path and provider aliases; complete replacements refresh them. Kodi and Jellyfin/Emby reject a second distinct full-inventory group resolving to an already persisted parent rather than overwriting its edition inventory. Added ownership refresh regression. These are source-level corrections; native verification remains pending.

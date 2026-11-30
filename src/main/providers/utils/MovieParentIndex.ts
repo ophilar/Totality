@@ -16,7 +16,7 @@ export class MovieParentIndex {
   }
 
   static load(db: ParentDatabase, sourceId: string, libraryId: string): MovieParentIndex {
-    const items: MediaItem[] = db.getMediaItems({ sourceId, libraryId, type: 'movie' })
+    const items: MediaItem[] = db.getMediaItems({ sourceId, libraryId, type: 'movie', includeDisabledLibraries: true })
     return new MovieParentIndex(items, db.getItemVersionsForMediaIds(items.flatMap(item => item.id === undefined ? [] : [item.id])))
   }
 
@@ -38,9 +38,27 @@ export class MovieParentIndex {
     return matching?.size === 1 ? this.parents.get([...matching][0]) : undefined
   }
 
-  remember(item: MediaItem, paths: readonly string[], providerIds: readonly string[] = []): void {
+  private removeOwner(index: Map<string, Set<number>>, id: number): void {
+    for (const [key, owners] of index) {
+      owners.delete(id)
+      if (owners.size === 0) index.delete(key)
+    }
+  }
+
+  remember(item: MediaItem, paths: readonly string[], providerIds: readonly string[] = [], mode: 'merge' | 'replace' = 'merge'): void {
     if (item.id === undefined) throw new Error('Cannot index a movie parent without a database ID')
     const id = item.id
+    const previous = this.parents.get(id)
+    if (previous) {
+      const previousKey = getMediaGroupingKey({ tmdbId: previous.tmdb_id, imdbId: previous.imdb_id, title: previous.title, year: previous.year })
+      const owners = this.identities.get(previousKey)
+      owners?.delete(id)
+      if (owners?.size === 0) this.identities.delete(previousKey)
+      if (mode === 'replace') {
+        this.removeOwner(this.paths, id)
+        this.removeOwner(this.providerIds, id)
+      }
+    }
     this.parents.set(id, item)
     this.add(this.providerIds, item.plex_id, id)
     for (const providerId of providerIds) this.add(this.providerIds, providerId, id)
