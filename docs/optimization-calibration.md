@@ -583,3 +583,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R3 checkpoint — discovery/preflight scope parity
 
 - Consolidated registered media scope resolution across metadata discovery and reviewed preflight. Single-item discovery now rejects missing or mismatched source/library/series/season identity before reporting candidates; the same checks govern preflight. Existing series/season filters, candidate selection and execution authorization remain in place. Added shared scope regressions. Executable verification is still blocked (GitHub DNS and Node 22 versus required Node 26); no codec or quality policy changes made.
+
+### R3 checkpoint — AV1 preservation in savings advice
+
+- Corrected the mismatch between storage candidate discovery and the quality analyzer's estimate/advice for AV1 sources when HEVC is selected. AV1 preservation now reports zero modeled video savings and no modeled migration target, even if configured efficiency factors would suggest a downgrade; the existing same-codec behavior is retained. Explicit manual and playback-compatibility conversion admission and applicable measured evidence are unchanged. Added policy and advisor regressions. Local checkout retry failed to resolve github.com; installed Node is v22.16.0 rather than required Node 26. Native compilation and runtime acceptance remain pending.

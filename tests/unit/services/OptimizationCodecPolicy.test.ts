@@ -9,6 +9,7 @@ import {
   calibrationStagesForSource,
   assertVideoCodecConversion,
   isSameVideoCodec,
+  preservesVideoForSavings,
 } from '@main/services/transcoding/OptimizationCodecPolicy'
 
 describe('optimization codec policy', () => {
@@ -22,6 +23,14 @@ describe('optimization codec policy', () => {
     expect(() => assertVideoCodecConversion('hevc', 'av1')).not.toThrow()
     expect(() => assertVideoCodecConversion(undefined, 'hevc')).toThrow('verified source video codec')
   })
+  it('preserves newer codecs for savings without removing explicit compatibility conversions', () => {
+    expect(preservesVideoForSavings('av01', 'hevc')).toBe(true)
+    expect(preservesVideoForSavings('av01', 'av1')).toBe(true)
+    expect(preservesVideoForSavings('h264', 'hevc')).toBe(false)
+    expect(preservesVideoForSavings('hevc', 'av1')).toBe(false)
+    expect(() => assertVideoCodecConversion('av01', 'hevc')).not.toThrow()
+  })
+
   it('calibrates forward conversions without enabling AV1 implicitly', () => {
     expect(calibrationCodecStages(false).map(stage => stage.stage)).toEqual(['measuring-h264-to-hevc'])
     expect(calibrationCodecStages(true).map(stage => stage.stage)).toEqual([
