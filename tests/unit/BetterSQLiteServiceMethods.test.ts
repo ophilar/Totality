@@ -729,6 +729,32 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getOptimizationMetrics({ ...filters, sourceId: 'missing-source' })).toEqual({ estimatedSavingsBytes: null, coverage: 'insufficient' })
   })
 
+  it('counts and navigates the same scoped show groups returned by pagination', () => {
+    for (const [id, library, identity, title] of [
+      ['a1', 'one', 'tmdb:1001', 'Alpha'],
+      ['a2', 'one', 'tmdb:1001', 'Alpha'],
+      ['a3', 'two', 'tmdb:1001', 'Alpha'],
+      ['a4', 'one', 'tmdb:1002', 'Alpha'],
+      ['z1', 'one', 'tmdb:1003', 'Zulu'],
+    ]) {
+      service.upsertMediaItem(makeMediaItem({
+        plex_id: id, library_id: library, type: 'episode',
+        series_identity_key: identity, series_title: title, sort_title: title,
+      }))
+    }
+    const filters = { sourceId: 'src-1' }
+    const shows = service.getTVShows(filters)
+    expect(shows).toHaveLength(4)
+    expect(service.countTVShows(filters)).toBe(shows.length)
+    expect(service.countTVEpisodes(filters)).toBe(5)
+    expect(service.getLetterOffset('tvshows', 'Z', filters)).toBe(3)
+    expect(service.getTVShows({ ...filters, limit: 1, offset: 3 })[0].series_title).toBe('Zulu')
+    expect(service.countTVShows({ ...filters, libraryId: 'one' })).toBe(3)
+    expect(service.getLetterOffset('tvshows', 'Z', { ...filters, libraryId: 'one' })).toBe(2)
+    expect(service.countTVShows({ ...filters, alphabetFilter: 'A' })).toBe(3)
+    expect(service.countTVEpisodes({ ...filters, alphabetFilter: 'A' })).toBe(4)
+  })
+
   it('sorts shows by their aggregate numeric estimated savings', () => {
     const episodeOneId = service.upsertMediaItem(makeMediaItem({
       plex_id: 'show-a-1', title: 'Episode 1', type: 'episode', series_title: 'Show A', series_tmdb_id: 1001,
