@@ -461,3 +461,5 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1 checkpoint — atomic edition synchronization
 
 - Version replacement/merge, prior-selection retention, version upserts, best-version selection and canonical parent updates now share a single SQLite transaction. Shared internal canonical selection avoids nested transactions. Reject cross-parent/empty-path inputs before mutation; a truly empty edition inventory records zero versions. Added real-driver rollback, ownership and empty-inventory regression coverage. Full integration pending.
+
+- Single-parent and bulk edition reads now share one SQLite row decoder, preserving the richer stored quality fields and normalizing boolean flags identically while retaining each query's ordering. Added equality and score-retention regression.
