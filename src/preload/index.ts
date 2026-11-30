@@ -12,7 +12,9 @@ import type { TranscodingCapabilities } from '@main/services/TranscodingCapabili
 import type { TranscodeOptions, TranscodeProgress, TranscodingParams } from '@main/services/TranscodingService'
 import type { ShowTranscodeRequest, ShowTranscodePreflight, ShowOptimizationDiscovery, QuarantinedShowFile, QuarantinePurgeSelection } from '@main/services/TranscodingService'
 import type { OptimizationCandidateScanSummary } from '@main/services/TranscodingService'
-import type { MediaDuplicate, MediaSource as DatabaseMediaSource, WishlistFilters, WishlistItem } from '@main/types/database'
+import type { MediaDuplicate, MediaItem, SeriesCompleteness, MediaSource as DatabaseMediaSource, WishlistFilters, WishlistItem } from '@main/types/database'
+import type { OptimizationDecision } from '@main/services/OptimizationDecisionService'
+import type { PendingOptimizationRecord } from '@main/ipc/optimization'
 import type { ActivityLogEntry, QueueState, QueuedTask, TaskDefinition, TaskQueueHistory } from '@main/types/taskQueue'
 import type { DuplicateResolutionOutcome } from '@shared/duplicateResolution'
 import type { ActivityOperation } from '@main/ipc/utils/OperationRequestRegistry'
@@ -1331,7 +1333,7 @@ interface ExistingElectronAPI {
   countTVShows: (filters?: unknown) => Promise<number>
   countTVEpisodes: (filters?: unknown) => Promise<number>
   getLetterOffset: (params: { table: 'movies' | 'tvshows' | 'artists' | 'albums'; letter: string; sourceId?: string; libraryId?: string }) => Promise<number>
-  getMediaItemById: (id: number) => Promise<unknown | null>
+  getMediaItemById: (id: number) => Promise<MediaItem | null>
   upsertMediaItem: (item: unknown) => Promise<number>
   deleteMediaItem: (id: number) => Promise<boolean>
   getMediaItemVersions: (mediaItemId: number) => Promise<unknown[]>
@@ -1339,7 +1341,7 @@ interface ExistingElectronAPI {
   // Database - Quality Scores
   getQualityScores: () => Promise<unknown[]>
   getQualityScoreByMediaId: (mediaItemId: number) => Promise<unknown | null>
-  upsertQualityScore: (score: unknown) => Promise<number>
+  upsertQualityScore: (score: unknown) => Promise<void>
 
   // Database - Settings
   getSetting: (key: string) => Promise<string | null>
@@ -1897,11 +1899,11 @@ interface ExistingElectronAPI {
   duplicatePlaybackTargetProfile: (sourceId: string, name: string) => Promise<PlaybackTargetProfile>
   deletePlaybackTargetProfile: (id: string) => Promise<boolean>
   evaluatePlaybackCompatibility: (input: { mediaItemId: number; profileId: string }) => Promise<PlaybackCompatibilityResult>
-  optimizationGetPending: () => Promise<any>
-  optimizationGetDecision: (mediaItemId: number) => Promise<any>
-  seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<any[]>
+  optimizationGetPending: () => Promise<PendingOptimizationRecord[]>
+  optimizationGetDecision: (mediaItemId: number) => Promise<OptimizationDecision>
+  seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<MediaItem[]>
   seriesGetAudioLanguagesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<string[]>
-  seriesAnalyzeByIdentity: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => Promise<any>
+  seriesAnalyzeByIdentity: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => Promise<SeriesCompleteness | null>
   preflightShow: (request: ShowTranscodeRequest & { requestId: string }) => Promise<ShowTranscodePreflight>
   discoverShowOptimization: (request: ShowTranscodeRequest & { requestId: string }) => Promise<ShowOptimizationDiscovery>
   startPreflightShow: (request: ShowTranscodeRequest & { requestId: string }) => Promise<{ requestId: string; taskId: string }>
@@ -1916,7 +1918,7 @@ interface ExistingElectronAPI {
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => Promise<void>
   listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<QuarantinedShowFile[]>
   purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => Promise<{ purged: number }>
-  getMediaItem: (id: number) => Promise<any>
+  getMediaItem: (id: number) => Promise<MediaItem | null>
   getCapabilities: () => Promise<TranscodingCapabilities>
   refreshCapabilities: () => Promise<TranscodingCapabilities>
   checkAvailability: () => Promise<{ ffmpeg: boolean }>
