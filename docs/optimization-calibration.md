@@ -559,3 +559,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.3/R1.4 checkpoint — music query/filter consolidation
 
 - Shared a single scoped predicate builder between music artist, album and track list/count pairs. Preserved existing search, sort, album exclusion, tag presence and artist ID/name OR behavior; enforced the already declared source-type and track-library filters consistently. IPC validation now retains the existing album-exclusion and tag-presence fields instead of silently discarding them. Added validation and actual SQLite-service query regressions for scope, exclusions, tags and count/list agreement. No new schema or renderer operations. Executable acceptance pending.
+
+### R1.3/R1.4 checkpoint — scoped TV query and pagination consolidation
+
+- TV show lists, group counts, episode counts and letter navigation share a single scoped selection builder and canonical grouping expression. Replaced concatenated distinct keys and title-only letter counts with actual identity/source/library groups; letter navigation uses the list title sort expression. Added deterministic group tie-breakers for pagination and regression coverage for identical titles in multiple libraries and identities. Retained existing filtering, aggregate scores and sort options. Executable verification pending.

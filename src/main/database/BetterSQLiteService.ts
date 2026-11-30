@@ -4353,6 +4353,39 @@ export class BetterSQLiteService {
   /**
    * Get TV shows grouped by series_title with pagination support
    */
+  private static readonly TV_SHOW_GROUP_BY = ' GROUP BY m.series_identity_key, m.source_id, m.library_id'
+
+  private buildTVShowWhere(filters?: TVShowFilters): { where: string; params: unknown[] } {
+    let where = " WHERE m.type = 'episode'"
+    const params: unknown[] = []
+
+    if (filters?.sourceId) {
+      where += ' AND m.source_id = ?'
+      params.push(filters.sourceId)
+    }
+
+    if (filters?.libraryId) {
+      where += ' AND m.library_id = ?'
+      params.push(filters.libraryId)
+    }
+
+    if (filters?.alphabetFilter) {
+      if (filters.alphabetFilter === '#') {
+        where += " AND COALESCE(m.series_title, 'Unknown Series') NOT GLOB '[A-Za-z]*'"
+      } else {
+        where += " AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) = ?"
+        params.push(filters.alphabetFilter.toUpperCase())
+      }
+    }
+
+    if (filters?.searchQuery) {
+      where += ' AND m.id IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)'
+      params.push(`series_title : ${BetterSQLiteService.buildFtsQuery(filters.searchQuery)}`)
+    }
+
+    return { where, params }
+  }
+
   getTVShows(filters?: TVShowFilters): TVShowSummary[] {
     if (!this.db) throw new Error('Database not initialized')
 
@@ -4379,35 +4412,9 @@ export class BetterSQLiteService {
         END as savings_coverage
       FROM media_items m
       LEFT JOIN quality_scores q ON q.media_item_id = m.id
-      WHERE m.type = 'episode'
     `
-    const params: unknown[] = []
-
-    if (filters?.sourceId) {
-      sql += ' AND m.source_id = ?'
-      params.push(filters.sourceId)
-    }
-
-    if (filters?.libraryId) {
-      sql += ' AND m.library_id = ?'
-      params.push(filters.libraryId)
-    }
-
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') {
-        sql += " AND COALESCE(m.series_title, 'Unknown Series') NOT GLOB '[A-Za-z]*'"
-      } else {
-        sql += " AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) = ?"
-        params.push(filters.alphabetFilter.toUpperCase())
-      }
-    }
-
-    if (filters?.searchQuery) {
-      sql += ' AND m.id IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)'
-      params.push(`series_title : ${BetterSQLiteService.buildFtsQuery(filters.searchQuery)}`)
-    }
-
-    sql += ' GROUP BY m.series_identity_key, m.source_id, m.library_id'
+    const { where, params } = this.buildTVShowWhere(filters)
+    sql += where + BetterSQLiteService.TV_SHOW_GROUP_BY
 
     // Sorting
     const sortOrder = filters?.sortOrder === 'desc' ? 'DESC' : 'ASC'
@@ -4434,6 +4441,8 @@ export class BetterSQLiteService {
         sql += ` ORDER BY COALESCE(sort_title, series_title) ${sortOrder}`
     }
 
+    sql += ', m.series_identity_key ASC, m.source_id ASC, m.library_id ASC'
+
     // Pagination
     if (filters?.limit) {
       sql += ' LIMIT ?'
@@ -4454,36 +4463,8 @@ export class BetterSQLiteService {
   countTVShows(filters?: TVShowFilters): number {
     if (!this.db) throw new Error('Database not initialized')
 
-    let sql = `
-      SELECT COUNT(DISTINCT COALESCE(m.series_identity_key, m.series_title) || ':' || COALESCE(m.source_id, '') || ':' || COALESCE(m.library_id, '')) as count
-      FROM media_items m
-      WHERE m.type = 'episode'
-    `
-    const params: unknown[] = []
-
-    if (filters?.sourceId) {
-      sql += ' AND m.source_id = ?'
-      params.push(filters.sourceId)
-    }
-
-    if (filters?.libraryId) {
-      sql += ' AND m.library_id = ?'
-      params.push(filters.libraryId)
-    }
-
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') {
-        sql += " AND COALESCE(m.series_title, 'Unknown Series') NOT GLOB '[A-Za-z]*'"
-      } else {
-        sql += " AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) = ?"
-        params.push(filters.alphabetFilter.toUpperCase())
-      }
-    }
-
-    if (filters?.searchQuery) {
-      sql += ' AND m.id IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)'
-      params.push(`series_title : ${BetterSQLiteService.buildFtsQuery(filters.searchQuery)}`)
-    }
+    const { where, params } = this.buildTVShowWhere(filters)
+    const sql = 'SELECT COUNT(*) as count FROM (SELECT 1 FROM media_items m' + where + BetterSQLiteService.TV_SHOW_GROUP_BY + ')'
 
     const stmt = this.db.prepare(sql)
     const result = stmt.get(...params) as { count: number }
@@ -4496,36 +4477,8 @@ export class BetterSQLiteService {
   countTVEpisodes(filters?: TVShowFilters): number {
     if (!this.db) throw new Error('Database not initialized')
 
-    let sql = `
-      SELECT COUNT(*) as count
-      FROM media_items m
-      WHERE m.type = 'episode'
-    `
-    const params: unknown[] = []
-
-    if (filters?.sourceId) {
-      sql += ' AND m.source_id = ?'
-      params.push(filters.sourceId)
-    }
-
-    if (filters?.libraryId) {
-      sql += ' AND m.library_id = ?'
-      params.push(filters.libraryId)
-    }
-
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') {
-        sql += " AND COALESCE(m.series_title, 'Unknown Series') NOT GLOB '[A-Za-z]*'"
-      } else {
-        sql += " AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) = ?"
-        params.push(filters.alphabetFilter.toUpperCase())
-      }
-    }
-
-    if (filters?.searchQuery) {
-      sql += ' AND m.id IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)'
-      params.push(`series_title : ${BetterSQLiteService.buildFtsQuery(filters.searchQuery)}`)
-    }
+    const { where, params } = this.buildTVShowWhere(filters)
+    const sql = 'SELECT COUNT(*) as count FROM media_items m' + where
 
     const stmt = this.db.prepare(sql)
     const result = stmt.get(...params) as { count: number }
@@ -4561,14 +4514,11 @@ export class BetterSQLiteService {
       if (filters?.sourceId) { sql += ' AND m.source_id = ?'; params.push(filters.sourceId) }
       if (filters?.libraryId) { sql += ' AND m.library_id = ?'; params.push(filters.libraryId) }
     } else if (table === 'tvshows') {
-      sql = `
-        SELECT COUNT(DISTINCT COALESCE(m.series_title, 'Unknown Series')) as count FROM media_items m
-        WHERE m.type = 'episode'
-          AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) < ?
-      `
-      params.push(upperLetter)
-      if (filters?.sourceId) { sql += ' AND m.source_id = ?'; params.push(filters.sourceId) }
-      if (filters?.libraryId) { sql += ' AND m.library_id = ?'; params.push(filters.libraryId) }
+      const scope = this.buildTVShowWhere(filters)
+      sql = 'SELECT COUNT(*) as count FROM (SELECT 1 FROM media_items m' + scope.where +
+        BetterSQLiteService.TV_SHOW_GROUP_BY +
+        " HAVING UPPER(SUBSTR(COALESCE(MIN(m.sort_title), m.series_title, 'Unknown Series'), 1, 1)) < ?)"
+      params.push(...scope.params, upperLetter)
     } else if (table === 'artists') {
       sql = `
         SELECT COUNT(*) as count FROM music_artists
