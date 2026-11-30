@@ -33,6 +33,22 @@ describe('Kodi video inventory', () => {
     expect([...ids]).toEqual(['first'])
   })
 
+  it('merges partial movie editions into their existing parent and analyzes the canonical record', async () => {
+    const db = makeDb()
+    const parent = { id: 7, plex_id: 'first', title: 'Film', tmdb_id: '42', file_path: '/library/second.mkv', height: 2160 } as MediaItem
+    db.getMediaItems.mockReturnValue([parent])
+    db.getMediaItem.mockReturnValue(parent)
+    const analyzer = { analyzeVersion: vi.fn(() => ({ quality_tier: '1080p', tier_quality: 'HIGH', tier_score: 90, bitrate_tier_score: 90, audio_tier_score: 90 })), analyzeMediaItem: vi.fn(async () => ({ media_item_id: 7 } as QualityScore)) }
+    const scan = result()
+    const ids = new Set<string>()
+    await persistKodiVideoInventory(db, analyzer, [media('new-edition', 1080)], { ...context, isIncremental: true }, scan, ids)
+    expect(db.upsertMediaItem).toHaveBeenCalledWith(expect.objectContaining({ plex_id: 'first' }))
+    expect(db.syncMediaItemVersions).toHaveBeenCalledWith(7, expect.arrayContaining([expect.objectContaining({ file_path: '/library/new-edition.mkv' })]), 'merge')
+    expect(analyzer.analyzeMediaItem).toHaveBeenCalledWith(parent)
+    expect([...ids]).toEqual(['first'])
+    expect(scan.errors).toEqual([])
+  })
+
   it('refuses empty inventories and only removes missing items from successful full scans', async () => {
     const db = makeDb()
     db.getMediaItems.mockReturnValue([{ id: 1, plex_id: 'present' }, { id: 2, plex_id: 'absent' }] as MediaItem[])
