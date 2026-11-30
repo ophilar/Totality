@@ -1,3 +1,4 @@
+import type { BetterSQLiteService } from './BetterSQLiteService'
 import type { PlaybackTargetProfileRepository } from './repositories/PlaybackTargetProfileRepository'
 import type { MediaRemuxJobRepository } from './repositories/MediaRemuxJobRepository'
 
@@ -24,6 +25,8 @@ export interface QueueReviewUpdate {
 export interface DatabaseServiceInterface {
   readonly playbackTargetProfiles: PlaybackTargetProfileRepository
   readonly mediaRemuxJobs: MediaRemuxJobRepository
+  readonly media: BetterSQLiteService['media']
+  readonly sources: BetterSQLiteService['sources']
   // --- Lifecycle ---
   isInitialized: boolean
   initialize(): Promise<void> | void
@@ -35,7 +38,7 @@ export interface DatabaseServiceInterface {
   getDbPath(): string
 
   // --- Settings ---
-  readonly config: Pick<DatabaseServiceInterface, 'getSetting' | 'setSetting' | 'getAllSettings' | 'deleteSetting' | 'getSettingsByPrefix'>
+  readonly config: BetterSQLiteService['config']
   getSetting(key: string): Promise<string | null>
   setSetting(key: string, value: string): void | Promise<void>
   deleteSetting(key: string): void | Promise<void>
@@ -125,10 +128,7 @@ export interface DatabaseServiceInterface {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 
   // --- TV Shows ---
-  readonly tvShows: {
-    getEpisodes: DatabaseServiceInterface['getEpisodes']
-    getCompletenessByIdentity(identityKey: string, sourceId?: string, libraryId?: string): SeriesCompleteness | null
-  }
+  readonly tvShows: BetterSQLiteService['tvShows']
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getTVShows(filters?: any): any[]
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
