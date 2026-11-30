@@ -2641,43 +2641,16 @@ export class BetterSQLiteService {
       'SELECT * FROM media_item_versions WHERE media_item_id = ? ORDER BY is_best DESC, id ASC'
     ).all(mediaItemId) as Record<string, unknown>[]
 
-    return rows.map(row => ({
-      id: row.id as number,
-      media_item_id: row.media_item_id as number,
-      version_source: row.version_source as string,
-      edition: row.edition as string | undefined,
-      label: row.label as string | undefined,
-      file_path: row.file_path as string,
-      file_size_bytes: row.file_size_bytes as number,
-      duration_ms: row.duration_ms as number,
-      resolution: row.resolution as string,
-      width: row.width as number,
-      height: row.height as number,
-      video_codec: row.video_codec as string,
-      video_bitrate_kbps: row.video_bitrate_kbps as number,
-      audio_codec: row.audio_codec as string,
-      audio_channels: row.audio_channels as number,
-      audio_bitrate_kbps: row.audio_bitrate_kbps as number,
-      video_frame_rate: row.video_frame_rate as number | undefined,
-      color_bit_depth: row.color_bit_depth as number | undefined,
-      hdr_format: row.hdr_format as string | undefined,
-      color_space: row.color_space as string | undefined,
-      video_profile: row.video_profile as string | undefined,
-      video_level: row.video_level as number | undefined,
-      audio_profile: row.audio_profile as string | undefined,
-      audio_sample_rate: row.audio_sample_rate as number | undefined,
-      has_object_audio: !!(row.has_object_audio as number),
-      audio_tracks: row.audio_tracks as string | undefined,
-      subtitle_tracks: row.subtitle_tracks as string | undefined,
-      container: row.container as string | undefined,
-      file_mtime: row.file_mtime as number | undefined,
-      quality_tier: row.quality_tier as string | undefined,
-      tier_quality: row.tier_quality as MediaItemVersion['tier_quality'],
-      tier_score: row.tier_score as number | undefined,
-      is_best: !!(row.is_best as number),
-      created_at: row.created_at as string,
-      updated_at: row.updated_at as string,
-    }))
+    return rows.map(row => this.mapMediaItemVersion(row))
+  }
+
+  /** Decode persisted version rows identically for single-parent and bulk reads. */
+  private mapMediaItemVersion(row: Record<string, unknown>): MediaItemVersion {
+    return {
+      ...row,
+      has_object_audio: Boolean(row.has_object_audio),
+      is_best: Boolean(row.is_best),
+    } as MediaItemVersion
   }
 
   /**
@@ -2973,9 +2946,9 @@ export class BetterSQLiteService {
     for (let i = 0; i < mediaItemIds.length; i += chunkSize) {
       const chunk = mediaItemIds.slice(i, i + chunkSize)
       const placeholders = chunk.map(() => '?').join(',')
-      const rows = this.db.prepare(`SELECT * FROM media_item_versions WHERE media_item_id IN (${placeholders}) ORDER BY media_item_id, id`).all(...chunk) as Array<Omit<MediaItemVersion, 'has_object_audio' | 'is_best'> & { has_object_audio: number | null; is_best: number }>
+      const rows = this.db.prepare(`SELECT * FROM media_item_versions WHERE media_item_id IN (${placeholders}) ORDER BY media_item_id, id`).all(...chunk) as Record<string, unknown>[]
       for (const row of rows) {
-        const version: MediaItemVersion = { ...row, has_object_audio: Boolean(row.has_object_audio), is_best: Boolean(row.is_best) }
+        const version = this.mapMediaItemVersion(row)
         if (!result.has(version.media_item_id)) {
           result.set(version.media_item_id, [])
         }
