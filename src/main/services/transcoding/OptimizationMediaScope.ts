@@ -12,20 +12,25 @@ export function validateOptimizationScope(request: OptimizationScope): void {
   }
 }
 
+/** Membership must remain valid from discovery through execution. */
+export function matchesOptimizationScope(item: MediaItem, request: OptimizationScope): boolean {
+  return item.source_id === request.sourceId &&
+    (request.mediaItemId === undefined || item.id === request.mediaItemId) &&
+    (request.libraryId === undefined || item.library_id === request.libraryId) &&
+    (request.seriesIdentityKey === undefined || item.series_identity_key === request.seriesIdentityKey) &&
+    (request.seasonNumber === undefined || item.season_number === request.seasonNumber)
+}
+
 /** Discovery and preflight must resolve exactly the same registered media scope. */
 export function resolveOptimizationScope(db: ScopeDatabase, request: OptimizationScope): MediaItem[] {
   validateOptimizationScope(request)
   if (request.mediaItemId === undefined) {
     return db.getMediaItems({ type: 'episode', sourceId: request.sourceId, libraryId: request.libraryId })
-      .filter(item => item.series_identity_key === request.seriesIdentityKey &&
-        (request.seasonNumber === undefined || item.season_number === request.seasonNumber))
+      .filter(item => matchesOptimizationScope(item, request))
   }
   const item = db.getMediaItem(request.mediaItemId)
   if (!item) throw new Error('The selected media item was not found')
-  if (item.source_id !== request.sourceId ||
-      (request.libraryId !== undefined && item.library_id !== request.libraryId) ||
-      (request.seriesIdentityKey !== undefined && item.series_identity_key !== request.seriesIdentityKey) ||
-      (request.seasonNumber !== undefined && item.season_number !== request.seasonNumber)) {
+  if (!matchesOptimizationScope(item, request)) {
     throw new Error('The selected episode does not belong to the requested series and source')
   }
   return [item]

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { resolveOptimizationScope } from '@main/services/transcoding/OptimizationMediaScope'
+import { matchesOptimizationScope, resolveOptimizationScope } from '@main/services/transcoding/OptimizationMediaScope'
 import type { MediaItem } from '@main/types/database'
 
 const episode = { id: 1, type: 'episode', source_id: 'source', library_id: 'library', series_identity_key: 'tmdb:42', season_number: 2 } as MediaItem
@@ -15,6 +15,13 @@ describe('shared optimization media scope', () => {
     expect(resolveOptimizationScope(db, scope)).toEqual([episode])
     expect(db.getMediaItems).toHaveBeenCalledWith({ type: 'episode', sourceId: 'source', libraryId: 'library' })
   })
+  it('rejects stale review membership even when the source and library are unchanged', () => {
+    expect(matchesOptimizationScope(episode, scope)).toBe(true)
+    expect(matchesOptimizationScope({ ...episode, season_number: 3 }, scope)).toBe(false)
+    expect(matchesOptimizationScope({ ...episode, series_identity_key: 'tmdb:43' }, scope)).toBe(false)
+    expect(matchesOptimizationScope({ ...episode, id: 2 }, { ...scope, mediaItemId: 1 })).toBe(false)
+  })
+
   it('resolves an individual registered item only within the requested scope', () => {
     const db = database()
     expect(resolveOptimizationScope(db, { ...scope, mediaItemId: 1 })).toEqual([episode])
