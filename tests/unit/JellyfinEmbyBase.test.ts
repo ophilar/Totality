@@ -255,6 +255,29 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
       expect(mockDeleteMediaItem).not.toHaveBeenCalled()
     })
 
+    it.each([
+      { Id: 'partial', MediaStreams: [] },
+      { Id: 'partial', Path: '/second.mkv', MediaStreams: [{ Type: 'Video', Index: 0 }] },
+    ])('rejects incomplete sibling sources before persistence', async partial => {
+      vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
+      mockGetMediaItems.mockReturnValue([{ id: 1, plex_id: 'film-1' }])
+      mockFetchJSON.mockResolvedValueOnce({
+        Items: [{
+          Id: 'film-1', Name: 'Film', Type: 'Movie',
+          MediaSources: [{
+            Id: 'complete', Path: '/first.mkv',
+            MediaStreams: [{ Type: 'Video', Index: 0 }, { Type: 'Audio', Index: 1 }],
+          }, partial],
+        }],
+        TotalRecordCount: 1,
+      })
+      const result = await provider.scanLibrary('lib-1')
+      expect(result.success).toBe(false)
+      expect(result.errors.join(' ')).toContain('Incomplete media source partial')
+      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
+      expect(mockUpdateSourceScanTime).not.toHaveBeenCalled()
+    })
+
     it('rejects sourceless media without deleting the stored inventory', async () => {
       vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
       mockFetchJSON.mockResolvedValueOnce({
