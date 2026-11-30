@@ -463,3 +463,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 - Version replacement/merge, prior-selection retention, version upserts, best-version selection and canonical parent updates now share a single SQLite transaction. Shared internal canonical selection avoids nested transactions. Reject cross-parent/empty-path inputs before mutation; a truly empty edition inventory records zero versions. Added real-driver rollback, ownership and empty-inventory regression coverage. Full integration pending.
 
 - Single-parent and bulk edition reads now share one SQLite row decoder, preserving the richer stored quality fields and normalizing boolean flags identically while retaining each query's ordering. Added equality and score-retention regression.
+
+### R1/R6 checkpoint — atomic publication metadata
+
+- Journal source and target paths now identify the exact edition replacement. Verified output metadata updates the parent and that edition in one transaction, preserving version ID/selection and unrelated siblings. Repeated recovery accepts an already-applied target; conflicting or missing ownership fails before writing. Verified stream/container/HDR fields replace stale input metadata. Native regression covers rollback on parent write failure, sibling preservation, idempotence and conflicts. Existing scoring refresh and filesystem/job journal ordering remain separate; live execution pending.
