@@ -25,7 +25,7 @@ import {
 import { selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
 import { getFileNameParser } from '../../services/FileNameParser'
 import { extractVersionNames } from '../utils/VersionNaming'
-import { calculateAlbumStats } from '../base/MusicScannerUtils'
+import { persistScannedMusicAlbum } from '../base/MusicScannerUtils'
 import type {
   MediaProvider,
   ProviderCredentials,
@@ -1868,7 +1868,6 @@ export class PlexProvider implements MediaProvider {
       const db = getDatabase()
 
       // Track scanned IDs for cleanup
-      const scannedArtistIds = new Set<string>()
       const scannedAlbumIds = new Set<string>()
       const scannedTrackIds = new Set<string>()
 
@@ -1909,32 +1908,7 @@ export class PlexProvider implements MediaProvider {
           }
         }
 
-        const stats = calculateAlbumStats(trackDataList)
-        albumData.track_count = stats.trackCount
-        albumData.total_duration = stats.totalDuration
-        albumData.total_size = stats.totalSize
-        albumData.best_audio_codec = stats.bestCodec
-        albumData.best_audio_bitrate = stats.bestBitrate
-        albumData.best_sample_rate = stats.bestSampleRate
-        albumData.best_bit_depth = stats.bestBitDepth
-        albumData.avg_audio_bitrate = stats.avgBitrate
-
-        // Upsert album
-        const albumId = await db.upsertMusicAlbum(albumData)
-        scannedAlbumIds.add(plexAlbum.ratingKey)
-
-        // Upsert tracks
-        for (const trackData of trackDataList) {
-          trackData.album_id = albumId
-          await db.upsertMusicTrack(trackData)
-          scannedTrackIds.add(trackData.provider_id)
-          result.itemsScanned++
-          if (existingTrackIds.has(trackData.provider_id)) {
-            result.itemsUpdated++
-          } else {
-            result.itemsAdded++
-          }
-        }
+        await persistScannedMusicAlbum(db, albumData, trackDataList, scannedAlbumIds, result, { observedTrackIds: scannedTrackIds, existingTrackIds })
 
         return { trackCount: trackDataList.length }
       }
@@ -1963,7 +1937,6 @@ export class PlexProvider implements MediaProvider {
 
           // Upsert artist
           const artistId = await db.upsertMusicArtist(artistData)
-          scannedArtistIds.add(plexArtist.ratingKey)
 
           // Get all albums for this artist
           const albums = await this.getMusicAlbums(libraryId, plexArtist.ratingKey)

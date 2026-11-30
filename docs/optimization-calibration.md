@@ -446,3 +446,8 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1 checkpoint — Kodi video inventory ownership
 
 - All three Kodi transports now share movie grouping, version naming/selection, media and quality persistence, progress accounting, and full-inventory stale-parent reconciliation. Existing version-source prefixes and provider identities remain; targeted and FFprobe work remains provider-owned. Incremental, failed and cancelled inventories cannot authorize parent removal. Local cancellation is checked during grouped persistence; JSON-RPC batch release now also covers FFprobe initialization failures. Added regression cases. Existing incremental version replacement policy is unchanged pending a separate identity/edition audit. Full build and provider integration remain pending.
+
+### R1 checkpoint — shared music album persistence
+
+- Kodi JSON-RPC, SQLite and MySQL, Plex and Jellyfin/Emby use one album aggregation and track persistence operation. Provider-specific metadata conversion, album/compilation enumeration, local FFprobe, progress, artwork and Plex add/update/reconciliation semantics remain intact. MediaMonkey's distinct count/duration-only post-update remains unchanged.
+- Removed write-only artist inventory sets and unused Kodi track inventory sets after checking current callers and master/0.8.0 history. The latter were never used for deletion in those revisions; introducing destructive reconciliation requires independently validated complete inventories. Plex's live track inventory remains. Added regression coverage for ownership, counters and failed writes. Full build pending.

@@ -46,7 +46,7 @@ import {
   isLosslessCodec,
   isHiRes,
   extractMusicBrainzId,
-  calculateAlbumStats,
+  persistScannedMusicAlbum,
   MUSICBRAINZ_ARTIST_KEYS,
   MUSICBRAINZ_ALBUM_KEYS,
   MUSICBRAINZ_TRACK_KEYS,
@@ -2127,26 +2127,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         }
 
         // Calculate album stats from tracks
-        const stats = calculateAlbumStats(trackDataList)
-        albumData.track_count = stats.trackCount
-        albumData.total_duration = stats.totalDuration
-        albumData.total_size = stats.totalSize
-        albumData.best_audio_codec = stats.bestCodec
-        albumData.best_audio_bitrate = stats.bestBitrate
-        albumData.best_sample_rate = stats.bestSampleRate
-        albumData.best_bit_depth = stats.bestBitDepth
-        albumData.avg_audio_bitrate = stats.avgBitrate
-
-        // Upsert album
-        const albumId = await db.upsertMusicAlbum(albumData)
-        scannedAlbumIds.add(jellyfinAlbum.Id)
-
-        // Upsert tracks
-        for (const trackData of trackDataList) {
-          trackData.album_id = albumId
-          await db.upsertMusicTrack(trackData)
-          result.itemsScanned++
-        }
+        await persistScannedMusicAlbum(db, albumData, trackDataList, scannedAlbumIds, result)
 
         return { trackCount: trackDataList.length }
       }

@@ -48,7 +48,7 @@ import {
   KodiMusicSongResult,
 } from './KodiMusicDatabaseSchema'
 import {
-  calculateAlbumStats,
+  persistScannedMusicAlbum,
 } from '../base/MusicScannerUtils'
 
 import { KodiDatabaseMetadataMapper, type KodiAudioStream } from './KodiDatabaseMetadataMapper'
@@ -681,9 +681,7 @@ export class KodiMySQLProvider implements MediaProvider {
     try {
       const db = getDatabase()
 
-      const scannedArtistIds = new Set<string>()
       const scannedAlbumIds = new Set<string>()
-      const scannedTrackIds = new Set<string>()
 
       const processAlbum = async (
         kodiAlbum: KodiMusicAlbumResult,
@@ -704,25 +702,7 @@ export class KodiMySQLProvider implements MediaProvider {
           trackDataList.push(trackData)
         }
 
-        const stats = calculateAlbumStats(trackDataList)
-        albumData.track_count = stats.trackCount
-        albumData.total_duration = stats.totalDuration
-        albumData.total_size = stats.totalSize
-        albumData.best_audio_codec = stats.bestCodec
-        albumData.best_audio_bitrate = stats.bestBitrate
-        albumData.best_sample_rate = stats.bestSampleRate
-        albumData.best_bit_depth = stats.bestBitDepth
-        albumData.avg_audio_bitrate = stats.avgBitrate
-
-        const albumId = await db.upsertMusicAlbum(albumData)
-        scannedAlbumIds.add(String(kodiAlbum.idAlbum))
-
-        for (const trackData of trackDataList) {
-          trackData.album_id = albumId
-          await db.upsertMusicTrack(trackData)
-          scannedTrackIds.add(trackData.provider_id)
-          result.itemsScanned++
-        }
+        await persistScannedMusicAlbum(db, albumData, trackDataList, scannedAlbumIds, result)
 
         return { trackCount: trackDataList.length }
       }
@@ -746,7 +726,6 @@ export class KodiMySQLProvider implements MediaProvider {
         try {
           const artistData = this.metadataMapper.convertToMusicArtist(kodiArtist)
           const artistId = await db.upsertMusicArtist(artistData)
-          scannedArtistIds.add(String(kodiArtist.idArtist))
 
           const albums = await this.queryMusic<KodiMusicAlbumResult>(QUERY_MUSIC_ALBUMS_BY_ARTIST, [kodiArtist.idArtist])
 
