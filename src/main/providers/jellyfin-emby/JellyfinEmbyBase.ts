@@ -785,63 +785,24 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         console.log(`[${this.providerType}Provider ${this.sourceId}] Scanning BoxSets/Collections library...`)
 
         // Phase 1: Fetch all BoxSet containers from the library
-        const boxsets: JellyfinMediaItem[] = []
-        let boxsetOffset = 0
-        let hasMoreBoxsets = true
-
-        while (hasMoreBoxsets) {
-          const boxsetResponse = await fetchJSON<{ Items: JellyfinMediaItem[]; TotalRecordCount: number }>(
-            buildUrl(`${this.serverUrl}/Items`, {
-              ParentId: libraryId,
-              Recursive: true,
-              IncludeItemTypes: 'BoxSet',
-              Fields: 'ProviderIds,ImageTags',
-              EnableTotalRecordCount: true,
-              StartIndex: boxsetOffset,
-              Limit: batchSize,
-            }),
-            { headers: this.getAuthHeaders() }
-          )
-          if (boxsetResponse.TotalRecordCount == null) throw new Error('Missing BoxSet inventory count')
-          boxsets.push(...boxsetResponse.Items)
-          if (boxsetResponse.Items.length === 0 && boxsets.length < boxsetResponse.TotalRecordCount) {
-            throw new Error(`Incomplete BoxSet inventory: ${boxsets.length} of ${boxsetResponse.TotalRecordCount}`)
-          }
-          if (boxsets.length >= boxsetResponse.TotalRecordCount || boxsetResponse.Items.length === 0) {
-            hasMoreBoxsets = false
-          } else {
-            boxsetOffset += boxsetResponse.Items.length
-          }
-        }
+        const boxsets = await this.fetchCompleteVideoInventory<JellyfinMediaItem>({
+          ParentId: libraryId,
+          Recursive: true,
+          IncludeItemTypes: 'BoxSet',
+          Fields: 'ProviderIds,ImageTags',
+        }, batchSize, 'BoxSet inventory')
 
         console.log(`[${this.providerType}Provider ${this.sourceId}] Found ${boxsets.length} BoxSets in collections library`)
 
         // Phase 2: For each BoxSet, fetch its child movies
         for (const boxset of boxsets) {
-          const movieItems: JellyfinMediaItem[] = []
-          let movieOffset = 0
-          while (true) {
-            const movieResponse = await fetchJSON<{ Items: JellyfinMediaItem[]; TotalRecordCount: number }>(
-              buildUrl(`${this.serverUrl}/Items`, {
-                ParentId: boxset.Id,
-                Recursive: true,
-                IncludeItemTypes: 'Movie',
-                Fields: fieldsParam,
-                EnableImageTypes: 'Primary,Thumb,Screenshot,Banner,Backdrop',
-                EnableTotalRecordCount: true,
-                StartIndex: movieOffset,
-                Limit: 1000,
-              }),
-              { headers: this.getAuthHeaders() }
-            )
-            if (movieResponse.TotalRecordCount == null) throw new Error('Missing collection movie count')
-            movieItems.push(...movieResponse.Items)
-            if (movieItems.length >= movieResponse.TotalRecordCount) break
-            if (movieResponse.Items.length === 0) {
-              throw new Error(`Incomplete collection ${boxset.Id}: ${movieItems.length} of ${movieResponse.TotalRecordCount} movies`)
-            }
-            movieOffset += movieResponse.Items.length
-          }
+          const movieItems = await this.fetchCompleteVideoInventory<JellyfinMediaItem>({
+            ParentId: boxset.Id,
+            Recursive: true,
+            IncludeItemTypes: 'Movie',
+            Fields: fieldsParam,
+            EnableImageTypes: 'Primary,Thumb,Screenshot,Banner,Backdrop',
+          }, 1000, `collection ${boxset.Id}`)
           allItems.push(...movieItems)
 
           // Create a collection entry for this BoxSet
@@ -929,45 +890,19 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
         console.log(`[${this.providerType}Provider ${this.sourceId}] Found ${allItems.length} movies across ${boxsets.length} BoxSets, created ${boxsets.length} collection(s)`)
       } else {
-        // Standard fetch with pagination for normal libraries
-        let offset = 0
-        let hasMoreItems = true
-
-        while (hasMoreItems) {
-          // Build params with optional timestamp filter for incremental scan
-          const params: Record<string, unknown> = {
-            ParentId: libraryId,
-            Recursive: true,
-            IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
-            Fields: fieldsParam,
-            EnableImageTypes: 'Primary,Thumb,Screenshot,Banner,Backdrop',
-            EnableTotalRecordCount: true,
-            StartIndex: offset,
-            Limit: batchSize,
-          }
-
-          // Add timestamp filter for incremental scans
-          if (isIncremental && sinceTimestamp) {
-            params.MinDateLastSaved = sinceTimestamp.toISOString()
-          }
-
-          const response = await fetchJSON<{ Items: JellyfinMediaItem[]; TotalRecordCount: number }>(
-            buildUrl(`${this.serverUrl}/Items`, params as Record<string, string | number | boolean | null | undefined>),
-            { headers: this.getAuthHeaders() }
-          )
-
-          if (response.TotalRecordCount == null) throw new Error('Missing library inventory count')
-          allItems.push(...response.Items)
-          if (response.Items.length === 0 && allItems.length < response.TotalRecordCount) {
-            throw new Error(`Incomplete ${this.providerType} library inventory: ${allItems.length} of ${response.TotalRecordCount}`)
-          }
-
-          if (allItems.length >= response.TotalRecordCount || response.Items.length === 0) {
-            hasMoreItems = false
-          } else {
-            offset += response.Items.length
-          }
+        const params: Record<string, string | number | boolean | null | undefined> = {
+          ParentId: libraryId,
+          Recursive: true,
+          IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
+          Fields: fieldsParam,
+          EnableImageTypes: 'Primary,Thumb,Screenshot,Banner,Backdrop',
         }
+        if (isIncremental && sinceTimestamp) {
+          params.MinDateLastSaved = sinceTimestamp.toISOString()
+        }
+        allItems.push(...await this.fetchCompleteVideoInventory<JellyfinMediaItem>(
+          params, batchSize, `${this.providerType} library inventory`,
+        ))
       }
 
       const totalItems = allItems.length
@@ -1260,6 +1195,43 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
   // RECONCILIATION HELPERS
   // ============================================================================
 
+  /** A partial or unstable paginated inventory must never authorize reconciliation. */
+  private async fetchCompleteVideoInventory<T extends { Id: string }>(
+    params: Record<string, string | number | boolean | null | undefined>,
+    batchSize: number,
+    label: string,
+  ): Promise<T[]> {
+    const items: T[] = []
+    const ids = new Set<string>()
+    let expectedCount: number | undefined
+    while (true) {
+      const response = await fetchJSON<{ Items: T[]; TotalRecordCount: number }>(
+        buildUrl(`${this.serverUrl}/Items`, {
+          ...params,
+          EnableTotalRecordCount: true,
+          StartIndex: items.length,
+          Limit: batchSize,
+        }),
+        { headers: this.getAuthHeaders() }
+      )
+      const count = response.TotalRecordCount
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error(`Missing or invalid ${label} count`)
+      if (expectedCount !== undefined && expectedCount !== count) {
+        throw new Error(`Incomplete ${label}: count changed from ${expectedCount} to ${count}`)
+      }
+      expectedCount = count
+      for (const item of response.Items) {
+        if (!item.Id || ids.has(item.Id)) throw new Error(`Incomplete ${label}: missing or repeated item ID`)
+        ids.add(item.Id)
+        items.push(item)
+      }
+      if (items.length === count) return items
+      if (items.length > count || response.Items.length === 0) {
+        throw new Error(`Incomplete ${label}: ${items.length} of ${count}`)
+      }
+    }
+  }
+
   /**
    * Get total item count from server for a library (lightweight, no item data).
    */
@@ -1282,41 +1254,13 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
    * Fetch all item IDs from server for a library (for deletion reconciliation).
    */
   private async getAllLibraryItemIds(libraryId: string, libraryType: string): Promise<Set<string>> {
-    const ids = new Set<string>()
-    const batchSize = 100
-    let offset = 0
-    let hasMore = true
-
-    while (hasMore) {
-      const response = await fetchJSON<{ Items: Array<{ Id: string }>; TotalRecordCount: number }>(
-        buildUrl(`${this.serverUrl}/Items`, {
-          ParentId: libraryId,
-          Recursive: true,
-          IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
-          Fields: '',
-          EnableTotalRecordCount: true,
-          StartIndex: offset,
-          Limit: batchSize,
-        }),
-        { headers: this.getAuthHeaders() }
-      )
-
-      if (response.TotalRecordCount == null) throw new Error('Missing deletion inventory count')
-      for (const item of response.Items) {
-        ids.add(item.Id)
-      }
-      if (response.Items.length === 0 && ids.size < response.TotalRecordCount) {
-        throw new Error(`Incomplete deletion inventory: ${ids.size} of ${response.TotalRecordCount}`)
-      }
-
-      if (ids.size >= response.TotalRecordCount || response.Items.length === 0) {
-        hasMore = false
-      } else {
-        offset += response.Items.length
-      }
-    }
-
-    return ids
+    const items = await this.fetchCompleteVideoInventory<{ Id: string }>({
+      ParentId: libraryId,
+      Recursive: true,
+      IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
+      Fields: '',
+    }, 100, 'deletion inventory')
+    return new Set(items.map(item => item.Id))
   }
 
   // ============================================================================
