@@ -31,7 +31,7 @@ import type { MusicArtist, MusicAlbum, MusicTrack } from '../../types/database'
 import {
   isLosslessCodec,
   isHiRes,
-  calculateAlbumStats,
+  persistScannedMusicAlbum,
   parseKodiMoodString,
 } from '../base/MusicScannerUtils'
 import {
@@ -1248,9 +1248,7 @@ export class KodiProvider implements MediaProvider {
       const db = getDatabase()
 
       // Track scanned IDs for cleanup
-      const scannedArtistIds = new Set<string>()
       const scannedAlbumIds = new Set<string>()
-      const scannedTrackIds = new Set<string>()
 
       // Helper to process an album
       const processAlbum = async (
@@ -1276,27 +1274,7 @@ export class KodiProvider implements MediaProvider {
         }
 
         // Calculate album stats from tracks
-        const stats = calculateAlbumStats(trackDataList)
-        albumData.track_count = stats.trackCount
-        albumData.total_duration = stats.totalDuration
-        albumData.total_size = stats.totalSize
-        albumData.best_audio_codec = stats.bestCodec
-        albumData.best_audio_bitrate = stats.bestBitrate
-        albumData.best_sample_rate = stats.bestSampleRate
-        albumData.best_bit_depth = stats.bestBitDepth
-        albumData.avg_audio_bitrate = stats.avgBitrate
-
-        // Upsert album
-        const albumId = await db.upsertMusicAlbum(albumData)
-        scannedAlbumIds.add(String(kodiAlbum.albumid))
-
-        // Upsert tracks
-        for (const trackData of trackDataList) {
-          trackData.album_id = albumId
-          await db.upsertMusicTrack(trackData)
-          scannedTrackIds.add(trackData.provider_id)
-          result.itemsScanned++
-        }
+        await persistScannedMusicAlbum(db, albumData, trackDataList, scannedAlbumIds, result)
 
         return { trackCount: trackDataList.length }
       }
@@ -1323,7 +1301,6 @@ export class KodiProvider implements MediaProvider {
 
           // Upsert artist
           const artistId = await db.upsertMusicArtist(artistData)
-          scannedArtistIds.add(String(kodiArtist.artistid))
 
           // Get all albums for this artist
           const albums = await this.getMusicAlbums(kodiArtist.artistid)

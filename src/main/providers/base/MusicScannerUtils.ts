@@ -5,7 +5,9 @@
  * Contains codec detection, hi-res detection, and album statistics calculation.
  */
 
-import type { MusicTrack } from '../../types/database'
+import type { MusicAlbum, MusicTrack } from '../../types/database'
+import type { DatabaseServiceInterface } from '../../database/DatabaseInterface'
+import type { ScanResult } from './MediaProvider'
 
 /**
  * List of lossless audio codecs
@@ -147,6 +149,42 @@ export function calculateAlbumStats(tracks: MusicTrack[]): AlbumStats {
     totalDuration,
     totalSize,
     trackCount: tracks.length,
+  }
+}
+
+/** Persist an album and its scanned tracks using the shared quality aggregation.
+ * Inventory membership and counters advance only after the corresponding write succeeds.
+ */
+export async function persistScannedMusicAlbum(
+  db: Pick<DatabaseServiceInterface, 'upsertMusicAlbum' | 'upsertMusicTrack'>,
+  album: MusicAlbum,
+  tracks: MusicTrack[],
+  scannedAlbumIds: Set<string>,
+  result: ScanResult,
+  inventory?: { observedTrackIds: Set<string>; existingTrackIds: ReadonlySet<string> },
+): Promise<void> {
+  const stats = calculateAlbumStats(tracks)
+  Object.assign(album, {
+    track_count: stats.trackCount,
+    total_duration: stats.totalDuration,
+    total_size: stats.totalSize,
+    best_audio_codec: stats.bestCodec,
+    best_audio_bitrate: stats.bestBitrate,
+    best_sample_rate: stats.bestSampleRate,
+    best_bit_depth: stats.bestBitDepth,
+    avg_audio_bitrate: stats.avgBitrate,
+  })
+  const albumId = await db.upsertMusicAlbum(album)
+  scannedAlbumIds.add(album.provider_id)
+  for (const track of tracks) {
+    track.album_id = albumId
+    await db.upsertMusicTrack(track)
+    result.itemsScanned++
+    if (inventory) {
+      inventory.observedTrackIds.add(track.provider_id)
+      if (inventory.existingTrackIds.has(track.provider_id)) result.itemsUpdated++
+      else result.itemsAdded++
+    }
   }
 }
 
