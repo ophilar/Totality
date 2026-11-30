@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IPC_CHANNELS } from '../../src/shared/ipcChannels'
 import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP } from '../../src/shared/ipcChannelMap'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 
 describe('timeline web RPC channels', () => {
   it('exposes every timeline API through the web transport', () => {
@@ -44,5 +44,23 @@ describe('desktop and web contract parity', () => {
     }
     expect(RPC_CHANNEL_MAP).toEqual(rpc)
     expect(EVENT_CHANNEL_MAP).toEqual(events)
+  })
+})
+
+
+describe('main process RPC registration coverage', () => {
+  it('registers every mapped invoke channel once in application-scoped handlers', () => {
+    const main = readFileSync(new URL('../../src/main/index.ts', import.meta.url), 'utf8')
+    const ipcDir = new URL('../../src/main/ipc/', import.meta.url)
+    const sources = [
+      main,
+      ...readdirSync(ipcDir).filter(name => name.endsWith('.ts')).map(name => readFileSync(new URL(name, ipcDir), 'utf8')),
+    ]
+    const registrations = sources.flatMap(source => [...source.matchAll(/(?:create(?:Validated)?IpcHandler(?:WithEvent)?|createSyncHandler|ipcMain\.handle)\(\s*IPC_CHANNELS\.(\w+)/g)]
+      .map(match => IPC_CHANNELS[match[1] as keyof typeof IPC_CHANNELS]))
+    const invokeChannels = [...new Set(Object.values(RPC_CHANNEL_MAP))].filter(channel => channel !== IPC_CHANNELS.appReady)
+    expect(invokeChannels.filter(channel => registrations.filter(registered => registered === channel).length !== 1)).toEqual([])
+    const capture = main.slice(main.indexOf('ipcMain.handle = (('), main.indexOf('// Restore ipcMain.handle'))
+    expect(capture).toContain('createSyncHandler(IPC_CHANNELS.appGetVersion')
   })
 })

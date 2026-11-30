@@ -173,9 +173,6 @@ function createWindow() {
     win?.show()
   })
 
-  // App version handler
-  createSyncHandler(IPC_CHANNELS.appGetVersion, () => app.getVersion())
-
   // Disable default menu
   win.removeMenu()
 
@@ -581,7 +578,8 @@ app.whenReady().then(async () => {
       return origHandle(channel, handler)
     }) as typeof ipcMain.handle
 
-    // Register IPC handlers
+    // Register application-scoped handlers once, including the web RPC bridge.
+    createSyncHandler(IPC_CHANNELS.appGetVersion, () => app.getVersion())
     registerDatabaseHandlers()
     registerQualityHandlers()
     registerSeriesHandlers()
