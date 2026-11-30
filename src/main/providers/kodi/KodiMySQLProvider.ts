@@ -569,7 +569,7 @@ export class KodiMySQLProvider implements MediaProvider {
       await analyzer.loadThresholdsFromDatabase()
 
       const scannedProviderIds = new Set<string>()
-      const scanContext = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi_mysql', label: 'KodiMySQLProvider' }
+      const scanContext = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi_mysql', label: 'KodiMySQLProvider', isIncremental: !!incrementalSince }
       let items: MediaMetadata[]
 
       if (libraryId === 'movies') {

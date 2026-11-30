@@ -726,7 +726,7 @@ export class KodiLocalProvider implements MediaProvider {
       await analyzer.loadThresholdsFromDatabase()
 
       const scannedProviderIds = new Set<string>()
-      const scanContext = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi_local', label: 'KodiLocalProvider' }
+      const scanContext = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi_local', label: 'KodiLocalProvider', isIncremental: isIncremental }
       let items: MediaMetadata[]
 
       // Log incremental scan info

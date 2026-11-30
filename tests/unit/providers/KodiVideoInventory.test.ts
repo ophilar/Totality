@@ -3,10 +3,12 @@ import { persistKodiVideoInventory, reconcileKodiVideoInventory } from '@main/pr
 import type { MediaMetadata, ScanResult } from '@main/providers/base/MediaProvider'
 import type { MediaItem, QualityScore } from '@main/types/database'
 
-const context = { sourceId: 'source', sourceType: 'kodi-local' as const, libraryId: 'movies', versionSource: 'kodi_local', label: 'KodiLocalProvider' }
+const context = { sourceId: 'source', sourceType: 'kodi-local' as const, libraryId: 'movies', versionSource: 'kodi_local', label: 'KodiLocalProvider', isIncremental: false }
 const result = (): ScanResult => ({ success: false, itemsScanned: 0, itemsAdded: 0, itemsUpdated: 0, itemsRemoved: 0, errors: [], durationMs: 0 })
 const makeDb = () => ({
   upsertMediaItem: vi.fn(() => 7),
+  getItemVersionsForMediaIds: vi.fn(() => new Map()),
+  getMediaItem: vi.fn(() => ({ id: 7, plex_id: 'first', title: 'Film', file_path: '/library/second.mkv', tmdb_id: '42' } as MediaItem)),
   syncMediaItemVersions: vi.fn(),
   upsertQualityScore: vi.fn(),
   forceSave: vi.fn(),
@@ -26,7 +28,7 @@ describe('Kodi video inventory', () => {
     const ids = new Set<string>()
     await persistKodiVideoInventory(db, analyzer, [media('first', 1080), media('second', 2160)], context, scan, ids)
     expect(db.upsertMediaItem).toHaveBeenCalledWith(expect.objectContaining({ plex_id: 'first', height: 2160, version_count: 2 }))
-    expect(db.syncMediaItemVersions).toHaveBeenCalledWith(7, expect.arrayContaining([expect.objectContaining({ file_path: '/library/first.mkv' }), expect.objectContaining({ file_path: '/library/second.mkv' })]))
+    expect(db.syncMediaItemVersions).toHaveBeenCalledWith(7, expect.arrayContaining([expect.objectContaining({ file_path: '/library/first.mkv' }), expect.objectContaining({ file_path: '/library/second.mkv' })]), 'replace')
     expect(scan.itemsScanned).toBe(1)
     expect([...ids]).toEqual(['first'])
   })

@@ -5,9 +5,10 @@ import { MediaConverter } from '../../services/MediaConverter'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 import type { MediaMetadata, ScanOptions, ScanResult, ProviderType } from '../base/MediaProvider'
 import { groupByMediaIdentity, scoreVersion } from '../utils/ProviderUtils'
+import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { extractVersionNames } from '../utils/VersionNaming'
 
-type ScanDatabase = Pick<DatabaseServiceInterface, 'upsertMediaItem' | 'syncMediaItemVersions' | 'upsertQualityScore' | 'forceSave' | 'getMediaItems' | 'deleteMediaItem'>
+type ScanDatabase = Pick<DatabaseServiceInterface, 'upsertMediaItem' | 'syncMediaItemVersions' | 'upsertQualityScore' | 'forceSave' | 'getMediaItems' | 'deleteMediaItem' | 'getItemVersionsForMediaIds' | 'getMediaItem'>
 type ScanAnalyzer = Pick<QualityAnalyzer, 'analyzeVersion' | 'analyzeMediaItem'>
 type KodiScanContext = {
   sourceId: string
@@ -15,6 +16,7 @@ type KodiScanContext = {
   libraryId: string
   versionSource: string
   label: string
+  isIncremental: boolean
 }
 
 /** Persist the grouped Kodi inventory, retaining the provider's existing parent identity and version policy. */
@@ -28,6 +30,7 @@ export async function persistKodiVideoInventory(
   onProgress?: ScanOptions['onProgress'],
   isCancelled?: () => boolean,
 ): Promise<void> {
+  const movieParents = context.libraryId === 'movies' ? MovieParentIndex.load(db, context.sourceId, context.libraryId) : undefined
   const groups = context.libraryId === 'movies' ? groupByMediaIdentity(items, item => item) : items.map(item => [item])
   const multiVersionGroups = groups.filter(group => group.length > 1).length
   if (multiVersionGroups > 0) {
@@ -48,16 +51,19 @@ export async function persistKodiVideoInventory(
         sourceId: context.sourceId, sourceType: context.sourceType, libraryId: context.libraryId,
       })
       mediaItem.version_count = versions.length
-      mediaItem.plex_id = group[0].itemId
+      const parent = movieParents?.resolve(group[0], versions.map(version => version.file_path), group.map(item => item.itemId))
+      mediaItem.plex_id = parent?.plex_id ?? group[0].itemId
 
       const id = await db.upsertMediaItem(mediaItem)
       scannedProviderIds.add(mediaItem.plex_id)
       const scoredVersions = versions.map(version => ({
         ...version, media_item_id: id, ...analyzer.analyzeVersion(version as MediaItemVersion),
       } as MediaItemVersion))
-      db.syncMediaItemVersions(id, scoredVersions)
-      mediaItem.id = id
-      await db.upsertQualityScore(await analyzer.analyzeMediaItem(mediaItem))
+      db.syncMediaItemVersions(id, scoredVersions, context.isIncremental ? 'merge' : 'replace')
+      const canonical = db.getMediaItem(id)
+      if (!canonical) throw new Error('Updated Kodi media parent is missing')
+      movieParents?.remember(canonical, versions.map(version => version.file_path), group.map(item => item.itemId))
+      await db.upsertQualityScore(await analyzer.analyzeMediaItem(canonical))
       result.itemsScanned++
     } catch (error: unknown) {
       const message = getErrorMessage(error)

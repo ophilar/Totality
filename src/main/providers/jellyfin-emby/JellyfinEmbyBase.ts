@@ -27,6 +27,7 @@ import {
   hasObjectAudio,
 } from '../../services/MediaNormalizer'
 import { groupByMediaIdentity, selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
+import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { getFileNameParser } from '../../services/FileNameParser'
 import { extractVersionNames } from '../utils/VersionNaming'
 import type {
@@ -1046,6 +1047,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       // Group movie items by TMDB ID so multiple versions of the same movie
       // (e.g. colorized vs B&W) become one media_items record with multiple versions.
       const groups = this.groupMovieVersions(allItems, libraryType)
+      const movieParents = libraryType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
       const multiVersionGroups = groups.filter(g => g.length > 1).length
       if (multiVersionGroups > 0) {
         console.log(`[${this.providerType}Provider ${this.sourceId}] Grouped ${totalItems} items into ${groups.length} entries (${multiVersionGroups} with multiple versions)`)
@@ -1117,6 +1119,8 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
               canonicalItem.source_type = this.providerType
               canonicalItem.library_id = libraryId
 
+              const parent = movieParents?.resolve({ tmdbId: canonicalItem.tmdb_id, imdbId: canonicalItem.imdb_id, title: canonicalItem.title, year: canonicalItem.year }, allVersions.map(version => version.file_path), group.map(item => item.Id))
+              if (parent) canonicalItem.plex_id = parent.plex_id
               const id = await db.upsertMediaItem(canonicalItem)
               scannedProviderIds.add(canonicalItem.plex_id)
 
@@ -1125,11 +1129,13 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
                 const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
                 return { ...version, media_item_id: id, ...vScore } as MediaItemVersion
               })
-              db.syncMediaItemVersions(id, scoredVersions)
+              db.syncMediaItemVersions(id, scoredVersions, isIncremental ? 'merge' : 'replace')
 
-              // Analyze quality (parent item)
-              canonicalItem.id = id
-              const qualityScore = await analyzer.analyzeMediaItem(canonicalItem)
+              // Analyze the actual canonical edition after version synchronization.
+              const canonical = db.getMediaItem(id)
+              if (!canonical) throw new Error('Updated media parent is missing')
+              movieParents?.remember(canonical, allVersions.map(version => version.file_path), group.map(item => item.Id))
+              const qualityScore = await analyzer.analyzeMediaItem(canonical)
               await db.upsertQualityScore(qualityScore)
 
               result.itemsScanned++
