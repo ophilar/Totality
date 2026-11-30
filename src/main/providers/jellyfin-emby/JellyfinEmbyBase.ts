@@ -1372,6 +1372,14 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     const allSources = item.MediaSources || []
     if (allSources.length === 0) return null
 
+    // An incomplete edition must not turn a full scan into a partial replacement.
+    for (const source of allSources) {
+      if (!source.Path?.trim() || !source.MediaStreams?.some(stream => stream.Type === 'Video') ||
+          !source.MediaStreams.some(stream => stream.Type === 'Audio')) {
+        throw new Error(`Incomplete media source ${source.Id} for ${item.Name}: path, video or audio metadata missing`)
+      }
+    }
+
     // Build version data for each MediaSource entry
     type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
     const versions: VersionData[] = []
@@ -1381,7 +1389,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       const audioStreams = mediaSource.MediaStreams?.filter(s => s.Type === 'Audio') || []
       const subtitleStreams = mediaSource.MediaStreams?.filter(s => s.Type === 'Subtitle') || []
 
-      if (!videoStream || audioStreams.length === 0) continue
+      if (!videoStream || audioStreams.length === 0) throw new Error(`Incomplete stream metadata for ${mediaSource.Id}`)
 
       // Build audio tracks array with normalized values
       // Note: Jellyfin returns BitRate in bps

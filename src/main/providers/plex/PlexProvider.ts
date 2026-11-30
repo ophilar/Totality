@@ -1147,6 +1147,12 @@ export class PlexProvider implements MediaProvider {
     const allMedia = item.Media || []
     if (allMedia.length === 0) return null
 
+    // Missing paths in a mixed inventory cannot authorize deleting stored editions.
+    if (allMedia.some(media => media.Part?.[0]?.file) &&
+        allMedia.some(media => !media.Part?.[0]?.file?.trim())) {
+      throw new Error(`Incomplete Plex edition inventory for ${item.title}: missing file path`)
+    }
+
     // Build version data for each Media entry
     type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
     const versions: VersionData[] = []
