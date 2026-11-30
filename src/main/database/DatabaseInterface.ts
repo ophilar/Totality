@@ -101,8 +101,7 @@ export interface DatabaseServiceInterface {
   getLibraryScanTimes(sourceId: string): Map<string, { lastScanAt: string; itemsScanned: number }>
   deleteLibraryScanTimes(sourceId: string): void | Promise<void>
   isLibraryEnabled(sourceId: string, libraryId: string): boolean
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getSourceLibraries(sourceId: string): any[]
+  getSourceLibraries: BetterSQLiteService['getSourceLibraries']
   toggleLibrary(sourceId: string, libraryId: string, enabled: boolean): void | Promise<void>
   setLibraryEnabled(sourceId: string, libraryId: string, libraryName: string, libraryType: string, enabled: boolean): void | Promise<void>
   setLibrariesEnabled(sourceId: string, libraries: Array<{ id: string; name: string; type: string; enabled: boolean }>): void | Promise<void>
@@ -110,23 +109,14 @@ export interface DatabaseServiceInterface {
   getEnabledLibraryIds(sourceId: string): string[]
 
   // --- Library Stats ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getLibraryStats(sourceId?: string): any
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getStorageAnalytics(sourceId?: string): any
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getDuplicateMedia(sourceId?: string): any[]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getLibraryHealthScores(): any[]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getRecentlyAdded(days?: number, limit?: number): any[]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getRecentlyUpgraded(days?: number, sourceId?: string): any[]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getRecentlyUpgradedMusic(days?: number, sourceId?: string): any[]
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getAggregatedSourceStats(): any
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getLibraryStats: BetterSQLiteService['getLibraryStats']
+  getStorageAnalytics: BetterSQLiteService['getStorageAnalytics']
+  getDuplicateMedia: BetterSQLiteService['getDuplicateMedia']
+  getLibraryHealthScores: BetterSQLiteService['getLibraryHealthScores']
+  getRecentlyAdded: BetterSQLiteService['getRecentlyAdded']
+  getRecentlyUpgraded: BetterSQLiteService['getRecentlyUpgraded']
+  getRecentlyUpgradedMusic: BetterSQLiteService['getRecentlyUpgradedMusic']
+  getAggregatedSourceStats: BetterSQLiteService['getAggregatedSourceStats']
 
   // --- TV Shows ---
   readonly tvShows: BetterSQLiteService['tvShows']
@@ -146,8 +136,7 @@ export interface DatabaseServiceInterface {
   getAllSeriesCompleteness(sourceId?: string, libraryId?: string): SeriesCompleteness[]
   getIncompleteSeries(sourceId?: string): SeriesCompleteness[]
   deleteSeriesCompleteness(id: number): boolean | Promise<boolean>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getSeriesCompletenessStats(sourceId?: string): any
+  getSeriesCompletenessStats: BetterSQLiteService['getSeriesCompletenessStats']
   invalidateStaleSeriesCompleteness(sourceId?: string): number
 
   // --- Movie Collections ---
@@ -159,8 +148,7 @@ export interface DatabaseServiceInterface {
   deleteMovieCollection(id: number): boolean | Promise<boolean>
   clearMovieCollections(sourceId?: string): void | Promise<void>
   deleteSingleMovieCollections(): number | Promise<number>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getMovieCollectionStats(sourceId?: string): any
+  getMovieCollectionStats: BetterSQLiteService['getMovieCollectionStats']
   updateCollectionsAfterDeletion(deletedTmdbIds: string[], sourceId: string): void | Promise<void>
 
   // --- Music Artists ---
@@ -211,8 +199,7 @@ export interface DatabaseServiceInterface {
   // --- Music Completeness ---
   upsertArtistCompleteness(data: Partial<ArtistCompleteness> & { artist_name: string }): void | Promise<void>
   getArtistCompleteness(artistName: string): ArtistCompleteness | null
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getAllArtistCompleteness(sourceId?: string): any[]
+  getAllArtistCompleteness: BetterSQLiteService['getAllArtistCompleteness']
   upsertAlbumCompleteness(data: Partial<AlbumCompleteness> & { album_id: number }): void | Promise<void>
   getAlbumCompleteness(albumId: number): AlbumCompleteness | null
   getAllAlbumCompleteness(): AlbumCompleteness[]
@@ -232,8 +219,7 @@ export interface DatabaseServiceInterface {
   getWishlistItemById(id: number): WishlistItem | null
   getWishlistCount(): number
   getWishlistCountsByReason(): Record<string, number>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getActiveWishlistItems(): any[]
+  getActiveWishlistItems: BetterSQLiteService['getActiveWishlistItems']
   wishlistItemExists(tmdbId?: string, musicbrainzId?: string, mediaItemId?: number): boolean
 
   // --- Notifications ---
