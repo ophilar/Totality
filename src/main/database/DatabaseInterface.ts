@@ -60,27 +60,23 @@ export interface DatabaseServiceInterface {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   countMediaItems(filters?: any): number
   getMediaItemsCountBySource(sourceId: string): number
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  upsertMediaItem(item: any): number | Promise<number>
+  upsertMediaItem: BetterSQLiteService['upsertMediaItem']
   deleteMediaItem(id: number): void | Promise<void>
   deleteMediaItemsForSource(sourceId: string): void | Promise<void>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  updateMediaItemArtwork(sourceId: string, providerId: string, artwork: any): void | Promise<void>
+  updateMediaItemArtwork: BetterSQLiteService['updateMediaItemArtwork']
   cleanupOrphanedMediaData(): number
 
   // --- Media Item Versions ---
   upsertMediaItemVersion(version: MediaItemVersion): number
   getMediaItemVersions(mediaItemId: number): MediaItemVersion[]
   getItemVersionsForMediaIds(mediaItemIds: number[]): Map<number, MediaItemVersion[]>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  updateMediaItemVersionQuality(versionId: number, scores: any): void
+  updateMediaItemVersionQuality: BetterSQLiteService['updateMediaItemVersionQuality']
   deleteMediaItemVersions(mediaItemId: number): void
   syncMediaItemVersions(mediaItemId: number, versions: MediaItemVersion[], mode?: 'replace' | 'merge'): void
   updateBestVersion(mediaItemId: number): void
 
   // --- Quality Scores ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  upsertQualityScore(score: any): void | Promise<void>
+  upsertQualityScore: BetterSQLiteService['upsertQualityScore']
   getQualityScore(mediaItemId: number): QualityScore | null
   getQualityScoreByMediaId(mediaItemId: number): QualityScore | null
   getQualityScores(): QualityScore[]
@@ -128,8 +124,7 @@ export interface DatabaseServiceInterface {
   getEpisodeCountBySeriesTmdbId(tmdbId: string, seasonNumber?: number): number
 
   // --- Series Completeness ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  upsertSeriesCompleteness(data: any): number | Promise<number>
+  upsertSeriesCompleteness: BetterSQLiteService['upsertSeriesCompleteness']
   getSeriesCompleteness(sourceId?: string): SeriesCompleteness[]
   getAllSeriesCompleteness(sourceId?: string, libraryId?: string): SeriesCompleteness[]
   getIncompleteSeries(sourceId?: string): SeriesCompleteness[]
@@ -138,8 +133,7 @@ export interface DatabaseServiceInterface {
   invalidateStaleSeriesCompleteness(sourceId?: string): number
 
   // --- Movie Collections ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  upsertMovieCollection(data: any): number | Promise<number>
+  upsertMovieCollection: BetterSQLiteService['upsertMovieCollection']
   getMovieCollections(sourceId?: string): MovieCollection[]
   getMovieCollectionByTmdbId(tmdbCollectionId: string): MovieCollection | null
   getIncompleteMovieCollections(sourceId?: string): MovieCollection[]
@@ -182,12 +176,10 @@ export interface DatabaseServiceInterface {
   updateMusicTrackTag(trackId: number, field: 'mood' | 'genre', value: string): void | Promise<void>
 
   // --- Music Quality ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  upsertMusicQualityScore(score: any): void | Promise<void>
+  upsertMusicQualityScore: BetterSQLiteService['upsertMusicQualityScore']
   getMusicQualityScore: BetterSQLiteService['getMusicQualityScore']
   getAlbumsNeedingUpgrade: BetterSQLiteService['getAlbumsNeedingUpgrade']
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getMusicStats(sourceId?: string, libraryId?: string): any
+  getMusicStats: BetterSQLiteService['getMusicStats']
 
   // --- Music Completeness ---
   upsertArtistCompleteness(data: Partial<ArtistCompleteness> & { artist_name: string }): void | Promise<void>
@@ -212,12 +204,9 @@ export interface DatabaseServiceInterface {
   wishlistItemExists(tmdbId?: string, musicbrainzId?: string, mediaItemId?: number): boolean
 
   // --- Notifications ---
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  createNotification(notification: any): number | Promise<number>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  createNotifications(notifications: any[]): number[] | Promise<number[]>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getNotifications(options: any): Notification[]
+  createNotification: BetterSQLiteService['createNotification']
+  createNotifications: BetterSQLiteService['createNotifications']
+  getNotifications: BetterSQLiteService['getNotifications']
   getUnreadNotifications(): Notification[]
   getNotificationCount(): NotificationCountResult
   markNotificationsRead(ids: number[]): void | Promise<void>
@@ -263,8 +252,7 @@ export interface DatabaseServiceInterface {
   // --- Database Management ---
   resetDatabase(): void | Promise<void>
   resetLibraryData(): void | Promise<void>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  globalSearch(query: string, limitOrSourceId?: number | string): any
+  globalSearch: BetterSQLiteService['globalSearch']
 
   // --- Aliases ---
   getMediaItemById(id: number): MediaItem | null
@@ -276,6 +264,15 @@ export interface DatabaseServiceInterface {
   getSeriesCompletenessByTmdbId?(tmdbId: string): { owned_episodes: number } | null
   getMusicAlbumsByMusicbrainzIds(ids: string[]): Map<string, MusicAlbum>
   getQualityScoresByMediaItemIds(ids: number[]): Map<number, QualityScore>
+
+  // --- Backend-owned operations ---
+  getOptimizationMetrics: BetterSQLiteService['getOptimizationMetrics']
+  setSeriesCompletenessInvalidationHandler: BetterSQLiteService['setSeriesCompletenessInvalidationHandler']
+  consumeInvalidatedSeriesCompletenessScopes: BetterSQLiteService['consumeInvalidatedSeriesCompletenessScopes']
+  upsertQualityRatings: BetterSQLiteService['upsertQualityRatings']
+  updateQualitySavings: BetterSQLiteService['updateQualitySavings']
+  getQualityScoresForSource: BetterSQLiteService['getQualityScoresForSource']
+  getSeriesCompletenessByIdentity: BetterSQLiteService['getSeriesCompletenessByIdentity']
 
   // Catch-all for remaining untyped methods — gradually remove as methods are typed above
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
