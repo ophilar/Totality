@@ -135,20 +135,6 @@ export function registerMusicHandlers(): void {
   })
 
   /**
-   * Get albums for a specific artist
-   */
-  createIpcHandler(IPC_CHANNELS.musicGetAlbumsByArtist, async (artistId: unknown) => {
-    try {
-      const validArtistId = validateInput(PositiveIntSchema, artistId, 'music:getAlbumsByArtist')
-      const db = getDatabase()
-      return db.getMusicAlbums({ artistId: validArtistId })
-    } catch (error: unknown) {
-      console.error('[music:getAlbumsByArtist] Error:', error)
-      throw error
-    }
-  })
-
-  /**
    * Get a music album by ID
    */
   createIpcHandler(IPC_CHANNELS.musicGetAlbumById, async (id: unknown) => {
@@ -212,20 +198,6 @@ export function registerMusicHandlers(): void {
       return db.countMusicTracks(validFilters)
     } catch (error: unknown) {
       console.error('[music:countTracks] Error:', error)
-      throw error
-    }
-  })
-
-  /**
-   * Get tracks for a specific album
-   */
-  createIpcHandler(IPC_CHANNELS.musicGetTracksByAlbum, async (albumId: unknown) => {
-    try {
-      const validAlbumId = validateInput(PositiveIntSchema, albumId, 'music:getTracksByAlbum')
-      const db = getDatabase()
-      return db.getMusicTracks({ albumId: validAlbumId })
-    } catch (error: unknown) {
-      console.error('[music:getTracksByAlbum] Error:', error)
       throw error
     }
   })

@@ -41,10 +41,8 @@ describe('transcoding capability request contract', () => {
       expect(getCapabilities).toHaveBeenLastCalledWith({ refresh: false })
       await get(event, true)
       expect(getCapabilities).toHaveBeenLastCalledWith({ refresh: true })
-      await handler(IPC_CHANNELS.transcodingRefreshCapabilities)(event)
-      expect(getCapabilities).toHaveBeenLastCalledWith({ refresh: true })
       await expect(get(event, 'true')).rejects.toThrow('Validation failed')
-      expect(getCapabilities).toHaveBeenCalledTimes(4)
+      expect(getCapabilities).toHaveBeenCalledTimes(3)
     },
   )
 

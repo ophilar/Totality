@@ -1,5 +1,8 @@
 /** The public renderer methods whose wire arguments differ from their call arguments. */
 export const RPC_ARGUMENTS = {
+  musicGetAlbumsByArtist: (artistId: number) => [{ artistId: artistId ?? null }] as const,
+  musicGetTracksByAlbum: (albumId: number) => [{ albumId: albumId ?? null }] as const,
+  refreshCapabilities: () => [true] as const,
   seriesGetEpisodes: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) =>
     [seriesIdentityKey, sourceId, undefined, libraryId] as const,
   clientLog: (level: 'info' | 'warn' | 'error', source: string, message: string) =>

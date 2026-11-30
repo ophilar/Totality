@@ -138,10 +138,6 @@ export function registerTranscodingHandlers(): void {
     return await getTranscodingService().getCapabilities({ refresh })
   })
 
-  createIpcHandler(IPC_CHANNELS.transcodingRefreshCapabilities, async () => {
-    return await getTranscodingService().getCapabilities({ refresh: true })
-  })
-
   createValidatedIpcHandler(IPC_CHANNELS.transcodingSetSelectedGpu, SetSelectedGpuSchema, async (gpuId) => {
     return await getTranscodingService().setSelectedGpu(gpuId)
   })
