@@ -543,3 +543,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.4 checkpoint — IPC application lifetime and desktop/web registration parity
 
 - Moved app-version RPC registration out of per-window construction into the once-per-application handler registration pass captured by web transport. This preserves desktop and web version lookup and prevents repeat registration on window recreation. Web settings/source filtering now uses the shared channel identifiers rather than repeated strings. Added a source-level regression comparing mapped invoke channels against main handler registrations and checking version registration within the capture pass. Remaining renderer request/response and historical channel audit, executable verification and real window/web acceptance remain open.
+
+### R1.4 checkpoint — renderer subscription ownership and typed responses
+
+- Web event subscriptions now retain separate registrations even for the same callback or aliases of one channel, matching Electron's listener ownership and cleanup semantics. Dispatch snapshots listeners; cleanup is idempotent and removes empty channel entries. Reconnect and session validation use shared IPC channel constants. Typed existing remux preflight, retention recommendation, discard and availability responses against their implementation. Added web transport subscription regression. Compile and live Electron/browser verification remain pending.
