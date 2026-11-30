@@ -82,6 +82,9 @@ describe('web RPC argument parity', () => {
     await browser.electronAPI.startOptimizationCalibration('request', true)
     await browser.electronAPI.clientLog('info', 'Test', 'Message')
     await browser.electronAPI.setSelectedGpu(null)
+    await browser.electronAPI.musicGetAlbumsByArtist(42)
+    await browser.electronAPI.musicGetTracksByAlbum(17)
+    await browser.electronAPI.refreshCapabilities()
 
     expect(TestSocket.current.sent.map(request => [request.channel, decodeRpcArguments(request.args, request.omittedArgs)])).toEqual([
       [IPC_CHANNELS.seriesGetEpisodes, ['tmdb:42', undefined, undefined, 'library']],
@@ -89,6 +92,9 @@ describe('web RPC argument parity', () => {
       [IPC_CHANNELS.transcodingStartCalibration, [{ requestId: 'request', includeAv1: true }]],
       [IPC_CHANNELS.logsClientLog, [{ level: 'info', source: 'Test', message: 'Message' }]],
       [IPC_CHANNELS.transcodingSetSelectedGpu, [null]],
+      [IPC_CHANNELS.musicGetAlbums, [{ artistId: 42 }]],
+      [IPC_CHANNELS.musicGetTracks, [{ albumId: 17 }]],
+      [IPC_CHANNELS.transcodingGetCapabilities, [true]],
     ])
   })
 
