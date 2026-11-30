@@ -442,3 +442,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 
 - SQLite and MySQL/MariaDB Kodi providers now share one typed database-row metadata mapper for movies, episodes, audio streams, artists, albums and tracks. Preserved provider/source IDs, movie runtime fallback, episode coordinates, music IDs/mood/album classification and local versus remote artwork behavior. The SQLite provider alone supplies file size and derived bitrate evidence; MySQL remains metadata-only. Scanning, database connections, targeted updates and local FFprobe enhancement remain provider-owned.
 - Existing callers migrated to the shared mapper after comparing both implementations. Regression cases cover provider-specific output and common metadata. Source review only; full native/provider verification pending.
+
+### R1 checkpoint — Kodi video inventory ownership
+
+- All three Kodi transports now share movie grouping, version naming/selection, media and quality persistence, progress accounting, and full-inventory stale-parent reconciliation. Existing version-source prefixes and provider identities remain; targeted and FFprobe work remains provider-owned. Incremental, failed and cancelled inventories cannot authorize parent removal. Local cancellation is checked during grouped persistence; JSON-RPC batch release now also covers FFprobe initialization failures. Added regression cases. Existing incremental version replacement policy is unchanged pending a separate identity/edition audit. Full build and provider integration remain pending.
