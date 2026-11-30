@@ -7,6 +7,7 @@
  */
 
 import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP, WEB_DENIED_CHANNELS } from '../../../shared/ipcChannelMap'
+import { IPC_CHANNELS } from '../../../shared/ipcChannels'
 
 // Image URL fields that may contain local server URLs needing proxy
 const IMAGE_URL_FIELDS = new Set([
@@ -59,7 +60,8 @@ function rewriteImageUrls(data: unknown): unknown {
 let ws: WebSocket | null = null
 let requestId = 0
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
-const eventListeners = new Map<string, Set<Function>>()
+type EventListener = (...args: unknown[]) => void
+const eventListeners = new Map<string, Set<EventListener>>()
 let sessionToken: string | null = null
 let authPromise: { resolve: (token: string) => void; reject: (e: Error) => void } | null = null
 // Auth callback for future use (e.g., auto-showing login screen)
@@ -82,8 +84,8 @@ function connect(): Promise<void> {
       }
       resolve()
       if (sessionToken) {
-        void sendRpc('taskQueue:getState', []).then(state => {
-          dispatchEvent('taskQueue:updated', [state])
+        void sendRpc(IPC_CHANNELS.taskQueueGetState, []).then(state => {
+          dispatchEvent(IPC_CHANNELS.taskQueueUpdated, [state])
         }).catch(error => {
           console.error('[WebTransport] Failed to refresh task queue after reconnect:', error)
         })
@@ -159,7 +161,7 @@ function handleMessage(data: { type: string; [key: string]: unknown }): void {
 function dispatchEvent(channel: string, args: unknown[]): void {
   const listeners = eventListeners.get(channel)
   if (!listeners) return
-  for (const callback of listeners) {
+  for (const callback of [...listeners]) {
     try {
       callback(...args)
     } catch (error) {
@@ -219,7 +221,7 @@ export async function initWebTransport(): Promise<void> {
   // Try authenticating with stored token by making a test RPC
   if (sessionToken) {
     try {
-      await sendRpc('app:getVersion', [])
+      await sendRpc(IPC_CHANNELS.appGetVersion, [])
       // Token is valid
     } catch (error) {
       if (error instanceof Error && error.message === 'Unauthorized') {
@@ -249,14 +251,20 @@ function createApiProxy(): unknown {
       // Event listener methods (on*)
       if (prop in EVENT_CHANNEL_MAP) {
         const channel = EVENT_CHANNEL_MAP[prop]
-        return (callback: Function) => {
-          if (!eventListeners.has(channel)) {
-            eventListeners.set(channel, new Set())
+        return (callback: EventListener) => {
+          let listeners = eventListeners.get(channel)
+          if (!listeners) {
+            listeners = new Set<EventListener>()
+            eventListeners.set(channel, listeners)
           }
-          eventListeners.get(channel)!.add(callback)
-          // Return cleanup function
+          // Each subscription owns a separate registration, as in Electron.
+          const listener: EventListener = (...args) => callback(...args)
+          listeners.add(listener)
           return () => {
-            eventListeners.get(channel)?.delete(callback)
+            listeners.delete(listener)
+            if (listeners.size === 0 && eventListeners.get(channel) === listeners) {
+              eventListeners.delete(channel)
+            }
           }
         }
       }
