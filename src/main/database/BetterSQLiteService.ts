@@ -18,6 +18,7 @@ import { app } from 'electron'
 import { DATABASE_SCHEMA, PROVIDER_TYPES_SQL } from './schema'
 import type { QueueReviewUpdate } from './DatabaseInterface'
 import type { ShowTranscodePreflight } from '../services/TranscodingService'
+import type { FileAnalysisResult } from '../services/MediaFileAnalyzer'
 import { SHOW_PREFLIGHT_SETTING_PREFIX } from '../services/MeasuredOptimizationPolicy'
 import { getCredentialEncryptionService } from '../services/CredentialEncryptionService'
 import { getErrorMessage } from '../services/utils/errorUtils'
@@ -109,7 +110,7 @@ export class BetterSQLiteService {
       getItemById: (id: number) => this.getMediaItemById(id),
       getItemByPath: (filePath: string) => this.getMediaItemByPath(filePath),
       setSeriesOriginalLanguage: (tmdbId: string, language: string) => this.setSeriesOriginalLanguage(tmdbId, language),
-      updatePathAndStats: (id: number, filePath: string, analysis: unknown) => this.updatePathAndStats(id, filePath, analysis as Record<string, any>),
+      updatePathAndStats: (id: number, filePath: string, analysis: FileAnalysisResult) => this.updatePathAndStats(id, filePath, analysis),
       getQualityScoreByMediaId: (id: number) => this.getQualityScore(id),
       upsertQualityScore: (score: QualityScore) => this.upsertQualityScore(score),
       upsertQualityScores: (scores: QualityScore[]) => this.upsertQualityScores(scores),
@@ -122,34 +123,40 @@ export class BetterSQLiteService {
     }
   }
 
-  updatePathAndStats(mediaItemId: number, newPath: string, analysis: Record<string, any>): void {
+  updatePathAndStats(mediaItemId: number, newPath: string, analysis: FileAnalysisResult): void {
     if (!this.db) throw new Error('Database not initialized')
-    const video = analysis.video ?? {}
-    const audio = analysis.audioTracks?.[0] ?? {}
-    const deepAnalysis = analysis.success ? JSON.stringify({ ...analysis, filePath: newPath }) : null
+    const size = analysis.sourceFingerprint?.size ?? analysis.fileSizeBytes
+    if (!analysis.success || size === undefined || !Number.isSafeInteger(size) || size <= 0) {
+      throw new Error('Media publication requires successful analysis and a valid file size')
+    }
+    const video = analysis.video
+    const audio = analysis.audioTracks[0]
+    const deepAnalysis = JSON.stringify({ ...analysis, filePath: newPath, fileSizeBytes: size })
+    const audioTracks = analysis.audioTracks.map(track => ({ ...track, streamIndex: track.index, bitrate: track.bitrateKbps ?? 0 }))
     this.db.prepare(`
       UPDATE media_items SET
         file_path = ?, file_size_bytes = ?, duration_ms = ?, resolution = ?, width = ?, height = ?,
         video_codec = ?, video_bitrate_kbps = ?, audio_codec = ?, audio_channels = ?, audio_bitrate_kbps = ?,
         deep_analysis = COALESCE(?, deep_analysis),
         deep_analysis_at = CASE WHEN ? IS NOT NULL THEN datetime('now') ELSE deep_analysis_at END,
-        audio_tracks = COALESCE(?, audio_tracks), updated_at = datetime('now')
+        audio_tracks = ?, subtitle_tracks = ?, updated_at = datetime('now')
       WHERE id = ?
     `).run(
       newPath,
-      analysis.fileSize ?? 0,
+      size,
       analysis.durationMs ?? 0,
-      video.width && video.height ? `${video.width}x${video.height}` : video.resolution ?? 'unknown',
-      video.width ?? 0,
-      video.height ?? 0,
-      video.codec ?? 'unknown',
-      video.bitrateKbps ?? video.bitrate ?? 0,
-      audio.codec ?? 'unknown',
-      audio.channels ?? 0,
-      audio.bitrateKbps ?? audio.bitrate ?? 0,
+      video?.width && video.height ? `${video.width}x${video.height}` : 'unknown',
+      video?.width ?? 0,
+      video?.height ?? 0,
+      video?.codec ?? 'unknown',
+      video?.bitrateKbps ?? 0,
+      audio?.codec ?? 'unknown',
+      audio?.channels ?? 0,
+      audio?.bitrateKbps ?? 0,
       deepAnalysis,
       deepAnalysis,
-      analysis.audioTracks ? JSON.stringify(analysis.audioTracks) : null,
+      JSON.stringify(audioTracks),
+      JSON.stringify(analysis.subtitleTracks),
       mediaItemId,
     )
   }
