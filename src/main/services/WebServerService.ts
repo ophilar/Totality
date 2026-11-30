@@ -25,6 +25,7 @@ import { app } from 'electron'
 import selfsigned from 'selfsigned'
 import { WebSocketServer, WebSocket } from 'ws'
 import { WEB_DENIED_CHANNELS, WEB_PROTECTED_SETTINGS, WEB_SENSITIVE_SETTINGS } from '../../shared/ipcChannelMap'
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { getDatabase } from '../database/getDatabase'
 import { getCredentialEncryptionService } from './CredentialEncryptionService'
 import { SETTING_KEYS } from '../../shared/settingKeys'
@@ -893,7 +894,7 @@ export class WebServerService {
     }
 
     // Block modification of protected settings
-    if (channel === 'db:setSetting' && args.length >= 1) {
+    if (channel === IPC_CHANNELS.dbSetSetting && args.length >= 1) {
       const settingKey = args[0] as string
       if (WEB_PROTECTED_SETTINGS.has(settingKey)) {
         ws.send(JSON.stringify({ type: 'response', id, error: 'Cannot modify this setting from web' }))
@@ -915,17 +916,17 @@ export class WebServerService {
 
       // Strip connection_config from source responses (contains passwords/tokens)
       let sanitizedResult = result
-      if (channel === 'db:getSetting' && WEB_SENSITIVE_SETTINGS.has(args[0] as string)) {
+      if (channel === IPC_CHANNELS.dbGetSetting && WEB_SENSITIVE_SETTINGS.has(args[0] as string)) {
         sanitizedResult = result ? '__set__' : null
       }
-      if (channel === 'sources:list' || channel === 'sources:getEnabled') {
+      if (channel === IPC_CHANNELS.sourcesList || channel === IPC_CHANNELS.sourcesGetEnabled) {
         if (Array.isArray(sanitizedResult)) {
           sanitizedResult = sanitizedResult.map((source: Record<string, unknown>) => ({ ...source, connection_config: '{}' }))
         }
       }
 
       // Strip sensitive settings from getAllSettings response
-      if (channel === 'db:getAllSettings' && sanitizedResult && typeof sanitizedResult === 'object') {
+      if (channel === IPC_CHANNELS.dbGetAllSettings && sanitizedResult && typeof sanitizedResult === 'object') {
         const filtered = { ...(sanitizedResult as Record<string, string>) }
         for (const key of WEB_SENSITIVE_SETTINGS) {
           if (key in filtered) filtered[key] = ''
