@@ -53,6 +53,9 @@ export async function persistKodiVideoInventory(
       mediaItem.version_count = versions.length
       const parent = movieParents?.resolve(group[0], versions.map(version => version.file_path), group.map(item => item.itemId))
       mediaItem.plex_id = parent?.plex_id ?? group[0].itemId
+      if (!context.isIncremental && scannedProviderIds.has(mediaItem.plex_id)) {
+        throw new Error('Multiple full-inventory groups resolved to the same Kodi media parent')
+      }
 
       const id = await db.upsertMediaItem(mediaItem)
       scannedProviderIds.add(mediaItem.plex_id)
@@ -62,7 +65,7 @@ export async function persistKodiVideoInventory(
       db.syncMediaItemVersions(id, scoredVersions, context.isIncremental ? 'merge' : 'replace')
       const canonical = db.getMediaItem(id)
       if (!canonical) throw new Error('Updated Kodi media parent is missing')
-      movieParents?.remember(canonical, versions.map(version => version.file_path), group.map(item => item.itemId))
+      movieParents?.remember(canonical, versions.map(version => version.file_path), group.map(item => item.itemId), context.isIncremental ? 'merge' : 'replace')
       await db.upsertQualityScore(await analyzer.analyzeMediaItem(canonical))
       result.itemsScanned++
     } catch (error: unknown) {

@@ -1055,6 +1055,9 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
               const parent = movieParents?.resolve({ tmdbId: canonicalItem.tmdb_id, imdbId: canonicalItem.imdb_id, title: canonicalItem.title, year: canonicalItem.year }, allVersions.map(version => version.file_path), group.map(item => item.Id))
               if (parent) canonicalItem.plex_id = parent.plex_id
+              if (!isIncremental && scannedProviderIds.has(canonicalItem.plex_id)) {
+                throw new Error('Multiple full-inventory groups resolved to the same media parent')
+              }
               const id = await db.upsertMediaItem(canonicalItem)
               scannedProviderIds.add(canonicalItem.plex_id)
 
@@ -1068,7 +1071,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
               // Analyze the actual canonical edition after version synchronization.
               const canonical = db.getMediaItem(id)
               if (!canonical) throw new Error('Updated media parent is missing')
-              movieParents?.remember(canonical, allVersions.map(version => version.file_path), group.map(item => item.Id))
+              movieParents?.remember(canonical, allVersions.map(version => version.file_path), group.map(item => item.Id), isIncremental ? 'merge' : 'replace')
               const qualityScore = await analyzer.analyzeMediaItem(canonical)
               await db.upsertQualityScore(qualityScore)
 
