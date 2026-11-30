@@ -595,3 +595,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R3 checkpoint — measured planning evidence parity
 
 - Measurement and final command construction now receive the same complete, inspected source analysis explicitly. The bounded hot cache remains available for other requests, but eviction cannot replace inspected evidence with a less complete probe during large-show preflight. Each use rechecks the source identity and path, rejecting stale evidence instead of silently reloading it. Smart parameter previews also respect the selected target codec. Added an eviction/staleness regression. Executable verification pending.
+
+### R3 checkpoint — resumable preflight sample retention
+
+- Automatic cache maintenance now derives protected cache keys from saved reviews, durable episode checkpoints and queued jobs through one ownership collector. Interrupted or paused preflights retain their completed measurement evidence across retention sweeps until their existing checkpoint lifecycle releases ownership. Malformed ownership data defers eviction rather than treating evidence as unreferenced. Added retention and malformed-checkpoint regressions. Explicit artifact reset and existing age/budget policies are unchanged. Executable verification pending.

@@ -14,6 +14,48 @@ async function directoryBytes(directory: string): Promise<number> {
   return bytes
 }
 
+/** Collect cache ownership from durable reviews, resumable checkpoints and queued jobs. */
+export function collectProtectedSampleKeys(
+  root: string,
+  reviews: Readonly<Record<string, string>>,
+  checkpoints: Readonly<Record<string, string>>,
+  queuedSamples: readonly string[],
+): Set<string> {
+  const protectedKeys = new Set<string>()
+  const retainPath = (samplePath: string) => {
+    const relative = path.relative(root, path.resolve(samplePath))
+    if (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)) {
+      const key = relative.split(path.sep)[0]
+      if (HASH_DIRECTORY.test(key)) protectedKeys.add(key)
+    }
+  }
+  type Owner = { samplePaths?: string[]; sourceAnalysis?: { optimizationMeasurement?: { cacheKey?: string } } }
+  const retainOwner = (owner: Owner) => {
+    if (!owner || typeof owner !== 'object' || Array.isArray(owner)) throw new Error('Unrecognized sample owner; sample-cache eviction deferred')
+    const key = owner.sourceAnalysis?.optimizationMeasurement?.cacheKey
+    if (key !== undefined) {
+      if (typeof key !== 'string' || !HASH_DIRECTORY.test(key)) throw new Error('Invalid sample owner cache key; sample-cache eviction deferred')
+      protectedKeys.add(key)
+    }
+    if (owner.samplePaths !== undefined && (!Array.isArray(owner.samplePaths) || owner.samplePaths.some(sample => typeof sample !== 'string'))) {
+      throw new Error('Invalid sample owner paths; sample-cache eviction deferred')
+    }
+    for (const sample of owner.samplePaths ?? []) retainPath(sample)
+  }
+  for (const raw of Object.values(reviews)) {
+    const review = JSON.parse(raw) as { result?: { episodes?: Owner[] } }
+    if (!Array.isArray(review?.result?.episodes)) throw new Error('Unrecognized stored review; sample-cache eviction deferred')
+    for (const episode of review.result.episodes) retainOwner(episode)
+  }
+  for (const raw of Object.values(checkpoints)) {
+    const checkpoint = JSON.parse(raw) as { version?: number; plan?: Owner }
+    if (checkpoint?.version !== 1 || !checkpoint.plan) throw new Error('Unrecognized preflight checkpoint; sample-cache eviction deferred')
+    retainOwner(checkpoint.plan)
+  }
+  for (const sample of queuedSamples) retainPath(sample)
+  return protectedKeys
+}
+
 export interface MeasuredSampleRetentionOptions {
   root: string
   records: Readonly<Record<string, string>>
