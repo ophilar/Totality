@@ -589,6 +589,10 @@ export class PlexProvider implements MediaProvider {
           seasonKeys.forEach((key, index) => seasonCache.set(key, seasonMetadata[index]))
 
           for (let j = 0; j < batch.length; j++) {
+            if (this.scanCancelled) {
+              result.cancelled = true
+              break
+            }
             const item = batch[j]
             const metaResult = metadataResults[j]
 
@@ -624,26 +628,8 @@ export class PlexProvider implements MediaProvider {
               const converted = this.convertToMediaItem(detailed, showTmdbId, showTitleSort)
 
               if (converted) {
-                const { mediaItem, versions } = converted
-                // Set source tracking fields
-                mediaItem.source_id = this.sourceId
-                mediaItem.source_type = 'plex'
-                mediaItem.library_id = libraryId
-
-                const id = await db.upsertMediaItem(mediaItem)
+                const mediaItem = await this.persistVideoItem(db, analyzer, libraryId, converted)
                 scannedProviderIds.add(mediaItem.plex_id)
-
-                // Sync versions: delete stale, upsert current, update best version
-                const scoredVersions = versions.map(version => {
-                  const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
-                  return { ...version, media_item_id: id, ...vScore } as MediaItemVersion
-                })
-                db.syncMediaItemVersions(id, scoredVersions)
-
-                // Analyze quality (parent item)
-                mediaItem.id = id
-                const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-                await db.upsertQualityScore(qualityScore)
 
                 scanned++
                 result.itemsScanned++
@@ -680,6 +666,7 @@ export class PlexProvider implements MediaProvider {
       }
 
       // Never reconcile deletion from a cancelled or incomplete inventory.
+      result.cancelled = result.cancelled || this.scanCancelled
       if (result.cancelled || result.errors.length > 0) {
         result.durationMs = Date.now() - startTime
         return result
@@ -722,13 +709,19 @@ export class PlexProvider implements MediaProvider {
         const dbIds = new Set(dbItems.map(item => item.plex_id).filter(Boolean))
         const missingIds = [...currentPlexIds].filter(id => !dbIds.has(id))
 
-        if (missingIds.length > 0) {
+        if (!this.scanCancelled && missingIds.length > 0) {
           const addedCount = await this.fetchAndProcessMissingItems(missingIds, libraryId, libType, analyzer, onProgress)
           result.itemsAdded += addedCount
         }
 
         // An addition failure throws before any stale record is deleted.
-        result.itemsRemoved = await this.removeStaleItems(currentPlexIds, itemType, libraryId)
+        if (!this.scanCancelled) result.itemsRemoved = await this.removeStaleItems(currentPlexIds, itemType, libraryId)
+      }
+
+      if (this.scanCancelled) {
+        result.cancelled = true
+        result.durationMs = Date.now() - startTime
+        return result
       }
 
       // Clean up any orphaned data (collections, series, music validated inside)
@@ -754,6 +747,28 @@ export class PlexProvider implements MediaProvider {
     }
   }
 
+  /** One persistence and canonical-quality contract for both scan paths. */
+  private async persistVideoItem(
+    db: ReturnType<typeof getDatabase>,
+    analyzer: ReturnType<typeof getQualityAnalyzer>,
+    libraryId: string,
+    converted: { mediaItem: MediaItem; versions: Omit<MediaItemVersion, 'id' | 'media_item_id'>[] },
+  ): Promise<MediaItem> {
+    const { mediaItem, versions } = converted
+    mediaItem.source_id = this.sourceId
+    mediaItem.source_type = 'plex'
+    mediaItem.library_id = libraryId
+    const id = await db.upsertMediaItem(mediaItem)
+    const scoredVersions = versions.map(version => ({
+      ...version, media_item_id: id, ...analyzer.analyzeVersion(version as MediaItemVersion),
+    } as MediaItemVersion))
+    db.syncMediaItemVersions(id, scoredVersions)
+    const canonical = db.getMediaItem(id)
+    if (!canonical) throw new Error('Updated Plex media parent is missing')
+    await db.upsertQualityScore(await analyzer.analyzeMediaItem(canonical))
+    return canonical
+  }
+
   private async removeStaleItems(validIds: Set<string>, type: 'movie' | 'episode', libraryId: string): Promise<number> {
     const db = getDatabase()
     const items = db.getMediaItems({ type, sourceId: this.sourceId, libraryId })
@@ -768,6 +783,7 @@ export class PlexProvider implements MediaProvider {
 
     let removedCount = 0
     for (const item of items) {
+      if (this.scanCancelled) break
       if (!validIds.has(item.plex_id)) {
         if (item.id) {
           console.log(`[PlexProvider ${this.sourceId}] Removing deleted ${type}: "${item.title}" (ID: ${item.plex_id})`)
@@ -849,41 +865,18 @@ export class PlexProvider implements MediaProvider {
     let addedCount = 0
 
     for (const ratingKey of missingIds) {
+      if (this.scanCancelled) break
       try {
         // Fetch the item metadata
         const metadata = await this.getPlexItemMetadata(ratingKey)
+        if (this.scanCancelled) break
         if (!metadata) throw new Error(`Metadata unavailable for ${ratingKey}`)
 
         // Convert and add the item
         const itemType = libraryType === 'show' ? 'episode' : 'movie'
         const converted = this.convertToMediaItem(metadata)
         if (converted) {
-          const { mediaItem, versions } = converted
-          // Set source tracking fields (required for proper DB storage)
-          mediaItem.source_id = this.sourceId
-          mediaItem.source_type = 'plex'
-          mediaItem.library_id = libraryId
-
-          // Upsert will handle duplicates via unique constraint
-          const itemId = await db.upsertMediaItem(mediaItem)
-
-          // Sync versions: delete stale, upsert current, update best version
-          const scoredVersions = versions.map(version => {
-            const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
-            return { ...version, media_item_id: itemId, ...vScore } as MediaItemVersion
-          })
-          db.syncMediaItemVersions(itemId, scoredVersions)
-
-          // Analyze quality
-          try {
-            mediaItem.id = itemId
-            const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-            if (qualityScore) {
-              await db.upsertQualityScore(qualityScore)
-            }
-          } catch (qualityError) {
-            throw new Error(`Failed to analyze quality for ${mediaItem.title}: ${getErrorMessage(qualityError)}`)
-          }
+          const mediaItem = await this.persistVideoItem(db, analyzer, libraryId, converted)
 
           addedCount++
           console.log(`[PlexProvider ${this.sourceId}] Added missing ${itemType}: "${mediaItem.title}"`)

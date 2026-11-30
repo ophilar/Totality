@@ -571,3 +571,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.2/R1.5 checkpoint — incomplete sibling edition safety
 
 - Jellyfin/Emby now validates all enumerated media sources before converting an item; previously a valid edition plus an incomplete sibling could authorize replacement of the stored version set with a partial set. Plex likewise rejects mixed inventories with a missing edition path, retaining the existing support for absent stream metadata on otherwise valid Plex paths. Added regressions for mixed source metadata and path failures. This intentionally reports incomplete scans instead of silently retiring editions. Executable and provider acceptance remain pending.
+
+### R1.2/R1.3/R1.5 checkpoint — Plex persistence and cancellation
+
+- Consolidated normal scan and missing-item recovery edition persistence into one Plex path. Quality is recomputed against the actual canonical parent after SQLite selects the edition, matching the existing grouped provider policy. Added cancellation checks before subsequent metadata writes, incremental additions, and stale-item reconciliation; cancelled inventory discovery does not advance the scan timestamp. Added regressions for canonical scoring and cancellation. Full executable/provider acceptance remains pending.
