@@ -26,7 +26,7 @@ import type { QueuedTask } from '@main/types/taskQueue'
 import { getStatsCacheService } from './StatsCacheService'
 import { getQualityAnalyzer } from './QualityAnalyzer'
 import { OptimizationCandidateService, type OptimizationCandidateReason } from './OptimizationCandidateService'
-import { resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
+import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
 import { buildCandidateLadder, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, nextCandidateSearch, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MAX_MEASURED_CANDIDATES_PER_PRESET, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
@@ -1613,7 +1613,7 @@ export class TranscodingService {
       if (occupied.has(episode.mediaItemId)) throw new Error(`An optimization is already queued for ${episode.label}`)
       if (!episode.sourceSha256) throw new Error(`Reviewed plan for ${episode.label} has no source fingerprint; run preflight again`)
       const item = await this.assertAuthorizedItem(episode.mediaItemId)
-      if (item.source_id !== preflight.request.sourceId || preflight.request.libraryId !== undefined && item.library_id !== preflight.request.libraryId) throw new Error('Media item no longer belongs to the reviewed source and library')
+      if (!matchesOptimizationScope(item, preflight.request)) throw new Error('Media item no longer belongs to the reviewed optimization scope')
       const stat = await fs.stat(item.file_path!)
       if (stat.size !== episode.sourceSize || Math.abs(stat.mtimeMs - episode.sourceMtimeMs) > 1000) {
         throw new Error(`Source file changed after reviewing ${episode.label}; run preflight again`)
@@ -1765,11 +1765,11 @@ export class TranscodingService {
           return []
         }
       })
+    if (matches.length === 0) return undefined
     const episodes: MediaItem[] = identity.mediaItemId === undefined
       ? getDatabase().getMediaItems({ type: 'episode', sourceId: identity.sourceId, libraryId: identity.libraryId })
-        .filter(item => item.series_identity_key === identity.seriesIdentityKey &&
-          (identity.seasonNumber === undefined || item.season_number === identity.seasonNumber))
-      : [getDatabase().getMediaItem(identity.mediaItemId)].filter((item): item is MediaItem => item !== null)
+        .filter(item => matchesOptimizationScope(item, identity))
+      : [getDatabase().getMediaItem(identity.mediaItemId)].filter((item): item is MediaItem => item !== null && matchesOptimizationScope(item, identity))
     let capabilityFingerprint: string | undefined
     for (const preflight of matches.sort((left, right) => (right.result.createdAt ?? '').localeCompare(left.result.createdAt ?? ''))) {
       if ((preflight.result.measurementVersion !== MEASUREMENT_VERSION || preflight.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION) && preflight.request.options.optimizationMode !== 'remux_only') continue
@@ -1800,7 +1800,11 @@ export class TranscodingService {
       const plans = new Map(preflight.result.episodes.map(plan => [plan.mediaItemId, plan]))
       let sameData = plans.size === expectedEpisodes.length
       for (const episode of expectedEpisodes) {
-        if (!sameData || !episode.id) break
+        if (!sameData) break
+        if (episode.id === undefined) {
+          sameData = false
+          break
+        }
         const plan = plans.get(episode.id)
         if (!plan || plan.sourceSize <= 0) {
           sameData = false
@@ -1808,7 +1812,7 @@ export class TranscodingService {
         }
         const item = await this.assertAuthorizedItem(episode.id)
         const stat = await fs.stat(item.file_path!)
-        sameData = stat.size === plan.sourceSize && Math.abs(stat.mtimeMs - plan.sourceMtimeMs) <= 1000
+        sameData = matchesOptimizationScope(item, identity) && stat.size === plan.sourceSize && Math.abs(stat.mtimeMs - plan.sourceMtimeMs) <= 1000
       }
       if (sameData) return { ...preflight, result: this.withCurrentSampleApprovals(preflight.result) }
       getLoggingService().info('[TVOptimization]', `Saved preflight does not match current episode data: preflight=${preflight.result.preflightId}`)
@@ -2101,7 +2105,7 @@ export class TranscodingService {
         if (!queuePayload.preflightId) throw new Error('Optimization execution requires a saved review identity')
         const review = await this.requireSavedReview(queuePayload.preflightId)
         const episode = review.result.episodes.find(plan => plan.mediaItemId === mediaItemId)
-        if (item.source_id !== review.request.sourceId || review.request.libraryId !== undefined && item.library_id !== review.request.libraryId || !episode?.compatible || !['actionable', 'sample_required'].includes(episode.decisionStatus ?? '') || !episode.sourceSha256 || JSON.stringify(this.reviewedExecutionOptions(review.result, episode)) !== JSON.stringify(options)) throw new Error('Queued optimization no longer matches its saved reviewed plan')
+        if (!matchesOptimizationScope(item, review.request) || !episode?.compatible || !['actionable', 'sample_required'].includes(episode.decisionStatus ?? '') || !episode.sourceSha256 || JSON.stringify(this.reviewedExecutionOptions(review.result, episode)) !== JSON.stringify(options)) throw new Error('Queued optimization no longer matches its saved reviewed plan')
         if (episode.decisionStatus === 'sample_required') {
           if (review.result.measurementVersion !== MEASUREMENT_VERSION || review.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION || review.result.userApproved !== true || review.result.approvalFingerprint !== this.preflightFingerprint(review.result)) throw new Error('Measured optimization approval is stale; run preflight again')
           this.assertSampleApprovals(review.result)

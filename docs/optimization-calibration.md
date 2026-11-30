@@ -587,3 +587,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R3 checkpoint — AV1 preservation in savings advice
 
 - Corrected the mismatch between storage candidate discovery and the quality analyzer's estimate/advice for AV1 sources when HEVC is selected. AV1 preservation now reports zero modeled video savings and no modeled migration target, even if configured efficiency factors would suggest a downgrade; the existing same-codec behavior is retained. Explicit manual and playback-compatibility conversion admission and applicable measured evidence are unchanged. Added policy and advisor regressions. Local checkout retry failed to resolve github.com; installed Node is v22.16.0 rather than required Node 26. Native compilation and runtime acceptance remain pending.
+
+### R3 checkpoint — reviewed optimization membership through execution
+
+- Shared the registered media membership predicate between discovery, preflight, saved-review lookup, queue admission and execution. A media item moved to another series or season (or a different single-item identity) cannot execute an obsolete reviewed scope solely because its source/library and bytes are unchanged. Saved-review lookup now excludes out-of-scope items, handles missing IDs explicitly and skips inventory lookup when no saved review matches. Added membership and queue regressions; existing review identity, sample approval, fingerprint, playback and hardware checks remain intact. Executable verification pending.

@@ -394,6 +394,11 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     }))
 
     const saved = JSON.parse(await mockDb.getSetting())
+    saved.request.seriesIdentityKey = 'tmdb:42'
+    mockDb.getSetting.mockResolvedValue(JSON.stringify(saved))
+    await expect(transcodingService.queueShowTranscode(preflightId)).rejects.toThrow('reviewed optimization scope')
+    expect(mockAddTasks).not.toHaveBeenCalled()
+    delete saved.request.seriesIdentityKey
     saved.result.episodes[0].sourceSha256 = 'a'.repeat(64)
     mockDb.getSetting.mockResolvedValue(JSON.stringify(saved))
     await expect(transcodingService.queueShowTranscode(preflightId)).rejects.toThrow('Source file contents changed')
