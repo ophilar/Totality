@@ -2705,30 +2705,36 @@ export class BetterSQLiteService {
   syncMediaItemVersions(mediaItemId: number, versions: MediaItemVersion[], mode: 'replace' | 'merge' = 'replace'): void {
     if (!this.db) throw new Error('Database not initialized')
 
-    const selectedFilePath = (this.db.prepare(
-      'SELECT file_path FROM media_item_versions WHERE media_item_id = ? AND is_best = 1 ORDER BY id LIMIT 1'
-    ).get(mediaItemId) as { file_path: string } | undefined)?.file_path
-    const currentFilePaths = versions.map(v => v.file_path).filter(Boolean)
+    if (versions.some(version => version.media_item_id !== mediaItemId || !version.file_path)) {
+      throw new Error('Version synchronization requires valid paths owned by the target media item')
+    }
+    const db = this.db
+    db.transaction(() => {
+      const selectedFilePath = (db.prepare(
+        'SELECT file_path FROM media_item_versions WHERE media_item_id = ? AND is_best = 1 ORDER BY id LIMIT 1'
+      ).get(mediaItemId) as { file_path: string } | undefined)?.file_path
+      const currentFilePaths = versions.map(v => v.file_path).filter(Boolean)
 
-    if (mode === 'replace') {
-      if (currentFilePaths.length > 0) {
-        const placeholders = currentFilePaths.map(() => '?').join(',')
-        this.db.prepare(
-          `DELETE FROM media_item_versions WHERE media_item_id = ? AND file_path NOT IN (${placeholders})`
-        ).run(mediaItemId, ...currentFilePaths)
-      } else {
-        this.db.prepare('DELETE FROM media_item_versions WHERE media_item_id = ?').run(mediaItemId)
+      if (mode === 'replace') {
+        if (currentFilePaths.length > 0) {
+          const placeholders = currentFilePaths.map(() => '?').join(',')
+          db.prepare(
+            `DELETE FROM media_item_versions WHERE media_item_id = ? AND file_path NOT IN (${placeholders})`
+          ).run(mediaItemId, ...currentFilePaths)
+        } else {
+          db.prepare('DELETE FROM media_item_versions WHERE media_item_id = ?').run(mediaItemId)
+        }
       }
-    }
 
-    for (const version of versions) {
-      this.upsertMediaItemVersion({
-        ...version,
-        is_best: version.is_best || version.file_path === selectedFilePath,
-      })
-    }
+      for (const version of versions) {
+        this.upsertMediaItemVersion({
+          ...version,
+          is_best: version.is_best || version.file_path === selectedFilePath,
+        })
+      }
 
-    this.updateBestVersion(mediaItemId)
+      this.refreshBestVersion(mediaItemId)
+    })()
   }
 
   /**
@@ -2738,8 +2744,18 @@ export class BetterSQLiteService {
   updateBestVersion(mediaItemId: number): void {
     if (!this.db) throw new Error('Database not initialized')
 
+    this.db.transaction(() => this.refreshBestVersion(mediaItemId))()
+  }
+
+  /** Internal canonical selection; caller owns the surrounding write transaction. */
+  private refreshBestVersion(mediaItemId: number): void {
+    if (!this.db) throw new Error('Database not initialized')
+    const db = this.db
     const versions = this.getMediaItemVersions(mediaItemId)
-    if (versions.length === 0) return
+    if (versions.length === 0) {
+      db.prepare("UPDATE media_items SET version_count = 0, updated_at = datetime('now') WHERE id = ?").run(mediaItemId)
+      return
+    }
 
     // Resolution is the only available objective source-quality ranking.
     const rankedVersions = versions.map(version => ({
@@ -2755,46 +2771,42 @@ export class BetterSQLiteService {
       ? topVersions[0]
       : topVersions.find(version => version.is_best)
 
-    // Wrap in transaction to ensure consistency across the 3 related updates
-    const updateBest = this.db.transaction(() => {
-      // Clear all is_best flags, then set the best one
-      this.db!.prepare('UPDATE media_item_versions SET is_best = 0 WHERE media_item_id = ?').run(mediaItemId)
-      if (best?.id) {
-        this.db!.prepare('UPDATE media_item_versions SET is_best = 1 WHERE id = ?').run(best.id)
-      }
+    // Clear all is_best flags, then set the best one
+    db.prepare('UPDATE media_item_versions SET is_best = 0 WHERE media_item_id = ?').run(mediaItemId)
+    if (best?.id) {
+      db.prepare('UPDATE media_item_versions SET is_best = 1 WHERE id = ?').run(best.id)
+    }
 
-      // Sync best version's file/quality fields to parent media_item
-      if (best) this.db!.prepare(`
-        UPDATE media_items SET
-          file_path = ?, file_size_bytes = ?, duration_ms = ?,
-          resolution = ?, width = ?, height = ?,
-          video_codec = ?, video_bitrate_kbps = ?,
-          audio_codec = ?, audio_channels = ?, audio_bitrate_kbps = ?,
-          video_frame_rate = ?, color_bit_depth = ?, hdr_format = ?, color_space = ?,
-          video_profile = ?, video_level = ?,
-          audio_profile = ?, audio_sample_rate = ?, has_object_audio = ?,
-          audio_tracks = ?, subtitle_tracks = ?, container = ?, file_mtime = ?,
-          version_count = ?,
-          updated_at = datetime('now')
-        WHERE id = ?
-      `).run(
-        best.file_path, best.file_size_bytes, best.duration_ms,
-        best.resolution, best.width, best.height,
-        best.video_codec, best.video_bitrate_kbps,
-        best.audio_codec, best.audio_channels, best.audio_bitrate_kbps,
-        best.video_frame_rate || null, best.color_bit_depth || null,
-        best.hdr_format || null, best.color_space || null,
-        best.video_profile || null, best.video_level || null,
-        best.audio_profile || null, best.audio_sample_rate || null,
-        best.has_object_audio ? 1 : 0,
-        best.audio_tracks || null, best.subtitle_tracks || null,
-        best.container || null, best.file_mtime || null,
-        versions.length,
-        mediaItemId
-      )
-      else this.db!.prepare("UPDATE media_items SET version_count = ?, updated_at = datetime('now') WHERE id = ?").run(versions.length, mediaItemId)
-    })
-    updateBest()
+    // Sync best version's file/quality fields to parent media_item
+    if (best) db.prepare(`
+      UPDATE media_items SET
+        file_path = ?, file_size_bytes = ?, duration_ms = ?,
+        resolution = ?, width = ?, height = ?,
+        video_codec = ?, video_bitrate_kbps = ?,
+        audio_codec = ?, audio_channels = ?, audio_bitrate_kbps = ?,
+        video_frame_rate = ?, color_bit_depth = ?, hdr_format = ?, color_space = ?,
+        video_profile = ?, video_level = ?,
+        audio_profile = ?, audio_sample_rate = ?, has_object_audio = ?,
+        audio_tracks = ?, subtitle_tracks = ?, container = ?, file_mtime = ?,
+        version_count = ?,
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      best.file_path, best.file_size_bytes, best.duration_ms,
+      best.resolution, best.width, best.height,
+      best.video_codec, best.video_bitrate_kbps,
+      best.audio_codec, best.audio_channels, best.audio_bitrate_kbps,
+      best.video_frame_rate || null, best.color_bit_depth || null,
+      best.hdr_format || null, best.color_space || null,
+      best.video_profile || null, best.video_level || null,
+      best.audio_profile || null, best.audio_sample_rate || null,
+      best.has_object_audio ? 1 : 0,
+      best.audio_tracks || null, best.subtitle_tracks || null,
+      best.container || null, best.file_mtime || null,
+      versions.length,
+      mediaItemId
+    )
+    else db.prepare("UPDATE media_items SET version_count = ?, updated_at = datetime('now') WHERE id = ?").run(versions.length, mediaItemId)
   }
 
   // ============================================================================

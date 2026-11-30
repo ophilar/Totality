@@ -219,3 +219,45 @@ test('publication persists verified output size and current stream metadata thro
     service.close()
   }
 })
+
+test('version synchronization rolls back the entire replacement on a failed write', () => {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-version-transaction-'))
+  const databasePath = join(temporaryDirectory, 'totality-v2.db')
+  const service = new BetterSQLiteService(databasePath)
+  service.initialize()
+  const inspect = new Database(databasePath)
+  try {
+    inspect.prepare('INSERT INTO media_sources (source_id, source_type, display_name) VALUES (?, ?, ?)').run('version-source', 'plex', 'Test Source')
+    const id = service.upsertMediaItem({
+      source_id: 'version-source', source_type: 'plex', plex_id: 'film', title: 'Film', type: 'movie',
+      file_path: '/original.mkv', file_size_bytes: 10000, duration_ms: 1000, resolution: '1080p',
+      width: 1920, height: 1080, video_codec: 'h264', video_bitrate_kbps: 6000,
+      audio_codec: 'aac', audio_channels: 2, audio_bitrate_kbps: 192,
+    })
+    const version = (file_path: string, height: number) => ({
+      media_item_id: id, version_source: 'test', file_path, file_size_bytes: 10000, duration_ms: 1000,
+      resolution: height === 2160 ? '4K' : '1080p', width: height === 2160 ? 3840 : 1920, height,
+      video_codec: 'h264', video_bitrate_kbps: 6000, audio_codec: 'aac', audio_channels: 2,
+      audio_bitrate_kbps: 192, is_best: false,
+    })
+    service.syncMediaItemVersions(id, [version('/original.mkv', 1080), version('/best.mkv', 2160)])
+    const prior = service.getMediaItemVersions(id)
+    const priorParent = service.getMediaItem(id)
+    inspect.exec("CREATE TRIGGER reject_version BEFORE INSERT ON media_item_versions WHEN NEW.file_path = '/reject.mkv' BEGIN SELECT RAISE(ABORT, 'version rejected'); END")
+    expect(() => service.syncMediaItemVersions(id, [version('/replacement.mkv', 1080), version('/reject.mkv', 2160)])).toThrow('version rejected')
+    expect(service.getMediaItemVersions(id)).toEqual(prior)
+    expect(service.getMediaItem(id)).toEqual(priorParent)
+    expect(() => service.syncMediaItemVersions(id, [{ ...version('/other.mkv', 1080), media_item_id: id + 1 }])).toThrow('owned by the target media item')
+    expect(service.getMediaItemVersions(id)).toEqual(prior)
+    inspect.exec("DROP TRIGGER reject_version")
+    service.syncMediaItemVersions(id, [version('/replacement.mkv', 1080)])
+    expect(service.getMediaItemVersions(id).map(v => v.file_path)).toEqual(['/replacement.mkv'])
+    expect(service.getMediaItem(id)).toMatchObject({ file_path: '/replacement.mkv', version_count: 1 })
+    service.syncMediaItemVersions(id, [])
+    expect(service.getMediaItemVersions(id)).toEqual([])
+    expect(service.getMediaItem(id)?.version_count).toBe(0)
+  } finally {
+    inspect.close()
+    service.close()
+  }
+})
