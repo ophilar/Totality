@@ -201,6 +201,46 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
       expect(mockDeleteMediaItem).not.toHaveBeenCalled()
     })
 
+    it('escalates when an added edition is absent from the incremental result', async () => {
+      vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
+      mockGetMediaItems.mockReturnValue([{ id: 1, plex_id: 'stored-1' }])
+      mockGetVersions.mockReturnValue(new Map([[1, [{ file_path: '/a.mkv' }]]]))
+      mockFetchJSON
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
+        .mockResolvedValueOnce({ Items: [{ Id: 'film-1', MediaSources: [{ Path: '/a.mkv' }, { Path: '/b.mkv' }] }], TotalRecordCount: 1 })
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
+      const spy = vi.spyOn(provider, 'scanLibrary')
+      await provider.scanLibrary('lib-1', { sinceTimestamp: new Date('2026-01-01') })
+      expect(spy).toHaveBeenCalledWith('lib-1', expect.objectContaining({ forceFullScan: true }))
+      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
+    })
+
+    it.each([{ ids: ['replacement'] }, { ids: ['stored-1', 'added'] }])('escalates on changed episode identities: $ids', async ({ ids }) => {
+      vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'show' }] as any)
+      mockGetMediaItems.mockReturnValue([{ id: 1, plex_id: 'stored-1' }])
+      mockFetchJSON
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
+        .mockResolvedValueOnce({ Items: ids.map(Id => ({ Id })), TotalRecordCount: ids.length })
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
+      const spy = vi.spyOn(provider, 'scanLibrary')
+      await provider.scanLibrary('lib-1', { sinceTimestamp: new Date('2026-01-01') })
+      expect(spy).toHaveBeenCalledWith('lib-1', expect.objectContaining({ forceFullScan: true }))
+      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
+    })
+
+    it('keeps an unchanged episode inventory incremental', async () => {
+      vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'show' }] as any)
+      mockGetMediaItems.mockReturnValue([{ id: 1, plex_id: 'stored-1' }])
+      mockFetchJSON
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
+        .mockResolvedValueOnce({ Items: [{ Id: 'stored-1' }], TotalRecordCount: 1 })
+      const spy = vi.spyOn(provider, 'scanLibrary')
+      const result = await provider.scanLibrary('lib-1', { sinceTimestamp: new Date('2026-01-01') })
+      expect(result.success).toBe(true)
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
+    })
+
     it('keeps an unchanged grouped edition inventory incremental', async () => {
       vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
       mockGetMediaItems.mockReturnValue([{ id: 1, plex_id: 'stored-1' }])

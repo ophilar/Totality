@@ -1129,47 +1129,15 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         }
       } else {
         try {
-          if (libraryType === 'movie') {
-            // Movie parents and server items have different cardinalities. Only
-            // exact edition-path evidence can determine whether a full scan is needed.
-            const needsFullScan = await this.hasMissingMovieEditions(libraryId)
-            if (this.scanCancelled) {
-              result.cancelled = true
-              result.durationMs = Date.now() - startTime
-              return result
-            }
-            if (needsFullScan) return await this.scanLibrary(libraryId, { ...options, forceFullScan: true })
-          } else {
-            const itemType = 'episode'
-            const serverCount = await this.getLibraryItemCount(libraryId, libraryType)
-            const dbCount = db.countMediaItems({ type: itemType, sourceId: this.sourceId, libraryId, includeDisabledLibraries: true })
-
-            if (serverCount === 0 && dbCount > 0) {
-              throw new Error(`Incomplete ${this.providerType} inventory: server reported no items while ${dbCount} are stored`)
-            }
-            if (serverCount > 0 && serverCount < dbCount) {
-              console.log(`[${this.providerType}Provider ${this.sourceId}] Server has ${serverCount} items but DB has ${dbCount} — reconciling deletions`)
-
-              // Fetch all current server IDs to find deletions
-              const serverIds = await this.getAllLibraryItemIds(libraryId, libraryType)
-              const items = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
-
-              if (serverIds.size === 0) throw new Error('Incomplete deletion inventory: server returned no IDs')
-              {
-                for (const item of items) {
-                  if (!serverIds.has(item.plex_id)) {
-                    if (item.id) {
-                      await db.deleteMediaItem(item.id)
-                      result.itemsRemoved++
-                    }
-                  }
-                }
-              }
-              if (result.itemsRemoved > 0) {
-                console.log(`[${this.providerType}Provider ${this.sourceId}] Removed ${result.itemsRemoved} deleted items during incremental scan`)
-              }
-            }
+          const needsFullScan = libraryType === 'movie'
+            ? await this.hasChangedMovieEditions(libraryId)
+            : await this.hasChangedEpisodeInventory(libraryId)
+          if (this.scanCancelled) {
+            result.cancelled = true
+            result.durationMs = Date.now() - startTime
+            return result
           }
+          if (needsFullScan) return await this.scanLibrary(libraryId, { ...options, forceFullScan: true })
         } catch (err) {
           result.errors.push(`Incremental deletion reconciliation failed: ${getErrorMessage(err)}`)
         }
@@ -1238,7 +1206,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     }
   }
 
-  private async hasMissingMovieEditions(libraryId: string): Promise<boolean> {
+  private async hasChangedMovieEditions(libraryId: string): Promise<boolean> {
     const db = getDatabase()
     const stored: MediaItem[] = db.getMediaItems({
       type: 'movie', sourceId: this.sourceId, libraryId, includeDisabledLibraries: true,
@@ -1265,30 +1233,29 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       return item.id
     })
     const versions = db.getItemVersionsForMediaIds(ids)
-    return stored.some(item => {
+    const storedPaths = new Set<string>()
+    for (const item of stored) {
       const editions = versions.get(item.id!) ?? []
-      return editions.length
-        ? editions.some(edition => !currentPaths.has(edition.file_path))
-        : !currentPaths.has(item.file_path)
-    })
+      for (const edition of editions) storedPaths.add(edition.file_path)
+      if (!editions.length) storedPaths.add(item.file_path)
+    }
+    return this.inventoryDiffers(storedPaths, currentPaths)
   }
 
-  /**
-   * Get total item count from server for a library (lightweight, no item data).
-   */
-  private async getLibraryItemCount(libraryId: string, libraryType: string): Promise<number> {
-    const response = await fetchJSON<{ Items: unknown[]; TotalRecordCount: number }>(
-      buildUrl(`${this.serverUrl}/Items`, {
-        ParentId: libraryId,
-        Recursive: true,
-        IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
-        EnableTotalRecordCount: true,
-        Limit: 0,
-      }),
-      { headers: this.getAuthHeaders() }
-    )
-    if (response.TotalRecordCount == null) throw new Error('Missing library count')
-    return response.TotalRecordCount
+  private inventoryDiffers(stored: Set<string>, current: Set<string>): boolean {
+    return stored.size !== current.size || [...stored].some(value => !current.has(value))
+  }
+
+  private async hasChangedEpisodeInventory(libraryId: string): Promise<boolean> {
+    const db = getDatabase()
+    const stored = db.getMediaItems({
+      type: 'episode', sourceId: this.sourceId, libraryId, includeDisabledLibraries: true,
+    })
+    const current = await this.getAllLibraryItemIds(libraryId, 'show')
+    if (current.size === 0 && stored.length > 0) {
+      throw new Error(`Incomplete ${this.providerType} inventory: server reported no items while ${stored.length} are stored`)
+    }
+    return this.inventoryDiffers(new Set(stored.map(item => item.plex_id)), current)
   }
 
   /**
