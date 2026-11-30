@@ -1878,12 +1878,12 @@ interface ExistingElectronAPI {
   timelinesGetPlaylists: (sourceId: string) => Promise<readonly TimelinePlaylistSummary[]>
   timelinesPublishPlaylist: (payload: { sourceId: string; recipeId: string; playlistTitle: string; snapshotId: string; playlistRatingKey?: string; allowStale?: boolean }, requestId: string) => Promise<TimelinePlaylistPublishResult | { cancelled: true }>
   transcodingGetCapabilities: (refresh?: boolean) => Promise<TranscodingCapabilities>
-  transcodingPreflightRemux: (mediaItemId: number) => Promise<unknown>
+  transcodingPreflightRemux: (mediaItemId: number) => Promise<ShowTranscodePreflight>
   transcodingCancel: (mediaItemId?: number) => Promise<boolean>
   onTranscodingProgress: (callback: (data: { requestId: string; mediaItemId: number; progress: number }) => void) => () => void
   duplicatesGetPending: (sourceId?: string) => Promise<MediaDuplicate[]>
   duplicatesScan: (sourceId: string | undefined, requestId: string) => Promise<number | { cancelled: true }>
-  duplicatesGetRecommendation: (mediaItemIds: number[]) => Promise<any>
+  duplicatesGetRecommendation: (mediaItemIds: number[]) => ReturnType<import('@main/services/DeduplicationService').DeduplicationService['recommendRetention']>
   duplicatesResolve: (duplicateId: number, keepItemId: number, deleteOthers: boolean) => Promise<DuplicateResolutionOutcome>
   dbCancelOperation: (requestId: string) => Promise<{ status: string }>
   operationsGetActivity: () => Promise<{ revision: number; operations: ActivityOperation[] }>
@@ -1912,14 +1912,14 @@ interface ExistingElectronAPI {
   setShowSampleApproval: (preflightId: string, groupId: string, approved: boolean) => Promise<string[]>
   queueShow: (preflightId: string) => Promise<{ batchId: string; queuedMediaItemIds: number[]; queuedTaskIds: string[] }>
   approveShow: (preflightId: string) => Promise<ShowTranscodePreflight>
-  discardShow: (preflightId: string) => Promise<any>
+  discardShow: (preflightId: string) => Promise<void>
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => Promise<void>
   listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<QuarantinedShowFile[]>
   purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => Promise<{ purged: number }>
   getMediaItem: (id: number) => Promise<any>
   getCapabilities: () => Promise<TranscodingCapabilities>
   refreshCapabilities: () => Promise<TranscodingCapabilities>
-  checkAvailability: () => Promise<any>
+  checkAvailability: () => Promise<{ ffmpeg: boolean }>
   setSelectedGpu: (gpuId: string | null) => Promise<TranscodingCapabilities>
   getParameters: (mediaItemId: number, options?: TranscodeOptions) => Promise<TranscodingParams>
   cancel: (mediaItemId?: number) => Promise<boolean>
