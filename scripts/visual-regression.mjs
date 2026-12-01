@@ -632,8 +632,10 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
       const state = await call('taskQueueGetState')
       assert.ok(!state.currentTask && !state.queue.length, 'Cannot change isolated calibration profile during a task')
       const staging = profilePath + '.' + randomUUID() + '.tmp'
-      await writeFile(staging, JSON.stringify(withPrior ? learned : { ...learned, entries: [] }), { flag: 'wx', flush: true })
+      const entries = withPrior ? learned.entries : []
+      await writeFile(staging, JSON.stringify({ ...learned, entries }), { flag: 'wx', flush: true })
       await rename(staging, profilePath)
+      return createHash('sha256').update(JSON.stringify(entries)).digest('hex')
     }
     const targets = manifest.includeAv1 === true ? ['hevc', 'av1'] : ['hevc']
     const profiles = ['transparent', 'balanced', 'maximum_savings']
@@ -660,7 +662,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
           report.pairs.push(pair)
           const order = pairIndex++ % 2 === 0 ? [false, true] : [true, false]
           for (const withPrior of order) {
-            await publish(withPrior)
+            const expectedCalibrationFingerprint = await publish(withPrior)
             const arm = withPrior ? 'learned' : 'empty'
             await beginResources()
             const started = performance.now()
@@ -681,6 +683,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
             assert.equal(await hashFile(path.join(library, entry.name)), entry.sha256)
             pair.arms[arm] = { elapsedMs: Math.round(performance.now() - started), taskStatus: task.status, error: task.error,
               preflightId: saved?.result?.preflightId, capabilityFingerprint: saved?.result?.capabilityFingerprint,
+              expectedCalibrationFingerprint, calibrationFingerprint: saved?.result?.calibrationFingerprint,
               cacheKey: measurement?.cacheKey, complete: cache?.complete ?? false, decision: plan?.decisionStatus,
               reason: plan?.reason, estimatedSavingsBytes: plan?.estimatedSavingsBytes, selected, candidates,
               playbackTarget: plan?.targetProfile, plannedPlaybackCompatibility: plan?.targetCompatibility,
@@ -688,6 +691,9 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
               candidateCount: cache ? candidates.length : null, recordedEncodeMs: cache && candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
                 ? candidates.reduce((sum, candidate) => sum + candidate.encodingDurationMs, 0) : null }
             await writeReport()
+            if (task.status === 'completed') {
+              assert.equal(saved?.result?.calibrationFingerprint, expectedCalibrationFingerprint, 'Preflight did not consume the intended calibration snapshot')
+            }
             if (classifyBenchmarkArm(pair.arms[arm]) === 'accepted') {
               const armEvidence = pair.arms[arm]
               await beginResources()
