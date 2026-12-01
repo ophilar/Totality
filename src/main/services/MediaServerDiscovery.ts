@@ -1,5 +1,7 @@
 
 import * as dgram from 'dgram'
+import { fetchWithTimeout } from './utils/httpClient'
+import { getErrorMessage } from './utils/errorUtils'
 
 export interface DiscoveredMediaServer {
   id: string
@@ -72,4 +74,28 @@ export function discoverMediaServers(messageText: string, serviceName: string): 
       resolve(servers)
     }
   })
+}
+
+export interface MediaServerConnectionResult {
+  success: boolean
+  serverName?: string
+  serverId?: string
+  version?: string
+  error?: string
+}
+
+/** Shared unauthenticated connection probe; the caller supplies the provider's public-info route. */
+export async function testMediaServerUrl(url: string, publicInfoPath: string): Promise<MediaServerConnectionResult> {
+  try {
+    const response = await fetchWithTimeout(
+      `${url.replace(/\/$/, '')}${publicInfoPath}`,
+      { headers: { Accept: 'application/json' } },
+      5000
+    )
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const data = await response.json() as { ServerName: string; Id: string; Version: string }
+    return { success: true, serverName: data.ServerName, serverId: data.Id, version: data.Version }
+  } catch (error: unknown) {
+    return { success: false, error: getErrorMessage(error) || 'Failed to connect' }
+  }
 }
