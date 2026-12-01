@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { collectProtectedSampleKeys, pruneMeasuredSampleCache } from '@main/services/transcoding/MeasuredSampleCacheRetention'
 import { APP_CONFIG } from '@main/config'
+import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('measured-sample disk cache retention', () => {
   const roots: string[] = []
@@ -66,6 +67,33 @@ describe('measured-sample disk cache retention', () => {
     expect(deleteRecord).toHaveBeenCalledExactlyOnceWith(prefix + evict)
     expect((await readdir(dir)).sort()).toEqual([incomplete, protectedKey, newKey].sort())
     expect(await stat(join(dir, protectedKey))).toBeDefined()
+  })
+
+  it('immediately removes unowned older-version completed and incomplete caches while preserving ownership', async () => {
+    const dir = await root()
+    const names = 'abcdef0123'.split('').map(key)
+    const [oldMeasurement, oldSearch, reviewed, checkpoint, queued, active, currentPartial, futurePartial, malformed, unknown] = names
+    for (const name of names) await sample(dir, name, new Date(now))
+    const records = Object.fromEntries(names.map(name => [prefix + name, JSON.stringify({
+      cacheKey: name, complete: false, version: MEASUREMENT_VERSION - 1, searchVersion: OPTIMIZATION_SEARCH_VERSION - 1,
+    })]))
+    records[prefix + oldMeasurement] = JSON.stringify({ cacheKey: oldMeasurement, complete: true, version: MEASUREMENT_VERSION - 1, searchVersion: OPTIMIZATION_SEARCH_VERSION })
+    records[prefix + oldSearch] = JSON.stringify({ cacheKey: oldSearch, complete: false, version: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION - 1 })
+    records[prefix + currentPartial] = JSON.stringify({ cacheKey: currentPartial, complete: false, version: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION })
+    records[prefix + futurePartial] = JSON.stringify({ cacheKey: futurePartial, complete: false, version: MEASUREMENT_VERSION + 1, searchVersion: OPTIMIZATION_SEARCH_VERSION + 1 })
+    records[prefix + malformed] = '{'
+    records[prefix + unknown] = JSON.stringify({ cacheKey: unknown, complete: false, version: MEASUREMENT_VERSION - 1 })
+    const protectedKeys = collectProtectedSampleKeys(dir,
+      { review: JSON.stringify({ result: { episodes: [{ samplePaths: [join(dir, reviewed, 'sample.mkv')] }] } }) },
+      { checkpoint: JSON.stringify({ version: 1, plan: { sourceAnalysis: { optimizationMeasurement: { cacheKey: checkpoint } } } }) },
+      [join(dir, queued, 'sample.mkv')])
+    const deleteRecord = vi.fn(async () => undefined)
+    const result = await pruneMeasuredSampleCache({ root: dir, records, protectedKeys, settingPrefix: prefix, deleteRecord, now, isActive: name => name === active })
+    expect(result).toEqual({ removed: 2, reclaimedBytes: 24 })
+    expect(deleteRecord.mock.calls).toHaveLength(2)
+    expect(deleteRecord).toHaveBeenCalledWith(prefix + oldMeasurement)
+    expect(deleteRecord).toHaveBeenCalledWith(prefix + oldSearch)
+    expect((await readdir(dir)).sort()).toEqual(names.filter(name => name !== oldMeasurement && name !== oldSearch).sort())
   })
 
   it('never follows or deletes unrelated directories or symbolic links', async () => {
