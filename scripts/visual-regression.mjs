@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { randomInt, randomUUID, createHash } from 'node:crypto'
 import { _electron as electron, chromium } from 'playwright'
 import sharp from 'sharp'
-import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, compareBenchmarkSearch, evaluateBenchmarkOutput, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
+import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, compareBenchmarkSearch, compareBenchmarkApplicability, evaluateBenchmarkOutput, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
 import { startResourceSampler } from './benchmark-resources.mjs'
 import { reclaimBenchmarkInputCopies } from './calibration-benchmark-cleanup.mjs'
 
@@ -687,6 +687,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
               expectedCalibrationFingerprint, calibrationFingerprint: saved?.result?.calibrationFingerprint,
               cacheKey: measurement?.cacheKey, measurementSourceSha256: cache?.sourceSha256, complete: cache?.complete ?? false, decision: plan?.decisionStatus,
               reason: plan?.reason, estimatedSavingsBytes: plan?.estimatedSavingsBytes, selected, candidates,
+              calibrationApplicability: cache?.calibrationApplicability,
               playbackTarget: plan?.targetProfile, plannedPlaybackCompatibility: plan?.targetCompatibility,
               resources: await endResources(),
               candidateCount: cache ? candidates.length : null, recordedEncodeMs: cache && candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
@@ -749,6 +750,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
             assert.equal(empty.capabilityFingerprint, prior.capabilityFingerprint, 'Device environment changed between paired runs')
           }
           pair.searchComparison = compareBenchmarkSearch(empty, prior, pair.sourceSha256)
+          pair.priorApplicability = compareBenchmarkApplicability(empty, prior, pair.sourceSha256)
           const measurementDelta = compareBenchmarkMeasurements(empty, prior)
           pair.delta = { ...measurementDelta,
             actualSavingsBytes: Number.isFinite(prior.execution?.actualSavingsBytes) && Number.isFinite(empty.execution?.actualSavingsBytes)
@@ -776,6 +778,9 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
       unavailable: report.pairs.filter(pair => !pair.searchComparison || pair.searchComparison.status === 'unavailable').length,
       firstProbeChanged: report.pairs.filter(pair => pair.searchComparison?.firstProbeChanged === true).length,
     }
+    report.priorApplicabilityCoverage = Object.fromEntries(['applicable', 'no_exact_scope', 'outside_rate_envelope', 'no_eligible_seed', 'unavailable']
+      .map(status => [status, report.pairs.filter(pair => (pair.priorApplicability?.status ?? 'unavailable') === status).length]))
+    report.priorApplicabilityCoverage.observedSeedCount = report.pairs.reduce((sum, pair) => sum + (pair.priorApplicability?.observedSeedCount ?? 0), 0)
     report.playbackCoverage = playbackContexts.map(context => {
       const matchingPairs = report.pairs.filter(pair => pair.targetProfileId === context.targetProfileId && pair.playbackPolicy === context.playbackPolicy)
       const outcomes = matchingPairs.flatMap(pair => Object.values(pair.arms))

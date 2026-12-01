@@ -103,6 +103,35 @@ export function compareBenchmarkSearch(empty, learned, sourceSha256) {
   return { status: divergence === null ? 'unchanged' : 'changed', firstProbeChanged: baseline[0] !== prior[0], firstDifferenceIndex: divergence }
 }
 
+/** Distinguish exact applicability from an observed change in search or output. */
+export function compareBenchmarkApplicability(empty, learned, sourceSha256) {
+  const unavailable = { status: 'unavailable' }
+  if (compareBenchmarkSearch(empty, learned, sourceSha256).status === 'unavailable') return unavailable
+  const baseline = empty.calibrationApplicability, prior = learned.calibrationApplicability
+  const familyKey = candidate => JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
+  const valid = evidence => evidence && /^[a-f0-9]{64}$/.test(evidence.scopeFingerprint ?? '') &&
+    Number.isInteger(evidence.scopeMatchedCount) && evidence.scopeMatchedCount >= 0 &&
+    Number.isInteger(evidence.scopedPriorCount) && evidence.scopedPriorCount >= 0 && evidence.scopedPriorCount <= evidence.scopeMatchedCount &&
+    Number.isFinite(evidence.maximumOutputBytesPerSecond) && evidence.rateLimits && typeof evidence.rateLimits === 'object' &&
+    !Array.isArray(evidence.rateLimits) && Object.values(evidence.rateLimits).every(value => Number.isFinite(value) && value > 0) &&
+    Array.isArray(evidence.eligibleSeeds) && evidence.eligibleSeeds.length <= evidence.scopedPriorCount &&
+    evidence.eligibleSeeds.every(seed => seed && typeof seed.encoder === 'string' && seed.encoder &&
+      typeof seed.preset === 'string' && seed.preset && Number.isInteger(seed.quality) &&
+      (seed.gpuId === undefined || typeof seed.gpuId === 'string')) &&
+    new Set(evidence.eligibleSeeds.map(familyKey)).size === evidence.eligibleSeeds.length
+  if (!valid(baseline) || !valid(prior) || baseline.scopeMatchedCount !== 0 || baseline.scopedPriorCount !== 0 ||
+    baseline.scopeFingerprint !== prior.scopeFingerprint || baseline.maximumOutputBytesPerSecond !== prior.maximumOutputBytesPerSecond ||
+    JSON.stringify(Object.entries(baseline.rateLimits).sort()) !== JSON.stringify(Object.entries(prior.rateLimits).sort())) return unavailable
+  const observedSeedCount = prior.eligibleSeeds.filter(seed => {
+    const first = learned.candidates.find(candidate => familyKey(candidate) === familyKey(seed))
+    return first?.quality === seed.quality
+  }).length
+  const status = prior.eligibleSeeds.length ? 'applicable' : !prior.scopeMatchedCount ? 'no_exact_scope' :
+    !prior.scopedPriorCount ? 'outside_rate_envelope' : 'no_eligible_seed'
+  return { status, scopeMatchedCount: prior.scopeMatchedCount, scopedPriorCount: prior.scopedPriorCount,
+    eligibleSeedCount: prior.eligibleSeeds.length, observedSeedCount }
+}
+
 function mean(values) { return values.reduce((sum, value) => sum + value, 0) / values.length }
 
 /** Independent CLI metric check, intentionally outside the production sampler.

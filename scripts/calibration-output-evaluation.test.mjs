@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, compareBenchmarkSearch, independentWindows, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
+import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, compareBenchmarkSearch, compareBenchmarkApplicability, independentWindows, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
 
 test('independent windows remain outside every production interval', () => {
   for (const duration of [5, 18, 90, 100, 300, 600, 7200]) {
@@ -80,4 +80,28 @@ test('compares observed search identities including order, device, preset and in
     { candidates: [candidates[0], { ...candidates[1], quality: NaN }, candidates[2]] }]) {
     assert.deepEqual(compare(change), { status: 'unavailable' })
   }
+})
+
+test('reports exact applicability separately from observed calibrated probes', () => {
+  const seed = { encoder: 'x265', preset: 'slow', quality: 23 }
+  const evidence = { scopeFingerprint: 'a'.repeat(64), scopeMatchedCount: 0, scopedPriorCount: 0,
+    rateLimits: { x265: 2000000 }, maximumOutputBytesPerSecond: 500000, eligibleSeeds: [] }
+  const empty = { taskStatus: 'completed', decision: 'sample_required', complete: true, cacheKey: 'empty', capabilityFingerprint: 'gpu',
+    expectedCalibrationFingerprint: 'empty-profile', calibrationFingerprint: 'empty-profile', measurementSourceSha256: 'source',
+    candidates: [{ ...seed, quality: 22 }], candidateCount: 1, calibrationApplicability: evidence }
+  const learned = { ...empty, cacheKey: 'learned', expectedCalibrationFingerprint: 'learned-profile', calibrationFingerprint: 'learned-profile',
+    candidates: [seed], calibrationApplicability: { ...evidence, scopeMatchedCount: 3, scopedPriorCount: 2, eligibleSeeds: [seed] } }
+  const compare = (change = {}, armChange = {}) => compareBenchmarkApplicability(empty,
+    { ...learned, ...armChange, calibrationApplicability: { ...learned.calibrationApplicability, ...change } }, 'source')
+  assert.deepEqual(compare(), { status: 'applicable', scopeMatchedCount: 3, scopedPriorCount: 2, eligibleSeedCount: 1, observedSeedCount: 1 })
+  assert.equal(compare({}, { candidates: [{ ...seed, quality: 22 }] }).observedSeedCount, 0)
+  assert.equal(compare({ scopeMatchedCount: 0, scopedPriorCount: 0, eligibleSeeds: [] }).status, 'no_exact_scope')
+  assert.equal(compare({ scopedPriorCount: 0, eligibleSeeds: [] }).status, 'outside_rate_envelope')
+  assert.equal(compare({ eligibleSeeds: [] }).status, 'no_eligible_seed')
+  for (const change of [{ scopeFingerprint: 'b'.repeat(64) }, { rateLimits: { x265: 3000000 } },
+    { maximumOutputBytesPerSecond: 400000 }, { scopedPriorCount: 4 }, { eligibleSeeds: [seed, seed] },
+    { eligibleSeeds: [null] }, { scopeFingerprint: undefined }]) assert.deepEqual(compare(change), { status: 'unavailable' })
+  assert.deepEqual(compare({}, { measurementSourceSha256: 'other' }), { status: 'unavailable' })
+  assert.deepEqual(compareBenchmarkApplicability(empty, { ...learned, calibrationApplicability: undefined }, 'source'), { status: 'unavailable' })
+  assert.deepEqual(compareBenchmarkApplicability({ ...empty, calibrationApplicability: learned.calibrationApplicability }, learned, 'source'), { status: 'unavailable' })
 })
