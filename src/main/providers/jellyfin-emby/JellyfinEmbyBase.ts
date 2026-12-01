@@ -34,7 +34,6 @@ import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '.
 import { projectVersionMetadata } from '../utils/VersionMetadata'
 import type {
   MediaProvider,
-  ProviderType,
   ProviderCredentials,
   AuthResult,
   ConnectionTestResult,

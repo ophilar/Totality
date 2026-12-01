@@ -30,11 +30,7 @@ export function MobileScanBanner({ queueState }: { queueState: QueueState | null
   const [expanded, setExpanded] = useState(false)
 
   const handlePause = useCallback(() => {
-    if (state?.isPaused) {
-      window.electronAPI.taskQueueResume?.()
-    } else {
-      window.electronAPI.taskQueuePause?.()
-    }
+    window.electronAPI.taskQueueSetPaused(!state?.isPaused)
   }, [state?.isPaused])
 
   const handleCancel = useCallback(() => {
