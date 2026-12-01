@@ -1,5 +1,4 @@
 
-import { getErrorMessage } from './utils/errorUtils'
 /**
  * JellyfinDiscoveryService
  *
@@ -10,8 +9,7 @@ import { getErrorMessage } from './utils/errorUtils'
  * servers respond with JSON containing address, ID, and name.
  */
 
-import { fetchWithTimeout } from './utils/httpClient'
-import { discoverMediaServers, type DiscoveredMediaServer } from './MediaServerDiscovery'
+import { discoverMediaServers, testMediaServerUrl, type DiscoveredMediaServer, type MediaServerConnectionResult } from './MediaServerDiscovery'
 
 export type DiscoveredServer = DiscoveredMediaServer
 
@@ -28,34 +26,8 @@ export class JellyfinDiscoveryService {
   /**
    * Test if a specific server URL is reachable and get its info
    */
-  async testServerUrl(url: string): Promise<{
-    success: boolean
-    serverName?: string
-    serverId?: string
-    version?: string
-    error?: string
-  }> {
-    try {
-      const response = await fetchWithTimeout(
-        `${url.replace(/\/$/, '')}/System/Info/Public`,
-        { headers: { Accept: 'application/json' } },
-        5000
-      )
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const data = await response.json() as { ServerName: string; Id: string; Version: string }
-
-      return {
-        success: true,
-        serverName: data.ServerName,
-        serverId: data.Id,
-        version: data.Version,
-      }
-    } catch (error: unknown) {
-      return {
-        success: false,
-        error: getErrorMessage(error) || 'Failed to connect',
-      }
-    }
+  async testServerUrl(url: string): Promise<MediaServerConnectionResult> {
+    return testMediaServerUrl(url, '/System/Info/Public')
   }
 }
 
