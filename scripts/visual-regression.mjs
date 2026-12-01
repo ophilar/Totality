@@ -14,6 +14,7 @@ import { _electron as electron, chromium } from 'playwright'
 import sharp from 'sharp'
 import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, evaluateBenchmarkOutput, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
 import { startResourceSampler } from './benchmark-resources.mjs'
+import { reclaimBenchmarkInputCopies } from './calibration-benchmark-cleanup.mjs'
 
 const [command, ...args] = process.argv.slice(2)
 const viewportSizes = {
@@ -790,7 +791,23 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
       }
     }
     report.finishedAt = new Date().toISOString()
+    const arms = report.pairs.flatMap(pair => Object.values(pair.arms))
+    const canReclaim = report.status === 'collected' && !report.unavailable.length &&
+      arms.some(arm => classifyBenchmarkArm(arm) === 'accepted') &&
+      arms.every(arm => ['rejected', 'preserved'].includes(classifyBenchmarkArm(arm)) ||
+        (classifyBenchmarkArm(arm) === 'accepted' && arm.execution?.task.status === 'completed' &&
+          arm.execution?.independent?.status === 'passed'))
+    report.fixtureCleanup = { status: canReclaim ? 'pending' : 'retained' }
     await writeReport()
+    if (canReclaim) {
+      try {
+        report.fixtureCleanup = { status: 'completed', ...await reclaimBenchmarkInputCopies(root, files, hashFile) }
+      } catch (error) {
+        report.fixtureCleanup = { status: 'failed', error: String(error) }
+        failure ??= error
+      }
+      await writeReport()
+    }
     console.info('Calibration benchmark evidence: ' + path.join(root, 'benchmark.json'))
   }
   if (failure) throw failure
