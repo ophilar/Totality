@@ -52,7 +52,7 @@ const electronAPI = {
   sourcesRemove: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.sourcesRemove, sourceId),
   sourcesList: (type?: string) => ipcRenderer.invoke(IPC_CHANNELS.sourcesList, type),
   sourcesGet: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.sourcesGet, sourceId),
-  sourcesGetEnabled: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesGetEnabled),
+  sourcesGetEnabled: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesList, ...RPC_ARGUMENTS.sourcesGetEnabled()),
   sourcesToggle: (sourceId: string, enabled: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.sourcesToggle, sourceId, enabled),
 
@@ -805,7 +805,7 @@ const electronAPI = {
   cleanupOptimizationArtifacts: () => ipcRenderer.invoke(IPC_CHANNELS.transcodingCleanupArtifacts),
 
   // TV Show Optimization & Preflight
-  seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodesByIdentity, seriesTitle, sourceId, seriesIdentityKey, libraryId),
+  seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodes, ...RPC_ARGUMENTS.seriesGetEpisodesByIdentity(seriesTitle, sourceId, seriesIdentityKey, libraryId)),
   seriesGetAudioLanguagesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetAudioLanguagesByIdentity, seriesTitle, sourceId, seriesIdentityKey, libraryId),
   seriesAnalyzeByIdentity: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesAnalyze, seriesIdentityKey, sourceId, libraryId),
   preflightShow: (request: ShowTranscodeRequest & { requestId: string }) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPreflightShow, request),

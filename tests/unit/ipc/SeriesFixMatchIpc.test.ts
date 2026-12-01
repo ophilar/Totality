@@ -10,6 +10,7 @@ vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: (...args
 
 const mockDb = {
   updateSeriesMatch: vi.fn(() => 5),
+  getEpisodes: vi.fn(() => []),
 }
 
 const mockTMDB = {
@@ -57,6 +58,19 @@ describe('series:fixMatch IPC Handler', () => {
     handlers.clear()
     vi.clearAllMocks()
     registerSeriesHandlers()
+  })
+
+  it('shares episode queries without broadening a fully scoped request', async () => {
+    const get = handlers.get('series:getEpisodes')!
+    const event = { senderFrame: { url: 'file:///test' } }
+    await get(event, 'tmdb:42', undefined, undefined, 'library')
+    expect(mockDb.getEpisodes).toHaveBeenLastCalledWith('', '', 'tmdb:42', 'library')
+    await get(event, 'Show', 'source', 'tmdb:42', 'library')
+    expect(mockDb.getEpisodes).toHaveBeenLastCalledWith('Show', 'source', 'tmdb:42', 'library')
+    await expect(get(event, 'Show', undefined, 'tmdb:42', 'library')).rejects.toThrow('Validation failed')
+    await expect(get(event, 'Show', 'source', 'tmdb:42', undefined)).rejects.toThrow('Validation failed')
+    await expect(get(event, 'Show', 'source', null, 'library')).rejects.toThrow('Validation failed')
+    expect(mockDb.getEpisodes).toHaveBeenCalledTimes(2)
   })
 
   it('successfully fixes series match when given canonical identity, source, library, and positive tmdbId', async () => {

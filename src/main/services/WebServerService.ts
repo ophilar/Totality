@@ -928,7 +928,7 @@ export class WebServerService {
       if (channel === IPC_CHANNELS.dbGetSetting && WEB_SENSITIVE_SETTINGS.has(args[0] as string)) {
         sanitizedResult = result ? '__set__' : null
       }
-      if (channel === IPC_CHANNELS.sourcesList || channel === IPC_CHANNELS.sourcesGetEnabled) {
+      if (channel === IPC_CHANNELS.sourcesList) {
         if (Array.isArray(sanitizedResult)) {
           sanitizedResult = sanitizedResult.map((source: Record<string, unknown>) => ({ ...source, connection_config: '{}' }))
         }

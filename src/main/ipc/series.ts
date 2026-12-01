@@ -125,40 +125,14 @@ export function registerSeriesHandlers() {
   /**
    * Get episodes for a specific series by canonical identity key
    */
-  createIpcHandler(IPC_CHANNELS.seriesGetEpisodes, async (seriesIdentityKey: unknown, sourceId?: unknown, explicitKey?: unknown, libraryId?: unknown) => {
-    const rawKey = (explicitKey || seriesIdentityKey) as string
-    const validKey = validateInput(NonEmptyStringSchema, rawKey, 'series:getEpisodes.seriesIdentityKey')
-    const validSourceId = sourceId !== undefined ? validateInput(NonEmptyStringSchema, sourceId, 'series:getEpisodes.sourceId') : undefined
-    const validLibraryId = libraryId !== undefined ? validateInput(NonEmptyStringSchema, libraryId, 'series:getEpisodes.libraryId') : undefined
-
-    if (!validKey.startsWith('tmdb:') && !validKey.startsWith('tvdb:') && !validKey.startsWith('unresolved:')) {
-      throw new Error(`series:getEpisodes requires a canonical series identity key (received: "${validKey}"). Title-based queries are not permitted.`)
-    }
-
-    try {
-      const db = getDatabase()
-      return db.getEpisodes('', validSourceId || '', validKey, validLibraryId || '')
-    } catch (error) {
-      console.error(`Error getting episodes for identity "${validKey}":`, error)
-      throw error
-    }
-  })
-
-  /**
-   * Get episodes for a series scoped by identity
-   */
-  createIpcHandler(IPC_CHANNELS.seriesGetEpisodesByIdentity, async (seriesTitle: unknown, sourceId: unknown, seriesIdentityKey: unknown, libraryId: unknown) => {
-    const validTitle = validateInput(NonEmptyStringSchema, seriesTitle, 'series:getEpisodesByIdentity.seriesTitle')
-    const validSourceId = validateInput(NonEmptyStringSchema, sourceId, 'series:getEpisodesByIdentity.sourceId')
-    const validIdentityKey = validateInput(NonEmptyStringSchema, seriesIdentityKey, 'series:getEpisodesByIdentity.seriesIdentityKey')
-    const validLibraryId = validateInput(NonEmptyStringSchema, libraryId, 'series:getEpisodesByIdentity.libraryId')
-    try {
-      const db = getDatabase()
-      return db.getEpisodes(validTitle, validSourceId, validIdentityKey, validLibraryId)
-    } catch (error) {
-      console.error(`Error getting episodes for identity "${validIdentityKey}":`, error)
-      throw error
-    }
+  createIpcHandler(IPC_CHANNELS.seriesGetEpisodes, async (identityOrTitle: unknown, sourceId?: unknown, explicitKey?: unknown, libraryId?: unknown) => {
+    const scoped = explicitKey !== undefined
+    const validKey = validateInput(NonEmptyStringSchema, scoped ? explicitKey : identityOrTitle, 'series:getEpisodes.seriesIdentityKey')
+    const validTitle = scoped ? validateInput(NonEmptyStringSchema, identityOrTitle, 'series:getEpisodes.seriesTitle') : ''
+    const validSourceId = scoped || sourceId !== undefined ? validateInput(NonEmptyStringSchema, sourceId, 'series:getEpisodes.sourceId') : undefined
+    const validLibraryId = scoped || libraryId !== undefined ? validateInput(NonEmptyStringSchema, libraryId, 'series:getEpisodes.libraryId') : undefined
+    validateInput(CanonicalSeriesIdentityKeySchema, validKey, 'series:getEpisodes.seriesIdentityKey')
+    return getDatabase().getEpisodes(validTitle, validSourceId || '', validKey, validLibraryId || '')
   })
 
   /**
