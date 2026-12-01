@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { APP_CONFIG } from '@main/config'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../MeasuredOptimizationPolicy'
+import { calibrationCodecStages } from './OptimizationCodecPolicy'
 const HASH_DIRECTORY = /^[a-f0-9]{64}$/
 
 /** Only account for ordinary files and directories. Never traverse symbolic links. */
@@ -13,6 +14,33 @@ async function directoryBytes(directory: string): Promise<number> {
     else if (entry.isFile()) bytes += (await fs.stat(filePath)).size
   }
   return bytes
+}
+
+/** Calibration representatives are always remeasured after interruption. */
+export async function pruneAbandonedCalibrationSamples(root: string, isBusy: () => boolean): Promise<{ removed: number; reclaimedBytes: number }> {
+  const result = { removed: 0, reclaimedBytes: 0 }
+  if (isBusy()) return result
+  let entries: import('node:fs').Dirent[]
+  try {
+    if (!(await fs.lstat(root)).isDirectory()) throw new Error('Optimization sample root is not an ordinary directory')
+    entries = await fs.readdir(root, { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result
+    throw error
+  }
+  const stages = new Set<string>(calibrationCodecStages(true).map(stage => stage.stage))
+  for (const entry of entries) {
+    if (isBusy()) break
+    const identity = /^calibration_task_\d+_[a-z0-9]+_([a-z0-9-]+)_\d+$/.exec(entry.name)
+    if (!entry.isDirectory() || !identity || !stages.has(identity[1])) continue
+    const directory = path.join(root, entry.name)
+    const bytes = await directoryBytes(directory)
+    if (isBusy()) break
+    await fs.rm(directory, { recursive: true, force: true })
+    result.removed++
+    result.reclaimedBytes += bytes
+  }
+  return result
 }
 
 /** Collect cache ownership from durable reviews, resumable checkpoints and queued jobs. */
