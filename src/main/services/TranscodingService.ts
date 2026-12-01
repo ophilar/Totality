@@ -2554,7 +2554,8 @@ export class TranscodingService {
         targetConversionHdr: options.targetConversion?.hdrFormat,
       }) : undefined
       const calibration = scopedCalibrationEntries(activeCalibration, calibrationScopeKey, rateLimits)
-      const automaticPrior = { entries: calibration, profile: options.qualityProfile, maximumOutputBytesPerSecond }
+      const calibrationPrior = { entries: calibration, targetCodec: options.targetCodec, maximumOutputBytesPerSecond }
+      const automaticPrior = { ...calibrationPrior, profile: options.qualityProfile }
       const ladder = searchContext?.calibration
         ? devices.flatMap(device => buildCandidateLadder(options.targetCodec!, device.gpuId === undefined ? 'software' : 'hardware', device.encoder).map(candidate => ({ ...candidate, gpuId: device.gpuId })))
         : options.encoderPolicy === 'automatic'
@@ -2613,7 +2614,7 @@ export class TranscodingService {
       })
       const nextCandidates = () => searchContext?.calibration
         ? ladder.filter(candidate => !isMeasured(candidate)).slice(0, 1)
-        : nextCandidateSearch(ladder, measuredCandidates, options.qualityProfile!, maxCandidatesPerPreset, calibration)
+        : nextCandidateSearch(ladder, measuredCandidates, options.qualityProfile!, maxCandidatesPerPreset, calibrationPrior)
       const validateSample = async (samplePath: string): Promise<string[]> => {
         const sample = await getMediaFileAnalyzer().analyzeCompleteFile(samplePath, { scanBitrate: true, detectVolume: false, signal })
         if (!sample.success) throw new Error(sample.error || 'Sample playback analysis failed')

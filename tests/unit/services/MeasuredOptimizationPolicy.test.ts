@@ -89,11 +89,11 @@ describe('selectMeasuredCandidate', () => {
       ...domain[3], outputBytesPerSecond: 80 / 30, vmafMean: 95, vmafP5: 92, cambiMean: 0, trainingCount: 2, holdoutCount: 2, measuredAt: new Date().toISOString(),
     }
     expect(nextCandidateSearch(domain, [], 'balanced')).toEqual([domain[2]])
-    expect(nextCandidateSearch(domain, [], 'balanced', 2, scopedCalibrationEntries([entry], entry.scopeKey))).toEqual([domain[3]])
-    expect(nextCandidateSearch(domain, [], 'balanced', 2, scopedCalibrationEntries([entry], 'library-B/SDR/profile-2'))).toEqual([domain[2]])
+    expect(nextCandidateSearch(domain, [], 'balanced', 2, { entries: scopedCalibrationEntries([entry], entry.scopeKey), targetCodec: 'hevc', maximumOutputBytesPerSecond: 3 })).toEqual([domain[3]])
+    expect(nextCandidateSearch(domain, [], 'balanced', 2, { entries: scopedCalibrationEntries([entry], 'library-B/SDR/profile-2'), targetCodec: 'hevc', maximumOutputBytesPerSecond: 3 })).toEqual([domain[2]])
     const rejected = candidate({ ...domain[3], vmafP5: 80, outputBytes: 40 })
     const accepted = candidate({ ...domain[0], outputBytes: 100 })
-    expect(nextCandidateSearch(domain, [rejected], 'balanced', 2, [entry])).toEqual([domain[0]])
+    expect(nextCandidateSearch(domain, [rejected], 'balanced', 2, { entries: [entry], targetCodec: 'hevc', maximumOutputBytesPerSecond: 3 })).toEqual([domain[0]])
     expect(selectMeasuredCandidate('balanced', [rejected, accepted])).toBe(accepted)
   })
 
@@ -123,7 +123,7 @@ describe('selectMeasuredCandidate', () => {
     expect(entries).toHaveLength(3)
     const domain = candidates.map(({ encoder, preset, quality }) => ({ encoder, preset, quality }))
     for (const [profile, quality] of [['transparent', 18], ['balanced', 22], ['maximum_savings', 26]] as const) {
-      expect(nextCandidateSearch(domain, [], profile, 5, entries)[0].quality).toBe(quality)
+      expect(nextCandidateSearch(domain, [], profile, 5, { entries, targetCodec: 'hevc', maximumOutputBytesPerSecond: 10 })[0].quality).toBe(quality)
     }
     expect(buildValidatedCalibrationEntries(evidence.filter(entry => entry.mediaItemId < 3), timestamp)).toEqual([])
     const missing = evidence.filter(entry => !(entry.mediaItemId === 4 && entry.measuredCandidate.quality === 26))
@@ -228,11 +228,25 @@ describe('selectMeasuredCandidate', () => {
     expect(new Set(selected.filter(item => item.gpuId === 'nvidia-a').map(item => item.preset))).toEqual(new Set(['p7']))
     expect(new Set(selected.filter(item => item.gpuId === 'nvidia-b').map(item => item.preset))).toEqual(new Set(['p6']))
     expect(selected).toHaveLength(domain([]).length)
-    expect(nextCandidateSearch(selected, [], 'balanced', 5, [prior])[0]).toMatchObject({ gpuId: 'nvidia-a', preset: 'p7', quality: 24 })
+    expect(nextCandidateSearch(selected, [], 'balanced', 5, { entries: [prior], targetCodec: 'hevc', maximumOutputBytesPerSecond: 3 })[0]).toMatchObject({ gpuId: 'nvidia-a', preset: 'p7', quality: 24 })
     expect(domain([prior], 'transparent')).toEqual(domain([]))
     expect(domain([prior], 'balanced', 2)).toEqual(domain([]))
     expect(domain([{ ...prior, preset: 'unsupported' }])).toEqual(domain([]))
     expect(domain([{ ...prior, gpuId: 'other-device' }])).toEqual(domain([]))
+    const baseline = domain([])
+    const seed = (entries: typeof prior[], maximumOutputBytesPerSecond = 3) =>
+      nextCandidateSearch(baseline, [], 'balanced', 5, { entries, targetCodec: 'hevc', maximumOutputBytesPerSecond })
+    const middlePresetPrior = { ...prior, preset: 'p6', quality: 23 }
+    expect(seed([middlePresetPrior])[0]).toMatchObject({ gpuId: 'nvidia-a', preset: 'p6', quality: 23 })
+    for (const rejected of [
+      { ...middlePresetPrior, outputBytesPerSecond: 3 },
+      { ...middlePresetPrior, outputBytesPerSecond: 4 },
+      { ...middlePresetPrior, targetCodec: 'av1' as const },
+      { ...middlePresetPrior, quality: 23.5 },
+      { ...middlePresetPrior, quality: 999 },
+      { ...middlePresetPrior, vmafP5: 91 },
+      { ...middlePresetPrior, gpuId: 'other-device' },
+    ]) expect(seed([rejected])).toEqual(seed([]))
     expect(buildCandidateLadder('hevc', 'compare', 'nvenc_h265', undefined, { entries: [prior], profile: 'balanced', maximumOutputBytesPerSecond: 3 }))
       .toEqual(buildCandidateLadder('hevc', 'compare', 'nvenc_h265'))
   })
