@@ -23,6 +23,7 @@ import {
   PlexAuthSchema,
   JellyfinApiKeyAuthSchema,
   CompletenessFilterSchema,
+  ScanModeSchema,
   JellyfinEmbyProviderSchema,
   JellyfinCredentialsAuthSchema,
   LocalFolderConfigSchema,
@@ -585,5 +586,13 @@ describe('CompletenessFilterSchema', () => {
     expect(CompletenessFilterSchema.parse('all')).toBe('all')
     expect(CompletenessFilterSchema.parse('incomplete')).toBe('incomplete')
     for (const invalid of [undefined, null, true, '', 'complete', {}]) expect(CompletenessFilterSchema.safeParse(invalid).success).toBe(false)
+  })
+})
+
+describe('ScanModeSchema', () => {
+  it('requires full or incremental explicitly', () => {
+    expect(ScanModeSchema.parse('full')).toBe('full')
+    expect(ScanModeSchema.parse('incremental')).toBe('incremental')
+    for (const invalid of [undefined, null, '', true, 'targeted', {}]) expect(ScanModeSchema.safeParse(invalid).success).toBe(false)
   })
 })

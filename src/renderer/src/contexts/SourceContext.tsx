@@ -430,7 +430,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
     setIsScanning(true)
 
     try {
-      const result = await window.electronAPI.sourcesScanLibrary(sourceId, libraryId)
+      const result = await window.electronAPI.sourcesScanLibrary('full', sourceId, libraryId)
       await loadStats()
       return result
     } finally {
@@ -449,7 +449,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
     setIsScanning(true)
 
     try {
-      await window.electronAPI.sourcesScanAll()
+      await window.electronAPI.sourcesScanAll('full')
       await loadStats()
     } finally {
       setIsScanning(false)
