@@ -161,7 +161,7 @@ async function configureWeb(page, pin) {
     await api.setSetting('web_access_port', String(port))
     await api.setSetting('web_access_pin', pin)
     await api.setSetting('web_access_enabled', 'true')
-    const status = await api.webAccessStart()
+    const status = await api.webAccessSetRunning(true)
     if (status.success === false) throw new Error(status.message || 'Web server failed')
   }, { port, pin })
 }
