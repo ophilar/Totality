@@ -14,13 +14,12 @@ import { JellyfinEmbyBase } from './JellyfinEmbyBase'
 import type { SourceConfig } from '../base/MediaProvider'
 
 export class EmbyProvider extends JellyfinEmbyBase {
-  readonly providerType = 'emby' as const
   protected authHeaderName = 'X-Emby-Authorization'
   protected clientName = 'Totality'
   protected clientVersion = '1.0.0'
 
   constructor(config: SourceConfig) {
-    super(config)
+    super(config, 'emby')
   }
 
   // Override auth header for Emby-specific format if needed
