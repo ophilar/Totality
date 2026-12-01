@@ -30,6 +30,7 @@ import {
   KodiMySQLTestConfigSchema,
   SafeUrlSchema,
   SourceIdSchema,
+  ScanModeSchema,
   BooleanSchema,
   FilePathSchema,
   OptionalProviderTypeSchema,
@@ -366,64 +367,36 @@ export function registerSourceHandlers(): void {
     }
   })
 
-  /**
-   * Scan a library
-   */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanLibrary, async (event, sourceId: unknown, libraryId: unknown) => {
-    const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:scanLibrary')
-    const validLibraryId = validateInput(SourceIdSchema, libraryId, 'sources:scanLibrary')
-    const win = getWindowFromEvent(event)
-    console.log(`[IPC sources:scanLibrary] Starting scan for ${validSourceId}/${validLibraryId}, win exists: ${!!win}`)
-    const { onProgress, flush } = createProgressUpdater(win, 'sources:scanProgress', 'media')
-    let progressCount = 0
-
+  /** Scan one library using an explicitly selected inventory mode. */
+  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanLibrary, async (event, mode: unknown, sourceId: unknown, libraryId: unknown) => {
+    const scanMode = validateInput(ScanModeSchema, mode, 'sources:scanLibrary.mode')
+    const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:scanLibrary.sourceId')
+    const validLibraryId = validateInput(SourceIdSchema, libraryId, 'sources:scanLibrary.libraryId')
+    const { onProgress, flush } = createProgressUpdater(getWindowFromEvent(event), 'sources:scanProgress', 'media')
+    const scan = scanMode === 'full' ? manager.scanLibrary.bind(manager) : manager.scanLibraryIncremental.bind(manager)
     try {
-      const result = await manager.scanLibrary(validSourceId, validLibraryId, (progress) => {
-        progressCount++
-        if (progressCount <= 3 || progressCount % 50 === 0) {
-          console.log(`[IPC sources:scanLibrary] Progress #${progressCount}: ${progress.percentage?.toFixed(1)}% - ${progress.currentItem}`)
-        }
+      return await scan(validSourceId, validLibraryId, progress => {
         onProgress(progress, { sourceId: validSourceId, libraryId: validLibraryId })
       })
-
-      console.log(`[IPC sources:scanLibrary] Scan complete, sent ${progressCount} progress events`)
-      return result
-    } catch (error: unknown) {
-      console.error('Error scanning library:', error)
-      throw error
     } finally {
       flush()
     }
   })
 
-  /**
-   * Scan all enabled sources
-   */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanAll, async (event) => {
-    const win = getWindowFromEvent(event)
-    const { onProgress, flush } = createProgressUpdater(win, 'sources:scanProgress', 'media')
-
+  /** Scan enabled sources with the selected mode and the original aggregate result. */
+  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanAll, async (event, mode: unknown) => {
+    const scanMode = validateInput(ScanModeSchema, mode, 'sources:scanAll.mode')
+    const { onProgress, flush } = createProgressUpdater(getWindowFromEvent(event), 'sources:scanProgress', 'media')
+    const scan = scanMode === 'full' ? manager.scanAllSources.bind(manager) : manager.scanAllIncremental.bind(manager)
     try {
-      const results = await manager.scanAllSources((sourceId, sourceName, progress) => {
+      const results = await scan((sourceId, sourceName, progress) => {
         onProgress(progress, { sourceId, sourceName })
       })
-
-      // Convert Map to array for IPC
-      return Array.from(results.entries()).map(([key, value]) => ({
-        key,
-        ...value,
-      }))
-    } catch (error: unknown) {
-      console.error('Error scanning all sources:', error)
-      throw error
+      return Array.from(results.entries()).map(([key, value]) => ({ key, ...value }))
     } finally {
       flush()
     }
   })
-
-  // ============================================================================
-  // INCREMENTAL SCANNING
-  // ============================================================================
 
   /**
    * Scan a single media item by file path
@@ -462,59 +435,6 @@ export function registerSourceHandlers(): void {
       return result
     } catch (error: unknown) {
       console.error('Error scanning single item:', error)
-      throw error
-    } finally {
-      flush()
-    }
-  })
-
-  /**
-   * Incremental scan of a single library (only new/changed items since last scan)
-   */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanLibraryIncremental, async (event, sourceId: unknown, libraryId: unknown) => {
-    const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:scanLibraryIncremental')
-    const validLibraryId = validateInput(SourceIdSchema, libraryId, 'sources:scanLibraryIncremental')
-    const win = getWindowFromEvent(event)
-    console.log(`[IPC sources:scanLibraryIncremental] Starting incremental scan for ${validSourceId}/${validLibraryId}`)
-    const { onProgress, flush } = createProgressUpdater(win, 'sources:scanProgress', 'media')
-
-    try {
-      const result = await manager.scanLibraryIncremental(validSourceId, validLibraryId, (progress) => {
-        onProgress(progress, { sourceId: validSourceId, libraryId: validLibraryId })
-      })
-
-      console.log(`[IPC sources:scanLibraryIncremental] Scan complete: ${result.itemsScanned} items`)
-      return result
-    } catch (error: unknown) {
-      console.error('Error in incremental library scan:', error)
-      throw error
-    } finally {
-      flush()
-    }
-  })
-
-  /**
-   * Incremental scan of all enabled sources (only new/changed items since last scan)
-   */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanAllIncremental, async (event) => {
-    const win = getWindowFromEvent(event)
-    console.log('[IPC sources:scanAllIncremental] Starting incremental scan of all sources')
-    const { onProgress, flush } = createProgressUpdater(win, 'sources:scanProgress', 'media')
-
-    try {
-      const results = await manager.scanAllIncremental((sourceId, sourceName, progress) => {
-        onProgress(progress, { sourceId, sourceName })
-      })
-
-      console.log('[IPC sources:scanAllIncremental] Incremental scan complete')
-
-      // Convert Map to array for IPC
-      return Array.from(results.entries()).map(([key, value]) => ({
-        key,
-        ...value,
-      }))
-    } catch (error: unknown) {
-      console.error('Error in incremental scan all:', error)
       throw error
     } finally {
       flush()

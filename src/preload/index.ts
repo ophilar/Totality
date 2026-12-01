@@ -87,15 +87,10 @@ const electronAPI = {
   }>) => ipcRenderer.invoke(IPC_CHANNELS.sourcesSetLibrariesEnabled, sourceId, libraries),
   sourcesGetEnabledLibraryIds: (sourceId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.sourcesGetEnabledLibraryIds, sourceId),
-  sourcesScanLibrary: (sourceId: string, libraryId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.sourcesScanLibrary, sourceId, libraryId),
-  sourcesScanAll: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesScanAll),
+  sourcesScanLibrary: (mode: 'full' | 'incremental', sourceId: string, libraryId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.sourcesScanLibrary, mode, sourceId, libraryId),
+  sourcesScanAll: (mode: 'full' | 'incremental') => ipcRenderer.invoke(IPC_CHANNELS.sourcesScanAll, mode),
   sourcesStopScan: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesStopScan),
-
-  // Incremental Scanning (only new/changed items since last scan)
-  sourcesScanLibraryIncremental: (sourceId: string, libraryId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.sourcesScanLibraryIncremental, sourceId, libraryId),
-  sourcesScanAllIncremental: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesScanAllIncremental),
 
   // Single Item Scan (rescan a specific file)
   sourcesScanItem: (sourceId: string, libraryId: string | null, filePath: string) =>
@@ -924,13 +919,9 @@ interface ExistingElectronAPI {
     enabled: boolean
   }>) => Promise<{ success: boolean }>
   sourcesGetEnabledLibraryIds: (sourceId: string) => Promise<string[]>
-  sourcesScanLibrary: (sourceId: string, libraryId: string) => Promise<ScanResultResponse>
-  sourcesScanAll: () => Promise<Array<{ key: string } & ScanResultResponse>>
+  sourcesScanLibrary: (mode: 'full' | 'incremental', sourceId: string, libraryId: string) => Promise<ScanResultResponse>
+  sourcesScanAll: (mode: 'full' | 'incremental') => Promise<Array<{ key: string } & ScanResultResponse>>
   sourcesStopScan: () => Promise<{ success: boolean; error?: string }>
-
-  // Incremental Scanning
-  sourcesScanLibraryIncremental: (sourceId: string, libraryId: string) => Promise<ScanResultResponse>
-  sourcesScanAllIncremental: () => Promise<Array<{ key: string } & ScanResultResponse>>
 
   // Single Item Scan
   sourcesScanItem: (sourceId: string, libraryId: string | null, filePath: string) => Promise<ScanResultResponse>

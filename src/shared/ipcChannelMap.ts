@@ -33,8 +33,6 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   sourcesScanLibrary: IPC_CHANNELS.sourcesScanLibrary,
   sourcesScanAll: IPC_CHANNELS.sourcesScanAll,
   sourcesStopScan: IPC_CHANNELS.sourcesStopScan,
-  sourcesScanLibraryIncremental: IPC_CHANNELS.sourcesScanLibraryIncremental,
-  sourcesScanAllIncremental: IPC_CHANNELS.sourcesScanAllIncremental,
   sourcesScanItem: IPC_CHANNELS.sourcesScanItem,
   sourcesGetStats: IPC_CHANNELS.sourcesGetStats,
   sourcesGetSupportedProviders: IPC_CHANNELS.sourcesGetSupportedProviders,
