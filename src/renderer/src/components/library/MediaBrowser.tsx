@@ -486,11 +486,9 @@ export function MediaBrowser({
   // Load completeness data (non-blocking background load)
   const loadCompletenessData = async () => {
     try {
-      const [seriesData, collectionsData, , , collectionExclusions, seriesExclusions, emptySeasonsSetting, theatricalLagSetting] = await Promise.all([
+      const [seriesData, collectionsData, collectionExclusions, seriesExclusions, emptySeasonsSetting, theatricalLagSetting] = await Promise.all([
         window.electronAPI.seriesListCompleteness('all', activeSourceId || undefined),
         window.electronAPI.collectionsListCompleteness('all', activeSourceId || undefined),
-        window.electronAPI.seriesGetStats(),
-        window.electronAPI.collectionsGetStats(),
         window.electronAPI.getExclusions('collection_movie'),
         window.electronAPI.getExclusions('series_episode'),
         window.electronAPI.getSetting(SETTING_KEYS.exclude_empty_seasons),

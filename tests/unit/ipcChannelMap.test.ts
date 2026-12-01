@@ -94,3 +94,10 @@ describe('filtered completeness list RPCs', () => {
     expect(Object.keys(IPC_CHANNELS).filter(key => /^(seriesGetAll|seriesGetIncomplete|collectionsGetAll|collectionsGetIncomplete|musicGetAllAlbumCompleteness|musicGetIncompleteAlbums)$/.test(key))).toEqual([])
   })
 })
+
+describe('TV count RPC', () => {
+  it('exposes one typed count channel instead of two', () => {
+    expect(RPC_CHANNEL_MAP.countTV).toBe(IPC_CHANNELS.dbCountTV)
+    expect(Object.keys(IPC_CHANNELS).filter(key => /^(dbCountTVShows|dbCountTVEpisodes)$/.test(key))).toEqual([])
+  })
+})
