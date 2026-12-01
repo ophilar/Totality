@@ -48,6 +48,39 @@ export function assertAcceptedBenchmarkSample(plan, cache, sourceSha256, gate) {
     'Accepted sample lacks matching complete quality and savings evidence')
 }
 
+export function classifyBenchmarkArm(arm) {
+  if (arm.taskStatus !== 'completed' || arm.decision === 'measurement_failed') return 'failed'
+  switch (arm.decision) {
+    case 'sample_required': return 'accepted'
+    case 'actionable': return 'nonEncoding'
+    case 'already_optimized': return 'preserved'
+    case 'incompatible':
+    case 'quality_threshold_unmet':
+    case 'no_positive_savings':
+    case 'no_savings': return 'rejected'
+    default: return 'unavailable'
+  }
+}
+
+export function summarizeBenchmarkArms(arms) {
+  const counts = { arms: arms.length, accepted: 0, nonEncoding: 0, preserved: 0, rejected: 0, failed: 0, unavailable: 0 }
+  for (const arm of arms) counts[classifyBenchmarkArm(arm)]++
+  return counts
+}
+
+export function compareBenchmarkMeasurements(empty, learned) {
+  const comparable = empty.taskStatus === 'completed' && learned.taskStatus === 'completed' &&
+    empty.complete && learned.complete && empty.cacheKey && learned.cacheKey && empty.cacheKey !== learned.cacheKey &&
+    empty.capabilityFingerprint && empty.capabilityFingerprint === learned.capabilityFingerprint &&
+    ![empty, learned].some(arm => ['failed', 'unavailable'].includes(classifyBenchmarkArm(arm)))
+  return {
+    comparable: Boolean(comparable),
+    candidates: comparable && Number.isFinite(empty.candidateCount) && Number.isFinite(learned.candidateCount)
+      ? learned.candidateCount - empty.candidateCount : null,
+    elapsedMs: comparable ? learned.elapsedMs - empty.elapsedMs : null,
+  }
+}
+
 function mean(values) { return values.reduce((sum, value) => sum + value, 0) / values.length }
 
 /** Independent CLI metric check, intentionally outside the production sampler.
