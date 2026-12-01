@@ -110,7 +110,8 @@ export function ServicesTab() {
   // TMDB state
   const [tmdbApiKey, setTmdbApiKey] = useState('')
   const [showTmdbKey, setShowTmdbKey] = useState(false)
-  const [tmdbStatus, setTmdbStatus] = useState<'idle' | 'testing' | 'valid' | 'invalid'>('idle')
+  const [tmdbStatus, setTmdbStatus] = useState<'idle' | 'testing' | 'valid' | 'invalid' | 'unavailable'>('idle')
+  const tmdbTestGeneration = useRef(0)
   const [originalTmdb, setOriginalTmdb] = useState('')
 
   // FFprobe state
@@ -198,11 +199,10 @@ export function ServicesTab() {
       ])
 
       const tmdb = allSettings.tmdb_api_key || ''
+      tmdbTestGeneration.current++
       setTmdbApiKey(tmdb)
       setOriginalTmdb(tmdb)
-      if (tmdb) {
-        setTmdbStatus('valid')
-      }
+      setTmdbStatus('idle')
 
       setFfprobeAvailable(ffAvailable)
       setFfprobeBundled(ffBundled)
@@ -220,14 +220,13 @@ export function ServicesTab() {
 
   const handleTestTmdb = async () => {
     if (!tmdbApiKey.trim()) return
+    const generation = ++tmdbTestGeneration.current
     setTmdbStatus('testing')
     try {
-      const response = await fetch(
-        `https://api.themoviedb.org/3/configuration?api_key=${tmdbApiKey}`
-      )
-      setTmdbStatus(response.ok ? 'valid' : 'invalid')
+      const valid = await window.electronAPI.tmdbTestApiKey(tmdbApiKey)
+      if (generation === tmdbTestGeneration.current) setTmdbStatus(valid ? 'valid' : 'invalid')
     } catch {
-      setTmdbStatus('invalid')
+      if (generation === tmdbTestGeneration.current) setTmdbStatus('unavailable')
     }
   }
 
@@ -417,6 +416,7 @@ export function ServicesTab() {
                   type={showTmdbKey ? 'text' : 'password'}
                   value={tmdbApiKey}
                   onChange={(e) => {
+                    tmdbTestGeneration.current++
                     setTmdbApiKey(e.target.value)
                     setTmdbStatus('idle')
                   }}
@@ -440,16 +440,17 @@ export function ServicesTab() {
                   tmdbStatus === 'invalid' ? 'text-destructive bg-destructive/10' :
                   'text-sm bg-muted hover:bg-muted/80'
                 }`}
-                title={tmdbStatus === 'valid' ? 'API key is valid' : tmdbStatus === 'invalid' ? 'Invalid API key' : 'Test API key'}
+                title={tmdbStatus === 'valid' ? 'API key is valid' : tmdbStatus === 'invalid' ? 'Invalid API key' : tmdbStatus === 'unavailable' ? 'Validation unavailable; retry' : 'Test API key'}
               >
                 {tmdbStatus === 'testing' ? <Loader2 className="w-4 h-4 animate-spin" /> :
                  tmdbStatus === 'valid' ? <CheckCircle className="w-4 h-4" /> :
                  tmdbStatus === 'invalid' ? <><XCircle className="w-4 h-4" /><span className="text-xs">Invalid</span></> :
-                 <span className="text-sm">Test</span>}
+                 <span className="text-sm">{tmdbStatus === 'unavailable' ? 'Retry test' : 'Test'}</span>}
               </button>
               {tmdbApiKey.trim() && (
                 <button
                   onClick={() => {
+                    tmdbTestGeneration.current++
                     setTmdbApiKey('')
                     setTmdbStatus('idle')
                   }}
