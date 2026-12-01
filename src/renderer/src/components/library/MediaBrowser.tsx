@@ -487,8 +487,8 @@ export function MediaBrowser({
   const loadCompletenessData = async () => {
     try {
       const [seriesData, collectionsData, , , collectionExclusions, seriesExclusions, emptySeasonsSetting, theatricalLagSetting] = await Promise.all([
-        window.electronAPI.seriesGetAll(activeSourceId || undefined),
-        window.electronAPI.collectionsGetAll(activeSourceId || undefined),
+        window.electronAPI.seriesListCompleteness('all', activeSourceId || undefined),
+        window.electronAPI.collectionsListCompleteness('all', activeSourceId || undefined),
         window.electronAPI.seriesGetStats(),
         window.electronAPI.collectionsGetStats(),
         window.electronAPI.getExclusions('collection_movie'),
@@ -664,7 +664,7 @@ export function MediaBrowser({
       await loadAlbumCompleteness(albumId)
 
       // Also reload the all album completeness map for the grid view badges
-      const albumCompletenessData = await window.electronAPI.musicGetAllAlbumCompleteness() as AlbumCompletenessData[]
+      const albumCompletenessData = await window.electronAPI.musicListAlbumCompleteness('all') as AlbumCompletenessData[]
       const albumCompletenessMap = new Map<number, AlbumCompletenessData>()
       albumCompletenessData.forEach(c => {
         albumCompletenessMap.set(c.album_id, c)
@@ -760,7 +760,7 @@ export function MediaBrowser({
       setArtistCompleteness(completenessMap)
 
       // Load album completeness data
-      const albumCompletenessData = await window.electronAPI.musicGetAllAlbumCompleteness() as AlbumCompletenessData[]
+      const albumCompletenessData = await window.electronAPI.musicListAlbumCompleteness('all') as AlbumCompletenessData[]
       const albumCompletenessMap = new Map<number, AlbumCompletenessData>()
       albumCompletenessData.forEach(c => {
         albumCompletenessMap.set(c.album_id, c)

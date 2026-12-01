@@ -199,8 +199,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   // Series Completeness
   seriesAnalyzeAll: IPC_CHANNELS.seriesAnalyzeAll,
   seriesAnalyze: IPC_CHANNELS.seriesAnalyze,
-  seriesGetAll: IPC_CHANNELS.seriesGetAll,
-  seriesGetIncomplete: IPC_CHANNELS.seriesGetIncomplete,
+  seriesListCompleteness: IPC_CHANNELS.seriesListCompleteness,
   seriesGetStats: IPC_CHANNELS.seriesGetStats,
   seriesGetEpisodes: IPC_CHANNELS.seriesGetEpisodes,
   seriesDelete: IPC_CHANNELS.seriesDelete,
@@ -220,8 +219,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
 
   // Collections
   collectionsAnalyzeAll: IPC_CHANNELS.collectionsAnalyzeAll,
-  collectionsGetAll: IPC_CHANNELS.collectionsGetAll,
-  collectionsGetIncomplete: IPC_CHANNELS.collectionsGetIncomplete,
+  collectionsListCompleteness: IPC_CHANNELS.collectionsListCompleteness,
   collectionsGetStats: IPC_CHANNELS.collectionsGetStats,
   collectionsDelete: IPC_CHANNELS.collectionsDelete,
   collectionsCancelAnalysis: IPC_CHANNELS.collectionsCancelAnalysis,
@@ -250,8 +248,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   musicGetAllArtistCompleteness: IPC_CHANNELS.musicGetAllArtistCompleteness,
   musicAnalyzeAlbumTrackCompleteness: IPC_CHANNELS.musicAnalyzeAlbumTrackCompleteness,
   musicGetAlbumCompleteness: IPC_CHANNELS.musicGetAlbumCompleteness,
-  musicGetAllAlbumCompleteness: IPC_CHANNELS.musicGetAllAlbumCompleteness,
-  musicGetIncompleteAlbums: IPC_CHANNELS.musicGetIncompleteAlbums,
+  musicListAlbumCompleteness: IPC_CHANNELS.musicListAlbumCompleteness,
   musicFixArtistMatch: IPC_CHANNELS.musicFixArtistMatch,
   musicSearchMusicBrainzRelease: IPC_CHANNELS.musicSearchMusicBrainzRelease,
   musicFixAlbumMatch: IPC_CHANNELS.musicFixAlbumMatch,

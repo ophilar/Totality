@@ -22,6 +22,7 @@ export const ProviderTypeSchema = z.enum(PROVIDER_TYPES)
  * Media types
  */
 export const MediaTypeSchema = z.enum(['movie', 'episode'])
+export const CompletenessFilterSchema = z.enum(['all', 'incomplete'])
 
 /**
  * Quality tier

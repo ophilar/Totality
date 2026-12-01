@@ -13,7 +13,7 @@ import { scanProviderMusic } from '../providers/utils/scanProviderMusic'
 import type { MusicTrack } from '../types/database'
 import { safeSend, getWindowFromEvent } from './utils/safeSend'
 import { createProgressUpdater } from './utils/progressUpdater'
-import { validateInput, PositiveIntSchema, NonEmptyStringSchema, OptionalSourceIdSchema, SourceIdSchema, LibraryIdSchema, MusicFiltersSchema } from '../validation/schemas'
+import { validateInput, CompletenessFilterSchema, PositiveIntSchema, NonEmptyStringSchema, OptionalSourceIdSchema, SourceIdSchema, LibraryIdSchema, MusicFiltersSchema } from '../validation/schemas'
 import { z } from 'zod'
 import { getTaskQueueService } from '../services/TaskQueueService'
 import { analyzeAlbumQuality } from '../services/MusicQualityAnalyzer'
@@ -486,30 +486,11 @@ export function registerMusicHandlers(): void {
     }
   })
 
-  /**
-   * Get all album completeness data
-   */
-  createIpcHandler(IPC_CHANNELS.musicGetAllAlbumCompleteness, async () => {
-    try {
-      const db = getDatabase()
-      return db.getAllAlbumCompleteness()
-    } catch (error: unknown) {
-      console.error('[music:getAllAlbumCompleteness] Error:', error)
-      throw error
-    }
-  })
-
-  /**
-   * Get incomplete albums (albums with missing tracks)
-   */
-  createIpcHandler(IPC_CHANNELS.musicGetIncompleteAlbums, async () => {
-    try {
-      const db = getDatabase()
-      return db.getIncompleteAlbums()
-    } catch (error: unknown) {
-      console.error('[music:getIncompleteAlbums] Error:', error)
-      throw error
-    }
+  /** List all or incomplete albums without changing the stored query semantics. */
+  createIpcHandler(IPC_CHANNELS.musicListAlbumCompleteness, async (filter: unknown) => {
+    const mode = validateInput(CompletenessFilterSchema, filter, 'music:listAlbumCompleteness.filter')
+    const db = getDatabase()
+    return mode === 'incomplete' ? db.getIncompleteAlbums() : db.getAllAlbumCompleteness()
   })
 
   // ============================================================================
