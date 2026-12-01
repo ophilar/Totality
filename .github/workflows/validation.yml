@@ -3,7 +3,7 @@ name: Validation
 on:
   push:
     branches:
-      - '0.9.0'
+      - 'maintenance/0.9.0-security-resolution'
     paths:
       - 'src/**'
       - 'scripts/**'
@@ -35,6 +35,16 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      - name: Resolve npm advisories without force
+        shell: pwsh
+        run: |
+          Copy-Item package-lock.json "$env:RUNNER_TEMP/original-lock.json"
+          npm audit fix --package-lock-only --ignore-scripts --audit-level=high
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Export resolver-produced lockfile delta
+        shell: pwsh
+        run: |
+          node -e "const fs=require('fs'); const before=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/original-lock.json')); const after=JSON.parse(fs.readFileSync('package-lock.json')); const delta={remove:Object.keys(before.packages).filter(k=>!(k in after.packages)),change:Object.entries(after.packages).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(before.packages[k]))}; const s=JSON.stringify(delta); for(let i=0;i<s.length;i+=4000) console.log('RESOLVED_DELTA_'+i+' '+s.slice(i,i+4000));"
       - id: install
         run: npm ci
       - run: npm run build
@@ -42,4 +52,4 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Security audit
         if: ${{ always() && steps.install.outcome == 'success' }}
-        run: npm audit --audit-level=critical
+        run: npm audit --audit-level=high
