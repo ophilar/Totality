@@ -328,6 +328,16 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     expect(mockDb.playbackTargetProfiles.get).not.toHaveBeenCalled()
   })
 
+  it('persists the consumed calibration snapshot fingerprint with the review', async () => {
+    mockDb.getMediaItem.mockReturnValue({ id: 101, title: 'Movie', source_id: 'src1' })
+    const result = await getTranscodingService().preflightShowTranscode({
+      mediaItemId: 101, sourceId: 'src1', options: { targetProfileId: null, optimizationMode: 'remux_only' },
+    })
+    const fingerprint = createHash('sha256').update('[]').digest('hex')
+    expect(result.calibrationFingerprint).toBe(fingerprint)
+    expect(mockDb.setSetting).toHaveBeenCalledWith(expect.any(String), expect.stringContaining(`"calibrationFingerprint":"${fingerprint}"`))
+  })
+
   it('accepts an explicitly selected representative episode for a show preflight', () => {
     expect(PreflightShowTranscodeSchema.safeParse([{
       requestId: 'representative-retry',
