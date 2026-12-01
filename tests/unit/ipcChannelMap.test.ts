@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IPC_CHANNELS } from '../../src/shared/ipcChannels'
-import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP } from '../../src/shared/ipcChannelMap'
+import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP, WEB_DENIED_CHANNELS } from '../../src/shared/ipcChannelMap'
 import { readFileSync, readdirSync } from 'node:fs'
 
 describe('timeline web RPC channels', () => {
@@ -71,5 +71,17 @@ describe('shared media server RPC contracts', () => {
     expect(RPC_CHANNEL_MAP.mediaServerTestUrl).toBe(IPC_CHANNELS.mediaServerTestUrl)
     expect(RPC_CHANNEL_MAP.mediaServerAuthenticateApiKey).toBe(IPC_CHANNELS.mediaServerAuthenticateApiKey)
     expect(Object.keys(IPC_CHANNELS).filter(key => /^(jellyfin|emby)(DiscoverServers|TestServerUrl|AuthenticateApiKey)$/.test(key))).toEqual([])
+  })
+})
+
+describe('explicit lifecycle state RPCs', () => {
+  it('uses one channel per lifecycle and preserves desktop-only web-server control', () => {
+    expect(RPC_CHANNEL_MAP.taskQueueSetPaused).toBe(IPC_CHANNELS.taskQueueSetPaused)
+    expect(RPC_CHANNEL_MAP.monitoringSetActive).toBe(IPC_CHANNELS.monitoringSetActive)
+    expect(RPC_CHANNEL_MAP.webAccessSetRunning).toBe(IPC_CHANNELS.webAccessSetRunning)
+    expect(WEB_DENIED_CHANNELS.has(IPC_CHANNELS.webAccessSetRunning)).toBe(true)
+    expect(WEB_DENIED_CHANNELS.has(IPC_CHANNELS.taskQueueSetPaused)).toBe(false)
+    expect(WEB_DENIED_CHANNELS.has(IPC_CHANNELS.monitoringSetActive)).toBe(false)
+    expect(Object.keys(IPC_CHANNELS).filter(key => /^(taskQueuePause|taskQueueResume|monitoringStart|monitoringStop|webAccessStart|webAccessStop)$/.test(key))).toEqual([])
   })
 })

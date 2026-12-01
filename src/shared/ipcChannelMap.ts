@@ -308,8 +308,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   // Monitoring
   monitoringGetConfig: IPC_CHANNELS.monitoringGetConfig,
   monitoringSetConfig: IPC_CHANNELS.monitoringSetConfig,
-  monitoringStart: IPC_CHANNELS.monitoringStart,
-  monitoringStop: IPC_CHANNELS.monitoringStop,
+  monitoringSetActive: IPC_CHANNELS.monitoringSetActive,
   monitoringIsActive: IPC_CHANNELS.monitoringIsActive,
   monitoringForceCheck: IPC_CHANNELS.monitoringForceCheck,
   getMonitoringStatus: IPC_CHANNELS.monitoringGetStatus,
@@ -335,8 +334,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   taskQueueRemoveTask: IPC_CHANNELS.taskQueueRemoveTask,
   taskQueueReorderQueue: IPC_CHANNELS.taskQueueReorderQueue,
   taskQueueClearQueue: IPC_CHANNELS.taskQueueClearQueue,
-  taskQueuePause: IPC_CHANNELS.taskQueuePause,
-  taskQueueResume: IPC_CHANNELS.taskQueueResume,
+  taskQueueSetPaused: IPC_CHANNELS.taskQueueSetPaused,
   taskQueueCancelCurrent: IPC_CHANNELS.taskQueueCancelCurrent,
   taskQueueGetTaskHistory: IPC_CHANNELS.taskQueueGetHistory,
   taskQueueGetMonitoringHistory: IPC_CHANNELS.taskQueueGetHistory,
@@ -366,8 +364,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
 
   // Web Access
   webAccessGetStatus: IPC_CHANNELS.webAccessGetStatus,
-  webAccessStart: IPC_CHANNELS.webAccessStart,
-  webAccessStop: IPC_CHANNELS.webAccessStop,
+  webAccessSetRunning: IPC_CHANNELS.webAccessSetRunning,
 }
 
 /** Event channels (ipcRenderer.on) — maps listener method name to channel */
@@ -436,8 +433,7 @@ export const WEB_DENIED_CHANNELS = new Set<string>([
   IPC_CHANNELS.sourcesGet,             // Single source with decrypted connection_config
   // Web access control (prevent web clients from modifying their own auth)
   IPC_CHANNELS.webAccessGetStatus,
-  IPC_CHANNELS.webAccessStart,
-  IPC_CHANNELS.webAccessStop,
+  IPC_CHANNELS.webAccessSetRunning,
 ])
 
 /** Settings keys that web clients must NOT read via db:getSetting */

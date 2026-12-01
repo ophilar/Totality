@@ -58,21 +58,10 @@ export function registerTaskQueueHandlers(): void {
     return { success: true }
   })
 
-  /**
-   * Pause the queue
-   */
-  createIpcHandler(IPC_CHANNELS.taskQueuePause, async () => {
-    console.log('[IPC taskQueue:pause] Queue paused')
-    service.pauseQueue()
-    return { success: true }
-  })
-
-  /**
-   * Resume the queue
-   */
-  createIpcHandler(IPC_CHANNELS.taskQueueResume, async () => {
-    console.log('[IPC taskQueue:resume] Queue resumed')
-    service.resumeQueue()
+  /** Set the requested pause state; service owns interruption and recovery. */
+  createValidatedIpcHandler(IPC_CHANNELS.taskQueueSetPaused, z.boolean(), async paused => {
+    if (paused) service.pauseQueue()
+    else service.resumeQueue()
     return { success: true }
   })
 
