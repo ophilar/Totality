@@ -1,10 +1,10 @@
-import type { AudioStreamInfo, MediaMetadata } from '../base/MediaProvider'
+import type { MediaMetadata } from '../base/MediaProvider'
 import type { MusicArtist, MusicAlbum, MusicTrack, AlbumType } from '../../types/database'
 import { buildFilePath, convertKodiImageUrl, type KodiMovieWithDetails, type KodiEpisodeWithDetails } from './KodiDatabaseSchema'
 import { parseTrackNumber, buildMusicFilePath, type KodiMusicArtistResult, type KodiMusicAlbumResult, type KodiMusicSongResult } from './KodiMusicDatabaseSchema'
 import { isLosslessCodec, parseKodiMoodString, guessCodecFromExtension } from '../base/MusicScannerUtils'
-import { normalizeVideoCodec, normalizeAudioCodec, normalizeResolution, normalizeHdrFormat, normalizeAudioChannels, hasObjectAudio } from '../../services/MediaNormalizer'
-import { estimateAudioBitrate, calculateAudioBitrateFromFile, selectBestAudioTrack } from '../utils/ProviderUtils'
+import { normalizeVideoCodec, normalizeAudioCodec, normalizeResolution, normalizeHdrFormat, normalizeAudioChannels } from '../../services/MediaNormalizer'
+import { calculateKodiFileBitrate, summarizeKodiAudio } from './KodiStreamMetadata'
 
 export interface KodiAudioStream {
   idFile: number
@@ -23,47 +23,6 @@ export class KodiDatabaseMetadataMapper {
 
   private artworkUrl(value: string | null | undefined): string | undefined {
     return this.providerType === 'kodi-local' ? convertKodiImageUrl(value) : value || undefined
-  }
-
-  private convertAudioStreams(
-    streams: KodiAudioStream[] | undefined,
-    title?: string,
-    totalBitrate?: number,
-    videoBitrate?: number
-  ): AudioStreamInfo[] {
-    if (!streams || streams.length === 0) return []
-
-    // Try to calculate audio bitrate from file if we have the data
-    const numTracks = streams.length
-    const calculatedBitrate = (totalBitrate && videoBitrate)
-      ? calculateAudioBitrateFromFile(totalBitrate, videoBitrate, numTracks)
-      : 0
-
-    return streams.map((stream, index) => {
-      const hasObjAudio = hasObjectAudio(stream.codec, null, title, null)
-      // Use calculated bitrate if reasonable, otherwise estimate
-      let bitrate = calculatedBitrate
-      if (bitrate <= 0 || bitrate > 20000) {
-        bitrate = estimateAudioBitrate(stream.codec, stream.channels)
-      }
-
-      return {
-        codec: normalizeAudioCodec(stream.codec) || 'Unknown',
-        channels: normalizeAudioChannels(stream.channels, undefined) || 2,
-        language: stream.language || undefined,
-        isDefault: index === 0,
-        bitrate,
-        hasObjectAudio: hasObjAudio,
-      }
-    })
-  }
-
-  private calculateBitrate(fileSizeBytes: number, durationSeconds: number): number {
-    if (!fileSizeBytes || !durationSeconds || durationSeconds <= 0) {
-      return 0
-    }
-    // bitrate (kbps) = (file_size_bytes * 8) / duration_seconds / 1000
-    return Math.round((fileSizeBytes * 8) / durationSeconds / 1000)
   }
 
   convertMovieToMetadata(movie: KodiMovieWithDetails, audioStreams?: KodiAudioStream[]): MediaMetadata {
@@ -85,16 +44,12 @@ export class KodiDatabaseMetadataMapper {
 
     // Get actual file size and calculate total bitrate
     const fileSize = this.getFileSize?.(filePath) ?? 0
-    const totalBitrate = this.calculateBitrate(fileSize, durationSeconds)
+    const totalBitrate = calculateKodiFileBitrate(fileSize, durationSeconds)
     // Estimate video portion (~90% of total)
     const videoBitrate = totalBitrate > 0 ? Math.round(totalBitrate * 0.90) : 0
 
     // Convert audio streams with object audio detection and calculated bitrate
-    const audioTracks = this.convertAudioStreams(audioStreams, movie.title, totalBitrate, videoBitrate)
-
-    // Find the best audio track (highest quality, prefer object audio)
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
+    const { audioTracks, bestAudio, hasAnyObjectAudio } = summarizeKodiAudio(audioStreams, movie.title, totalBitrate, videoBitrate, 'database')
 
     const audioCodec = bestAudio?.codec || normalizeAudioCodec(movie.audioCodec) || undefined
     const audioChannels = bestAudio?.channels || normalizeAudioChannels(movie.audioChannels, undefined) || undefined
@@ -156,15 +111,11 @@ export class KodiDatabaseMetadataMapper {
 
     // Get actual file size and calculate total bitrate
     const fileSize = this.getFileSize?.(filePath) ?? 0
-    const totalBitrate = this.calculateBitrate(fileSize, durationSeconds)
+    const totalBitrate = calculateKodiFileBitrate(fileSize, durationSeconds)
     const videoBitrate = totalBitrate > 0 ? Math.round(totalBitrate * 0.90) : 0
 
     // Convert audio streams with object audio detection and calculated bitrate
-    const audioTracks = this.convertAudioStreams(audioStreams, episode.title, totalBitrate, videoBitrate)
-
-    // Find the best audio track
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
+    const { audioTracks, bestAudio, hasAnyObjectAudio } = summarizeKodiAudio(audioStreams, episode.title, totalBitrate, videoBitrate, 'database')
 
     const audioCodec = bestAudio?.codec || normalizeAudioCodec(episode.audioCodec) || undefined
     const audioChannels = bestAudio?.channels || normalizeAudioChannels(episode.audioChannels, undefined) || undefined
