@@ -49,12 +49,15 @@ test('benchmark coverage distinguishes policy outcomes from failed or unavailabl
   assert.equal(classifyBenchmarkArm({ taskStatus: 'cancelled' }), 'failed')
 })
 
-test('paired measurement deltas require independent complete evidence and stable capabilities', () => {
-  const empty = { taskStatus: 'completed', decision: 'sample_required', complete: true, cacheKey: 'empty', capabilityFingerprint: 'gpu', candidateCount: 5, elapsedMs: 100 }
-  const learned = { ...empty, cacheKey: 'learned', candidateCount: 3, elapsedMs: 70 }
+test('paired measurement deltas require independent complete evidence, stable capabilities and intended calibration snapshots', () => {
+  const empty = { taskStatus: 'completed', decision: 'sample_required', complete: true, cacheKey: 'empty', capabilityFingerprint: 'gpu',
+    expectedCalibrationFingerprint: 'empty-profile', calibrationFingerprint: 'empty-profile', candidateCount: 5, elapsedMs: 100 }
+  const learned = { ...empty, cacheKey: 'learned', expectedCalibrationFingerprint: 'learned-profile', calibrationFingerprint: 'learned-profile', candidateCount: 3, elapsedMs: 70 }
   assert.deepEqual(compareBenchmarkMeasurements(empty, learned), { comparable: true, candidates: -2, elapsedMs: -30 })
   for (const change of [{ complete: false }, { cacheKey: undefined }, { cacheKey: 'empty' }, { capabilityFingerprint: undefined },
-    { capabilityFingerprint: 'other' }, { taskStatus: 'failed' }, { decision: 'measurement_failed' }, { decision: 'insufficient_evidence' }]) {
+    { capabilityFingerprint: 'other' }, { taskStatus: 'failed' }, { decision: 'measurement_failed' }, { decision: 'insufficient_evidence' },
+    { expectedCalibrationFingerprint: undefined }, { calibrationFingerprint: undefined }, { calibrationFingerprint: 'empty-profile' },
+    { expectedCalibrationFingerprint: 'empty-profile', calibrationFingerprint: 'empty-profile' }]) {
     assert.deepEqual(compareBenchmarkMeasurements(empty, { ...learned, ...change }), { comparable: false, candidates: null, elapsedMs: null })
   }
 })

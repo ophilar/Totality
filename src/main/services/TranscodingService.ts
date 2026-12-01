@@ -359,6 +359,8 @@ export interface ShowTranscodePreflight {
   episodeCount: number
   compatible: boolean
   capabilityFingerprint?: string
+  /** Identifies the calibration snapshot consumed by this preflight. */
+  calibrationFingerprint?: string
   userApproved?: boolean
   approvedAt?: string
   approvalFingerprint?: string
@@ -1471,6 +1473,7 @@ export class TranscodingService {
       episodeCount: episodes.length,
       compatible: results.some(episode => episode.compatible),
       capabilityFingerprint,
+      calibrationFingerprint,
       userApproved: false,
       episodes: results,
       estimatedSavingsBytes: planMetrics.totalEstimatedSavingsBytes,

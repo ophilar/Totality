@@ -72,6 +72,10 @@ export function compareBenchmarkMeasurements(empty, learned) {
   const comparable = empty.taskStatus === 'completed' && learned.taskStatus === 'completed' &&
     empty.complete && learned.complete && empty.cacheKey && learned.cacheKey && empty.cacheKey !== learned.cacheKey &&
     empty.capabilityFingerprint && empty.capabilityFingerprint === learned.capabilityFingerprint &&
+    empty.expectedCalibrationFingerprint && learned.expectedCalibrationFingerprint &&
+    empty.expectedCalibrationFingerprint !== learned.expectedCalibrationFingerprint &&
+    empty.calibrationFingerprint === empty.expectedCalibrationFingerprint &&
+    learned.calibrationFingerprint === learned.expectedCalibrationFingerprint &&
     ![empty, learned].some(arm => ['failed', 'unavailable'].includes(classifyBenchmarkArm(arm)))
   return {
     comparable: Boolean(comparable),
