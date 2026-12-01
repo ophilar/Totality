@@ -6,7 +6,9 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { getTaskQueueService } from '../services/TaskQueueService'
 import { validateInput, TaskDefinitionSchema, NonEmptyStringSchema } from '../validation/schemas'
 import { z } from 'zod'
-import { createIpcHandler } from './utils/createHandler'
+import { createIpcHandler, createValidatedIpcHandler } from './utils/createHandler'
+
+const HistoryScopeSchema = z.enum(['task', 'monitoring'])
 
 export function registerTaskQueueHandlers(): void {
   const service = getTaskQueueService()
@@ -82,33 +84,14 @@ export function registerTaskQueueHandlers(): void {
     return { success: true }
   })
 
-  /**
-   * Get task history
-   */
-  createIpcHandler(IPC_CHANNELS.taskQueueGetTaskHistory, async () => {
-    return service.getTaskHistory()
+  /** Read and clear one explicitly selected history. */
+  createValidatedIpcHandler(IPC_CHANNELS.taskQueueGetHistory, HistoryScopeSchema, async scope => {
+    return scope === 'task' ? service.getTaskHistory() : service.getMonitoringHistory()
   })
 
-  /**
-   * Get monitoring history
-   */
-  createIpcHandler(IPC_CHANNELS.taskQueueGetMonitoringHistory, async () => {
-    return service.getMonitoringHistory()
-  })
-
-  /**
-   * Clear task history
-   */
-  createIpcHandler(IPC_CHANNELS.taskQueueClearTaskHistory, async () => {
-    service.clearTaskHistory()
-    return { success: true }
-  })
-
-  /**
-   * Clear monitoring history
-   */
-  createIpcHandler(IPC_CHANNELS.taskQueueClearMonitoringHistory, async () => {
-    service.clearMonitoringHistory()
+  createValidatedIpcHandler(IPC_CHANNELS.taskQueueClearHistory, HistoryScopeSchema, async scope => {
+    if (scope === 'task') service.clearTaskHistory()
+    else service.clearMonitoringHistory()
     return { success: true }
   })
 

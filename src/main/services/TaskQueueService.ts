@@ -471,9 +471,9 @@ export class TaskQueueService {
    * Clear task history
    */
   clearTaskHistory(): void {
+    getDatabase().clearTaskHistory()
     this.taskHistory = []
     this.completedTasks = []
-    try { getDatabase().clearTaskHistory() } catch (err) { console.error('[TaskQueue] Failed to clear task history:', err) }
     this.emitHistoryUpdate()
     this.emitQueueUpdate()
   }
@@ -482,8 +482,8 @@ export class TaskQueueService {
    * Clear monitoring history
    */
   clearMonitoringHistory(): void {
+    getDatabase().clearActivityLog('monitoring')
     this.monitoringHistory = []
-    try { getDatabase().clearActivityLog('monitoring') } catch (err) { console.error('[TaskQueue] Failed to clear monitoring history:', err) }
     this.emitHistoryUpdate()
   }
 
