@@ -158,7 +158,7 @@ export function Sidebar({ onOpenAbout, onAddSource, isCollapsed, onToggleCollaps
       setLoadingLibraries(prev => new Set(prev).add(sourceId))
       try {
         // Get libraries with enabled status
-        const libsWithStatus = await window.electronAPI.sourcesGetLibrariesWithStatus(sourceId)
+        const libsWithStatus = await window.electronAPI.sourcesGetLibraries(sourceId)
         // Store all libraries for managing
         setAllSourceLibraries(prev => new Map(prev).set(sourceId, libsWithStatus))
         // Filter to only show enabled ones in the normal view

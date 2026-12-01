@@ -1842,7 +1842,7 @@ export class PlexProvider implements MediaProvider {
       const existingTrackIds = new Set(
         (db.getMusicTracks({ sourceId: this.sourceId, libraryId }) as Array<{ provider_id?: string }>)
           .map((t: { provider_id?: string }) => t.provider_id)
-          .filter(Boolean)
+          .filter((id): id is string => Boolean(id))
       )
 
       // Helper to process an album
