@@ -1554,6 +1554,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         color_space: videoStream.ColorSpace,
         video_profile: videoStream.Profile,
         video_level: videoStream.Level,
+        dolby_vision_profile: parseDolbyVisionProfile(videoStream.Profile, videoStream.DisplayTitle, videoStream.Title),
         audio_profile: audioStream.Profile,
         audio_sample_rate: normalizeSampleRate(audioStream.SampleRate),
         has_object_audio: hasObjectAudio(
@@ -1577,8 +1578,6 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
     // Pick the best version for parent MediaItem (highest resolution tier, then HDR, then bitrate)
     const best = versions.reduce((a, b) => scoreVersion(b) > scoreVersion(a) ? b : a)
-    const bestVideoStream = item.MediaSources?.find(source => source.Path === best.file_path)?.MediaStreams?.find(stream => stream.Type === 'Video')
-    const dolbyVisionProfile = parseDolbyVisionProfile(bestVideoStream?.Profile, bestVideoStream?.DisplayTitle, bestVideoStream?.Title)
 
     const isEpisode = item.Type === 'Episode'
 
@@ -1640,7 +1639,6 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         season_number: item.ParentIndexNumber,
         episode_number: item.IndexNumber,
         ...projectVersionMetadata(best),
-        dolby_vision_profile: dolbyVisionProfile,
         version_count: versions.length,
         imdb_id: item.ProviderIds?.Imdb,
         tmdb_id: item.ProviderIds?.Tmdb,

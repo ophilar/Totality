@@ -287,6 +287,7 @@ export interface MediaItemVersion {
   color_space?: string
   video_profile?: string
   video_level?: number
+  dolby_vision_profile?: number | null // 0: confirmed absent; null: unknown
 
   // Enhanced audio quality metadata
   audio_profile?: string

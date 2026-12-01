@@ -21,6 +21,7 @@ export function projectVersionMetadata(version: Omit<MediaItemVersion, 'id' | 'm
     color_space: version.color_space,
     video_profile: version.video_profile,
     video_level: version.video_level,
+    dolby_vision_profile: version.dolby_vision_profile,
     audio_profile: version.audio_profile,
     audio_sample_rate: version.audio_sample_rate,
     has_object_audio: version.has_object_audio,
