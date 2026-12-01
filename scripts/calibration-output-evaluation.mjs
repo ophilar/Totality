@@ -85,6 +85,24 @@ export function compareBenchmarkMeasurements(empty, learned) {
   }
 }
 
+/** Compare observed candidate identities, not merely the published prior or selected output. */
+export function compareBenchmarkSearch(empty, learned, sourceSha256) {
+  if (!compareBenchmarkMeasurements(empty, learned).comparable || !sourceSha256 ||
+      [empty, learned].some(arm => arm.measurementSourceSha256 !== sourceSha256)) return { status: 'unavailable' }
+  const sequence = arm => {
+    if (!Array.isArray(arm.candidates) || !arm.candidates.length || arm.candidateCount !== arm.candidates.length) return undefined
+    if (arm.candidates.some(candidate => !candidate || typeof candidate.encoder !== 'string' || !candidate.encoder ||
+      typeof candidate.preset !== 'string' || !candidate.preset || !Number.isInteger(candidate.quality) ||
+      (candidate.gpuId !== undefined && typeof candidate.gpuId !== 'string'))) return undefined
+    return arm.candidates.map(candidate => JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset, candidate.quality]))
+  }
+  const baseline = sequence(empty), prior = sequence(learned)
+  if (!baseline || !prior) return { status: 'unavailable' }
+  const firstDifference = baseline.findIndex((identity, index) => identity !== prior[index])
+  const divergence = firstDifference >= 0 ? firstDifference : baseline.length !== prior.length ? baseline.length : null
+  return { status: divergence === null ? 'unchanged' : 'changed', firstProbeChanged: baseline[0] !== prior[0], firstDifferenceIndex: divergence }
+}
+
 function mean(values) { return values.reduce((sum, value) => sum + value, 0) / values.length }
 
 /** Independent CLI metric check, intentionally outside the production sampler.

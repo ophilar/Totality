@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { randomInt, randomUUID, createHash } from 'node:crypto'
 import { _electron as electron, chromium } from 'playwright'
 import sharp from 'sharp'
-import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, evaluateBenchmarkOutput, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
+import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, compareBenchmarkSearch, evaluateBenchmarkOutput, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
 import { startResourceSampler } from './benchmark-resources.mjs'
 import { reclaimBenchmarkInputCopies } from './calibration-benchmark-cleanup.mjs'
 
@@ -685,7 +685,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
             pair.arms[arm] = { elapsedMs: Math.round(performance.now() - started), taskStatus: task.status, error: task.error,
               preflightId: saved?.result?.preflightId, capabilityFingerprint: saved?.result?.capabilityFingerprint,
               expectedCalibrationFingerprint, calibrationFingerprint: saved?.result?.calibrationFingerprint,
-              cacheKey: measurement?.cacheKey, complete: cache?.complete ?? false, decision: plan?.decisionStatus,
+              cacheKey: measurement?.cacheKey, measurementSourceSha256: cache?.sourceSha256, complete: cache?.complete ?? false, decision: plan?.decisionStatus,
               reason: plan?.reason, estimatedSavingsBytes: plan?.estimatedSavingsBytes, selected, candidates,
               playbackTarget: plan?.targetProfile, plannedPlaybackCompatibility: plan?.targetCompatibility,
               resources: await endResources(),
@@ -748,6 +748,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
           if (empty.capabilityFingerprint && prior.capabilityFingerprint) {
             assert.equal(empty.capabilityFingerprint, prior.capabilityFingerprint, 'Device environment changed between paired runs')
           }
+          pair.searchComparison = compareBenchmarkSearch(empty, prior, pair.sourceSha256)
           const measurementDelta = compareBenchmarkMeasurements(empty, prior)
           pair.delta = { ...measurementDelta,
             actualSavingsBytes: Number.isFinite(prior.execution?.actualSavingsBytes) && Number.isFinite(empty.execution?.actualSavingsBytes)
@@ -769,6 +770,12 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
       independentPassed: arms.filter(arm => arm.execution?.independent?.status === 'passed').length,
       independentUnavailable: arms.filter(arm => arm.execution?.independent?.status === 'unavailable').length,
       independentFailed: arms.filter(arm => ['failed', 'quality_failed'].includes(arm.execution?.independent?.status)).length }
+    report.searchCoverage = {
+      changed: report.pairs.filter(pair => pair.searchComparison?.status === 'changed').length,
+      unchanged: report.pairs.filter(pair => pair.searchComparison?.status === 'unchanged').length,
+      unavailable: report.pairs.filter(pair => !pair.searchComparison || pair.searchComparison.status === 'unavailable').length,
+      firstProbeChanged: report.pairs.filter(pair => pair.searchComparison?.firstProbeChanged === true).length,
+    }
     report.playbackCoverage = playbackContexts.map(context => {
       const matchingPairs = report.pairs.filter(pair => pair.targetProfileId === context.targetProfileId && pair.playbackPolicy === context.playbackPolicy)
       const outcomes = matchingPairs.flatMap(pair => Object.values(pair.arms))
