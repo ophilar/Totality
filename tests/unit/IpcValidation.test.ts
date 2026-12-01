@@ -24,6 +24,7 @@ import {
   JellyfinApiKeyAuthSchema,
   CompletenessFilterSchema,
   ScanModeSchema,
+  LibraryEnabledBatchSchema,
   JellyfinEmbyProviderSchema,
   JellyfinCredentialsAuthSchema,
   LocalFolderConfigSchema,
@@ -594,5 +595,15 @@ describe('ScanModeSchema', () => {
     expect(ScanModeSchema.parse('full')).toBe('full')
     expect(ScanModeSchema.parse('incremental')).toBe('incremental')
     for (const invalid of [undefined, null, '', true, 'targeted', {}]) expect(ScanModeSchema.safeParse(invalid).success).toBe(false)
+  })
+})
+
+describe('LibraryEnabledBatchSchema', () => {
+  it('validates complete, unique library updates before persistence', () => {
+    const library = { id: 'lib-1', name: 'Movies', type: 'movie', enabled: true }
+    expect(LibraryEnabledBatchSchema.parse([library])).toEqual([library])
+    for (const invalid of [[library, library], [{ ...library, enabled: 'true' }], [{ ...library, id: '' }], [{ ...library, type: '' }], [{ id: 'lib-1', enabled: true }], [{ ...library, lastScanAt: '2026-12-01' }]]) {
+      expect(LibraryEnabledBatchSchema.safeParse(invalid).success).toBe(false)
+    }
   })
 })
