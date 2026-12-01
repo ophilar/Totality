@@ -11,7 +11,7 @@ describe('shared media server connection probe', () => {
   ] as const
 
   it.each(providers)('retains provider URL, request options and response mapping (%s)', async (service, endpoint) => {
-    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ServerName: 'Server', Id: 'id-1', Version: '1.2.3' })))
+    const request = vi.fn(async () => new Response(JSON.stringify({ ServerName: 'Server', Id: 'id-1', Version: '1.2.3' })))
     vi.stubGlobal('fetch', request)
     for (const url of ['http://localhost:8096', 'http://localhost:8096/']) {
       expect(await service.testServerUrl(url)).toEqual({ success: true, serverName: 'Server', serverId: 'id-1', version: '1.2.3' })
