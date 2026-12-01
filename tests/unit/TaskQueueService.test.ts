@@ -240,6 +240,31 @@ describe('TaskQueueService', () => {
       await service.loadPersistedHistory(undefined, true)
     })
 
+    it('reclaims historical orphan calibration checkpoints while keeping owned and unrelated settings', async () => {
+      const db = getDatabase()
+      const prefix = 'optimization.calibration.'
+      const live = service.addTask({ type: 'optimization-calibration', label: 'Pending calibration' })
+      const old = 'task_1234567890_abcd'
+      const unknown = prefix + old + '.diagnostics'
+      const unrelated = 'transcoding.preflight.keep'
+      for (const key of [prefix + live, prefix + old, unknown, unrelated]) await db.setSetting(key, 'saved')
+      db.saveTaskHistory({ taskId: old, type: 'optimization-calibration', label: 'Old calibration', status: 'failed', createdAt: new Date().toISOString() })
+      const pending = db.getPendingTasks().map(task => ({
+        taskId: task.taskId, type: task.type, label: task.label, createdAt: task.createdAt,
+        payload: JSON.parse(task.payloadJson!),
+      }))
+      database.exec("CREATE TRIGGER reject_checkpoint_delete BEFORE DELETE ON settings WHEN OLD.key = 'optimization.calibration.task_1234567890_abcd' BEGIN SELECT RAISE(ABORT, 'checkpoint deletion rejected'); END")
+      expect(() => db.savePendingTasks(pending, true)).toThrow('checkpoint deletion rejected')
+      expect(await db.getSetting(prefix + old)).toBe('saved')
+      expect(db.getPendingTasks().map(task => task.taskId)).toEqual([live])
+      database.exec('DROP TRIGGER reject_checkpoint_delete')
+      db.savePendingTasks(pending, true)
+      expect(await db.getSetting(prefix + old)).toBeNull()
+      for (const key of [prefix + live, unknown, unrelated]) expect(await db.getSetting(key)).toBe('saved')
+      expect(db.getTaskHistory().map(task => task.taskId)).toContain(old)
+      expect(db.getPendingTasks().map(task => task.taskId)).toEqual([live])
+    })
+
     it('preserves every queued task when a reorder contains duplicate or missing IDs', () => {
       const first = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'A' })
       const second = service.addTask({ type: 'source-scan', sourceId: 'b', label: 'B' })
