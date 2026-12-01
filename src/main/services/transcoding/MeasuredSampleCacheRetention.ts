@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { APP_CONFIG } from '@main/config'
+import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../MeasuredOptimizationPolicy'
 const HASH_DIRECTORY = /^[a-f0-9]{64}$/
 
 /** Only account for ordinary files and directories. Never traverse symbolic links. */
@@ -69,9 +70,9 @@ export interface MeasuredSampleRetentionOptions {
 }
 
 /**
- * Cache-only retention. Never delete source media, user files, incomplete
- * measurements, or samples referenced by a saved review/queued task.
- * Eviction means a completed measurement must be regenerated on next use.
+ * Cache-only retention. Never delete source media, user files, current incomplete
+ * measurements, or samples referenced by a saved review/checkpoint/queued task.
+ * Unowned measurements from older incompatible policies cannot be reused.
  */
 export async function pruneMeasuredSampleCache(options: MeasuredSampleRetentionOptions): Promise<{ removed: number; reclaimedBytes: number }> {
   const { root, records, protectedKeys, settingPrefix, deleteRecord } = options
@@ -86,7 +87,7 @@ export async function pruneMeasuredSampleCache(options: MeasuredSampleRetentionO
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { removed: 0, reclaimedBytes: 0 }
     throw error
   }
-  const candidates: Array<{ key: string; directory: string; bytes: number; mtimeMs: number; orphan: boolean }> = []
+  const candidates: Array<{ key: string; directory: string; bytes: number; mtimeMs: number; orphan: boolean; obsolete: boolean }> = []
   let totalBytes = 0
   for (const entry of entries) {
     // The cache owns only hash-named real directories; everything else is ignored.
@@ -97,17 +98,22 @@ export async function pruneMeasuredSampleCache(options: MeasuredSampleRetentionO
     const recordKey = `${settingPrefix}${entry.name}`
     const raw = records[recordKey]
     let complete = false
+    let obsolete = false
     if (raw) {
       try {
-        const record = JSON.parse(raw) as { cacheKey?: string; complete?: boolean }
+        const record = JSON.parse(raw) as { cacheKey?: string; complete?: boolean; version?: number; searchVersion?: number }
         complete = record.cacheKey === entry.name && record.complete === true
+        obsolete = record.cacheKey === entry.name && typeof record.version === 'number' && Number.isInteger(record.version) &&
+          typeof record.searchVersion === 'number' && Number.isInteger(record.searchVersion) &&
+          record.version <= MEASUREMENT_VERSION && record.searchVersion <= OPTIMIZATION_SEARCH_VERSION &&
+          (record.version < MEASUREMENT_VERSION || record.searchVersion < OPTIMIZATION_SEARCH_VERSION)
       } catch {
         // Unparseable records are preserved until explicitly invalidated.
       }
     }
     const orphan = raw === undefined
-    if ((orphan || complete) && !protectedKeys.has(entry.name)) {
-      candidates.push({ key: entry.name, directory, bytes, mtimeMs: metadata.mtimeMs, orphan })
+    if ((orphan || complete || obsolete) && !protectedKeys.has(entry.name)) {
+      candidates.push({ key: entry.name, directory, bytes, mtimeMs: metadata.mtimeMs, orphan, obsolete })
     }
   }
   candidates.sort((left, right) => left.mtimeMs - right.mtimeMs)
@@ -117,7 +123,7 @@ export async function pruneMeasuredSampleCache(options: MeasuredSampleRetentionO
     const ageMs = now - candidate.mtimeMs
     const expired = ageMs >= policy.maxAgeMs
     const overBudget = totalBytes > maxBytes && ageMs >= policy.minEvictionAgeMs
-    if (!options.force && !expired && !(candidate.orphan && ageMs >= policy.minEvictionAgeMs) && !overBudget) continue
+    if (!options.force && !candidate.obsolete && !expired && !(candidate.orphan && ageMs >= policy.minEvictionAgeMs) && !overBudget) continue
     if (options.isActive?.(candidate.key)) continue
     if (!candidate.orphan) await deleteRecord(`${settingPrefix}${candidate.key}`)
     await fs.rm(candidate.directory, { recursive: true, force: true })
