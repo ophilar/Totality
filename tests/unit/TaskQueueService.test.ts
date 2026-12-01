@@ -238,8 +238,10 @@ describe('TaskQueueService', () => {
       expect(await db.getSetting(unrelated)).toBe('saved')
       expect(db.getTaskHistory().map(task => task.taskId).sort()).toEqual([...ids].sort())
       expect(db.getPendingTasks().map(task => task.taskId)).toEqual([ids[4]])
-      // Synchronize the in-memory queue with the committed test snapshot.
+      // Restore the committed test snapshot into a fresh service, as on application restart.
+      service = new TaskQueueService()
       await service.loadPersistedHistory(undefined, true)
+      expect(service.getQueueState().queue.map(task => task.id)).toEqual([ids[4]])
     })
 
     it('reclaims historical orphan calibration checkpoints while keeping owned and unrelated settings', async () => {
