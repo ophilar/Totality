@@ -101,3 +101,14 @@ describe('TV count RPC', () => {
     expect(Object.keys(IPC_CHANNELS).filter(key => /^(dbCountTVShows|dbCountTVEpisodes)$/.test(key))).toEqual([])
   })
 })
+
+describe('explicit source scan modes', () => {
+  it('keeps library and all-source scan contracts while protecting targeted file scans', () => {
+    expect(RPC_CHANNEL_MAP.sourcesScanLibrary).toBe(IPC_CHANNELS.sourcesScanLibrary)
+    expect(RPC_CHANNEL_MAP.sourcesScanAll).toBe(IPC_CHANNELS.sourcesScanAll)
+    expect(WEB_DENIED_CHANNELS.has(IPC_CHANNELS.sourcesScanLibrary)).toBe(false)
+    expect(WEB_DENIED_CHANNELS.has(IPC_CHANNELS.sourcesScanAll)).toBe(false)
+    expect(WEB_DENIED_CHANNELS.has(IPC_CHANNELS.sourcesScanItem)).toBe(true)
+    expect(Object.keys(IPC_CHANNELS).filter(key => /^(sourcesScanLibraryIncremental|sourcesScanAllIncremental)$/.test(key))).toEqual([])
+  })
+})
