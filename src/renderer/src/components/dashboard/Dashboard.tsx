@@ -215,8 +215,8 @@ export function Dashboard({
         window.electronAPI.getMediaItems({ needsUpgrade: true, type: 'movie', sortBy: 'title', sortOrder: 'asc', sourceId }),
         window.electronAPI.getMediaItems({ needsUpgrade: true, type: 'episode', sortBy: 'title', sortOrder: 'asc', sourceId }),
         window.electronAPI.musicGetAlbumsNeedingUpgrade({ sourceId }),
-        window.electronAPI.collectionsGetIncomplete(sourceId),
-        window.electronAPI.seriesGetIncomplete(sourceId),
+        window.electronAPI.collectionsListCompleteness('incomplete', sourceId),
+        window.electronAPI.seriesListCompleteness('incomplete', sourceId),
         window.electronAPI.musicGetAllArtistCompleteness(sourceId),
         // Exclusions (12-15)
         window.electronAPI.getExclusions('collection_movie'),

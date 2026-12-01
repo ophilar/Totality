@@ -976,7 +976,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
               if (!requestId) return
               const shouldPause = preflightOperationState !== 'paused'
               setPreflightOperationState(shouldPause ? 'pausing' : 'running')
-              void (shouldPause ? window.electronAPI.taskQueuePause() : window.electronAPI.taskQueueResume()).then(() => {
+              void window.electronAPI.taskQueueSetPaused(shouldPause).then(() => {
                 logOptimizationDiagnostic('TVOptimizationUI', 'info', shouldPause ? 'preflight.pause.requested' : 'preflight.resume.requested', { requestId, taskId: activePreflightTaskId.current })
               }).catch(error => {
                 logOptimizationDiagnostic('TVOptimizationUI', 'error', 'preflight.pause-control.failed', { requestId, error: describeDiagnosticError(error) })
