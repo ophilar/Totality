@@ -1,0 +1,42 @@
+name: Packaged dependency deduplication candidate
+on:
+  push:
+    branches:
+      - 'maintenance/0.9.0-packaging-dedup'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+      - name: Resolve consolidated dependencies
+        shell: pwsh
+        run: |
+          Copy-Item package-lock.json "$env:RUNNER_TEMP/original-lock.json"
+          npm install --package-lock-only --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Export npm-resolved lock delta
+        shell: pwsh
+        run: |
+          node -e "const fs=require('fs'); const before=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/original-lock.json')); const after=JSON.parse(fs.readFileSync('package-lock.json')); const delta={remove:Object.keys(before.packages).filter(k=>!(k in after.packages)),change:Object.entries(after.packages).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(before.packages[k]))}; const emit=(kind,obj)=>{const s=JSON.stringify(obj); for(let i=0;i<s.length;i+=4000) console.log('RESOLVED_'+kind+'_'+i+' '+s.slice(i,i+4000));}; emit('MANIFEST',JSON.parse(fs.readFileSync('package.json'))); emit('DELTA',delta);"
+      - run: npm ci
+      - name: Verify consolidated coverage tooling
+        run: npm run test:coverage
+      - run: npm run build
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Inspect packaged dependency footprint
+        shell: pwsh
+        run: |
+          Get-ChildItem release -Recurse -File | Where-Object { $_.Name -eq 'app.asar' -or $_.Extension -eq '.exe' -and $_.Name -like '*Setup*' } | ForEach-Object { Write-Output ("ARTIFACT_BYTES " + $_.Name + " " + $_.Length) }
+          node --input-type=module -e "import { listPackage } from '@electron/asar'; const files=listPackage('release/win-unpacked/resources/app.asar'); console.log('PACKAGED_MODULES '+JSON.stringify([...new Set(files.map(p=>p.replaceAll(String.fromCharCode(92),'/').match(/^\/node_modules\/((?:@[^/]+\/)?[^/]+)/)?.[1]).filter(Boolean))].sort()));"
+      - name: Security audit
+        if: always()
+        run: npm audit --audit-level=critical
