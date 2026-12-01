@@ -5,7 +5,8 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels'
 
 import { getLiveMonitoringService } from '../services/LiveMonitoringService'
 import { validateInput, MonitoringConfigSchema, SourceIdSchema } from '../validation/schemas'
-import { createIpcHandler } from './utils/createHandler'
+import { createIpcHandler, createValidatedIpcHandler } from './utils/createHandler'
+import { z } from 'zod'
 
 export function registerMonitoringHandlers(): void {
   const service = getLiveMonitoringService()
@@ -26,21 +27,10 @@ export function registerMonitoringHandlers(): void {
     return { success: true }
   })
 
-  /**
-   * Start live monitoring
-   */
-  createIpcHandler(IPC_CHANNELS.monitoringStart, async () => {
-    console.log('[IPC monitoring:start] Live monitoring started')
-    service.start()
-    return { success: true }
-  })
-
-  /**
-   * Stop live monitoring
-   */
-  createIpcHandler(IPC_CHANNELS.monitoringStop, async () => {
-    console.log('[IPC monitoring:stop] Live monitoring stopped')
-    service.stop()
+  /** Set the requested monitoring state. Await asynchronous startup. */
+  createValidatedIpcHandler(IPC_CHANNELS.monitoringSetActive, z.boolean(), async active => {
+    if (active) await service.start()
+    else service.stop()
     return { success: true }
   })
 

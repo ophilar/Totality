@@ -363,8 +363,7 @@ export function GeneralTab() {
                     setWebAccessError('Set a PIN before the web server can start.')
                     return
                   }
-                  if (checked) await window.electronAPI.webAccessStart()
-                  else await window.electronAPI.webAccessStop()
+                  await window.electronAPI.webAccessSetRunning(checked)
                   await loadWebStatus()
                 } catch (error) {
                   setWebAccessError(error instanceof Error ? error.message : String(error))
@@ -447,7 +446,7 @@ export function GeneralTab() {
                       try {
                         await window.electronAPI.setSetting(SETTING_KEYS.web_access_pin, webPin)
                         if (webEnabled && !webRunning) {
-                          await window.electronAPI.webAccessStart()
+                          await window.electronAPI.webAccessSetRunning(true)
                           await loadWebStatus()
                         }
                       } catch (error) {
