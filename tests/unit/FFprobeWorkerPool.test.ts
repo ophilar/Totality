@@ -6,7 +6,8 @@ import path from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { build } from 'esbuild'
+import { build } from 'vite'
+import { ffprobeWorkerBuild } from '../../buildFFprobeWorker'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { FFprobeWorkerPool } from '../../src/main/services/FFprobeWorkerPool'
 
@@ -20,11 +21,8 @@ describe('FFprobeWorkerPool', () => {
     workerBuildDirectory = await mkdtemp(path.join(tmpdir(), 'totality-ffprobe-worker-'))
     workerScriptPath = path.join(workerBuildDirectory, 'ffprobe-worker.cjs')
     await build({
-      entryPoints: [path.resolve('src/main/workers/ffprobe-worker.ts')],
-      outfile: workerScriptPath,
-      bundle: true,
-      platform: 'node',
-      format: 'cjs',
+      ...ffprobeWorkerBuild(workerBuildDirectory),
+      configFile: false,
     })
   })
 
