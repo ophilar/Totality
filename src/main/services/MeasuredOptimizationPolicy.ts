@@ -9,7 +9,7 @@ import { normalizeVideoCodec } from './MediaNormalizer'
 export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
 
 export const MEASUREMENT_VERSION = 20
-export const OPTIMIZATION_SEARCH_VERSION = 14
+export const OPTIMIZATION_SEARCH_VERSION = 15
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
 export const VMAF_LOW_PERCENTILE = 0.05
@@ -302,13 +302,26 @@ export function candidateEncodingKey(candidate: CandidateEncodingParameters): st
   return JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset, candidate.quality])
 }
 
+/** Shared eligibility and ranking for already scoped calibration priors. */
+export function selectCalibrationPrior(entries: readonly OptimizationCalibrationEntry[], profile: OptimizationQualityProfile,
+  targetCodec: OptimizationVideoCodec, maximumOutputBytesPerSecond: number,
+  device: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId'>, presets: readonly string[], qualities: readonly number[]): OptimizationCalibrationEntry | undefined {
+  return entries.filter(entry => entry.targetCodec === targetCodec &&
+    candidateDeviceKey(entry) === candidateDeviceKey(device) && presets.includes(entry.preset) &&
+    Number.isInteger(entry.quality) && entry.quality >= Math.min(...qualities) && entry.quality <= Math.max(...qualities) &&
+    calibrationEntrySupportsProfile(entry, profile) && entry.outputBytesPerSecond < maximumOutputBytesPerSecond)
+    .sort((a, b) => a.outputBytesPerSecond - b.outputBytesPerSecond ||
+      (a.encodingMsPerSecond ?? Infinity) - (b.encodingMsPerSecond ?? Infinity) ||
+      a.preset.localeCompare(b.preset) || b.quality - a.quality)[0]
+}
+
 /** Returns the next measurement batch for adaptive search across the configured encoder and preset domain. */
 export function nextCandidateSearch(
   domainCatalogue: CandidateEncodingParameters[],
   measuredCandidates: MeasuredCandidate[],
   profile: OptimizationQualityProfile,
   maxCandidatesPerPreset = MAX_MEASURED_CANDIDATES_PER_PRESET,
-  calibrationEntries: OptimizationCalibrationEntry[] = [],
+  calibrationPrior?: { entries: readonly OptimizationCalibrationEntry[]; targetCodec: OptimizationVideoCodec; maximumOutputBytesPerSecond: number },
 ): CandidateEncodingParameters[] {
   const presets = [...new Map(domainCatalogue.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
   const evaluation = (candidate: MeasuredCandidate) => evaluateMeasuredCandidates(profile, [candidate])[0]
@@ -324,10 +337,9 @@ export function nextCandidateSearch(
       const untested = (values: number[]) => values.filter(quality => !tested.has(quality)).map(quality => ({ ...presetCandidate, quality }))
       if (measured.length >= maxCandidatesPerPreset) continue
       if (measured.length === 0) {
-        const prior = calibrationEntries.filter(entry =>
-          calibrationEntrySupportsProfile(entry, profile) && candidateFamilyKey(entry) === familyKey && Number.isInteger(entry.quality) &&
-          entry.quality >= qualities[0] && entry.quality <= qualities[qualities.length - 1]
-        ).sort((left, right) => left.outputBytesPerSecond - right.outputBytesPerSecond || (left.encodingMsPerSecond ?? Infinity) - (right.encodingMsPerSecond ?? Infinity) || right.quality - left.quality)[0]
+        const prior = calibrationPrior
+          ? selectCalibrationPrior(calibrationPrior.entries, profile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, presetCandidate, [presetCandidate.preset], qualities)
+          : undefined
         const middle = qualities[Math.floor((qualities.length - 1) / 2)]
         return untested([prior?.quality ?? middle])
       }
@@ -382,15 +394,7 @@ export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encode
     // Retain the one-preset-per-device automatic budget. A scoped, validated
     // prior can choose that preset, but never authorize the current encode.
     const prior = encoderPolicy === 'automatic' && automaticPrior
-      ? automaticPrior.entries.filter(entry => entry.targetCodec === targetCodec &&
-        candidateDeviceKey(entry) === candidateDeviceKey({ encoder, gpuId }) &&
-        presets.includes(entry.preset) && Number.isInteger(entry.quality) &&
-        entry.quality >= Math.min(...qualities) && entry.quality <= Math.max(...qualities) &&
-        calibrationEntrySupportsProfile(entry, automaticPrior.profile) &&
-        entry.outputBytesPerSecond < automaticPrior.maximumOutputBytesPerSecond)
-        .sort((a, b) => a.outputBytesPerSecond - b.outputBytesPerSecond ||
-          (a.encodingMsPerSecond ?? Infinity) - (b.encodingMsPerSecond ?? Infinity) ||
-          a.preset.localeCompare(b.preset) || b.quality - a.quality)[0]
+      ? selectCalibrationPrior(automaticPrior.entries, automaticPrior.profile, targetCodec, automaticPrior.maximumOutputBytesPerSecond, { encoder, gpuId }, presets, qualities)
       : undefined
     const selectedPresets = encoderPolicy === 'automatic' ? [prior?.preset ?? presets[Math.floor(presets.length / 2)]] : [...new Set(presets)]
     return selectedPresets.flatMap(preset => qualities.map(quality => ({ encoder, gpuId, preset, quality })))
