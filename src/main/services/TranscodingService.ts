@@ -28,7 +28,7 @@ import { getQualityAnalyzer } from './QualityAnalyzer'
 import { OptimizationCandidateService, type OptimizationCandidateReason } from './OptimizationCandidateService'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, nextCandidateSearch, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MAX_MEASURED_CANDIDATES_PER_PRESET, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, nextCandidateSearch, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MAX_MEASURED_CANDIDATES_PER_PRESET, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan, validateTargetTranscodeBitrate } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample } from './MeasuredOptimizationPolicy'
@@ -1147,6 +1147,7 @@ export class TranscodingService {
                 publishPreflightProgress(episode, 'Measuring encode samples for this episode')
                 let partialSamples = cachedMeasurement?.partialSamples ?? []
                 let sourcePreparation = cachedMeasurement?.sourcePreparation ?? { samples: [] }
+                let calibrationApplicability: CalibrationPriorApplicability | undefined = cachedMeasurement?.calibrationApplicability
                 const persistMeasurement = async (candidates: MeasuredCandidate[], complete: boolean, samples: MeasuredCandidateSample[], rewrittenPath?: string) => {
                   if (operation?.calibration) return
                   const savedHashes = new Map<string, string>()
@@ -1174,6 +1175,7 @@ export class TranscodingService {
                     candidates,
                     sampleHashes: await Promise.all(candidates.map(candidate => Promise.all((candidate.samplePaths ?? []).map(getSampleHash)))),
                     sourcePreparation,
+                    calibrationApplicability,
                     partialSamples: pendingSamples,
                     partialSampleHashes: await Promise.all(pendingSamples.map(sample => getSampleHash(sample.samplePath))),
                   }
@@ -1209,7 +1211,7 @@ export class TranscodingService {
                     sourcePreparation = preparation
                     await persistMeasurement(cachedMeasurement?.candidates ?? [], false, partialSamples)
                   },
-                  { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration, calibration: operation?.calibration },
+                  { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration, calibration: operation?.calibration, onCalibrationApplicability: evidence => { calibrationApplicability = evidence } },
                   sourceSha256,
                   analysis,
                 )
@@ -2470,7 +2472,7 @@ export class TranscodingService {
     onMeasuredSample?: (sample: MeasuredCandidateSample) => Promise<void>,
     sourcePreparation: MeasurementSourcePreparation = { samples: [] },
     onSourcePrepared?: (preparation: MeasurementSourcePreparation) => Promise<void>,
-    searchContext?: { preflightId: string; batchId: string; mediaItemId: number; groupKey?: string; sourceId?: string; libraryId?: string; mediaType?: MediaItem['type']; activeCalibration?: OptimizationCalibrationEntry[]; calibration?: boolean },
+    searchContext?: { preflightId: string; batchId: string; mediaItemId: number; groupKey?: string; sourceId?: string; libraryId?: string; mediaType?: MediaItem['type']; activeCalibration?: OptimizationCalibrationEntry[]; calibration?: boolean; onCalibrationApplicability?: (evidence: CalibrationPriorApplicability) => void },
     sourceSha256?: string,
     reviewedAnalysis?: FileAnalysisResult,
   ): Promise<Pick<TranscodingParams, 'encoder' | 'crf' | 'preset' | 'measuredCandidate'> & Pick<TranscodeOptions, 'gpuId' | 'useGpu'>> {
@@ -2565,6 +2567,16 @@ export class TranscodingService {
           : buildCandidateLadder(options.targetCodec, options.encoderPolicy, selectedHardware?.encoder)
             .map(candidate => ({ ...candidate, gpuId: isMeasuredSoftwareEncoder(candidate.encoder) ? undefined : selectedHardware?.gpuId }))
       if (!ladder.length) throw new Error('No verified optimization candidates are available')
+      if (!searchContext?.calibration && searchContext?.onCalibrationApplicability) {
+        searchContext.onCalibrationApplicability({
+          scopeFingerprint: calibrationScopeKey === undefined ? undefined : createHash('sha256').update(calibrationScopeKey).digest('hex'),
+          scopeMatchedCount: calibrationScopeKey === undefined ? 0 : activeCalibration.filter(entry => entry.scopeKey === calibrationScopeKey).length,
+          scopedPriorCount: calibration.length,
+          rateLimits,
+          maximumOutputBytesPerSecond,
+          eligibleSeeds: eligibleCalibrationSeeds(ladder, calibration, options.qualityProfile, options.targetCodec, maximumOutputBytesPerSecond),
+        })
+      }
       const maxCandidatesPerPreset = searchContext?.calibration ? Math.max(...Object.values(APP_CONFIG.transcoding.sampleQualityDomains).map(domain => domain.length)) : options.measurementCandidateBudget ?? MAX_MEASURED_CANDIDATES_PER_PRESET
       if (!Number.isInteger(maxCandidatesPerPreset) || maxCandidatesPerPreset <= 0) throw new Error('Measured candidate budget must be a positive integer')
       const familyKeys = new Set(ladder.map(candidateFamilyKey))

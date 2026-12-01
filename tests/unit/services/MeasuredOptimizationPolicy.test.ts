@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { eligibleCalibrationSeeds, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('calibration observation acceptance', () => {
   it('retains complete observations even when one profile has no suitable candidate', () => {
@@ -228,6 +228,10 @@ describe('selectMeasuredCandidate', () => {
     expect(new Set(selected.filter(item => item.gpuId === 'nvidia-a').map(item => item.preset))).toEqual(new Set(['p7']))
     expect(new Set(selected.filter(item => item.gpuId === 'nvidia-b').map(item => item.preset))).toEqual(new Set(['p6']))
     expect(selected).toHaveLength(domain([]).length)
+    expect(eligibleCalibrationSeeds(selected, [prior], 'balanced', 'hevc', 3)).toEqual([{ encoder: 'nvenc_h265', gpuId: 'nvidia-a', preset: 'p7', quality: 24 }])
+    expect(eligibleCalibrationSeeds(selected, [prior], 'balanced', 'hevc', 2)).toEqual([])
+    expect(eligibleCalibrationSeeds(selected, [prior], 'transparent', 'hevc', 3)).toEqual([])
+    expect(eligibleCalibrationSeeds(domain([]), [prior], 'balanced', 'hevc', 3)).toEqual([])
     expect(nextCandidateSearch(selected, [], 'balanced', 5, { entries: [prior], targetCodec: 'hevc', maximumOutputBytesPerSecond: 3 })[0]).toMatchObject({ gpuId: 'nvidia-a', preset: 'p7', quality: 24 })
     expect(domain([prior], 'transparent')).toEqual(domain([]))
     expect(domain([prior], 'balanced', 2)).toEqual(domain([]))
