@@ -709,3 +709,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.5 checkpoint — canonical edition source and label projection (2026-12-01)
 
 - Consolidated identical filename source classification and edition label construction in the existing VersionNaming utility across Plex, Jellyfin/Emby, LocalFolderProvider and the multi-edition naming pass. Kept original parser inputs, provider-specific edition precedence, HDR absence semantics and collision disambiguation. Added label-order and source-classification regressions. Source-level integration reviewed; full Vitest/provider/runtime verification pending. No media or database changes.
+
+### R1.5 checkpoint — shared canonical edition metadata projection (2026-12-01)
+
+- Replaced three duplicate technical-field mappings in Plex/Jellyfin/Emby item conversion and merged Jellyfin/Emby edition groups with one typed VersionMetadata projection. The exact prior field set, missing-value semantics, provider identity, artwork, Dolby Vision evidence, edition ranking and database persistence policy remain unchanged. Added projection/identity isolation and optional-field clearing regressions. The database owns final persisted canonical edition selection, including ambiguous top-resolution ties; provider-side provisional selection is not a substitute. Separate follow-up: reconcile Dolby Vision evidence with edition ownership across grouped and database-selected editions (currently the profile is parent-level). Source-level changes only; full typecheck and runtime tests pending.
