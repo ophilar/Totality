@@ -94,6 +94,14 @@ async function seedViaRealApplication(page, root) {
     }
   }, { folderPath: root, libraries })
   await waitForScans(page)
+  const evidence = await page.evaluate(async () => ({
+    items: await window.electronAPI.getMediaItems({ type: 'movie' }),
+    search: await window.electronAPI.mediaSearch('Regression Atlas'),
+    queue: await window.electronAPI.taskQueueGetState(),
+  }))
+  console.log('FIXTURE_EVIDENCE', JSON.stringify(evidence))
+  assert.ok(evidence.items.some(item => item.title?.includes('Regression Atlas')), 'Fixture movie was not indexed')
+  assert.ok(evidence.search.movies.some(item => item.title?.includes('Regression Atlas')), 'Desktop IPC search did not find fixture movie')
 }
 async function startApplication(appRoot, profile) {
   const appRequire = createRequire(path.join(appRoot, 'package.json'))
@@ -252,6 +260,8 @@ async function shootApp(appRoot, mediaRoot, outputDir, version, seedDb) {
     const context = await browser.newContext({ viewport: viewportSizes.desktop, locale: 'en-US', colorScheme: 'dark', deviceScaleFactor: 1, reducedMotion: 'reduce' })
     const page = await context.newPage()
     page.on('pageerror', error => results.errors.push('Page error: ' + error.message))
+    page.on('console', message => { if (message.type() === 'error') console.error('[Web renderer]', message.text()) })
+    page.on('websocket', socket => socket.on('framereceived', ({ payload }) => { try { const message = JSON.parse(String(payload)); if (message.error) console.error('[Web RPC error]', JSON.stringify({ id: message.id, error: message.error })) } catch { /* non-JSON frames are not RPC responses */ } }))
     await page.goto('http://127.0.0.1:' + port + '/', { waitUntil: 'domcontentloaded' })
     await page.getByPlaceholder('Enter PIN').fill(pin)
     await page.getByRole('button', { name: 'Unlock' }).click()
@@ -275,6 +285,10 @@ async function shootApp(appRoot, mediaRoot, outputDir, version, seedDb) {
           results.interactions[key] = 'passed'
           await closeScenario(page, screen, viewport)
         } catch (error) {
+          console.error('[Visual interaction failure]', key, error, await page.locator('body').innerText())
+          const failurePath = path.join(outputDir, version, viewport, screen + '-failure.png')
+          await mkdir(path.dirname(failurePath), { recursive: true })
+          await page.screenshot({ path: failurePath })
           results.interactions[key] = 'FAILED: ' + String(error)
           results.errors.push(key + ': ' + String(error))
           break
