@@ -31,10 +31,10 @@ function requireArgs(n) {
 function fail(commandName, result) {
   if (result.status !== 0) throw new Error(commandName + ': ' + (result.stderr?.toString() || result.error?.message || 'failed'))
 }
-function createMovie(location) {
+function createMovie(location, duration = 4) {
   const result = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
-    '-t', '4', '-c:v', 'mpeg4', '-q:v', '4', '-c:a', 'aac', '-shortest', location], { encoding: 'utf8' })
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=' + (duration > 4 ? 1 : 24), '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+    '-t', String(duration), '-c:v', 'mpeg4', '-q:v', '4', '-c:a', 'aac', '-b:a', '32k', '-shortest', location], { encoding: 'utf8' })
   fail('ffmpeg movie fixture', result)
 }
 async function generateMedia(root) {
@@ -44,7 +44,9 @@ async function generateMedia(root) {
     path.join(root, 'Music', 'Regression Ensemble', 'Regression Album'),
   ]
   for (const folder of folders) await mkdir(folder, { recursive: true })
-  createMovie(path.join(folders[0], 'Regression Atlas (2024).mp4'))
+  // The production movie scanner excludes videos shorter than 45 minutes.
+  // Use a real feature-length fixture at low frame rate to keep CI affordable.
+  createMovie(path.join(folders[0], 'Regression Atlas (2024).mp4'), 46 * 60)
   createMovie(path.join(folders[1], 'Regression Orbit - S01E01.mkv'))
   const music = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y',
     '-f', 'lavfi', '-i', 'sine=frequency=523:sample_rate=44100', '-t', '4',
@@ -394,9 +396,13 @@ async function safeOperation(appRoot, outputDir) {
     report.ffmpeg = cli('ffmpeg', ['-version'])
     report.ffprobe = cli('ffprobe', ['-version'])
     await generateMedia(mediaRoot)
-    const movies = path.join(mediaRoot, 'Movies')
-    const h264 = path.join(movies, 'Acceptance AVC (2024).mkv')
-    const hevc = path.join(movies, 'Acceptance HEVC (2024).mkv')
+    // Keep the real encode smoke fixtures short by using episodes, which the
+    // provider accepts without the feature-length movie threshold. The visual
+    // fixture above independently exercises the real movie inventory path.
+    const episodes = path.join(mediaRoot, 'TV Shows', 'Acceptance Codec', 'Season 01')
+    await mkdir(episodes, { recursive: true })
+    const h264 = path.join(episodes, 'Acceptance Codec - S01E01.mkv')
+    const hevc = path.join(episodes, 'Acceptance Codec - S01E02.mkv')
     for (const [file, encoder] of [[h264, 'libx264'], [hevc, 'libx265']]) {
       cli('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-n',
         '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24',
@@ -411,7 +417,7 @@ async function safeOperation(appRoot, outputDir) {
     const originals = { [h264]: await hash(h264), [hevc]: await hash(hevc) }
     instance = await start()
     await seedViaRealApplication(instance.page, mediaRoot)
-    const items = await call('getMediaItems', { type: 'movie' })
+    const items = await call('getMediaItems', { type: 'episode' })
     const source = items.find(item => item.file_path === h264)
     const matching = items.find(item => item.file_path === hevc)
     assert.ok(source?.id && matching?.id, 'Disposable fixtures were not scanned into the real database')
