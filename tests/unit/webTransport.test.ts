@@ -27,6 +27,34 @@ describe('web transport event subscription parity', () => {
     vi.resetModules()
   })
 
+  it('snapshots subscriptions when callbacks subscribe or unsubscribe during dispatch', async () => {
+    const browser = {} as { electronAPI: ElectronAPI }
+    vi.stubGlobal('window', browser)
+    vi.stubGlobal('location', { protocol: 'http:', host: 'localhost' })
+    vi.stubGlobal('sessionStorage', { getItem: () => null })
+    vi.stubGlobal('WebSocket', TestSocket)
+    const { initWebTransport } = await import('../../src/renderer/src/services/webTransport')
+    const initialization = initWebTransport()
+    TestSocket.current.onopen?.()
+    await initialization
+
+    const calls: string[] = []
+    const added = () => calls.push('added')
+    let unsubscribeSecond: () => void
+    const unsubscribeFirst = browser.electronAPI.onTranscodingProgress(() => {
+      calls.push('first')
+      unsubscribeFirst()
+      unsubscribeSecond()
+      browser.electronAPI.onTranscodingProgress(added)
+    })
+    unsubscribeSecond = browser.electronAPI.onTranscodingProgress(() => calls.push('second'))
+
+    TestSocket.current.emit(IPC_CHANNELS.transcodingProgress, {})
+    expect(calls).toEqual(['first', 'second'])
+    TestSocket.current.emit(IPC_CHANNELS.transcodingProgress, {})
+    expect(calls).toEqual(['first', 'second', 'added'])
+  })
+
   it('retains independent subscriptions and makes cleanup idempotent, including aliases', async () => {
     const browser = {} as { electronAPI: ElectronAPI }
     vi.stubGlobal('window', browser)

@@ -162,7 +162,8 @@ function handleMessage(data: { type: string; [key: string]: unknown }): void {
 function dispatchEvent(channel: string, args: unknown[]): void {
   const listeners = eventListeners.get(channel)
   if (!listeners) return
-  for (const callback of [...listeners]) {
+  // Snapshot registrations: subscription changes during dispatch affect the next event.
+  for (const callback of Array.from(listeners)) {
     try {
       callback(...args)
     } catch (error) {
