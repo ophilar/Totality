@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, mkdir, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { collectProtectedSampleKeys, pruneMeasuredSampleCache } from '@main/services/transcoding/MeasuredSampleCacheRetention'
+import { collectProtectedSampleKeys, pruneAbandonedCalibrationSamples, pruneMeasuredSampleCache } from '@main/services/transcoding/MeasuredSampleCacheRetention'
 import { APP_CONFIG } from '@main/config'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -94,6 +94,27 @@ describe('measured-sample disk cache retention', () => {
     expect(deleteRecord).toHaveBeenCalledWith(prefix + oldMeasurement)
     expect(deleteRecord).toHaveBeenCalledWith(prefix + oldSearch)
     expect((await readdir(dir)).sort()).toEqual(names.filter(name => name !== oldMeasurement && name !== oldSearch).sort())
+  })
+
+  it('reclaims abandoned calibration samples only when optimization is idle and never follows links', async () => {
+    const parent = await root()
+    const dir = join(parent, 'samples'), external = join(parent, 'media')
+    await mkdir(dir)
+    await mkdir(external)
+    await writeFile(join(external, 'movie.mkv'), 'media')
+    const abandoned = 'calibration_task_123_abc_measuring-h264-to-hevc_0'
+    const unrelated = ['cache', 'preflight_example', 'calibration_task_123_abc_unknown_0']
+    for (const name of [abandoned, ...unrelated]) await sample(dir, name)
+    const linked = 'calibration_task_123_abc_measuring-h264-to-av1_1'
+    await symlink(external, join(dir, linked), 'junction')
+    await symlink(external, join(dir, abandoned, 'external'), 'junction')
+    expect(await pruneAbandonedCalibrationSamples(dir, () => true)).toEqual({ removed: 0, reclaimedBytes: 0 })
+    expect(await pruneAbandonedCalibrationSamples(dir, () => false)).toEqual({ removed: 1, reclaimedBytes: 12 })
+    expect((await readdir(dir)).sort()).toEqual([linked, ...unrelated].sort())
+    expect(await readFile(join(external, 'movie.mkv'), 'utf8')).toBe('media')
+    const linkedRoot = join(parent, 'linked-root')
+    await symlink(external, linkedRoot, 'junction')
+    await expect(pruneAbandonedCalibrationSamples(linkedRoot, () => false)).rejects.toThrow('not an ordinary directory')
   })
 
   it('never follows or deletes unrelated directories or symbolic links', async () => {
