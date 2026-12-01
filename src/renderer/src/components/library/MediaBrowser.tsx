@@ -414,8 +414,8 @@ export function MediaBrowser({
     if (activeSourceId) {
       setLibrariesLoading(true)
       try {
-        // Use getLibrariesWithStatus to get enabled status, then filter
-        const libsWithStatus = await window.electronAPI.sourcesGetLibrariesWithStatus(activeSourceId)
+        // Filter the canonical library response by enabled status
+        const libsWithStatus = await window.electronAPI.sourcesGetLibraries(activeSourceId)
         const enabledLibs = libsWithStatus.filter(lib => lib.isEnabled)
         setActiveSourceLibraries(enabledLibs)
       } catch (err) {
