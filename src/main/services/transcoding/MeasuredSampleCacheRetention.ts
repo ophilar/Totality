@@ -110,6 +110,7 @@ export async function pruneMeasuredSampleCache(options: MeasuredSampleRetentionO
   if (!Number.isFinite(maxBytes) || maxBytes < 0) throw new Error('Invalid measured-sample cache capacity')
   let entries: import('node:fs').Dirent[]
   try {
+    if (!(await fs.lstat(path.dirname(root))).isDirectory() || !(await fs.lstat(root)).isDirectory()) throw new Error('Optimization sample cache root is not an ordinary directory')
     entries = await fs.readdir(root, { withFileTypes: true })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { removed: 0, reclaimedBytes: 0 }

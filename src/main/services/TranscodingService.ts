@@ -615,8 +615,10 @@ export class TranscodingService {
   /** At most once per day, prune old completed or orphaned sample artifacts.
    * Cached files referenced by reviews or active work must remain available.
    */
-  private async pruneMeasuredSamples(failOnError = false): Promise<void> {
-    if (isOptimizationArtifactCleanupInProgress() || this.activePreflights > 0) return
+  async pruneMeasuredSamples(failOnError = false): Promise<void> {
+    const isBusy = () => isOptimizationArtifactCleanupInProgress() || this.activePreflights > 0 || this.activeJobs.size > 0 ||
+      getTaskQueueService().getTasks().some(task => task.type === 'optimization-calibration' || task.type === 'optimization-preflight' || task.type === TaskType.Transcode)
+    if (isBusy()) return
     if (Date.now() - this.sampleCacheLastPrunedAt < APP_CONFIG.transcoding.measuredSampleCache.pruneIntervalMs) return
     if (this.sampleCachePrunePromise) return this.sampleCachePrunePromise
     const prune = (async () => {
@@ -634,13 +636,11 @@ export class TranscodingService {
         root, records, protectedKeys,
         settingPrefix: MEASUREMENT_SETTING_PREFIX,
         deleteRecord: async key => { await db.deleteSetting(key) },
-        isActive: key => this.activePreflights > 0 || (this.sampleCacheUsers.get(key) ?? 0) > 0,
+        isActive: key => isBusy() || (this.sampleCacheUsers.get(key) ?? 0) > 0,
       })
-      const abandoned = await pruneAbandonedCalibrationSamples(path.dirname(root), () =>
-        isOptimizationArtifactCleanupInProgress() || this.activePreflights > 0 || this.activeJobs.size > 0 ||
-        getTaskQueueService().getTasks().some(task => task.type === 'optimization-calibration' || task.type === 'optimization-preflight' || task.type === TaskType.Transcode))
+      const abandoned = await pruneAbandonedCalibrationSamples(path.dirname(root), isBusy)
       if (abandoned.removed) getLoggingService().info('[TVOptimization]', `Pruned ${abandoned.removed} abandoned calibration directories (${abandoned.reclaimedBytes} bytes)`)
-      this.sampleCacheLastPrunedAt = Date.now()
+      if (!isBusy()) this.sampleCacheLastPrunedAt = Date.now()
       if (removed.removed) getLoggingService().info('[TVOptimization]', `Pruned ${removed.removed} unused sample-cache entries (${removed.reclaimedBytes} bytes)`)
     })().catch(error => {
       getLoggingService().warn('[TVOptimization]', `Sample-cache retention deferred: ${getErrorMessage(error)}`)
