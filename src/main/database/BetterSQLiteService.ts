@@ -496,6 +496,16 @@ export class BetterSQLiteService {
     }
 
     const db = this.db
+    const libraryColumns = db.pragma('table_info(library_scans)') as Array<{ name: string }>
+    if (!libraryColumns.some(column => column.name === 'scan_checkpoint_confirmed')) {
+      // Legacy configuration wrote a timestamp without scanning. Positive scan
+      // counts establish historical scan evidence; zero counts are ambiguous.
+      // Preserve the original timestamps, counts and settings in either case.
+      db.transaction(() => {
+        db.exec('ALTER TABLE library_scans ADD COLUMN scan_checkpoint_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(scan_checkpoint_confirmed IN (0, 1))')
+        db.exec("UPDATE library_scans SET scan_checkpoint_confirmed = 1 WHERE items_scanned > 0 AND last_scan_at <> ''")
+      })()
+    }
     const versionColumns = db.pragma('table_info(media_item_versions)') as Array<{ name: string }>
     if (!versionColumns.some(column => column.name === 'dolby_vision_profile')) {
       // A historical multi-edition parent may carry a sibling's profile.
@@ -3244,13 +3254,14 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(`
-      INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned)
-      VALUES (?, ?, ?, ?, datetime('now'), ?)
+      INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, scan_checkpoint_confirmed)
+      VALUES (?, ?, ?, ?, datetime('now'), ?, 1)
       ON CONFLICT(source_id, library_id) DO UPDATE SET
         library_name = excluded.library_name,
         library_type = excluded.library_type,
         last_scan_at = datetime('now'),
-        items_scanned = excluded.items_scanned
+        items_scanned = excluded.items_scanned,
+        scan_checkpoint_confirmed = 1
     `)
     stmt.run(sourceId, libraryId, libraryName, libraryType, itemsScanned)
   }
@@ -3262,7 +3273,7 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(
-      'SELECT last_scan_at FROM library_scans WHERE source_id = ? AND library_id = ?'
+      'SELECT last_scan_at FROM library_scans WHERE source_id = ? AND library_id = ? AND scan_checkpoint_confirmed = 1'
     )
     const row = stmt.get(sourceId, libraryId) as { last_scan_at: string } | undefined
     return row?.last_scan_at || null
@@ -3275,7 +3286,7 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(
-      'SELECT library_id, last_scan_at, items_scanned FROM library_scans WHERE source_id = ?'
+      "SELECT library_id, last_scan_at, items_scanned FROM library_scans WHERE source_id = ? AND scan_checkpoint_confirmed = 1 AND last_scan_at <> ''"
     )
     const rows = stmt.all(sourceId) as Array<{
       library_id: string
@@ -3334,7 +3345,9 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(`
-      SELECT library_id, library_name, library_type, is_enabled, last_scan_at, items_scanned, upgrade_min_tier
+      SELECT library_id, library_name, library_type, is_enabled,
+        CASE WHEN scan_checkpoint_confirmed = 1 THEN NULLIF(last_scan_at, '') ELSE NULL END AS last_scan_at,
+        items_scanned, upgrade_min_tier
       FROM library_scans WHERE source_id = ?
     `)
     const rows = stmt.all(sourceId) as Array<{
@@ -3367,7 +3380,7 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
     this.db.prepare(
       `INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, is_enabled, upgrade_min_tier)
-       VALUES (?, ?, '', 'unknown', datetime('now'), 0, 1, ?)
+       VALUES (?, ?, '', 'unknown', '', 0, 1, ?)
        ON CONFLICT(source_id, library_id) DO UPDATE SET upgrade_min_tier = excluded.upgrade_min_tier`
     ).run(sourceId, libraryId, minTier)
   }
@@ -3417,7 +3430,7 @@ export class BetterSQLiteService {
 
     const stmt = this.db.prepare(`
       INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, is_enabled)
-      VALUES (?, ?, COALESCE(?, ''), COALESCE(?, 'unknown'), datetime('now'), 0, ?)
+      VALUES (?, ?, COALESCE(?, ''), COALESCE(?, 'unknown'), '', 0, ?)
       ON CONFLICT(source_id, library_id) DO UPDATE SET
         library_name = COALESCE(?, library_scans.library_name),
         library_type = COALESCE(?, library_scans.library_type),

@@ -67,7 +67,7 @@ export function registerMusicHandlers(): void {
         await analyzeAlbumQuality(db, validSourceId)
 
         // Update library scan timestamp if successful
-        if (result.success && library) {
+        if (result.success && !result.cancelled && library) {
           await db.updateLibraryScanTime(
             validSourceId,
             validLibraryId,

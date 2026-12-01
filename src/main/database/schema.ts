@@ -615,7 +615,8 @@ CREATE TABLE IF NOT EXISTS library_scans (
   library_id TEXT NOT NULL,
   library_name TEXT NOT NULL,
   library_type TEXT NOT NULL,
-  last_scan_at TEXT NOT NULL,
+  last_scan_at TEXT NOT NULL DEFAULT '',
+  scan_checkpoint_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(scan_checkpoint_confirmed IN (0, 1)),
   items_scanned INTEGER DEFAULT 0,
   is_enabled INTEGER NOT NULL DEFAULT 1,
 
