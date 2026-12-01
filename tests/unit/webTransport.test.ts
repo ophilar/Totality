@@ -91,6 +91,8 @@ describe('web RPC argument parity', () => {
     await browser.electronAPI.taskQueueGetMonitoringHistory()
     await browser.electronAPI.taskQueueClearTaskHistory()
     await browser.electronAPI.taskQueueClearMonitoringHistory()
+    await browser.electronAPI.seriesGetEpisodesByIdentity('Show', 'source', 'tmdb:42', 'library')
+    await browser.electronAPI.sourcesGetEnabled()
 
     expect(TestSocket.current.sent.map(request => [request.channel, decodeRpcArguments(request.args, request.omittedArgs)])).toEqual([
       [IPC_CHANNELS.seriesGetEpisodes, ['tmdb:42', undefined, undefined, 'library']],
@@ -107,6 +109,8 @@ describe('web RPC argument parity', () => {
       [IPC_CHANNELS.taskQueueGetHistory, ['monitoring']],
       [IPC_CHANNELS.taskQueueClearHistory, ['task']],
       [IPC_CHANNELS.taskQueueClearHistory, ['monitoring']],
+      [IPC_CHANNELS.seriesGetEpisodes, ['Show', 'source', 'tmdb:42', 'library']],
+      [IPC_CHANNELS.sourcesList, [undefined, true]],
     ])
   })
 

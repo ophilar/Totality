@@ -1,5 +1,8 @@
 /** The public renderer methods whose wire arguments differ from their call arguments. */
 export const RPC_ARGUMENTS = {
+  sourcesGetEnabled: () => [undefined, true] as const,
+  seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) =>
+    [seriesTitle, sourceId, seriesIdentityKey ?? null, libraryId] as const,
   taskQueueGetTaskHistory: () => ['task'] as const,
   taskQueueGetMonitoringHistory: () => ['monitoring'] as const,
   taskQueueClearTaskHistory: () => ['task'] as const,

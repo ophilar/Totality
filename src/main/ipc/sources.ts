@@ -109,9 +109,14 @@ export function registerSourceHandlers(): void {
   /**
    * Get all sources (optionally filtered by type)
    */
-  createIpcHandler(IPC_CHANNELS.sourcesList, async (type?: unknown) => {
+  createIpcHandler(IPC_CHANNELS.sourcesList, async (type?: unknown, enabledOnly?: unknown) => {
     try {
       const validType = type !== undefined ? validateInput(OptionalProviderTypeSchema, type, 'sources:list') : undefined
+      const enabled = enabledOnly === undefined ? false : validateInput(BooleanSchema, enabledOnly, 'sources:list.enabledOnly')
+      if (enabled) {
+        if (validType !== undefined) throw new Error('Enabled-source listing does not accept a provider filter')
+        return await manager.getEnabledSources()
+      }
       return await manager.getSources(validType)
     } catch (error: unknown) {
       console.error('Error listing sources:', error)
@@ -135,15 +140,6 @@ export function registerSourceHandlers(): void {
   /**
    * Get enabled sources only
    */
-  createIpcHandler(IPC_CHANNELS.sourcesGetEnabled, async () => {
-    try {
-      return await manager.getEnabledSources()
-    } catch (error: unknown) {
-      console.error('Error getting enabled sources:', error)
-      throw error
-    }
-  })
-
   /**
    * Toggle source enabled status
    */
