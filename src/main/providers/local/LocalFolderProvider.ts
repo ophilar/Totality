@@ -35,7 +35,7 @@ import type {
   AudioStreamInfo,
 } from '../base/MediaProvider'
 import type { MediaItem, MediaItemVersion, AudioTrack } from '../../types/database'
-import { extractVersionNames } from '../utils/VersionNaming'
+import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
 import { groupByMediaIdentity, scoreVersion } from '../utils/ProviderUtils'
 import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { AudioCodecRanker } from '../../services/AudioCodecRanker'
@@ -1844,20 +1844,15 @@ export class LocalFolderProvider implements MediaProvider {
     const hdrFormat = metadata.hdrFormat || 'None'
     const edition = (parsed.type === 'movie' ? (parsed as ParsedMovieInfo).edition : undefined) || undefined
     const source = parsed.source
-    const sourceType = source && /remux/i.test(source) ? 'REMUX'
-      : source && /web-dl|webdl/i.test(source) ? 'WEB-DL'
-      : undefined
+    const sourceType = classifyVersionSource(source)
 
-    const labelParts = [resolution]
-    if (hdrFormat !== 'None') labelParts.push(hdrFormat)
-    if (sourceType) labelParts.push(sourceType)
-    if (edition) labelParts.push(edition)
+    const label = buildVersionLabel({ resolution, hdr_format: hdrFormat, source_type: sourceType, edition })
 
     return {
       version_source: `local_file_${this.simpleHash(metadata.filePath || '')}`,
       edition,
       source_type: sourceType,
-      label: labelParts.join(' '),
+      label,
       file_path: metadata.filePath || '',
       file_size_bytes: metadata.fileSize || 0,
       duration_ms: metadata.duration || 0,
