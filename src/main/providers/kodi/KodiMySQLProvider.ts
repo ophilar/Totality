@@ -1,3 +1,4 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { persistKodiVideoInventory, reconcileKodiVideoInventory } from './KodiVideoInventory'
 import { randomUUID } from 'node:crypto'
 import { getErrorMessage } from '../../services/utils/errorUtils'
@@ -235,7 +236,7 @@ export class KodiMySQLProvider implements MediaProvider {
   private musicScanCancelled = false
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId('kodi-mysql', config.sourceId)
     this.metadataMapper = new KodiDatabaseMetadataMapper(this.sourceId, 'kodi-mysql')
 
     // Load from connection config if provided
@@ -258,9 +259,6 @@ export class KodiMySQLProvider implements MediaProvider {
     }
   }
 
-  private generateSourceId(): string {
-    return `kodi_mysql_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   // ============================================================================
   // AUTHENTICATION

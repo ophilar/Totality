@@ -1,3 +1,4 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
  * LocalFolderProvider
@@ -129,7 +130,7 @@ export class LocalFolderProvider implements MediaProvider {
   private customLibraries: LocalFolderConfig['customLibraries'] = undefined
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId('local', config.sourceId)
 
     // Load from connection config if provided
     if (config.connectionConfig) {
@@ -141,9 +142,6 @@ export class LocalFolderProvider implements MediaProvider {
     }
   }
 
-  private generateSourceId(): string {
-    return `local_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   // ============================================================================
   // AUTHENTICATION

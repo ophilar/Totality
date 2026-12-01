@@ -1,3 +1,4 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { persistKodiVideoInventory, reconcileKodiVideoInventory } from './KodiVideoInventory'
 import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { getErrorMessage } from '../../services/utils/errorUtils'
@@ -106,7 +107,7 @@ export class KodiLocalProvider implements MediaProvider {
   private ffprobeAvailable: boolean | null = null
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId('kodi-local', config.sourceId)
     this.metadataMapper = new KodiDatabaseMetadataMapper(this.sourceId, 'kodi-local', filePath => this.getFileSize(filePath))
     this._config = { ...config, sourceId: this.sourceId }
     void this._config // Suppress unused warning - config stored for potential future use
@@ -125,9 +126,6 @@ export class KodiLocalProvider implements MediaProvider {
     void this._includeMusic
   }
 
-  private generateSourceId(): string {
-    return `kodi_local_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   /**
    * Open the Kodi database for reading

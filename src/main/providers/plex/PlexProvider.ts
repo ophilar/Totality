@@ -1,3 +1,4 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 import { parseDolbyVisionProfile } from '../../services/utils/dolbyVision'
 /**
@@ -108,7 +109,7 @@ export class PlexProvider implements MediaProvider {
   private warnedSkippedItems = new Set<string>()
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId('plex', config.sourceId)
 
     // Load token from connection config if provided
     if (config.connectionConfig?.token) {
@@ -116,9 +117,6 @@ export class PlexProvider implements MediaProvider {
     }
   }
 
-  private generateSourceId(): string {
-    return `plex_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   // ============================================================================
   // AUTHENTICATION
