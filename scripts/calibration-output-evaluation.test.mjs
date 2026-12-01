@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { independentWindows } from './calibration-output-evaluation.mjs'
+import { assertAcceptedBenchmarkSample, independentWindows } from './calibration-output-evaluation.mjs'
 
 test('independent windows remain outside every production interval', () => {
   for (const duration of [5, 18, 90, 100, 300, 600, 7200]) {
@@ -19,4 +19,23 @@ test('independent windows remain outside every production interval', () => {
     if (duration === 18) assert.equal(windows.length, 0)
     if (duration === 600) assert.equal(windows.length, 2)
   }
+})
+
+test('every accepted sample requires complete matching evidence and positive savings', () => {
+  const gate = { vmafMean: 95, vmafP5: 90, cambiMean: 5 }
+  const selected = { vmafMean: 97, vmafP5: 93, cambiMean: 4, playbackBlockers: [] }
+  const plan = { decisionStatus: 'sample_required', estimatedSavingsBytes: 100, params: { measuredCandidate: selected } }
+  const cache = { complete: true, sourceSha256: 'source' }
+  const check = (candidatePlan, candidateCache = cache) => assertAcceptedBenchmarkSample(candidatePlan, candidateCache, 'source', gate)
+  assert.doesNotThrow(() => check(plan))
+  for (const invalid of [
+    { ...plan, params: {} },
+    { ...plan, estimatedSavingsBytes: 0 },
+    ...[{ vmafMean: 94 }, { vmafP5: 89 }, { cambiMean: 6 }, { incompleteMeasurement: true },
+      { qualityRejectedReason: 'rejected' }, { playbackBlockers: ['incompatible'] }].map(change =>
+      ({ ...plan, params: { measuredCandidate: { ...selected, ...change } } })),
+  ]) assert.throws(() => check(invalid), /Accepted sample lacks/)
+  assert.throws(() => check(plan, { ...cache, complete: false }), /Accepted sample lacks/)
+  assert.throws(() => check(plan, { ...cache, sourceSha256: 'other' }), /Accepted sample lacks/)
+  assert.doesNotThrow(() => check({ decisionStatus: 'incompatible' }, null))
 })
