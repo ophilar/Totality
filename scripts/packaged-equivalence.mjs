@@ -3,6 +3,8 @@ import { mkdtemp, mkdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { _electron } from 'playwright'
+import { spawn, spawnSync } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const [root] = process.argv.slice(2)
 assert.ok(root, 'Packaged app root required')
@@ -14,9 +16,29 @@ const profile = await mkdtemp(path.join(tmpdir(), 'totality-packaged-'))
 const appData = path.join(profile, 'Roaming')
 const localData = path.join(profile, 'Local')
 await Promise.all([mkdir(appData), mkdir(localData)])
+const env = { ...process.env, APPDATA: appData, LOCALAPPDATA: localData, USERPROFILE: profile, ELECTRON_ENABLE_LOGGING: '1', ELECTRON_ENABLE_STACK_DUMPING: '1' }
 let app
 try {
-  app = await _electron.launch({ executablePath: exe, cwd: path.dirname(exe), env: { ...process.env, APPDATA: appData, LOCALAPPDATA: localData, USERPROFILE: profile }, timeout: 90000 })
+  // Test the real executable independently before attaching a debugger.
+  const processProbe = spawn(exe, ['--enable-logging=stderr'], { cwd: path.dirname(exe), env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false })
+  processProbe.stdout.on('data', data => console.log('[Standalone stdout]', String(data)))
+  processProbe.stderr.on('data', data => console.error('[Standalone stderr]', String(data)))
+  const exited = new Promise((resolve, reject) => {
+    processProbe.once('error', reject)
+    processProbe.once('exit', (code, signal) => resolve({ code, signal }))
+  })
+  const earlyExit = await Promise.race([exited, delay(15000, null)])
+  if (earlyExit) {
+    console.error('STANDALONE_EXIT', JSON.stringify(earlyExit))
+    const events = spawnSync('powershell.exe', ['-NoProfile', '-Command', "Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Totality.exe' } | Select-Object -First 8 TimeCreated,Id,ProviderName,Message | Format-List"], { encoding: 'utf8' })
+    console.error('WINDOWS_APPLICATION_EVENTS', events.stdout, events.stderr)
+    throw new Error('Standalone packaged app exited before debugger attachment')
+  }
+  console.log('STANDALONE_ALIVE', processProbe.pid)
+  const terminated = spawnSync('taskkill.exe', ['/PID', String(processProbe.pid), '/T', '/F'], { encoding: 'utf8' })
+  if (terminated.status !== 0) throw new Error('Failed to terminate isolated startup probe: ' + terminated.stderr)
+  await exited
+  app = await _electron.launch({ executablePath: exe, cwd: path.dirname(exe), env, args: ['--enable-logging=stderr'], timeout: 90000 })
   const appInfo = await app.evaluate(({ app }) => ({ packaged: app.isPackaged, userData: app.getPath('userData') }))
   assert.equal(appInfo.packaged, true)
   assert.ok(path.resolve(appInfo.userData).toLowerCase().startsWith(path.resolve(profile).toLowerCase() + path.sep), 'Application must use disposable profile')
