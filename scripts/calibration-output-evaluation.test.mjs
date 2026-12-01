@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, independentWindows, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
+import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, compareBenchmarkSearch, independentWindows, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
 
 test('independent windows remain outside every production interval', () => {
   for (const duration of [5, 18, 90, 100, 300, 600, 7200]) {
@@ -59,5 +59,25 @@ test('paired measurement deltas require independent complete evidence, stable ca
     { expectedCalibrationFingerprint: undefined }, { calibrationFingerprint: undefined }, { calibrationFingerprint: 'empty-profile' },
     { expectedCalibrationFingerprint: 'empty-profile', calibrationFingerprint: 'empty-profile' }]) {
     assert.deepEqual(compareBenchmarkMeasurements(empty, { ...learned, ...change }), { comparable: false, candidates: null, elapsedMs: null })
+  }
+})
+
+test('compares observed search identities including order, device, preset and interior qualities', () => {
+  const candidates = [18, 22, 26].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
+  const empty = { taskStatus: 'completed', decision: 'sample_required', complete: true, cacheKey: 'empty', capabilityFingerprint: 'gpu',
+    expectedCalibrationFingerprint: 'empty-profile', calibrationFingerprint: 'empty-profile', measurementSourceSha256: 'source', candidates, candidateCount: 3 }
+  const learned = { ...empty, cacheKey: 'learned', expectedCalibrationFingerprint: 'learned-profile', calibrationFingerprint: 'learned-profile' }
+  const compare = change => compareBenchmarkSearch(empty, { ...learned, ...change }, 'source')
+  assert.deepEqual(compare({}), { status: 'unchanged', firstProbeChanged: false, firstDifferenceIndex: null })
+  assert.deepEqual(compare({ candidates: [candidates[1], candidates[0], candidates[2]] }), { status: 'changed', firstProbeChanged: true, firstDifferenceIndex: 0 })
+  for (const change of [{ gpuId: 'other' }, { preset: 'slow' }, { quality: 23 }, { encoder: 'other' }]) {
+    assert.deepEqual(compare({ candidates: [candidates[0], { ...candidates[1], ...change }, candidates[2]] }), { status: 'changed', firstProbeChanged: false, firstDifferenceIndex: 1 })
+  }
+  assert.deepEqual(compare({ candidates: candidates.slice(0, 2), candidateCount: 2 }), { status: 'changed', firstProbeChanged: false, firstDifferenceIndex: 2 })
+  assert.deepEqual(compare({ candidates: [...candidates, { ...candidates[2], quality: 27 }], candidateCount: 4 }), { status: 'changed', firstProbeChanged: false, firstDifferenceIndex: 3 })
+  for (const change of [{ complete: false }, { measurementSourceSha256: 'other' }, { calibrationFingerprint: 'empty-profile' },
+    { candidates: [] }, { candidateCount: 1 }, { candidates: [candidates[0], null, candidates[2]] },
+    { candidates: [candidates[0], { ...candidates[1], quality: NaN }, candidates[2]] }]) {
+    assert.deepEqual(compare(change), { status: 'unavailable' })
   }
 })
