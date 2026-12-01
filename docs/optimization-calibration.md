@@ -705,3 +705,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.5 checkpoint — Kodi stream metadata consolidation (2026-12-01)
 
 - Consolidated identical file-size/duration bitrate arithmetic, per-stream rate estimation, object-audio detection, track ranking and summary across JSON-RPC movies/episodes and the local/MySQL database mapper. Preserved existing provider-specific unknown-size policies, RPC raw codec/channel representation, normalized database representation, metadata fields and artwork priorities. Existing estimates remain advisory metadata, not optimization quality evidence. Added shared stream regressions covering units, empty streams, estimated and calculated rates, ranking and representation. Source-level integration reviewed; Vitest/native/runtime verification pending.
+
+### R1.5 checkpoint — canonical edition source and label projection (2026-12-01)
+
+- Consolidated identical filename source classification and edition label construction in the existing VersionNaming utility across Plex, Jellyfin/Emby, LocalFolderProvider and the multi-edition naming pass. Kept original parser inputs, provider-specific edition precedence, HDR absence semantics and collision disambiguation. Added label-order and source-classification regressions. Source-level integration reviewed; full Vitest/provider/runtime verification pending. No media or database changes.

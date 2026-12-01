@@ -25,7 +25,7 @@ import {
 } from '../../services/MediaNormalizer'
 import { selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
 import { getFileNameParser } from '../../services/FileNameParser'
-import { extractVersionNames } from '../utils/VersionNaming'
+import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
 import { persistScannedMusicAlbum } from '../base/MusicScannerUtils'
 import type {
   MediaProvider,
@@ -1207,16 +1207,10 @@ export class PlexProvider implements MediaProvider {
       const parsed = getFileNameParser().parse(part.file)
       const edition = (parsed?.type === 'movie' ? parsed.edition : undefined) || item.editionTitle || undefined
       const source = parsed?.type !== 'music' ? parsed?.source : undefined
-      const sourceType = source && /remux/i.test(source) ? 'REMUX'
-        : source && /web-dl|webdl/i.test(source) ? 'WEB-DL'
-        : undefined
+      const sourceType = classifyVersionSource(source)
 
       // Generate label: "4K Dolby Vision REMUX", "1080p WEB-DL", etc.
-      const labelParts = [resolution]
-      if (hdrFormat && hdrFormat !== 'None') labelParts.push(hdrFormat)
-      if (sourceType) labelParts.push(sourceType)
-      if (edition) labelParts.push(edition)
-      const label = labelParts.join(' ')
+      const label = buildVersionLabel({ resolution, hdr_format: hdrFormat, source_type: sourceType, edition })
 
       versions.push({
         version_source: `plex_media_${media.id}`,

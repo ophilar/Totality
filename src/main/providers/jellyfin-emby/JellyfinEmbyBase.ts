@@ -30,7 +30,7 @@ import {
 import { groupByMediaIdentity, selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
 import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { getFileNameParser } from '../../services/FileNameParser'
-import { extractVersionNames } from '../utils/VersionNaming'
+import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
 import type {
   MediaProvider,
   ProviderType,
@@ -1530,16 +1530,10 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       const parsed = filePath ? getFileNameParser().parse(filePath) : null
       const edition = (parsed?.type === 'movie' ? parsed.edition : undefined) || undefined
       const source = parsed?.type !== 'music' ? parsed?.source : undefined
-      const sourceType = source && /remux/i.test(source) ? 'REMUX'
-        : source && /web-dl|webdl/i.test(source) ? 'WEB-DL'
-        : undefined
+      const sourceType = classifyVersionSource(source)
 
       // Generate label: "4K Dolby Vision REMUX", "1080p WEB-DL", etc.
-      const labelParts = [resolution]
-      if (hdrFormat !== 'None') labelParts.push(hdrFormat)
-      if (sourceType) labelParts.push(sourceType)
-      if (edition) labelParts.push(edition)
-      const label = labelParts.join(' ')
+      const label = buildVersionLabel({ resolution, hdr_format: hdrFormat, source_type: sourceType, edition })
 
       // Emby/Jellyfin videoStream.BitRate often reports the container bitrate
       // (video + audio) rather than the video-only bitrate. Detect this by
