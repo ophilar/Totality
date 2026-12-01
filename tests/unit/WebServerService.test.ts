@@ -427,11 +427,20 @@ describe('protected settings at the production RPC boundary', () => {
       ['db:setSetting', write], ['db:getSetting', read], ['db:getAllSettings', readAll],
     ]))
     const send = vi.fn()
+    const pin = 'test-pin'
+    mockGetSetting.mockImplementation(key => key === 'web_access_pin' ? pin : null)
+    const sessionToken = 'test-session'
+    const clientIp = '127.0.0.1'
+    const sessions = (service as unknown as { sessions: Map<string, unknown> }).sessions
+    sessions.set(sessionToken, { expiresAt: Date.now() + 60000, ip: clientIp, pinFingerprint: crypto.createHash('sha256').update(pin).digest('hex') })
+    const socket = Object.assign(new EventEmitter(), { send, readyState: 1, sessionToken, clientIp })
     const rpc = async (channel: string, args: unknown[]) => {
+      send.mockClear()
       await (service as unknown as { handleRpc: (ws: unknown, msg: unknown) => Promise<void> }).handleRpc(
-        { send, readyState: 1 }, { id: 1, type: 'rpc', channel, args },
+        socket, { id: 1, type: 'rpc', channel, args },
       )
-      return JSON.parse(send.mock.calls.at(-1)![0])
+      expect(send).toHaveBeenCalledTimes(1)
+      return JSON.parse(send.mock.calls[0][0])
     }
     return { write, read, rpc }
   }
@@ -646,6 +655,7 @@ describe('web operation ownership', () => {
     expect(second.signal.aborted).toBe(false)
     expect(registry.getSnapshot(a.id).operations).toEqual([])
     expect(registry.getSnapshot(b.id).operations).toHaveLength(1)
+    socketB.send.mockClear()
     sessions.delete('session-b')
     b.send('private-event', 'secret')
     expect(socketB.send).not.toHaveBeenCalled()
