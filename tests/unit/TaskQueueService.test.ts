@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '../helpers/testDatabase'
 import { getDatabase } from '../../src/main/database/getDatabase'
 import { getSourceManager } from '../../src/main/services/SourceManager'
+import { getTranscodingService } from '../../src/main/services/TranscodingService'
 
 // Mock dependencies
 vi.mock('../../src/main/ipc/utils/safeSend', () => ({
@@ -595,6 +596,38 @@ describe('TaskQueueService', () => {
         expect(getDatabase().getPendingTasks()).toEqual([])
       } finally {
         sourceMutations.delete('retiring')
+      }
+    })
+
+    it('requests artifact maintenance only after startup recovery releases the empty queue', async () => {
+      const restored = new TaskQueueService()
+      const prune = vi.spyOn(getTranscodingService(), 'pruneMeasuredSamples').mockResolvedValue(undefined)
+      try {
+        await restored.loadPersistedHistory(undefined, true)
+        expect(prune).not.toHaveBeenCalled()
+        restored.startRecoveredQueue()
+        expect(prune).toHaveBeenCalledOnce()
+        service = restored
+      } finally {
+        prune.mockRestore()
+      }
+    })
+
+    it('requests artifact maintenance after the final optimization task is durably complete', async () => {
+      const id = service.addTask({ type: 'optimization-calibration', label: 'Calibrate' })
+      const internal = service as unknown as { executeTask(task: unknown): Promise<void> }
+      const execute = vi.spyOn(internal, 'executeTask').mockResolvedValue(undefined)
+      const prune = vi.spyOn(getTranscodingService(), 'pruneMeasuredSamples').mockImplementation(async () => {
+        expect(service.getQueueState().currentTask).toBeNull()
+        expect(getDatabase().getPendingTasks()).toEqual([])
+      })
+      try {
+        service.resumeQueue()
+        expect((await service.waitForTask(id)).status).toBe('completed')
+        await vi.waitFor(() => expect(prune).toHaveBeenCalledOnce())
+      } finally {
+        prune.mockRestore()
+        execute.mockRestore()
       }
     })
 
