@@ -1056,7 +1056,7 @@ export class SourceManager {
       return {
         ...lib,
         scannedAt: state?.lastScanAt || lib.scannedAt,
-        itemCount: state ? state.itemsScanned || 0 : lib.itemCount,
+        itemCount: state?.lastScanAt ? state.itemsScanned : lib.itemCount,
         isEnabled: state ? state.isEnabled : true,
         lastScanAt: state?.lastScanAt || null,
         itemsScanned: state?.itemsScanned || 0,

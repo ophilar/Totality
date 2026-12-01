@@ -1624,3 +1624,26 @@ describe('canonical library configuration writes', () => {
     expect(service.getSourceLibraries('src-1').find(lib => lib.libraryId === 'lib-3')).toMatchObject({ libraryName: '', libraryType: 'unknown', isEnabled: true })
   })
 })
+
+describe('confirmed library inventory checkpoints', () => {
+  it('separates configuration from completed scans, including empty inventories', async () => {
+    const service = await createService()
+    insertSource(service)
+    service.setLibraryEnabled('src-1', 'configured', 'Movies', 'movie', true)
+    service.toggleLibrary('src-1', 'toggled', false)
+    service.setLibraryUpgradeTier('src-1', 'tier', '4K')
+    service.setLibrariesEnabled('src-1', [{ id: 'bulk', name: 'Music', type: 'music', enabled: true }])
+    for (const id of ['configured', 'toggled', 'tier', 'bulk']) {
+      expect(service.getLibraryScanTime('src-1', id)).toBeNull()
+      expect(service.getSourceLibraries('src-1').find(lib => lib.libraryId === id)?.lastScanAt).toBeNull()
+    }
+    expect(service.getLibraryScanTimes('src-1').size).toBe(0)
+    service.updateLibraryScanTime('src-1', 'configured', 'Movies', 'movie', 0)
+    const checkpoint = service.getLibraryScanTime('src-1', 'configured')
+    expect(checkpoint).toBeTruthy()
+    service.toggleLibrary('src-1', 'configured', false)
+    service.setLibraryUpgradeTier('src-1', 'configured', '1080p')
+    expect(service.getLibraryScanTime('src-1', 'configured')).toBe(checkpoint)
+    expect(service.getLibraryScanTimes('src-1').get('configured')).toEqual({ lastScanAt: checkpoint, itemsScanned: 0 })
+  })
+})
