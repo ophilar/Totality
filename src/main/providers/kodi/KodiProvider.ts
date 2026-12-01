@@ -1,4 +1,5 @@
 import { resolveSourceId } from '../utils/SourceIdentity'
+import { calculateKodiFileBitrate, summarizeKodiAudio } from './KodiStreamMetadata'
 import { persistKodiVideoInventory, reconcileKodiVideoInventory } from './KodiVideoInventory'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
@@ -38,13 +39,9 @@ import {
 import {
   normalizeResolution,
   normalizeHdrFormat,
-  hasObjectAudio,
 } from '../../services/MediaNormalizer'
 import {
-  estimateAudioBitrate,
-  calculateAudioBitrateFromFile,
   isEstimatedBitrate,
-  selectBestAudioTrack,
 } from '../utils/ProviderUtils'
 
 // Kodi JSON-RPC types
@@ -638,20 +635,6 @@ export class KodiProvider implements MediaProvider {
   }
 
   /**
-   * Calculate bitrate from file size and duration
-   * @param fileSizeBytes File size in bytes
-   * @param durationSeconds Duration in seconds
-   * @returns Bitrate in kbps
-   */
-  private calculateBitrate(fileSizeBytes: number, durationSeconds: number): number {
-    if (!fileSizeBytes || !durationSeconds || durationSeconds <= 0) {
-      return 0
-    }
-    // bitrate (kbps) = (file_size_bytes * 8) / duration_seconds / 1000
-    return Math.round((fileSizeBytes * 8) / durationSeconds / 1000)
-  }
-
-  /**
    * Estimate video bitrate based on resolution (fallback when file size unavailable)
    */
   private estimateVideoBitrate(height: number): number {
@@ -682,7 +665,7 @@ export class KodiProvider implements MediaProvider {
     let totalBitrate = 0
     let videoBitrate = 0
     if (fileSize > 0 && durationSeconds > 0) {
-      totalBitrate = this.calculateBitrate(fileSize, durationSeconds)
+      totalBitrate = calculateKodiFileBitrate(fileSize, durationSeconds)
       // Estimate video portion (~85-95% of total for movies with lossless audio)
       // We'll refine this after calculating audio
       videoBitrate = Math.round(totalBitrate * 0.90)
@@ -692,35 +675,7 @@ export class KodiProvider implements MediaProvider {
       console.log(`[KodiProvider] Movie "${movie.title}": No file size, estimated bitrate=${videoBitrate}kbps from ${video?.height || 0}p`)
     }
 
-    // Convert all audio streams to AudioStreamInfo array with object audio detection
-    // Calculate audio bitrate from file if possible, otherwise estimate
-    const numAudioTracks = audioStreams.length || 1
-    const calculatedAudioBitrate = totalBitrate > 0
-      ? calculateAudioBitrateFromFile(totalBitrate, videoBitrate, numAudioTracks)
-      : 0
-
-    const audioTracks: AudioStreamInfo[] = audioStreams.map((audio, index) => {
-      const hasObjAudio = hasObjectAudio(audio.codec, null, movie.title, null)
-      // Use calculated bitrate if available and reasonable, otherwise estimate
-      let bitrate = calculatedAudioBitrate
-      if (bitrate <= 0 || bitrate > 20000) {
-        // Fallback to estimation if calculated value is unreasonable
-        bitrate = estimateAudioBitrate(audio.codec, audio.channels)
-      }
-
-      return {
-        codec: audio.codec || 'Unknown',
-        channels: audio.channels || 2,
-        language: audio.language || undefined,
-        isDefault: index === 0,
-        bitrate,
-        hasObjectAudio: hasObjAudio,
-      }
-    })
-
-    // Find the best audio track (highest quality, prefer object audio)
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
+    const { audioTracks, bestAudio, hasAnyObjectAudio } = summarizeKodiAudio(audioStreams, movie.title, totalBitrate, videoBitrate, 'rpc')
 
     return {
       providerId: this.sourceId,
@@ -771,38 +726,13 @@ export class KodiProvider implements MediaProvider {
     let totalBitrate = 0
     let videoBitrate = 0
     if (fileSize > 0 && durationSeconds > 0) {
-      totalBitrate = this.calculateBitrate(fileSize, durationSeconds)
+      totalBitrate = calculateKodiFileBitrate(fileSize, durationSeconds)
       videoBitrate = Math.round(totalBitrate * 0.90)
     } else {
       videoBitrate = this.estimateVideoBitrate(video?.height || 0)
     }
 
-    // Convert all audio streams with object audio detection and calculated bitrate
-    const numAudioTracks = audioStreams.length || 1
-    const calculatedAudioBitrate = totalBitrate > 0
-      ? calculateAudioBitrateFromFile(totalBitrate, videoBitrate, numAudioTracks)
-      : 0
-
-    const audioTracks: AudioStreamInfo[] = audioStreams.map((audio, index) => {
-      const hasObjAudio = hasObjectAudio(audio.codec, null, episode.title, null)
-      let bitrate = calculatedAudioBitrate
-      if (bitrate <= 0 || bitrate > 20000) {
-        bitrate = estimateAudioBitrate(audio.codec, audio.channels)
-      }
-
-      return {
-        codec: audio.codec || 'Unknown',
-        channels: audio.channels || 2,
-        language: audio.language || undefined,
-        isDefault: index === 0,
-        bitrate,
-        hasObjectAudio: hasObjAudio,
-      }
-    })
-
-    // Find the best audio track
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
+    const { audioTracks, bestAudio, hasAnyObjectAudio } = summarizeKodiAudio(audioStreams, episode.title, totalBitrate, videoBitrate, 'rpc')
 
     const seasonPosterUrl = episode.art?.['season.poster']
     const showPosterUrl = episode.art?.['tvshow.poster']
