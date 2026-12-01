@@ -26,6 +26,7 @@ import {
 import { selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
 import { getFileNameParser } from '../../services/FileNameParser'
 import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
+import { projectVersionMetadata } from '../utils/VersionMetadata'
 import { persistScannedMusicAlbum } from '../base/MusicScannerUtils'
 import type {
   MediaProvider,
@@ -1317,30 +1318,8 @@ export class PlexProvider implements MediaProvider {
         series_title: item.grandparentTitle,
         season_number: item.parentIndex,
         episode_number: item.index,
-        file_path: best.file_path,
-        file_size_bytes: best.file_size_bytes,
-        duration_ms: best.duration_ms,
-        resolution: best.resolution,
-        width: best.width,
-        height: best.height,
-        video_codec: best.video_codec,
-        video_bitrate_kbps: best.video_bitrate_kbps,
-        audio_codec: best.audio_codec,
-        audio_channels: best.audio_channels,
-        audio_bitrate_kbps: best.audio_bitrate_kbps,
-        video_frame_rate: best.video_frame_rate,
-        color_bit_depth: best.color_bit_depth,
-        hdr_format: best.hdr_format,
-        color_space: best.color_space,
-        video_profile: best.video_profile,
-        video_level: best.video_level,
+        ...projectVersionMetadata(best),
         dolby_vision_profile: dolbyVisionProfile,
-        audio_profile: best.audio_profile,
-        audio_sample_rate: best.audio_sample_rate,
-        has_object_audio: best.has_object_audio,
-        audio_tracks: best.audio_tracks,
-        subtitle_tracks: best.subtitle_tracks,
-        container: best.container,
         version_count: versions.length,
         imdb_id: imdbId,
         tmdb_id: tmdbId,
