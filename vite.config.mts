@@ -124,6 +124,7 @@ export default defineConfig({
     emptyOutDir: true,
     minify: true,
     sourcemap: false,
+    cssMinify: 'lightningcss',
     rolldownOptions: {
       output: {
         minify: productionMinify,
