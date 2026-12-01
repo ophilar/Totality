@@ -1,0 +1,47 @@
+name: Packaged application equivalence
+on:
+  push:
+    branches: ['maintenance/0.9.0-packaged-equivalence']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: f68cdd9f5e6720511097c1773189bb5fb8d65b3c
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: candidate/.node-version
+      - name: Build baseline
+        working-directory: baseline
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Build deduplicated candidate
+        working-directory: candidate
+        run: |
+          npm install --package-lock-only --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Install isolated smoke-test runner
+        working-directory: candidate
+        run: npm install --no-save --package-lock=false --ignore-scripts playwright@1.64.1
+      - name: Compare packaged runtime and artifact sizes
+        run: |
+          node candidate/scripts/packaged-equivalence.mjs baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node candidate/scripts/packaged-equivalence.mjs candidate
