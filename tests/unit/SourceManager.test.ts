@@ -40,6 +40,8 @@ vi.mock('fs/promises', () => ({
 }))
 
 const mockMediaSources: MockMediaSource[] = []
+const mockGetLibraryScanTime = vi.fn<() => string | undefined>(() => undefined)
+const mockUpdateLibraryScanTime = vi.fn()
 const mockProviders = new Map<string, ReturnType<typeof createMockProvider>>()
 
 vi.mock('../../src/main/database/getDatabase', () => ({
@@ -60,6 +62,8 @@ vi.mock('../../src/main/database/getDatabase', () => ({
     isLibraryEnabled: vi.fn(() => true),
     getEnabledLibraryIds: vi.fn(() => ['library-1']),
     getLibraryScanTimes: vi.fn(() => new Map([['library-1', { itemsScanned: 0 }]])),
+    getLibraryScanTime: mockGetLibraryScanTime,
+    updateLibraryScanTime: mockUpdateLibraryScanTime,
     deleteLibraryScanTimes: vi.fn(),
     updateSourceConnectionTime: vi.fn(),
     toggleMediaSource: vi.fn(),
@@ -91,8 +95,8 @@ const createMockProvider = (type: string, config: MockProviderConfig) => ({
   displayName: config.displayName,
   isAuthenticated: vi.fn(() => Promise.resolve(true)),
   testConnection: vi.fn(() => Promise.resolve({ success: true })),
-  getLibraries: vi.fn(() => Promise.resolve([])),
-  scanLibrary: vi.fn(() => Promise.resolve({ items: [], totalItems: 0 })),
+  getLibraries: vi.fn<() => Promise<MediaLibrary[]>>(async () => []),
+  scanLibrary: vi.fn<() => Promise<ScanResult>>(async () => ({ success: true, itemsScanned: 0, itemsAdded: 0, itemsUpdated: 0, itemsRemoved: 0, errors: [], durationMs: 0 })),
   cleanup: vi.fn(),
   disconnect: vi.fn(async () => undefined),
 })
@@ -108,6 +112,7 @@ vi.mock('../../src/main/providers/ProviderFactory', () => ({
 
 import { SourceManager } from '../../src/main/services/SourceManager'
 import { createProvider } from '../../src/main/providers/ProviderFactory'
+import type { MediaLibrary, ScanResult } from '../../src/main/providers/base/MediaProvider'
 
 describe('SourceManager', () => {
   let manager: SourceManager
@@ -296,6 +301,27 @@ describe('SourceManager', () => {
 
       const sources = await manager.getEnabledSources()
       expect(sources.filter(s => s.is_enabled)).toHaveLength(1)
+    })
+  })
+
+  describe('inventory scan checkpoints', () => {
+    it('shares incremental timestamp and successful checkpoint policy without recording cancelled or targeted scans', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Source', connectionConfig: { folderPath: '/media' } })
+      const provider = mockProviders.get(source.source_id)!
+      const library: MediaLibrary = { id: 'library-1', name: 'Movies', type: 'movie' }
+      provider.getLibraries.mockResolvedValue([library])
+      const success: ScanResult = { success: true, itemsScanned: 2, itemsAdded: 2, itemsUpdated: 0, itemsRemoved: 0, errors: [], durationMs: 20 }
+      provider.scanLibrary.mockResolvedValue(success)
+      mockGetLibraryScanTime.mockReturnValueOnce('2026-11-30T00:00:00Z')
+      await manager.scanLibraryIncremental(source.source_id, library.id)
+      expect(provider.scanLibrary).toHaveBeenLastCalledWith(library.id, expect.objectContaining({ sinceTimestamp: new Date('2026-11-30T00:00:00Z') }))
+      expect(mockUpdateLibraryScanTime).toHaveBeenLastCalledWith(source.source_id, library.id, library.name, library.type, 2)
+      mockUpdateLibraryScanTime.mockClear()
+      provider.scanLibrary.mockResolvedValueOnce({ ...success, cancelled: true })
+      await manager.scanLibraryIncremental(source.source_id, library.id)
+      expect(mockUpdateLibraryScanTime).not.toHaveBeenCalled()
+      await manager.scanTargetedFiles(source.source_id, library.id, ['/media/film.mkv'])
+      expect(mockUpdateLibraryScanTime).not.toHaveBeenCalled()
     })
   })
 
