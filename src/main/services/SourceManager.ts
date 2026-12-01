@@ -712,6 +712,34 @@ export class SourceManager {
   // SCANNING
   // ============================================================================
 
+  /** Invoke the provider with the inventory mode's exact timestamp semantics.
+   * Targeted file scans intentionally do not use inventory checkpoints.
+   */
+  private async scanInventoryLibrary(
+    provider: MediaProvider,
+    sourceId: string,
+    libraryId: string,
+    mode: 'full' | 'incremental',
+    onProgress?: ProgressCallback,
+  ): Promise<ScanResult> {
+    if (mode === 'full') return provider.scanLibrary(libraryId, { onProgress })
+    const lastScanTime = getDatabase().getLibraryScanTime(sourceId, libraryId)
+    // A missing checkpoint means the initial complete inventory.
+    const sinceTimestamp = lastScanTime ? new Date(lastScanTime) : undefined
+    return provider.scanLibrary(libraryId, { onProgress, sinceTimestamp })
+  }
+
+  /** A successful, non-cancelled inventory is the only checkpoint owner. */
+  private async recordInventoryScan(
+    sourceId: string,
+    library: MediaLibrary | undefined,
+    result: ScanResult,
+    manual: boolean,
+  ): Promise<void> {
+    if (!library || !result.success || result.cancelled || (manual && this.scanCancelled)) return
+    await getDatabase().updateLibraryScanTime(sourceId, library.id, library.name, library.type, result.itemsScanned)
+  }
+
   /**
    * Scan a library for a specific source
    * Updates the library scan timestamp after successful scan
@@ -744,7 +772,7 @@ export class SourceManager {
 
         if (this.scanCancelled) throw new Error('Scan cancelled by user')
         console.log(`[SourceManager] Starting scan: provider=${provider.providerType}, sourceId=${sourceId}, libraryId=${libraryId}`)
-        const result = await provider.scanLibrary(libraryId, { onProgress: wrappedProgress })
+        const result = await this.scanInventoryLibrary(provider, sourceId, libraryId, 'full', wrappedProgress)
         console.log(`[SourceManager] Scan result: itemsScanned=${result.itemsScanned}, itemsAdded=${result.itemsAdded}, itemsUpdated=${result.itemsUpdated}, itemsRemoved=${result.itemsRemoved}, success=${result.success}, errors=${result.errors.length}`)
 
         // Verbose scan summary
@@ -767,18 +795,7 @@ export class SourceManager {
           }
         }
 
-        // Update library scan timestamp if successful
-        if (result.success && library) {
-          const db = getDatabase()
-          await db.updateLibraryScanTime(
-            sourceId,
-            libraryId,
-            library.name,
-            library.type,
-            result.itemsScanned
-          )
-          console.log(`[SourceManager] Updated scan timestamp for library ${library.name}`)
-        }
+        await this.recordInventoryScan(sourceId, library, result, true)
 
         return result
       } finally {
@@ -851,16 +868,9 @@ export class SourceManager {
 
               getLoggingService().verbose('[SourceManager]', `Scanning library: ${library.name} (${library.type}) from ${source.display_name}`)
 
-              const result = await provider.scanLibrary(library.id, {
-                onProgress: (progress) => {
-                  // Check for cancellation during progress
-                  if (this.scanCancelled) {
-                    throw new Error('Scan cancelled by user')
-                  }
-                  if (onProgress) {
-                    onProgress(source.source_id, source.display_name, progress)
-                  }
-                }
+              const result = await this.scanInventoryLibrary(provider, source.source_id, library.id, 'full', progress => {
+                if (this.scanCancelled) throw new Error('Scan cancelled by user')
+                onProgress?.(source.source_id, source.display_name, progress)
               })
 
               const durationSec = (result.durationMs / 1000).toFixed(1)
@@ -869,9 +879,7 @@ export class SourceManager {
                 result.errors.length > 0 ? `Errors:\n${result.errors.join('\n')}` : undefined)
 
               results.set(`${source.source_id}:${library.id}`, result)
-              if (result.success && !result.cancelled && !this.scanCancelled) {
-                await db.updateLibraryScanTime(source.source_id, library.id, library.name, library.type, result.itemsScanned)
-              }
+              await this.recordInventoryScan(source.source_id, library, result, true)
             }
           })
         } catch (error) {
@@ -914,30 +922,10 @@ export class SourceManager {
     onProgress?: ProgressCallback
   ): Promise<ScanResult> {
     return this.withSourceScan(sourceId, async provider => {
-      const db = getDatabase()
-      const lastScanTime = db.getLibraryScanTime(sourceId, libraryId)
-      // No prior timestamp means a full scan under the same source lease.
-      const sinceTimestamp = lastScanTime ? new Date(lastScanTime) : undefined
-
-      // Get library info for updating scan timestamp
       const libraries = await provider.getLibraries()
       const library = libraries.find(l => l.id === libraryId)
-
-      const result = await provider.scanLibrary(libraryId, {
-        onProgress,
-        sinceTimestamp,
-      })
-
-      // Update library scan timestamp if successful
-      if (result.success && library) {
-        await db.updateLibraryScanTime(
-          sourceId,
-          libraryId,
-          library.name,
-          library.type,
-          result.itemsScanned
-        )
-      }
+      const result = await this.scanInventoryLibrary(provider, sourceId, libraryId, 'incremental', onProgress)
+      await this.recordInventoryScan(sourceId, library, result, false)
 
       return result
     })
@@ -999,32 +987,11 @@ export class SourceManager {
               continue
             }
 
-            const lastScanTime = db.getLibraryScanTime(source.source_id, library.id)
-            const sinceTimestamp = lastScanTime ? new Date(lastScanTime) : undefined
-
-            if (sinceTimestamp) {
-              console.log(`[SourceManager] Incremental scan: ${source.display_name}/${library.name} since ${sinceTimestamp.toISOString()}`)
-            } else {
-              console.log(`[SourceManager] Full scan (no previous): ${source.display_name}/${library.name}`)
-            }
-
-            const result = await provider.scanLibrary(library.id, {
-              sinceTimestamp,
-              onProgress: onProgress ? (progress) => {
-                onProgress(source.source_id, source.display_name, progress)
-              } : undefined,
-            })
-
-            // Update library scan timestamp if successful
-            if (result.success) {
-              await db.updateLibraryScanTime(
-                source.source_id,
-                library.id,
-                library.name,
-                library.type,
-                result.itemsScanned
-              )
-            }
+            const result = await this.scanInventoryLibrary(
+              provider, source.source_id, library.id, 'incremental',
+              onProgress ? progress => onProgress(source.source_id, source.display_name, progress) : undefined,
+            )
+            await this.recordInventoryScan(source.source_id, library, result, false)
 
             results.set(`${source.source_id}:${library.id}`, result)
           }
