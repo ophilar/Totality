@@ -22,6 +22,7 @@ import {
   UpdateSourceSchema,
   PlexAuthSchema,
   JellyfinApiKeyAuthSchema,
+  JellyfinEmbyProviderSchema,
   JellyfinCredentialsAuthSchema,
   LocalFolderConfigSchema,
   LocalFolderWithLibrariesSchema,
@@ -268,6 +269,15 @@ describe('IPC Validation Schemas', () => {
         token: '',
         displayName: 'Test',
       }, 'test')).toThrow()
+    })
+  })
+
+  describe('JellyfinEmbyProviderSchema', () => {
+    it('accepts only the two explicit provider discriminators', () => {
+      for (const provider of ['jellyfin', 'emby']) expect(JellyfinEmbyProviderSchema.parse(provider)).toBe(provider)
+      for (const provider of ['plex', '__proto__', 'constructor', '', undefined, null, true]) {
+        expect(JellyfinEmbyProviderSchema.safeParse(provider).success).toBe(false)
+      }
     })
   })
 

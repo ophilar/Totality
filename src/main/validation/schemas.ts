@@ -244,6 +244,8 @@ export const PlexAuthSchema = z.object({
 /**
  * Jellyfin/Emby API key authentication
  */
+export const JellyfinEmbyProviderSchema = z.enum(['jellyfin', 'emby'])
+
 export const JellyfinApiKeyAuthSchema = z.object({
   serverUrl: z.url('Invalid server URL'),
   apiKey: z.string().min(1, 'API key is required'),

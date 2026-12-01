@@ -274,12 +274,12 @@ const electronAPI = {
   // ============================================================================
 
   // Server Discovery
-  jellyfinDiscoverServers: () => ipcRenderer.invoke(IPC_CHANNELS.jellyfinDiscoverServers),
-  jellyfinTestServerUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.jellyfinTestServerUrl, url),
+  mediaServerDiscover: (provider: 'jellyfin' | 'emby') => ipcRenderer.invoke(IPC_CHANNELS.mediaServerDiscover, provider),
+  mediaServerTestUrl: (provider: 'jellyfin' | 'emby', url: string) => ipcRenderer.invoke(IPC_CHANNELS.mediaServerTestUrl, provider, url),
 
   // API Key Authentication
-  jellyfinAuthenticateApiKey: (serverUrl: string, apiKey: string, displayName: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.jellyfinAuthenticateApiKey, serverUrl, apiKey, displayName),
+  mediaServerAuthenticateApiKey: (provider: 'jellyfin' | 'emby', serverUrl: string, apiKey: string, displayName: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.mediaServerAuthenticateApiKey, provider, serverUrl, apiKey, displayName),
 
   // Quick Connect
   jellyfinIsQuickConnectEnabled: (serverUrl: string) =>
@@ -298,18 +298,6 @@ const electronAPI = {
     isEmby: boolean = false
   ) =>
     ipcRenderer.invoke(IPC_CHANNELS.jellyfinAuthenticateCredentials, serverUrl, username, password, displayName, isEmby),
-
-  // ============================================================================
-  // EMBY (Discovery)
-  // ============================================================================
-
-  // Server Discovery
-  embyDiscoverServers: () => ipcRenderer.invoke(IPC_CHANNELS.embyDiscoverServers),
-  embyTestServerUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.embyTestServerUrl, url),
-
-  // API Key Authentication
-  embyAuthenticateApiKey: (serverUrl: string, apiKey: string, displayName: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.embyAuthenticateApiKey, serverUrl, apiKey, displayName),
 
   // Quality Analysis
   qualityAnalyzeAll: () => ipcRenderer.invoke(IPC_CHANNELS.qualityAnalyzeAll),
@@ -1243,8 +1231,8 @@ interface ExistingElectronAPI {
   // ============================================================================
 
   // Server Discovery
-  jellyfinDiscoverServers: () => Promise<DiscoveredServerResponse[]>
-  jellyfinTestServerUrl: (url: string) => Promise<{
+  mediaServerDiscover: (provider: 'jellyfin' | 'emby') => Promise<DiscoveredServerResponse[]>
+  mediaServerTestUrl: (provider: 'jellyfin' | 'emby', url: string) => Promise<{
     success: boolean
     serverName?: string
     serverId?: string
@@ -1253,7 +1241,7 @@ interface ExistingElectronAPI {
   }>
 
   // API Key Authentication
-  jellyfinAuthenticateApiKey: (serverUrl: string, apiKey: string, displayName: string) => Promise<{
+  mediaServerAuthenticateApiKey: (provider: 'jellyfin' | 'emby', serverUrl: string, apiKey: string, displayName: string) => Promise<{
     success: boolean
     source?: MediaSourceResponse
     serverName?: string
@@ -1285,28 +1273,6 @@ interface ExistingElectronAPI {
     success: boolean
     source?: MediaSourceResponse
     userName?: string
-    error?: string
-  }>
-
-  // ============================================================================
-  // EMBY (Discovery)
-  // ============================================================================
-
-  // Server Discovery
-  embyDiscoverServers: () => Promise<DiscoveredServerResponse[]>
-  embyTestServerUrl: (url: string) => Promise<{
-    success: boolean
-    serverName?: string
-    serverId?: string
-    version?: string
-    error?: string
-  }>
-
-  // API Key Authentication
-  embyAuthenticateApiKey: (serverUrl: string, apiKey: string, displayName: string) => Promise<{
-    success: boolean
-    source?: MediaSourceResponse
-    serverName?: string
     error?: string
   }>
 
