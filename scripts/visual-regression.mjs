@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { randomInt, randomUUID, createHash } from 'node:crypto'
 import { _electron as electron, chromium } from 'playwright'
 import sharp from 'sharp'
-import { assertAcceptedBenchmarkSample, evaluateBenchmarkOutput } from './calibration-output-evaluation.mjs'
+import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, evaluateBenchmarkOutput, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
 import { startResourceSampler } from './benchmark-resources.mjs'
 
 const [command, ...args] = process.argv.slice(2)
@@ -677,7 +677,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
             const cache = raw ? JSON.parse(raw) : null
             const candidates = cache?.candidates ?? []
             const selected = plan?.params?.measuredCandidate
-            assertAcceptedBenchmarkSample(plan, cache, entry.sha256, report.qualityGates[qualityProfile])
+            if (task.status === 'completed') assertAcceptedBenchmarkSample(plan, cache, entry.sha256, report.qualityGates[qualityProfile])
             assert.equal(await hashFile(path.join(library, entry.name)), entry.sha256)
             pair.arms[arm] = { elapsedMs: Math.round(performance.now() - started), taskStatus: task.status, error: task.error,
               preflightId: saved?.result?.preflightId, capabilityFingerprint: saved?.result?.capabilityFingerprint,
@@ -685,10 +685,10 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
               reason: plan?.reason, estimatedSavingsBytes: plan?.estimatedSavingsBytes, selected, candidates,
               playbackTarget: plan?.targetProfile, plannedPlaybackCompatibility: plan?.targetCompatibility,
               resources: await endResources(),
-              candidateCount: candidates.length, recordedEncodeMs: candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
+              candidateCount: cache ? candidates.length : null, recordedEncodeMs: cache && candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
                 ? candidates.reduce((sum, candidate) => sum + candidate.encodingDurationMs, 0) : null }
             await writeReport()
-            if (plan?.decisionStatus === 'sample_required') {
+            if (classifyBenchmarkArm(pair.arms[arm]) === 'accepted') {
               const armEvidence = pair.arms[arm]
               await beginResources()
               const executionStarted = performance.now()
@@ -738,13 +738,16 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
           }
           const { empty, learned: prior } = pair.arms
           assert.ok(!empty.cacheKey || !prior.cacheKey || empty.cacheKey !== prior.cacheKey, 'Paired runs reused the same measurement cache')
-          assert.equal(empty.capabilityFingerprint, prior.capabilityFingerprint, 'Device environment changed between paired runs')
-          pair.delta = { candidates: prior.candidateCount - empty.candidateCount, elapsedMs: prior.elapsedMs - empty.elapsedMs,
+          if (empty.capabilityFingerprint && prior.capabilityFingerprint) {
+            assert.equal(empty.capabilityFingerprint, prior.capabilityFingerprint, 'Device environment changed between paired runs')
+          }
+          const measurementDelta = compareBenchmarkMeasurements(empty, prior)
+          pair.delta = { ...measurementDelta,
             actualSavingsBytes: Number.isFinite(prior.execution?.actualSavingsBytes) && Number.isFinite(empty.execution?.actualSavingsBytes)
               ? prior.execution.actualSavingsBytes - empty.execution.actualSavingsBytes : null,
             executionMs: Number.isFinite(prior.execution?.elapsedMs) && Number.isFinite(empty.execution?.elapsedMs)
               ? prior.execution.elapsedMs - empty.execution.elapsedMs : null,
-            projectedSavingsBytes: Number.isFinite(prior.estimatedSavingsBytes) && Number.isFinite(empty.estimatedSavingsBytes)
+            projectedSavingsBytes: measurementDelta.comparable && Number.isFinite(prior.estimatedSavingsBytes) && Number.isFinite(empty.estimatedSavingsBytes)
               ? prior.estimatedSavingsBytes - empty.estimatedSavingsBytes : null }
           await writeReport()
         }
@@ -754,7 +757,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
     assert.ok(report.pairs.length > 0, 'No applicable evaluation pairs')
     for (const entry of files) assert.equal(await hashFile(entry.file), entry.sha256, 'Original manifest source changed')
     const arms = report.pairs.flatMap(pair => Object.values(pair.arms))
-    report.outputCoverage = { arms: arms.length, accepted: arms.filter(arm => arm.decision === 'sample_required').length,
+    report.outputCoverage = { ...summarizeBenchmarkArms(arms),
       executed: arms.filter(arm => arm.execution?.task.status === 'completed').length,
       independentPassed: arms.filter(arm => arm.execution?.independent?.status === 'passed').length,
       independentUnavailable: arms.filter(arm => arm.execution?.independent?.status === 'unavailable').length,
@@ -762,9 +765,8 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
     report.playbackCoverage = playbackContexts.map(context => {
       const matchingPairs = report.pairs.filter(pair => pair.targetProfileId === context.targetProfileId && pair.playbackPolicy === context.playbackPolicy)
       const outcomes = matchingPairs.flatMap(pair => Object.values(pair.arms))
-      return { ...context, pairs: matchingPairs.length, accepted: outcomes.filter(arm => arm.decision === 'sample_required').length,
+      return { ...context, pairs: matchingPairs.length, ...summarizeBenchmarkArms(outcomes),
         executed: outcomes.filter(arm => arm.execution?.task.status === 'completed').length,
-        rejected: outcomes.filter(arm => arm.decision !== 'sample_required').length,
         playbackVerified: outcomes.filter(arm => arm.execution?.task.result?.playbackVerification?.profileId === context.targetProfileId).length }
     })
     report.status = 'collected'
