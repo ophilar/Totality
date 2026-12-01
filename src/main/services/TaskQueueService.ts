@@ -1603,6 +1603,8 @@ export class TaskQueueService {
     const manager = getSourceManager()
     const { sourceId, libraryId } = task
     await manager.withSourceScan(sourceId, async provider => {
+      const libraries = await provider.getLibraries()
+      const library = libraries.find(lib => lib.id === libraryId)
       const result = await scanProviderMusic(provider, libraryId, onProgress)
 
       task.result = {
@@ -1628,6 +1630,9 @@ export class TaskQueueService {
         currentItem: `Album ${current} of ${total}`,
       }))
       console.log('[TaskQueue] Music quality analysis complete')
+      if (result.success && !this.cancelRequested && library) {
+        db.updateLibraryScanTime(sourceId, libraryId, library.name, library.type, result.itemsScanned)
+      }
     })
   }
 
