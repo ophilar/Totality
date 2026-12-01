@@ -31,6 +31,7 @@ import { groupByMediaIdentity, selectBestAudioTrack, scoreVersion } from '../uti
 import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { getFileNameParser } from '../../services/FileNameParser'
 import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
+import { projectVersionMetadata } from '../utils/VersionMetadata'
 import type {
   MediaProvider,
   ProviderType,
@@ -1022,29 +1023,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
                 // Pick best version for parent item fields
                 const best = allVersions.reduce((a, b) => scoreVersion(b) > scoreVersion(a) ? b : a)
-                canonicalItem.file_path = best.file_path
-                canonicalItem.file_size_bytes = best.file_size_bytes
-                canonicalItem.duration_ms = best.duration_ms
-                canonicalItem.resolution = best.resolution
-                canonicalItem.width = best.width
-                canonicalItem.height = best.height
-                canonicalItem.video_codec = best.video_codec
-                canonicalItem.video_bitrate_kbps = best.video_bitrate_kbps
-                canonicalItem.audio_codec = best.audio_codec
-                canonicalItem.audio_channels = best.audio_channels
-                canonicalItem.audio_bitrate_kbps = best.audio_bitrate_kbps
-                canonicalItem.video_frame_rate = best.video_frame_rate
-                canonicalItem.color_bit_depth = best.color_bit_depth
-                canonicalItem.hdr_format = best.hdr_format
-                canonicalItem.color_space = best.color_space
-                canonicalItem.video_profile = best.video_profile
-                canonicalItem.video_level = best.video_level
-                canonicalItem.audio_profile = best.audio_profile
-                canonicalItem.audio_sample_rate = best.audio_sample_rate
-                canonicalItem.has_object_audio = best.has_object_audio
-                canonicalItem.audio_tracks = best.audio_tracks
-                canonicalItem.subtitle_tracks = best.subtitle_tracks
-                canonicalItem.container = best.container
+                Object.assign(canonicalItem, projectVersionMetadata(best))
               }
               canonicalItem.version_count = allVersions.length
 
@@ -1660,30 +1639,8 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         series_title: item.SeriesName,
         season_number: item.ParentIndexNumber,
         episode_number: item.IndexNumber,
-        file_path: best.file_path,
-        file_size_bytes: best.file_size_bytes,
-        duration_ms: best.duration_ms,
-        resolution: best.resolution,
-        width: best.width,
-        height: best.height,
-        video_codec: best.video_codec,
-        video_bitrate_kbps: best.video_bitrate_kbps,
-        audio_codec: best.audio_codec,
-        audio_channels: best.audio_channels,
-        audio_bitrate_kbps: best.audio_bitrate_kbps,
-        video_frame_rate: best.video_frame_rate,
-        color_bit_depth: best.color_bit_depth,
-        hdr_format: best.hdr_format,
-        color_space: best.color_space,
-        video_profile: best.video_profile,
-        video_level: best.video_level,
+        ...projectVersionMetadata(best),
         dolby_vision_profile: dolbyVisionProfile,
-        audio_profile: best.audio_profile,
-        audio_sample_rate: best.audio_sample_rate,
-        has_object_audio: best.has_object_audio,
-        audio_tracks: best.audio_tracks,
-        subtitle_tracks: best.subtitle_tracks,
-        container: best.container,
         version_count: versions.length,
         imdb_id: item.ProviderIds?.Imdb,
         tmdb_id: item.ProviderIds?.Tmdb,
