@@ -218,15 +218,17 @@ export class TMDBService {
    */
   private async request<T>(
     endpoint: string,
-    params: Record<string, string> = {}
+    params: Record<string, string> = {},
+    validationKey?: string
   ): Promise<T> {
-    const apiKey = this.getApiKey()
+    const apiKey = validationKey ?? this.getApiKey()
+    const isValidation = validationKey !== undefined
 
     // Build cache key
     const cacheKey = `${endpoint}?${new URLSearchParams(params).toString()}`
 
     // Check cache
-    const cached = this.getFromCache<T>(cacheKey)
+    const cached = isValidation ? null : this.getFromCache<T>(cacheKey)
     if (cached) {
       getLoggingService().verbose('[TMDB]', `Cache hit: ${endpoint}`)
       return cached
@@ -239,7 +241,9 @@ export class TMDBService {
       url.searchParams.append(key, value)
     })
 
-    const urlForLogging = url.toString().replace(apiKey, 'API_KEY')
+    const logUrl = new URL(url)
+    logUrl.searchParams.set('api_key', 'API_KEY')
+    const urlForLogging = logUrl.toString()
 
     // Track rate limit delay from Retry-After header for retry backoff
     const retryState = { minRetryDelay: 0 }
@@ -275,9 +279,9 @@ export class TMDBService {
 
         if (!response.ok) {
           this.rateLimiter.recordError(response.status)
-          const errorBody = await response.json().catch(() => ({}))
-          console.error('[TMDB] Error response:', errorBody)
-          const error = new Error(`TMDB API Error: ${errorBody.status_message || response.statusText}`) as Error & { status: number }
+          const errorBody = isValidation ? {} : await response.json().catch(() => ({}))
+          if (!isValidation) console.error('[TMDB] Error response:', errorBody)
+          const error = new Error(isValidation ? `TMDB credential validation HTTP ${response.status}` : `TMDB API Error: ${errorBody.status_message || response.statusText}`) as Error & { status: number }
           error.status = response.status
           throw error
         }
@@ -293,13 +297,13 @@ export class TMDBService {
         maxDelay: 10000,
         get minRetryDelay() { return retryState.minRetryDelay },
         onRetry: (attempt, error, delay) => {
-          console.warn(`[TMDB] Retry ${attempt}/3 for ${urlForLogging} after ${delay}ms: ${error.message}`)
+          console.warn(`[TMDB] Retry ${attempt}/3 for ${urlForLogging} after ${delay}ms: ${isValidation ? 'credential validation request failed' : error.message}`)
         }
       }
     ))
 
     // Cache the response
-    this.setCache(cacheKey, data)
+    if (!isValidation) this.setCache(cacheKey, data)
 
     return data
   }
@@ -483,6 +487,19 @@ export class TMDBService {
     }>
   }> {
     return await this.request(`/movie/${tmdbId}/release_dates`)
+  }
+
+  /** Test an explicitly supplied key without changing stored credentials or metadata caches. */
+  async testApiKey(apiKey: string): Promise<boolean> {
+    try {
+      await this.request<TMDBConfiguration>('/configuration', {}, apiKey)
+      return true
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status
+      if (status === 401 || status === 403) return false
+      // Never expose a request URL or upstream response that may contain a credential.
+      throw new Error('TMDB validation unavailable; try again')
+    }
   }
 
   /**
