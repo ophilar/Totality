@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { randomInt, randomUUID, createHash } from 'node:crypto'
 import { _electron as electron, chromium } from 'playwright'
 import sharp from 'sharp'
-import { evaluateBenchmarkOutput } from './calibration-output-evaluation.mjs'
+import { assertAcceptedBenchmarkSample, evaluateBenchmarkOutput } from './calibration-output-evaluation.mjs'
 import { startResourceSampler } from './benchmark-resources.mjs'
 
 const [command, ...args] = process.argv.slice(2)
@@ -602,9 +602,11 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
       ...report.playbackProfiles.flatMap(profile => ['allow-transcoding', 'avoid-video-transcoding', 'direct-play'].map(playbackPolicy => ({ targetProfileId: profile.id, playbackPolicy })))]
     report.playbackContexts = playbackContexts
     if (!report.playbackProfiles.length) report.unavailable.push({ reason: 'No playback profiles supplied; only unbounded context is evaluated' })
+    const titleKey = item => item.tmdb_id ? 'tmdb:' + item.tmdb_id : item.imdb_id ? 'imdb:' + item.imdb_id : JSON.stringify([String(item.title).toLowerCase(), item.year ?? null])
     const trainingItems = await scan(source.source_id, libraryId)
     const trainingIds = new Set(trainingItems.map(item => item.id))
     assert.equal(trainingIds.size, training.length, 'All distinct training titles must be indexed before calibration')
+    assert.equal(new Set(trainingItems.map(titleKey)).size, training.length, 'Training titles must be independent canonical titles')
     report.capabilities = await call('refreshCapabilities')
     await beginResources()
     const calibration = await call('startOptimizationCalibration', randomUUID(), manifest.includeAv1 === true)
@@ -612,13 +614,13 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
     report.calibration = calibrationTask
     report.calibrationResources = await endResources()
     await writeReport()
+    assert.equal(calibrationTask.status, 'completed', 'Calibration task must complete successfully before evaluation')
     const profilePath = path.join(instance.userData, 'optimization-profile.json')
     const learned = JSON.parse(await readFile(profilePath, 'utf8'))
     assert.ok(Array.isArray(learned.entries) && learned.entries.length > 0, 'Calibration produced no validated prior; benchmark coverage is unavailable')
     await writeFile(path.join(root, 'learned-profile.json'), JSON.stringify(learned, null, 2))
     await copyInputs(evaluation)
     const items = await scan(source.source_id, libraryId)
-    const titleKey = item => item.tmdb_id ? 'tmdb:' + item.tmdb_id : item.imdb_id ? 'imdb:' + item.imdb_id : JSON.stringify([String(item.title).toLowerCase(), item.year ?? null])
     const trainingTitles = new Set(items.filter(item => trainingIds.has(item.id)).map(titleKey))
     const evaluatedTitles = new Set()
     for (const entry of evaluation) {
@@ -675,13 +677,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
             const cache = raw ? JSON.parse(raw) : null
             const candidates = cache?.candidates ?? []
             const selected = plan?.params?.measuredCandidate
-            if (selected && plan.decisionStatus === 'sample_required') {
-              const gate = report.qualityGates[qualityProfile]
-              assert.ok(cache?.complete && cache.sourceSha256 === entry.sha256 && selected.vmafMean >= gate.vmafMean &&
-                selected.vmafP5 >= gate.vmafP5 && selected.cambiMean <= gate.cambiMean && !selected.incompleteMeasurement &&
-                !selected.qualityRejectedReason && !selected.playbackBlockers?.length && plan.estimatedSavingsBytes > 0,
-                'Accepted sample lacks matching complete quality and savings evidence')
-            }
+            assertAcceptedBenchmarkSample(plan, cache, entry.sha256, report.qualityGates[qualityProfile])
             assert.equal(await hashFile(path.join(library, entry.name)), entry.sha256)
             pair.arms[arm] = { elapsedMs: Math.round(performance.now() - started), taskStatus: task.status, error: task.error,
               preflightId: saved?.result?.preflightId, capabilityFingerprint: saved?.result?.capabilityFingerprint,
@@ -692,7 +688,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
               candidateCount: candidates.length, recordedEncodeMs: candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
                 ? candidates.reduce((sum, candidate) => sum + candidate.encodingDurationMs, 0) : null }
             await writeReport()
-            if (selected && plan.decisionStatus === 'sample_required') {
+            if (plan?.decisionStatus === 'sample_required') {
               const armEvidence = pair.arms[arm]
               await beginResources()
               const executionStarted = performance.now()
