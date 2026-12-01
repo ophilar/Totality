@@ -55,18 +55,34 @@ async function generateMedia(root) {
     path.join(folders[2], '01 - Regression Theme.mp3')], { encoding: 'utf8' })
   fail('ffmpeg music fixture', music)
 }
-async function waitForScans(page, taskIds) {
-  const deadline = Date.now() + 90_000
+// IPC reads must be awaited in the Node harness; an async browser predicate
+// can resolve the wait prematurely and a second snapshot can race task state.
+async function waitForQueueState(page, select, { timeout, polling = 500, description }) {
+  const deadline = performance.now() + timeout
   let state
   do {
     state = await page.evaluate(() => window.electronAPI.taskQueueGetState())
+    const result = select(state)
+    if (result) return result
+    await new Promise(resolve => setTimeout(resolve, polling))
+  } while (performance.now() < deadline)
+  throw new Error(description + ': ' + JSON.stringify(state))
+}
+
+async function waitForTask(page, taskId, timeout) {
+  assert.equal(typeof taskId, 'string', 'Expected canonical task ID')
+  assert.ok(taskId, 'Expected nonempty task ID')
+  return waitForQueueState(page, state => state.completedTasks.find(task => task.id === taskId),
+    { timeout, description: 'Missing terminal task ' + taskId })
+}
+
+async function waitForScans(page, taskIds) {
+  await waitForQueueState(page, state => {
     const completed = state.completedTasks.filter(task => taskIds.includes(task.id))
     const failures = completed.filter(task => task.status !== 'completed')
     if (failures.length) throw new Error('Real media scanning failed: ' + JSON.stringify(failures))
-    if (completed.length === taskIds.length && !state.currentTask && state.queue.length === 0) return
-    await new Promise(resolve => setTimeout(resolve, 1000))
-  } while (Date.now() < deadline)
-  throw new Error('Real media scan did not finish: ' + JSON.stringify({ taskIds, state }))
+    return completed.length === taskIds.length && !state.currentTask && state.queue.length === 0
+  }, { timeout: 90_000, polling: 1000, description: 'Real media scans did not finish: ' + JSON.stringify(taskIds) })
 }
 async function seedViaRealApplication(page, root) {
   const libraries = [
@@ -363,13 +379,7 @@ async function safeOperation(appRoot, outputDir) {
   }
   const start = () => startDisposableApplication(appRoot, profile)
   const call = (method, ...values) => instance.page.evaluate(({ method, values }) => window.electronAPI[method](...values), { method, values })
-  const waitTask = async taskId => {
-    await instance.page.waitForFunction(async id => (await window.electronAPI.taskQueueGetState()).completedTasks.some(task => task.id === id), taskId,
-      { timeout: 30 * 60_000, polling: 500 })
-    const task = (await call('taskQueueGetState')).completedTasks.find(task => task.id === taskId)
-    assert.ok(task, 'Missing terminal task ' + taskId)
-    return task
-  }
+  const waitTask = taskId => waitForTask(instance.page, taskId, 30 * 60_000)
   const request = (item, options) => ({ requestId: randomUUID(), mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id, remeasure: true,
     options: { outputMode: 'copy', targetContainer: 'mkv', targetContainerSelection: 'user-selected', targetProfileId: null,
       playbackPolicy: 'allow-transcoding', transcodingEngine: 'ffmpeg', streamSelection: { audio: 'all', subtitle: 'all' }, ...options } })
@@ -485,7 +495,11 @@ async function safeOperation(appRoot, outputDir) {
       const started = await call('startPreflightShow', request(source, {
         optimizationMode: 'transcode', targetCodec: 'hevc', qualityProfile: 'transparent', encoderPolicy: 'software', useGpu: false,
       }))
-      await instance.page.waitForFunction(async id => (await window.electronAPI.taskQueueGetState()).currentTask?.id === id, started.taskId, { timeout: 60_000, polling: 100 })
+      await waitForQueueState(instance.page, state => {
+        const terminal = state.completedTasks.find(task => task.id === started.taskId)
+        if (terminal) throw new Error('Preflight terminated before cancellation: ' + JSON.stringify(terminal))
+        return state.currentTask?.id === started.taskId
+      }, { timeout: 60_000, polling: 100, description: 'Preflight did not enter running state' })
       assert.equal((await call('taskQueueCancelCurrent')).success, true)
       const task = await waitTask(started.taskId)
       assert.equal(task.status, 'cancelled', JSON.stringify(task))
@@ -571,11 +585,7 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
   }
   const writeReport = () => writeFile(path.join(root, 'benchmark.json'), JSON.stringify(report, null, 2))
   const call = (method, ...values) => instance.page.evaluate(({ method, values }) => window.electronAPI[method](...values), { method, values })
-  const waitTask = async taskId => {
-    await instance.page.waitForFunction(async id => (await window.electronAPI.taskQueueGetState()).completedTasks.some(task => task.id === id), taskId,
-      { timeout: 24 * 60 * 60_000, polling: 1000 })
-    return (await call('taskQueueGetState')).completedTasks.find(task => task.id === taskId)
-  }
+  const waitTask = taskId => waitForTask(instance.page, taskId, 24 * 60 * 60_000)
   const copyInputs = async inputs => {
     for (const entry of inputs) {
       const destination = path.join(library, entry.name)
@@ -585,8 +595,9 @@ async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
     }
   }
   const scan = async (sourceId, libraryId) => {
-    const taskId = await call('taskQueueAddTask', { type: 'library-scan', label: 'Benchmark library scan', sourceId, libraryId })
-    const task = await waitTask(taskId)
+    const submitted = await call('taskQueueAddTask', { type: 'library-scan', label: 'Benchmark library scan', sourceId, libraryId })
+    assert.equal(submitted.success, true, JSON.stringify(submitted))
+    const task = await waitTask(submitted.taskId)
     assert.equal(task.status, 'completed', JSON.stringify(task))
     return (await call('getMediaItems', { sourceId, libraryId, type: 'movie' }))
   }
