@@ -246,7 +246,6 @@ export const IPC_CHANNELS = {
   sourcesGetActive: 'sources:getActive',
   sourcesGetEnabledLibraryIds: 'sources:getEnabledLibraryIds',
   sourcesGetLibraries: 'sources:getLibraries',
-  sourcesGetLibrariesWithStatus: 'sources:getLibrariesWithStatus',
   sourcesGetStats: 'sources:getStats',
   sourcesGetSupportedProviders: 'sources:getSupportedProviders',
   sourcesList: 'sources:list',

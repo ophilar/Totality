@@ -73,8 +73,6 @@ const electronAPI = {
   // Library Operations
   sourcesGetLibraries: (sourceId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.sourcesGetLibraries, sourceId),
-  sourcesGetLibrariesWithStatus: (sourceId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.sourcesGetLibrariesWithStatus, sourceId),
   sourcesToggleLibrary: (sourceId: string, libraryId: string, enabled: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.sourcesToggleLibrary, sourceId, libraryId, enabled),
   sourcesSetLibraryUpgradeTier: (sourceId: string, libraryId: string, minTier: string | null) =>
@@ -903,8 +901,7 @@ interface ExistingElectronAPI {
   plexGetServersForSource: (sourceId: string) => Promise<ServerInstanceResponse[]>
 
   // Library Operations
-  sourcesGetLibraries: (sourceId: string) => Promise<MediaLibraryResponse[]>
-  sourcesGetLibrariesWithStatus: (sourceId: string) => Promise<Array<MediaLibraryResponse & {
+  sourcesGetLibraries: (sourceId: string) => Promise<Array<MediaLibraryResponse & {
     isEnabled: boolean
     lastScanAt: string | null
     itemsScanned: number

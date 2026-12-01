@@ -25,7 +25,6 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   sourcesToggle: IPC_CHANNELS.sourcesToggle,
   sourcesTestConnection: IPC_CHANNELS.sourcesTestConnection,
   sourcesGetLibraries: IPC_CHANNELS.sourcesGetLibraries,
-  sourcesGetLibrariesWithStatus: IPC_CHANNELS.sourcesGetLibrariesWithStatus,
   sourcesToggleLibrary: IPC_CHANNELS.sourcesToggleLibrary,
   sourcesSetLibraryUpgradeTier: IPC_CHANNELS.sourcesSetLibraryUpgradeTier,
   sourcesSetLibrariesEnabled: IPC_CHANNELS.sourcesSetLibrariesEnabled,

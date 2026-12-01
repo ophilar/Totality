@@ -43,6 +43,13 @@ export type AggregateProgressCallback = (
   }
 ) => void
 
+export interface SourceLibrary extends MediaLibrary {
+  isEnabled: boolean
+  lastScanAt: string | null
+  itemsScanned: number
+  upgradeMinTier: string | null
+}
+
 export class SourceManager {
   private providers: Map<string, MediaProvider> = new Map()
   private readonly activeSourceOperations = new Map<string, number>()
@@ -51,7 +58,7 @@ export class SourceManager {
   private initPromise: Promise<void> | null = null
   private scanCancelled: boolean = false
   private isScanning: boolean = false
-  private getLibrariesPromises: Map<string, Promise<MediaLibrary[]>> = new Map()
+  private getLibrariesPromises: Map<string, Promise<SourceLibrary[]>> = new Map()
 
   constructor() {
     // Initialize will be called explicitly
@@ -1009,7 +1016,7 @@ export class SourceManager {
    * Get libraries for a source
    * Libraries are enriched with scan timestamps from the database
    */
-  async getLibraries(sourceId: string): Promise<MediaLibrary[]> {
+  async getLibraries(sourceId: string): Promise<SourceLibrary[]> {
     return this.withSourceOperation(sourceId, async provider => {
 
       // For Plex sources, check if a server is selected before trying to get libraries
@@ -1037,20 +1044,25 @@ export class SourceManager {
     })
   }
 
-  private async fetchLibraries(sourceId: string, provider: MediaProvider): Promise<MediaLibrary[]> {
+  private async fetchLibraries(sourceId: string, provider: MediaProvider): Promise<SourceLibrary[]> {
     console.log(`[SourceManager] Getting libraries for ${sourceId} (${provider.providerType})`)
     const libraries = await provider.getLibraries()
     if (this.providers.get(sourceId) !== provider) throw new Error('Media source changed while loading libraries')
 
-    // Enrich libraries with scan timestamps from database
-    const db = getDatabase()
-    const scanTimes = db.getLibraryScanTimes(sourceId)
-
-    return libraries.map(lib => ({
-      ...lib,
-      scannedAt: scanTimes.get(lib.id)?.lastScanAt || lib.scannedAt,
-      itemCount: scanTimes.get(lib.id)?.itemsScanned ?? lib.itemCount,
-    }))
+    // One authoritative database snapshot for both inventory and status.
+    const stored = new Map(getDatabase().getSourceLibraries(sourceId).map(row => [row.libraryId, row]))
+    return libraries.map(lib => {
+      const state = stored.get(lib.id)
+      return {
+        ...lib,
+        scannedAt: state?.lastScanAt || lib.scannedAt,
+        itemCount: state ? state.itemsScanned || 0 : lib.itemCount,
+        isEnabled: state ? state.isEnabled : true,
+        lastScanAt: state?.lastScanAt || null,
+        itemsScanned: state?.itemsScanned || 0,
+        upgradeMinTier: state?.upgradeMinTier ?? null,
+      }
+    })
   }
 
   // ============================================================================
