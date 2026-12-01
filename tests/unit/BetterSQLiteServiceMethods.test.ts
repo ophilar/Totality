@@ -420,6 +420,26 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getMediaItemVersions(id)).toHaveLength(2)
   })
 
+  it('tracks Dolby Vision evidence by exact edition, including confirmed absence', () => {
+    const id = service.upsertMediaItem(makeMediaItem({ plex_id: 'dv-edition', dolby_vision_profile: 5 }))
+    const version = (filePath: string, height: number, profile: number | null, mtime = 123) => ({
+      media_item_id: id, version_source: 'local_file', file_path: filePath,
+      file_size_bytes: 1234, duration_ms: 7200, resolution: height === 2160 ? '4K' : '1080p',
+      width: 1920, height, video_codec: 'hevc', video_bitrate_kbps: 2000, audio_codec: 'aac',
+      audio_channels: 2, audio_bitrate_kbps: 128, dolby_vision_profile: profile, file_mtime: mtime,
+    })
+    const a = version('/versions/dv.mkv', 1080, 5)
+    const b = version('/versions/sdr.mkv', 2160, 0)
+    service.syncMediaItemVersions(id, [a, b])
+    expect(service.getMediaItem(id)?.dolby_vision_profile).toBe(0)
+    expect(service.getMediaItemVersions(id).find(row => row.file_path === a.file_path)?.dolby_vision_profile).toBe(5)
+    service.syncMediaItemVersions(id, [{ ...b, dolby_vision_profile: null }], 'merge')
+    expect(service.getMediaItem(id)?.dolby_vision_profile).toBe(0)
+    service.syncMediaItemVersions(id, [{ ...b, dolby_vision_profile: null, file_mtime: 124 }], 'merge')
+    expect(service.getMediaItem(id)?.dolby_vision_profile).toBeNull()
+    expect(service.getMediaItemVersions(id)).toHaveLength(2)
+  })
+
   it('resolves exact version paths within a source and library, without cross-source ownership', () => {
     const first = service.upsertMediaItem(makeMediaItem({ plex_id: 'scoped-one', library_id: 'one', file_path: '/movies/one.mkv' }))
     const second = service.upsertMediaItem(makeMediaItem({ plex_id: 'scoped-two', library_id: 'two', file_path: '/movies/shared.mkv' }))

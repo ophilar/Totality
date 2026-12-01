@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS media_item_versions (
   color_space TEXT,
   video_profile TEXT,
   video_level INTEGER,
+  dolby_vision_profile INTEGER,
 
   -- Enhanced audio quality metadata
   audio_profile TEXT,

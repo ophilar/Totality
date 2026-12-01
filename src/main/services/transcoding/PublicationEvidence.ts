@@ -70,6 +70,7 @@ export function buildPublishedMediaMetadata(filePath: string, analysis: FileAnal
     color_space: video?.colorSpace,
     video_profile: video?.profile,
     video_level: video?.level,
+    dolby_vision_profile: video?.dolbyVisionProfile ?? null,
     audio_profile: audio?.profile,
     audio_sample_rate: audio?.sampleRate,
     has_object_audio: analysis.audioTracks.some(track => track.hasObjectAudio),
