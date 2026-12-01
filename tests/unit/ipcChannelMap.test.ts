@@ -85,3 +85,12 @@ describe('explicit lifecycle state RPCs', () => {
     expect(Object.keys(IPC_CHANNELS).filter(key => /^(taskQueuePause|taskQueueResume|monitoringStart|monitoringStop|webAccessStart|webAccessStop)$/.test(key))).toEqual([])
   })
 })
+
+describe('filtered completeness list RPCs', () => {
+  it('retains one typed list contract per domain', () => {
+    for (const key of ['seriesListCompleteness', 'collectionsListCompleteness', 'musicListAlbumCompleteness'] as const) {
+      expect(RPC_CHANNEL_MAP[key]).toBe(IPC_CHANNELS[key])
+    }
+    expect(Object.keys(IPC_CHANNELS).filter(key => /^(seriesGetAll|seriesGetIncomplete|collectionsGetAll|collectionsGetIncomplete|musicGetAllAlbumCompleteness|musicGetIncompleteAlbums)$/.test(key))).toEqual([])
+  })
+})

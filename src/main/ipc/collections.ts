@@ -2,7 +2,7 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { getMovieCollectionService } from '../services/MovieCollectionService'
 import { getWindowFromEvent } from './utils/safeSend'
 import { createProgressUpdater } from './utils/progressUpdater'
-import { validateInput, OptionalSourceIdSchema, PositiveIntSchema, NonEmptyStringSchema } from '../validation/schemas'
+import { validateInput, CompletenessFilterSchema, OptionalSourceIdSchema, PositiveIntSchema, NonEmptyStringSchema } from '../validation/schemas'
 import { getTaskQueueService } from '../services/TaskQueueService'
 import { createIpcHandler, createIpcHandlerWithEvent } from './utils/createHandler'
 
@@ -41,17 +41,11 @@ export function registerCollectionHandlers() {
     return { success: true }
   })
 
-  // Get all collections
-  createIpcHandler(IPC_CHANNELS.collectionsGetAll, async (sourceId?: unknown) => {
-    const validSourceId = sourceId !== undefined ? validateInput(OptionalSourceIdSchema, sourceId, 'collections:getAll.sourceId') : undefined
-    return service.getCollections(validSourceId)
-  })
-
-  // Get incomplete collections only
-  // @param sourceId Optional source ID to filter by
-  createIpcHandler(IPC_CHANNELS.collectionsGetIncomplete, async (sourceId?: unknown) => {
-    const validSourceId = sourceId !== undefined ? validateInput(OptionalSourceIdSchema, sourceId, 'collections:getIncomplete.sourceId') : undefined
-    return service.getIncompleteCollections(validSourceId)
+  // List collection completeness with explicit filter and source scope.
+  createIpcHandler(IPC_CHANNELS.collectionsListCompleteness, async (filter: unknown, sourceId?: unknown) => {
+    const mode = validateInput(CompletenessFilterSchema, filter, 'collections:listCompleteness.filter')
+    const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'collections:listCompleteness.sourceId')
+    return mode === 'incomplete' ? service.getIncompleteCollections(validSourceId) : service.getCollections(validSourceId)
   })
 
   // Get collection stats

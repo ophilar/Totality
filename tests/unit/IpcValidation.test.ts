@@ -22,6 +22,7 @@ import {
   UpdateSourceSchema,
   PlexAuthSchema,
   JellyfinApiKeyAuthSchema,
+  CompletenessFilterSchema,
   JellyfinEmbyProviderSchema,
   JellyfinCredentialsAuthSchema,
   LocalFolderConfigSchema,
@@ -576,5 +577,13 @@ describe('IPC Validation Schemas', () => {
       expect(safeValidateInput(PositiveIntSchema, -1)).toBeNull()
       expect(safeValidateInput(PositiveIntSchema, null)).toBeNull()
     })
+  })
+})
+
+describe('CompletenessFilterSchema', () => {
+  it('requires an explicit supported filter', () => {
+    expect(CompletenessFilterSchema.parse('all')).toBe('all')
+    expect(CompletenessFilterSchema.parse('incomplete')).toBe('incomplete')
+    for (const invalid of [undefined, null, true, '', 'complete', {}]) expect(CompletenessFilterSchema.safeParse(invalid).success).toBe(false)
   })
 })
