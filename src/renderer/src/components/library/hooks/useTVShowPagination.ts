@@ -49,12 +49,12 @@ export function useTVShowPagination({
     fetchItems: async (filters) => {
       const [shows, episodeCount] = await Promise.all([
         window.electronAPI.getTVShows(filters),
-        window.electronAPI.countTVEpisodes(filters),
+        window.electronAPI.countTV('episodes', filters),
       ])
       setTotalEpisodeCount(episodeCount as number)
       return shows as TVShowSummary[]
     },
-    fetchCount: (filters) => window.electronAPI.countTVShows(filters) as Promise<number>,
+    fetchCount: (filters) => window.electronAPI.countTV('shows', filters) as Promise<number>,
     buildFilters: () => {
       const sortBy = tvSortByRef.current
       const sortOrder = getSortDirection(sortBy)
