@@ -635,10 +635,10 @@ const electronAPI = {
   taskQueueCancelCurrent: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueCancelCurrent),
 
   // History
-  taskQueueGetTaskHistory: (): Promise<ActivityLogEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.taskQueueGetTaskHistory),
-  taskQueueGetMonitoringHistory: (): Promise<ActivityLogEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.taskQueueGetMonitoringHistory),
-  taskQueueClearTaskHistory: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearTaskHistory),
-  taskQueueClearMonitoringHistory: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearMonitoringHistory),
+  taskQueueGetTaskHistory: (): Promise<ActivityLogEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.taskQueueGetHistory, ...RPC_ARGUMENTS.taskQueueGetTaskHistory()),
+  taskQueueGetMonitoringHistory: (): Promise<ActivityLogEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.taskQueueGetHistory, ...RPC_ARGUMENTS.taskQueueGetMonitoringHistory()),
+  taskQueueClearTaskHistory: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearHistory, ...RPC_ARGUMENTS.taskQueueClearTaskHistory()),
+  taskQueueClearMonitoringHistory: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearHistory, ...RPC_ARGUMENTS.taskQueueClearMonitoringHistory()),
 
   // Task Queue Events
   onTaskQueueUpdated: (callback: (state: QueueState) => void) => {

@@ -339,10 +339,10 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   taskQueuePause: IPC_CHANNELS.taskQueuePause,
   taskQueueResume: IPC_CHANNELS.taskQueueResume,
   taskQueueCancelCurrent: IPC_CHANNELS.taskQueueCancelCurrent,
-  taskQueueGetTaskHistory: IPC_CHANNELS.taskQueueGetTaskHistory,
-  taskQueueGetMonitoringHistory: IPC_CHANNELS.taskQueueGetMonitoringHistory,
-  taskQueueClearTaskHistory: IPC_CHANNELS.taskQueueClearTaskHistory,
-  taskQueueClearMonitoringHistory: IPC_CHANNELS.taskQueueClearMonitoringHistory,
+  taskQueueGetTaskHistory: IPC_CHANNELS.taskQueueGetHistory,
+  taskQueueGetMonitoringHistory: IPC_CHANNELS.taskQueueGetHistory,
+  taskQueueClearTaskHistory: IPC_CHANNELS.taskQueueClearHistory,
+  taskQueueClearMonitoringHistory: IPC_CHANNELS.taskQueueClearHistory,
 
   // Auto Update
   autoUpdateGetState: IPC_CHANNELS.autoUpdateGetState,

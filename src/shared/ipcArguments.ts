@@ -1,5 +1,9 @@
 /** The public renderer methods whose wire arguments differ from their call arguments. */
 export const RPC_ARGUMENTS = {
+  taskQueueGetTaskHistory: () => ['task'] as const,
+  taskQueueGetMonitoringHistory: () => ['monitoring'] as const,
+  taskQueueClearTaskHistory: () => ['task'] as const,
+  taskQueueClearMonitoringHistory: () => ['monitoring'] as const,
   getMediaItemsSlim: (filters?: unknown) => [filters, 'card'] as const,
   musicGetAlbumsByArtist: (artistId: number) => [{ artistId: artistId ?? null }] as const,
   musicGetTracksByAlbum: (albumId: number) => [{ albumId: albumId ?? null }] as const,
