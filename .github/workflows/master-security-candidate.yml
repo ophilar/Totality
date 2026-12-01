@@ -20,6 +20,7 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item package-lock.json "$env:RUNNER_TEMP/original-lock.json"
+          Remove-Item package-lock.json
           npm install --package-lock-only --ignore-scripts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm audit fix --package-lock-only --ignore-scripts
