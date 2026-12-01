@@ -1313,7 +1313,6 @@ export class TaskQueueService {
     signal.throwIfAborted()
     this.taskCommitStarted = true
     await getTranscodingService().saveOptimizationCalibration(entries)
-    await getDatabase().deleteSetting(checkpointKey)
     task.result = { libraries, libraryCount: libraries.length, representatives: attemptedMediaIds.size, measurements, stageCoverage, stageExecution,
       coverage, elapsedMs: Math.round(performance.now() - startedAt), excludedSourceFormats: excludedFormats.size,
       calibrationEntries: entries.length, calibrationStatus: profileStatus, status: entries.length ? incompleteCount ? 'partial' : 'completed' : 'failed',

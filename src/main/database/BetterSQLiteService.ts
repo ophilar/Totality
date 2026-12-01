@@ -60,7 +60,7 @@ import { MediaRemuxJobRepository } from './repositories/MediaRemuxJobRepository'
 import { backfillSeriesIdentityKeys } from './SeriesIdentityMigration'
 import { deriveSeriesIdentityKey } from '../services/SeriesIdentityService'
 import { QUALITY_MODEL_VERSION } from '../constants/qualityModelVersion'
-import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
+import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
 
 // Singleton instance
 let serviceInstance: BetterSQLiteService | null = null
@@ -6851,6 +6851,10 @@ export class BetterSQLiteService {
         this.recordOptimizationAttempt(task)
         if (task.type === 'optimization-preflight' && task.preflightRequestId && ['completed', 'cancelled'].includes(task.status)) {
           this.clearPreflightRequestArtifacts(task.preflightRequestId)
+        }
+        // Calibration restarts from fresh measurements; terminal checkpoints have no resume owner.
+        if (task.type === 'optimization-calibration' && ['completed', 'partial', 'failed', 'cancelled'].includes(task.status)) {
+          this.db!.prepare('DELETE FROM settings WHERE key = ?').run(`${CALIBRATION_CHECKPOINT_SETTING_PREFIX}${task.taskId}`)
         }
       }
       if (review) this.compareAndSetOptimizationReview(review)

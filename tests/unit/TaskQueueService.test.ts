@@ -211,6 +211,35 @@ describe('TaskQueueService', () => {
       expect(await db.getSetting(unrelated)).toBe('saved')
     })
 
+    it('removes calibration checkpoints only with durable terminal history, preserving interrupted work', async () => {
+      const db = getDatabase()
+      const prefix = 'optimization.calibration.'
+      const statuses = ['completed', 'partial', 'failed', 'cancelled', 'interrupted']
+      const ids = statuses.map(status => service.addTask({ type: 'optimization-calibration', label: status }))
+      const unrelated = prefix + ids[0] + '.unrelated'
+      for (const key of [...ids.map(id => prefix + id), unrelated]) await db.setSetting(key, 'saved')
+      const terminal = statuses.map((status, index) => ({
+        taskId: ids[index], type: 'optimization-calibration', label: status, status, createdAt: new Date().toISOString(),
+      }))
+      const pending = db.getPendingTasks().map(task => ({
+        taskId: task.taskId, type: task.type, label: task.label, createdAt: task.createdAt,
+        payload: JSON.parse(task.payloadJson!),
+      })).filter(task => task.taskId === ids[4])
+      database.exec("CREATE TRIGGER reject_pending BEFORE INSERT ON pending_tasks BEGIN SELECT RAISE(ABORT, 'pending rejected'); END")
+      expect(() => db.savePendingTasks(pending, true, terminal)).toThrow('pending rejected')
+      for (const id of ids) expect(await db.getSetting(prefix + id)).toBe('saved')
+      expect(db.getTaskHistory()).toHaveLength(0)
+      database.exec('DROP TRIGGER reject_pending')
+      db.savePendingTasks(pending, true, terminal)
+      for (const id of ids.slice(0, 4)) expect(await db.getSetting(prefix + id)).toBeNull()
+      expect(await db.getSetting(prefix + ids[4])).toBe('saved')
+      expect(await db.getSetting(unrelated)).toBe('saved')
+      expect(db.getTaskHistory().map(task => task.taskId).sort()).toEqual([...ids].sort())
+      expect(db.getPendingTasks().map(task => task.taskId)).toEqual([ids[4]])
+      // Synchronize the in-memory queue with the committed test snapshot.
+      await service.loadPersistedHistory(undefined, true)
+    })
+
     it('preserves every queued task when a reorder contains duplicate or missing IDs', () => {
       const first = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'A' })
       const second = service.addTask({ type: 'source-scan', sourceId: 'b', label: 'B' })
