@@ -53,19 +53,18 @@ async function generateMedia(root) {
     path.join(folders[2], '01 - Regression Theme.mp3')], { encoding: 'utf8' })
   fail('ffmpeg music fixture', music)
 }
-async function waitForScans(page) {
-  try {
-    await page.waitForFunction(async () => {
-      const state = await window.electronAPI.taskQueueGetState()
-      return !state.currentTask && state.queue.length === 0 && state.completedTasks.length >= 3
-    }, null, { timeout: 90_000, polling: 1000 })
-  } catch (error) {
-    const state = await page.evaluate(() => window.electronAPI.taskQueueGetState())
-    throw new Error('Real media scan did not finish: ' + JSON.stringify(state), { cause: error })
-  }
-  const state = await page.evaluate(() => window.electronAPI.taskQueueGetState())
-  const failures = state.completedTasks.filter(task => task.status !== 'completed')
-  if (failures.length) throw new Error('Real media scanning failed: ' + JSON.stringify(failures))
+async function waitForScans(page, taskIds) {
+  const deadline = Date.now() + 90_000
+  let state
+  do {
+    state = await page.evaluate(() => window.electronAPI.taskQueueGetState())
+    const completed = state.completedTasks.filter(task => taskIds.includes(task.id))
+    const failures = completed.filter(task => task.status !== 'completed')
+    if (failures.length) throw new Error('Real media scanning failed: ' + JSON.stringify(failures))
+    if (completed.length === taskIds.length && !state.currentTask && state.queue.length === 0) return
+    await new Promise(resolve => setTimeout(resolve, 1000))
+  } while (Date.now() < deadline)
+  throw new Error('Real media scan did not finish: ' + JSON.stringify({ taskIds, state }))
 }
 async function seedViaRealApplication(page, root) {
   const libraries = [
@@ -73,7 +72,7 @@ async function seedViaRealApplication(page, root) {
     { name: 'TV Shows', path: path.join(root, 'TV Shows'), mediaType: 'tvshows', enabled: true },
     { name: 'Music', path: path.join(root, 'Music'), mediaType: 'music', enabled: true },
   ]
-  await page.evaluate(async ({ folderPath, libraries }) => {
+  const taskIds = await page.evaluate(async ({ folderPath, libraries }) => {
     const api = window.electronAPI
     const source = await api.localAddSourceWithLibraries({
       folderPath,
@@ -84,16 +83,21 @@ async function seedViaRealApplication(page, root) {
     if (sourceLibraries.length !== libraries.length) {
       throw new Error('Expected ' + libraries.length + ' real libraries, got ' + sourceLibraries.length)
     }
+    const taskIds = []
     for (const library of sourceLibraries) {
-      await api.taskQueueAddTask({
+      const submitted = await api.taskQueueAddTask({
         type: library.type === 'music' ? 'music-scan' : 'library-scan',
         label: 'Visual comparison scan ' + library.name,
         sourceId: source.source_id,
         libraryId: library.id,
       })
+      if (!submitted.success || !submitted.taskId) throw new Error('Scan admission failed: ' + JSON.stringify(submitted))
+      taskIds.push(submitted.taskId)
     }
+    return taskIds
   }, { folderPath: root, libraries })
-  await waitForScans(page)
+  assert.equal(new Set(taskIds).size, libraries.length, 'Expected one distinct task per fixture library')
+  await waitForScans(page, taskIds)
   const evidence = await page.evaluate(async () => ({
     items: await window.electronAPI.getMediaItems({ type: 'movie' }),
     search: await window.electronAPI.mediaSearch('Regression Atlas'),
