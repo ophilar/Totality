@@ -1,4 +1,4 @@
-name: Release tooling and security resolution
+name: Packaging dependency modernization candidate
 on:
   push:
     branches:
@@ -12,30 +12,26 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
-      - name: Resolve maintained release tooling and critical advisory
+      - name: Update compatible packaging dependencies and resolve lockfile
         shell: pwsh
         run: |
           Copy-Item package-lock.json "$env:RUNNER_TEMP/original-lock.json"
-          npm pkg delete devDependencies.standard-version
+          npm view electron-builder@latest version dependencies --json
+          npm view electron-updater@latest version dependencies --json
+          npm update electron-builder electron-updater --package-lock-only --ignore-scripts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm install --package-lock-only --ignore-scripts --save-dev commit-and-tag-version@latest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm audit fix --package-lock-only --ignore-scripts
+          npm audit --audit-level=critical
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Export npm-resolved lock delta
         shell: pwsh
         run: |
           node -e "const fs=require('fs'); const before=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/original-lock.json')); const after=JSON.parse(fs.readFileSync('package-lock.json')); const delta={remove:Object.keys(before.packages).filter(k=>!(k in after.packages)),change:Object.entries(after.packages).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(before.packages[k]))}; const emit=(kind,obj)=>{const s=JSON.stringify(obj); for(let i=0;i<s.length;i+=4000) console.log('RESOLVED_'+kind+'_'+i+' '+s.slice(i,i+4000));}; emit('MANIFEST',JSON.parse(fs.readFileSync('package.json'))); emit('DELTA',delta);"
       - run: npm ci
-      - run: npm run release -- --dry-run
+      - run: npm ls glob inflight rimraf lodash.isequal --all
       - run: npm run build
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - name: Security audit
-        if: always()
-        run: npm audit --audit-level=critical

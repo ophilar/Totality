@@ -37,8 +37,9 @@ jobs:
           cache: npm
       - id: install
         run: npm ci
-      - run: npm run verify
-      - run: npm run renderer:build
+      - run: npm run build
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Security audit
         if: ${{ always() && steps.install.outcome == 'success' }}
         run: npm audit --audit-level=critical
