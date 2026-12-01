@@ -6852,10 +6852,6 @@ export class BetterSQLiteService {
         if (task.type === 'optimization-preflight' && task.preflightRequestId && ['completed', 'cancelled'].includes(task.status)) {
           this.clearPreflightRequestArtifacts(task.preflightRequestId)
         }
-        // Calibration restarts from fresh measurements; terminal checkpoints have no resume owner.
-        if (task.type === 'optimization-calibration' && ['completed', 'partial', 'failed', 'cancelled'].includes(task.status)) {
-          this.db!.prepare('DELETE FROM settings WHERE key = ?').run(`${CALIBRATION_CHECKPOINT_SETTING_PREFIX}${task.taskId}`)
-        }
       }
       if (review) this.compareAndSetOptimizationReview(review)
       this.db!.prepare('DELETE FROM pending_tasks').run()
@@ -6868,6 +6864,17 @@ export class BetterSQLiteService {
       tasks.forEach((t, i) => {
         insert.run(i, t.taskId, t.type, t.label, t.sourceId ?? null, t.libraryId ?? null, t.artistId ?? null, t.createdAt, t.payload === undefined ? null : JSON.stringify(t.payload))
       })
+      // Calibration always restarts from fresh evidence. Reconcile checkpoint
+      // ownership with the durable queue, including older orphaned settings.
+      const liveTaskIds = new Set(tasks.map(task => task.taskId))
+      const retiredCalibrationTaskIds = new Set(terminalHistory.filter(task => task.type === 'optimization-calibration' && ['completed', 'partial', 'failed', 'cancelled'].includes(task.status)).map(task => task.taskId))
+      for (const task of terminalHistory) if (task.status === 'interrupted') liveTaskIds.add(task.taskId)
+      const checkpoints = this.db!.prepare('SELECT key FROM settings WHERE key GLOB ?').all(CALIBRATION_CHECKPOINT_SETTING_PREFIX + '*') as Array<{ key: string }>
+      const removeCheckpoint = this.db!.prepare('DELETE FROM settings WHERE key = ?')
+      for (const { key } of checkpoints) {
+        const taskId = key.slice(CALIBRATION_CHECKPOINT_SETTING_PREFIX.length)
+        if (!liveTaskIds.has(taskId) && (retiredCalibrationTaskIds.has(taskId) || /^task_\d+_[a-z0-9]+$/.test(taskId))) removeCheckpoint.run(key)
+      }
     })
     save()
   }
