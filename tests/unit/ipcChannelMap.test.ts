@@ -64,3 +64,12 @@ describe('main process RPC registration coverage', () => {
     expect(capture).toContain('createSyncHandler(IPC_CHANNELS.appGetVersion')
   })
 })
+
+describe('shared media server RPC contracts', () => {
+  it('exposes exactly three provider-parameterized operations and no duplicate provider endpoints', () => {
+    expect(RPC_CHANNEL_MAP.mediaServerDiscover).toBe(IPC_CHANNELS.mediaServerDiscover)
+    expect(RPC_CHANNEL_MAP.mediaServerTestUrl).toBe(IPC_CHANNELS.mediaServerTestUrl)
+    expect(RPC_CHANNEL_MAP.mediaServerAuthenticateApiKey).toBe(IPC_CHANNELS.mediaServerAuthenticateApiKey)
+    expect(Object.keys(IPC_CHANNELS).filter(key => /^(jellyfin|emby)(DiscoverServers|TestServerUrl|AuthenticateApiKey)$/.test(key))).toEqual([])
+  })
+})

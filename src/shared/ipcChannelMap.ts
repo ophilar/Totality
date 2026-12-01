@@ -86,10 +86,12 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   localAddSource: IPC_CHANNELS.localAddSource,
   localAddSourceWithLibraries: IPC_CHANNELS.localAddSourceWithLibraries,
 
-  // Jellyfin
-  jellyfinDiscoverServers: IPC_CHANNELS.jellyfinDiscoverServers,
-  jellyfinTestServerUrl: IPC_CHANNELS.jellyfinTestServerUrl,
-  jellyfinAuthenticateApiKey: IPC_CHANNELS.jellyfinAuthenticateApiKey,
+  // Shared Jellyfin/Emby server operations
+  mediaServerDiscover: IPC_CHANNELS.mediaServerDiscover,
+  mediaServerTestUrl: IPC_CHANNELS.mediaServerTestUrl,
+  mediaServerAuthenticateApiKey: IPC_CHANNELS.mediaServerAuthenticateApiKey,
+
+  // Jellyfin Quick Connect and credentials
   jellyfinIsQuickConnectEnabled: IPC_CHANNELS.jellyfinIsQuickConnectEnabled,
   jellyfinInitiateQuickConnect: IPC_CHANNELS.jellyfinInitiateQuickConnect,
   jellyfinCheckQuickConnectStatus: IPC_CHANNELS.jellyfinCheckQuickConnectStatus,
@@ -97,9 +99,6 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   jellyfinAuthenticateCredentials: IPC_CHANNELS.jellyfinAuthenticateCredentials,
 
   // Emby
-  embyDiscoverServers: IPC_CHANNELS.embyDiscoverServers,
-  embyTestServerUrl: IPC_CHANNELS.embyTestServerUrl,
-  embyAuthenticateApiKey: IPC_CHANNELS.embyAuthenticateApiKey,
 
   // Quality
   qualityAnalyzeAll: IPC_CHANNELS.qualityAnalyzeAll,
