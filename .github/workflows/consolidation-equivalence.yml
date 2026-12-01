@@ -1,0 +1,97 @@
+name: Consolidated runtime equivalence
+
+on:
+  push:
+    branches:
+      - 'maintenance/0.9.0-runtime-equivalence'
+
+concurrency:
+  group: visual-comparison-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  visual-comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout pre-consolidation 0.9.0 reference
+        uses: actions/checkout@v5
+        with:
+          repository: ophilar/Totality
+          ref: 51ae2ea44cafe7183d46bfeb944baaa2a7ae1da0 # verified pre-consolidation 0.9.0
+          path: baseline
+      - name: Checkout candidate
+        uses: actions/checkout@v5
+        with:
+          path: candidate
+      - name: Install system media, display and secure-keyring tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg xvfb dbus-x11 gnome-keyring libsecret-1-0
+      - name: Set up reference Node
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: baseline/.node-version
+          cache: npm
+          cache-dependency-path: baseline/package-lock.json
+      - name: Install and build historical reference
+        run: |
+          npm ci --prefix baseline
+          npm run renderer:build --prefix baseline
+      - name: Set up candidate Node
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: candidate/.node-version
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Install candidate dependencies
+        run: npm ci --prefix candidate
+      - name: Install Playwright runner without changing the application lockfile
+        run: |
+          npm install --prefix candidate --no-save --package-lock=false --ignore-scripts playwright@1.64.1
+          cd candidate
+          npx playwright install --with-deps chromium
+      - name: Build candidate Electron application
+        run: npm run renderer:build --prefix candidate
+      - name: Generate real local-media regression fixtures
+        run: node candidate/scripts/visual-regression.mjs fixtures "$RUNNER_TEMP/visual-media"
+      - name: Capture both versions with an ephemeral Linux secret service
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/keyring-runtime"
+          chmod 700 "$RUNNER_TEMP/keyring-runtime"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/keyring-runtime"
+          dbus-run-session -- bash -euo pipefail <<'SESSION'
+          export XDG_CURRENT_DESKTOP=GNOME
+          keyring_password="$(openssl rand -hex 32)"
+          eval "$(printf '%s\n' "$keyring_password" | gnome-keyring-daemon --unlock --components=secrets)"
+          unset keyring_password
+          xvfb-run -a node candidate/scripts/visual-regression.mjs capture \
+            "$GITHUB_WORKSPACE/baseline" "$RUNNER_TEMP/visual-media" \
+            "$GITHUB_WORKSPACE/visual-report" baseline -
+          DB=$(node -e "process.stdout.write(require('./visual-report/baseline.json').dbPath)")
+          xvfb-run -a node candidate/scripts/visual-regression.mjs capture \
+            "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/visual-media" \
+            "$GITHUB_WORKSPACE/visual-report" candidate "$DB"
+          xvfb-run -a node candidate/scripts/visual-regression.mjs safe-operation \
+            "$GITHUB_WORKSPACE/candidate" "$GITHUB_WORKSPACE/visual-report/safe-operation"
+          SESSION
+      - name: Generate visual difference report
+        run: node candidate/scripts/visual-regression.mjs report "$GITHUB_WORKSPACE/visual-report"
+      - name: Upload inspectable HTML comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: totality-consolidation-equivalence
+          if-no-files-found: warn
+          retention-days: 3
+          path: |
+            visual-report/index.html
+            visual-report/*.json
+            visual-report/safe-operation/**
+            visual-report/baseline/**/*.png
+            visual-report/candidate/**/*.png
+            visual-report/diffs/**/*.png
