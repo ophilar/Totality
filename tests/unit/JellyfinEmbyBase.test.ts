@@ -177,7 +177,7 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
     it('rejects empty inventories that conflict with stored media', async () => {
       vi.spyOn(provider, 'getLibraries').mockResolvedValue([{ id: 'lib-1', type: 'movie' }] as any)
       mockFetchJSON.mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 })
-      mockGetMediaItems.mockReturnValueOnce([{ id: 1, plex_id: 'stored-1' }])
+      mockGetMediaItems.mockReturnValue([{ id: 1, plex_id: 'stored-1' }])
       const result = await provider.scanLibrary('lib-1')
       expect(result.success).toBe(false)
       expect(result.errors.join(' ')).toContain('server returned no items while 1 are stored')

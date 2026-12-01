@@ -13,7 +13,6 @@ import * as path from 'node:path'
 import { fetchJSON, fetchResponse, fetchWithTimeout, buildUrl } from '../../services/utils/httpClient'
 import { getDatabase } from '../../database/getDatabase'
 import { getQualityAnalyzer } from '../../services/QualityAnalyzer'
-import { getMovieCollectionService } from '../../services/MovieCollectionService'
 import { getTMDBService } from '../../services/TMDBService'
 import {
   normalizeVideoCodec,
@@ -846,6 +845,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
             // If we have a TMDB collection ID (direct or derived), look up full membership
             if (resolvedTmdbCollectionId) {
               try {
+                const { getMovieCollectionService } = await import('../../services/MovieCollectionService')
                 const collectionService = getMovieCollectionService()
                 const result = await collectionService.lookupCollectionCompleteness(
                   resolvedTmdbCollectionId,
@@ -1092,7 +1092,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       if (!isIncremental) {
         // Full scan: reconcile against all scanned IDs
         const itemType = libraryType === 'show' ? 'episode' : 'movie'
-        const items = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
+        const items = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId, includeDisabledLibraries: true })
 
         // Safety guard: refuse deletion when API returned 0 IDs but DB has items
         if (scannedProviderIds.size === 0 && items.length > 0) {

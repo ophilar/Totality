@@ -215,7 +215,9 @@ describe('TaskQueueService', () => {
       const db = getDatabase()
       const prefix = 'optimization.calibration.'
       const statuses = ['completed', 'partial', 'failed', 'cancelled', 'interrupted']
-      const ids = statuses.map(status => service.addTask({ type: 'optimization-calibration', label: status }))
+      // Historical terminal calibrations have distinct identities; only one calibration may be queued.
+      const ids = [...statuses.slice(0, 4).map((_, index) => `task_1234567890_terminal${index}`), service.addTask({ type: 'optimization-calibration', label: 'interrupted' })]
+      expect(new Set(ids).size).toBe(statuses.length)
       const unrelated = prefix + ids[0] + '.unrelated'
       for (const key of [...ids.map(id => prefix + id), unrelated]) await db.setSetting(key, 'saved')
       const terminal = statuses.map((status, index) => ({
