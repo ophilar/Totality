@@ -70,6 +70,38 @@ describe('TaskQueueService', () => {
     vi.clearAllMocks()
   })
 
+  describe('history persistence', () => {
+    it('preserves history on failed clears and clears only the requested scope', () => {
+      const db = getDatabase()
+      const id = service.addTask({ type: 'source-scan', sourceId: 'source', label: 'Scan' })
+      expect(service.removeTask(id)).toBe(true)
+      service.addMonitoringEvent('Checked source')
+      expect(service.getTaskHistory()).toHaveLength(1)
+      expect(service.getMonitoringHistory()).toHaveLength(1)
+
+      database.exec("CREATE TRIGGER reject_history_clear BEFORE DELETE ON activity_log WHEN OLD.entry_type LIKE 'task-%' BEGIN SELECT RAISE(ABORT, 'history clear rejected'); END")
+      expect(() => service.clearTaskHistory()).toThrow('history clear rejected')
+      expect(service.getTaskHistory()).toHaveLength(1)
+      expect(db.getTaskHistory().map(task => task.taskId)).toContain(id)
+      database.exec('DROP TRIGGER reject_history_clear')
+
+      database.exec("CREATE TRIGGER reject_monitoring_clear BEFORE DELETE ON activity_log WHEN OLD.entry_type = 'monitoring' BEGIN SELECT RAISE(ABORT, 'monitoring clear rejected'); END")
+      expect(() => service.clearMonitoringHistory()).toThrow('monitoring clear rejected')
+      expect(service.getMonitoringHistory()).toHaveLength(1)
+      expect(db.getActivityLog('monitoring')).toHaveLength(1)
+      database.exec('DROP TRIGGER reject_monitoring_clear')
+
+      service.clearTaskHistory()
+      expect(service.getTaskHistory()).toEqual([])
+      expect(db.getTaskHistory()).toEqual([])
+      expect(db.getActivityLog('task-')).toEqual([])
+      expect(service.getMonitoringHistory()).toHaveLength(1)
+      service.clearMonitoringHistory()
+      expect(service.getMonitoringHistory()).toEqual([])
+      expect(db.getActivityLog('monitoring')).toEqual([])
+    })
+  })
+
   describe('queue management', () => {
     it('should add a task to the queue', () => {
       const definition: TaskDefinition = {

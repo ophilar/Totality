@@ -6789,9 +6789,12 @@ export class BetterSQLiteService {
   }
 
   clearTaskHistory(): void {
-    if (!this.db) throw new Error('Database not initialized')
-    this.db.prepare('DELETE FROM task_history').run()
-    this.db.prepare("DELETE FROM activity_log WHERE entry_type LIKE 'task-%'").run()
+    const db = this.db
+    if (!db) throw new Error('Database not initialized')
+    db.transaction(() => {
+      db.prepare('DELETE FROM task_history').run()
+      db.prepare("DELETE FROM activity_log WHERE entry_type LIKE 'task-%'").run()
+    })()
   }
 
   clearActivityLog(entryType?: string): void {
