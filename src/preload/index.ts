@@ -366,8 +366,7 @@ const electronAPI = {
   // Series Completeness
   seriesAnalyzeAll: (sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesAnalyzeAll, sourceId, libraryId),
   seriesAnalyze: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesAnalyze, seriesIdentityKey, sourceId, libraryId),
-  seriesGetAll: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetAll, sourceId),
-  seriesGetIncomplete: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetIncomplete, sourceId),
+  seriesListCompleteness: (filter: 'all' | 'incomplete', sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesListCompleteness, filter, sourceId),
   seriesGetStats: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetStats, sourceId),
   seriesGetEpisodes: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodes, ...RPC_ARGUMENTS.seriesGetEpisodes(seriesIdentityKey, sourceId, libraryId)),
   seriesDelete: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.seriesDelete, id),
@@ -401,8 +400,7 @@ const electronAPI = {
 
   // Movie Collections
   collectionsAnalyzeAll: (sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsAnalyzeAll, sourceId, libraryId),
-  collectionsGetAll: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsGetAll, sourceId),
-  collectionsGetIncomplete: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsGetIncomplete, sourceId),
+  collectionsListCompleteness: (filter: 'all' | 'incomplete', sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsListCompleteness, filter, sourceId),
   collectionsGetStats: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsGetStats, sourceId),
   collectionsDelete: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.collectionsDelete, id),
   collectionsCancelAnalysis: () => ipcRenderer.invoke(IPC_CHANNELS.collectionsCancelAnalysis),
@@ -470,8 +468,7 @@ const electronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.musicAnalyzeAlbumTrackCompleteness, albumId),
   musicGetAlbumCompleteness: (albumId: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.musicGetAlbumCompleteness, albumId),
-  musicGetAllAlbumCompleteness: () => ipcRenderer.invoke(IPC_CHANNELS.musicGetAllAlbumCompleteness),
-  musicGetIncompleteAlbums: () => ipcRenderer.invoke(IPC_CHANNELS.musicGetIncompleteAlbums),
+  musicListAlbumCompleteness: (filter: 'all' | 'incomplete') => ipcRenderer.invoke(IPC_CHANNELS.musicListAlbumCompleteness, filter),
 
   // Music - Match Fixing
   musicFixArtistMatch: (artistId: number, musicbrainzId: string) =>
@@ -1345,8 +1342,7 @@ interface ExistingElectronAPI {
   // Series Completeness
   seriesAnalyzeAll: (sourceId?: string, libraryId?: string) => Promise<{ completed: boolean; analyzed: number }>
   seriesAnalyze: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => Promise<unknown | null>
-  seriesGetAll: (sourceId?: string) => Promise<unknown[]>
-  seriesGetIncomplete: (sourceId?: string) => Promise<unknown[]>
+  seriesListCompleteness: (filter: 'all' | 'incomplete', sourceId?: string) => Promise<unknown[]>
   seriesGetStats: (sourceId?: string) => Promise<{
     totalSeries: number
     completeSeries: number
@@ -1399,8 +1395,7 @@ interface ExistingElectronAPI {
 
   // Movie Collections
   collectionsAnalyzeAll: (sourceId?: string, libraryId?: string) => Promise<{ success: boolean; completed: boolean; analyzed: number }>
-  collectionsGetAll: (sourceId?: string) => Promise<unknown[]>
-  collectionsGetIncomplete: (sourceId?: string) => Promise<unknown[]>
+  collectionsListCompleteness: (filter: 'all' | 'incomplete', sourceId?: string) => Promise<unknown[]>
   collectionsGetStats: (sourceId?: string) => Promise<{
     total: number
     complete: number
@@ -1467,8 +1462,7 @@ interface ExistingElectronAPI {
   // Album Track Completeness
   musicAnalyzeAlbumTrackCompleteness: (albumId: number) => Promise<unknown | null>
   musicGetAlbumCompleteness: (albumId: number) => Promise<unknown | null>
-  musicGetAllAlbumCompleteness: () => Promise<unknown[]>
-  musicGetIncompleteAlbums: () => Promise<unknown[]>
+  musicListAlbumCompleteness: (filter: 'all' | 'incomplete') => Promise<unknown[]>
 
   // Music - Match Fixing
   musicFixArtistMatch: (artistId: number, musicbrainzId: string) => Promise<{

@@ -727,3 +727,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 
 - Replaced six paired queue, monitoring and web-server lifecycle channels with three strictly validated boolean state operations. Existing underlying pause/resume and start/stop implementations remain authoritative, including persistence, interruption and recovery. Monitoring startup is now awaited so the RPC reports actual startup completion rather than an unobserved promise. Web-server lifecycle remains denied to remote web clients. Removed prior registrations, registry names, mappings and preload APIs; updated queue and settings consumers. Regression assertions cover mapping and authorization; full consumer search/typecheck/runtime verification pending.
 - Mapped unique invoke channels 271 → 268; registry declarations 345 → 342.
+
+### R1.4 checkpoint — filtered completeness IPC queries (2026-12-01)
+
+- Six all/incomplete endpoints replaced by three domain-specific typed list queries (series, collections, albums), with explicit validated all/incomplete discriminator and unchanged underlying source-scoped queries. Updated library UI, desktop preload and remote mappings; removed old channel names. Added mapping and filter validation regressions. Mapped unique invokes 268 → 265; registry declarations 342 → 339. Full consumer search, typecheck and runtime verification pending. Broad R1.5 provider/service/worker/utility audit and R3 optimization modernization remain in scope, not replaced by IPC count reduction.

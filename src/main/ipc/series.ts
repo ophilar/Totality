@@ -5,7 +5,7 @@ import { getDatabase } from '../database/getDatabase'
 import { getTMDBService } from '../services/TMDBService'
 import { getWindowFromEvent } from './utils/safeSend'
 import { createProgressUpdater } from './utils/progressUpdater'
-import { validateInput, NonEmptyStringSchema, OptionalSourceIdSchema, PositiveIntSchema, CanonicalSeriesIdentityKeySchema } from '../validation/schemas'
+import { validateInput, CompletenessFilterSchema, NonEmptyStringSchema, OptionalSourceIdSchema, PositiveIntSchema, CanonicalSeriesIdentityKeySchema } from '../validation/schemas'
 import { getTaskQueueService } from '../services/TaskQueueService'
 import { createIpcHandler, createIpcHandlerWithEvent } from './utils/createHandler'
 
@@ -79,33 +79,12 @@ export function registerSeriesHandlers() {
   // SERIES COMPLETENESS DATA
   // ============================================================================
 
-  /**
-   * Get all series completeness records
-   */
-  createIpcHandler(IPC_CHANNELS.seriesGetAll, async (sourceId?: unknown) => {
-    const validSourceId = sourceId !== undefined ? validateInput(OptionalSourceIdSchema, sourceId, 'series:getAll.sourceId') : undefined
-    try {
-      const db = getDatabase()
-      return db.getSeriesCompleteness(validSourceId)
-    } catch (error) {
-      console.error('Error getting series completeness:', error)
-      throw error
-    }
-  })
-
-  /**
-   * Get incomplete series only
-   * @param sourceId Optional source ID to filter by
-   */
-  createIpcHandler(IPC_CHANNELS.seriesGetIncomplete, async (sourceId?: unknown) => {
-    const validSourceId = sourceId !== undefined ? validateInput(OptionalSourceIdSchema, sourceId, 'series:getIncomplete.sourceId') : undefined
-    try {
-      const db = getDatabase()
-      return db.getIncompleteSeries(validSourceId)
-    } catch (error) {
-      console.error('Error getting incomplete series:', error)
-      throw error
-    }
+  /** List completeness using the existing source scope and explicit filter. */
+  createIpcHandler(IPC_CHANNELS.seriesListCompleteness, async (filter: unknown, sourceId?: unknown) => {
+    const mode = validateInput(CompletenessFilterSchema, filter, 'series:listCompleteness.filter')
+    const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'series:listCompleteness.sourceId')
+    const db = getDatabase()
+    return mode === 'incomplete' ? db.getIncompleteSeries(validSourceId) : db.getSeriesCompleteness(validSourceId)
   })
 
   /**
