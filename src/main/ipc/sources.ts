@@ -239,43 +239,6 @@ export function registerSourceHandlers(): void {
   })
 
   /**
-   * Get libraries for a source with enabled status from database
-   */
-  createIpcHandler(IPC_CHANNELS.sourcesGetLibrariesWithStatus, async (sourceId: unknown) => {
-    try {
-      const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:getLibrariesWithStatus')
-      const db = getDatabase()
-      const manager = getSourceManager()
-
-      // Get libraries from the provider
-      const libraries = await manager.getLibraries(validSourceId)
-
-      // Get stored library settings from database
-      const storedLibraries = db.getSourceLibraries(validSourceId) as Array<{
-        libraryId: string; libraryName: string; libraryType: string
-        isEnabled: boolean; lastScanAt: string | null; itemsScanned: number; upgradeMinTier: string | null
-      }>
-      const storedMap = new Map(storedLibraries.map(l => [l.libraryId, l]))
-
-      // Merge: libraries from provider + enabled status + upgrade targets from DB
-      return libraries.map(lib => {
-        const stored = storedMap.get(lib.id)
-        return {
-          ...lib,
-          isEnabled: stored ? stored.isEnabled : true, // Default to enabled
-          lastScanAt: stored?.lastScanAt || null,
-          itemsScanned: stored?.itemsScanned || 0,
-          upgradeMinTier: stored?.upgradeMinTier ?? null,
-        }
-      })
-    } catch (error: unknown) {
-      const msg = getErrorMessage(error)
-      console.warn(`[IPC] sources:getLibrariesWithStatus failed for ${sourceId}: ${msg}`)
-      return []
-    }
-  })
-
-  /**
    * Toggle a library's enabled status
    */
   createIpcHandlerWithEvent(IPC_CHANNELS.sourcesToggleLibrary, async (event, sourceId: unknown, libraryId: unknown, enabled: unknown) => {

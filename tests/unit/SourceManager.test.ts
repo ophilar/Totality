@@ -61,7 +61,7 @@ vi.mock('../../src/main/database/getDatabase', () => ({
     deleteMediaItem: vi.fn(),
     isLibraryEnabled: vi.fn(() => true),
     getEnabledLibraryIds: vi.fn(() => ['library-1']),
-    getLibraryScanTimes: vi.fn(() => new Map([['library-1', { itemsScanned: 0 }]])),
+    getSourceLibraries: vi.fn(() => [{ libraryId: 'library-1', libraryName: 'Movies', libraryType: 'movie', isEnabled: false, lastScanAt: '2026-11-30T00:00:00Z', itemsScanned: 0, upgradeMinTier: '4K' }]),
     getLibraryScanTime: mockGetLibraryScanTime,
     updateLibraryScanTime: mockUpdateLibraryScanTime,
     deleteLibraryScanTimes: vi.fn(),
@@ -198,7 +198,7 @@ describe('SourceManager', () => {
     it('protects in-flight library reads and retires a replaced provider', async () => {
       const source = await manager.addSource({ sourceType: 'local', displayName: 'Original', connectionConfig: { folderPath: '/old' } })
       const old = mockProviders.get(source.source_id)!
-      let resolveOld!: (value: never[]) => void
+      let resolveOld!: (value: MediaLibrary[]) => void
       old.getLibraries.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
       const pending = manager.getLibraries(source.source_id)
       await vi.waitFor(() => expect(old.getLibraries).toHaveBeenCalled())
@@ -301,6 +301,21 @@ describe('SourceManager', () => {
 
       const sources = await manager.getEnabledSources()
       expect(sources.filter(s => s.is_enabled)).toHaveLength(1)
+    })
+  })
+
+  describe('canonical library status', () => {
+    it('projects one inventory/status snapshot and preserves provider metadata for untracked libraries', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Source', connectionConfig: { folderPath: '/media' } })
+      const provider = mockProviders.get(source.source_id)!
+      provider.getLibraries.mockResolvedValue([
+        { id: 'library-1', name: 'Movies', type: 'movie', itemCount: 5 },
+        { id: 'library-2', name: 'New music', type: 'music', itemCount: 12 },
+      ])
+      expect(await manager.getLibraries(source.source_id)).toEqual([
+        { id: 'library-1', name: 'Movies', type: 'movie', itemCount: 0, scannedAt: '2026-11-30T00:00:00Z', isEnabled: false, lastScanAt: '2026-11-30T00:00:00Z', itemsScanned: 0, upgradeMinTier: '4K' },
+        { id: 'library-2', name: 'New music', type: 'music', itemCount: 12, scannedAt: undefined, isEnabled: true, lastScanAt: null, itemsScanned: 0, upgradeMinTier: null },
+      ])
     })
   })
 

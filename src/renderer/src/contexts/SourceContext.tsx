@@ -267,7 +267,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
       enabledSources.map(async (source) => {
         try {
           const libraries = await Promise.race([
-            window.electronAPI.sourcesGetLibrariesWithStatus(source.source_id),
+            window.electronAPI.sourcesGetLibraries(source.source_id),
             new Promise<never>((_resolve, reject) =>
               setTimeout(() => reject(new Error('timeout')), 5000)
             ),

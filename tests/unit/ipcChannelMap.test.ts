@@ -112,3 +112,10 @@ describe('explicit source scan modes', () => {
     expect(Object.keys(IPC_CHANNELS).filter(key => /^(sourcesScanLibraryIncremental|sourcesScanAllIncremental)$/.test(key))).toEqual([])
   })
 })
+
+describe('canonical source library response', () => {
+  it('has one registered library list contract', () => {
+    expect(RPC_CHANNEL_MAP.sourcesGetLibraries).toBe(IPC_CHANNELS.sourcesGetLibraries)
+    expect(Object.keys(IPC_CHANNELS)).not.toContain('sourcesGetLibrariesWithStatus')
+  })
+})
