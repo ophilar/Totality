@@ -316,8 +316,7 @@ const electronAPI = {
   countMediaItems: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbCountMediaItems, filters),
   getOptimizationMetrics: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetOptimizationMetrics, filters),
   getTVShows: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetTVShows, filters),
-  countTVShows: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbCountTVShows, filters),
-  countTVEpisodes: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbCountTVEpisodes, filters),
+  countTV: (kind: 'shows' | 'episodes', filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbCountTV, kind, filters),
   getLetterOffset: (params: { table: 'movies' | 'tvshows' | 'artists' | 'albums'; letter: string; sourceId?: string; libraryId?: string }) =>
     ipcRenderer.invoke(IPC_CHANNELS.dbGetLetterOffset, params),
   getMediaItemById: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItemById, id),
@@ -1292,8 +1291,7 @@ interface ExistingElectronAPI {
   countMediaItems: (filters?: unknown) => Promise<number>
   getOptimizationMetrics: (filters?: unknown) => Promise<{ estimatedSavingsBytes: number | null }>
   getTVShows: (filters?: unknown) => Promise<unknown[]>
-  countTVShows: (filters?: unknown) => Promise<number>
-  countTVEpisodes: (filters?: unknown) => Promise<number>
+  countTV: (kind: 'shows' | 'episodes', filters?: unknown) => Promise<number>
   getLetterOffset: (params: { table: 'movies' | 'tvshows' | 'artists' | 'albums'; letter: string; sourceId?: string; libraryId?: string }) => Promise<number>
   getMediaItemById: (id: number) => Promise<MediaItem | null>
   upsertMediaItem: (item: unknown) => Promise<number>

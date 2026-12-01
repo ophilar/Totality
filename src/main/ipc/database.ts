@@ -98,24 +98,10 @@ export function registerDatabaseHandlers() {
     }
   })
 
-  createIpcHandler(IPC_CHANNELS.dbCountTVShows, async (filters?: unknown) => {
-    try {
-      const validFilters = validateInput(TVShowFiltersSchema, filters, 'db:countTVShows')
-      return db.countTVShows(validFilters)
-    } catch (error) {
-      console.error('Error counting TV shows:', error)
-      throw error
-    }
-  })
-
-  createIpcHandler(IPC_CHANNELS.dbCountTVEpisodes, async (filters?: unknown) => {
-    try {
-      const validFilters = validateInput(TVShowFiltersSchema, filters, 'db:countTVEpisodes')
-      return db.countTVEpisodes(validFilters)
-    } catch (error) {
-      console.error('Error counting TV episodes:', error)
-      throw error
-    }
+  createIpcHandler(IPC_CHANNELS.dbCountTV, async (kind: unknown, filters?: unknown) => {
+    const unit = validateInput(z.enum(['shows', 'episodes']), kind, 'db:countTV.kind')
+    const validFilters = validateInput(TVShowFiltersSchema, filters, 'db:countTV.filters')
+    return unit === 'shows' ? db.countTVShows(validFilters) : db.countTVEpisodes(validFilters)
   })
 
   createIpcHandler(IPC_CHANNELS.dbGetLetterOffset, async (params: unknown) => {

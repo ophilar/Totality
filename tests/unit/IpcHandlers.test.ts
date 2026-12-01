@@ -99,8 +99,7 @@ describe('IPC Handler Registration', () => {
         'db:getMediaItems',
         'db:countMediaItems',
         'db:getTVShows',
-        'db:countTVShows',
-        'db:countTVEpisodes',
+        'db:countTV',
         'db:getMediaItemById',
         'db:upsertMediaItem',
         'db:deleteMediaItem',
@@ -115,6 +114,21 @@ describe('IPC Handler Registration', () => {
       for (const channel of expectedHandlers) {
         expect(handlers.has(channel), `Handler '${channel}' should be registered`).toBe(true)
       }
+    })
+
+    it('dispatches show and episode counts with the same validated filters', async () => {
+      const handler = handlers.get('db:countTV')!
+      const event = { senderFrame: { url: 'file:///test' } }
+      const filters = { sourceId: 'src-1', libraryId: 'lib-1' }
+      sharedMockDb.countTVShows.mockReturnValueOnce(7)
+      sharedMockDb.countTVEpisodes.mockReturnValueOnce(24)
+      expect(await handler(event, 'shows', filters)).toBe(7)
+      expect(await handler(event, 'episodes', filters)).toBe(24)
+      expect(sharedMockDb.countTVShows).toHaveBeenCalledWith(expect.objectContaining(filters))
+      expect(sharedMockDb.countTVEpisodes).toHaveBeenCalledWith(expect.objectContaining(filters))
+      await expect(handler(event, 'movies', filters)).rejects.toThrow('Validation failed')
+      expect(handlers.has('db:countTVShows')).toBe(false)
+      expect(handlers.has('db:countTVEpisodes')).toBe(false)
     })
 
     it('db:getMediaItemById rejects non-positive integer', async () => {
