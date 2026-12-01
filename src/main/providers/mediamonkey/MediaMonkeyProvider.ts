@@ -11,6 +11,7 @@
  * - Artists derived from Songs.AlbumArtist (no separate artist table in MM4)
  */
 
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 import type { Database } from 'sql.js'
 import { loadSqlJs, querySqlJs, SqlJsReadSnapshot } from '../utils/SqlJsDatabase'
@@ -75,7 +76,7 @@ export class MediaMonkeyProvider implements MediaProvider {
   private musicScanCancelled = false
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || `mediamonkey_${Date.now()}`
+    this.sourceId = resolveSourceId('mediamonkey', config.sourceId)
     if (config.connectionConfig?.mediamonkeyDatabasePath) {
       this.databasePath = config.connectionConfig.mediamonkeyDatabasePath
     }

@@ -7,6 +7,7 @@
  */
 
 import { getDatabase } from '../database/getDatabase'
+import { resolveSourceId } from '../providers/utils/SourceIdentity'
 import { sourceMutations } from './utils/sourceMutationGate'
 import { getLiveMonitoringService } from './LiveMonitoringService'
 import { getTaskQueueService } from './TaskQueueService'
@@ -201,7 +202,7 @@ export class SourceManager {
    * Add a new media source
    */
   async addSource(config: SourceConfig, authenticatedProvider?: MediaProvider): Promise<MediaSource> {
-    const sourceId = config.sourceId || this.generateSourceId(config.sourceType)
+    const sourceId = resolveSourceId(config.sourceType, config.sourceId)
     return this.withSourceMutation(sourceId, async () => {
       const db = getDatabase()
       if (this.providers.has(sourceId) || await db.getMediaSourceById(sourceId)) {
@@ -1114,9 +1115,6 @@ export class SourceManager {
   // UTILITY
   // ============================================================================
 
-  private generateSourceId(type: ProviderType): string {
-    return `${type}_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   /**
    * Get supported provider types

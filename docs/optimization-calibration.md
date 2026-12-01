@@ -692,3 +692,7 @@ The historical visual comparison referenced a tag absent from the fork. The upst
 ### R1.5 checkpoint — shared media server connection discovery (2026-12-01)
 
 - Consolidated identical Emby and Jellyfin public server-info HTTP probes into their existing shared MediaServerDiscovery service. Both provider entry points retain their original UDP messages, routes, 5-second timeout, response mapping and error contract. No IPC or user-visible behavior changes. Added provider-parametrized regression tests for URLs, headers, mapping, HTTP/transport/JSON failures. Source reviewed; Vitest and full integration verification pending.
+
+### R1.5 checkpoint — single provider source identity generator (2026-12-01)
+
+- SourceManager and all direct provider constructors now use the same source identity utility. Preserves supplied/persisted identifiers verbatim; new identifiers use the provider type and a random UUID. Removes duplicated timestamp/random-string methods and MediaMonkey's timestamp-only collision risk. Provider identifiers are treated as opaque; existing sources and their persisted relations are not migrated. Added all-provider identity preservation and uniqueness tests. Full repository typecheck and consumer/runtime verification remain pending; review any code that parses generated identifier prefixes rather than treating IDs as opaque.
