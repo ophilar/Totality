@@ -227,7 +227,7 @@ export interface JellyfinMusicTrack {
 }
 
 export abstract class JellyfinEmbyBase implements MediaProvider {
-  abstract readonly providerType: ProviderType
+  readonly providerType: 'jellyfin' | 'emby'
   readonly sourceId: string
 
   protected serverUrl: string = ''
@@ -250,8 +250,9 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
   protected abstract clientName: string
   protected abstract clientVersion: string
 
-  constructor(config: SourceConfig) {
-    this.sourceId = resolveSourceId(this.providerType, config.sourceId)
+  constructor(config: SourceConfig, providerType: 'jellyfin' | 'emby') {
+    this.providerType = providerType
+    this.sourceId = resolveSourceId(providerType, config.sourceId)
     this.config = { ...config, sourceId: this.sourceId }
 
     // Load from connection config if provided
