@@ -205,6 +205,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   seriesGetStats: IPC_CHANNELS.seriesGetStats,
   seriesGetEpisodes: IPC_CHANNELS.seriesGetEpisodes,
   seriesDelete: IPC_CHANNELS.seriesDelete,
+  tmdbTestApiKey: IPC_CHANNELS.tmdbTestApiKey,
   tmdbGetMovieDetails: IPC_CHANNELS.tmdbGetMovieDetails,
   tmdbGetTVShowDetails: IPC_CHANNELS.tmdbGetTVShowDetails,
   seriesGetSeasonDetails: IPC_CHANNELS.seriesGetSeasonDetails,

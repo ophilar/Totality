@@ -383,6 +383,7 @@ const electronAPI = {
   seriesGetStats: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetStats, sourceId),
   seriesGetEpisodes: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodes, ...RPC_ARGUMENTS.seriesGetEpisodes(seriesIdentityKey, sourceId, libraryId)),
   seriesDelete: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.seriesDelete, id),
+  tmdbTestApiKey: (apiKey: string): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.tmdbTestApiKey, apiKey),
   tmdbGetMovieDetails: (tmdbId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.tmdbGetMovieDetails, tmdbId) as Promise<{ overview: string | null; releaseDate: string | null; runtime: number | null } | null>,
   tmdbGetTVShowDetails: (tmdbId: string) =>

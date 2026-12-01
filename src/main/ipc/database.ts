@@ -244,8 +244,8 @@ export function registerDatabaseHandlers() {
       }
 
       // Refresh TMDB API key when it changes (no restart needed)
-      if (validKey === 'tmdb_api_key') {
-        getTMDBService().refreshApiKey()
+      if (validKey === SETTING_KEYS.tmdb_api_key) {
+        await getTMDBService().refreshApiKey()
       }
 
       // Broadcast settings change event to all windows
@@ -257,6 +257,14 @@ export function registerDatabaseHandlers() {
       console.error('Error setting setting:', error)
       throw error
     }
+  })
+
+  createIpcHandler(IPC_CHANNELS.tmdbTestApiKey, async (apiKey: unknown) => {
+    // Do not include supplied credential values in validation errors.
+    if (typeof apiKey !== 'string' || !apiKey.trim() || apiKey.length > 256) {
+      throw new Error('A valid TMDB API key string is required')
+    }
+    return getTMDBService().testApiKey(apiKey)
   })
 
   createIpcHandler(IPC_CHANNELS.dbGetAllSettings, async () => {
