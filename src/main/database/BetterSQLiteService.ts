@@ -3385,33 +3385,12 @@ export class BetterSQLiteService {
     return rows.map(row => row.library_id)
   }
 
-  /**
-   * Toggle a library's enabled status
-   */
+  /** Change enabled state without overwriting existing library metadata. */
   toggleLibrary(sourceId: string, libraryId: string, enabled: boolean): void {
-    if (!this.db) throw new Error('Database not initialized')
-
-    // Check if record exists
-    const existingStmt = this.db.prepare(
-      'SELECT id FROM library_scans WHERE source_id = ? AND library_id = ?'
-    )
-    const existing = existingStmt.get(sourceId, libraryId) as { id: number } | undefined
-
-    if (existing) {
-      this.db.prepare(
-        'UPDATE library_scans SET is_enabled = ? WHERE source_id = ? AND library_id = ?'
-      ).run(enabled ? 1 : 0, sourceId, libraryId)
-    } else {
-      this.db.prepare(`
-        INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, is_enabled)
-        VALUES (?, ?, '', 'unknown', datetime('now'), 0, ?)
-      `).run(sourceId, libraryId, enabled ? 1 : 0)
-    }
+    this.writeLibraryEnabledStates(sourceId, [{ id: libraryId, enabled }])
   }
 
-  /**
-   * Set library enabled status with metadata
-   */
+  /** Set enabled state and explicit metadata. */
   setLibraryEnabled(
     sourceId: string,
     libraryId: string,
@@ -3419,43 +3398,39 @@ export class BetterSQLiteService {
     libraryType: string,
     enabled: boolean
   ): void {
-    if (!this.db) throw new Error('Database not initialized')
-
-    const stmt = this.db.prepare(`
-      INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, is_enabled)
-      VALUES (?, ?, ?, ?, datetime('now'), 0, ?)
-      ON CONFLICT(source_id, library_id) DO UPDATE SET
-        library_name = excluded.library_name,
-        library_type = excluded.library_type,
-        is_enabled = excluded.is_enabled
-    `)
-    stmt.run(sourceId, libraryId, libraryName, libraryType, enabled ? 1 : 0)
+    this.writeLibraryEnabledStates(sourceId, [{ id: libraryId, name: libraryName, type: libraryType, enabled }])
   }
 
-  /**
-   * Set multiple libraries' enabled status at once
-   */
+  /** Set multiple libraries' enabled status atomically. */
   setLibrariesEnabled(
     sourceId: string,
     libraries: Array<{ id: string; name: string; type: string; enabled: boolean }>
+  ): void {
+    this.writeLibraryEnabledStates(sourceId, libraries)
+  }
+
+  private writeLibraryEnabledStates(
+    sourceId: string,
+    libraries: ReadonlyArray<{ id: string; enabled: boolean; name?: string; type?: string }>
   ): void {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(`
       INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, is_enabled)
-      VALUES (?, ?, ?, ?, datetime('now'), 0, ?)
+      VALUES (?, ?, COALESCE(?, ''), COALESCE(?, 'unknown'), datetime('now'), 0, ?)
       ON CONFLICT(source_id, library_id) DO UPDATE SET
-        library_name = excluded.library_name,
-        library_type = excluded.library_type,
+        library_name = COALESCE(?, library_scans.library_name),
+        library_type = COALESCE(?, library_scans.library_type),
         is_enabled = excluded.is_enabled
     `)
 
-    const transaction = this.db.transaction(() => {
+    this.db.transaction(() => {
       for (const lib of libraries) {
-        stmt.run(sourceId, lib.id, lib.name, lib.type, lib.enabled ? 1 : 0)
+        const name = lib.name ?? null
+        const type = lib.type ?? null
+        stmt.run(sourceId, lib.id, name, type, lib.enabled ? 1 : 0, name, type)
       }
-    })
-    transaction()
+    })()
   }
 
   // ============================================================================

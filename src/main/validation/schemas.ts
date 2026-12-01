@@ -93,6 +93,16 @@ export const SettingValueSchema = z.string().max(10000)
  */
 export const BooleanSchema = z.boolean()
 
+/** Complete selection metadata is mandatory for bulk library configuration. */
+export const LibraryEnabledBatchSchema = z.array(z.strictObject({
+  id: LibraryIdSchema,
+  name: z.string(),
+  type: z.string().min(1),
+  enabled: BooleanSchema,
+})).refine(libraries => new Set(libraries.map(library => library.id)).size === libraries.length, {
+  message: 'Duplicate library IDs',
+})
+
 // ============================================================================
 // FILTER SCHEMAS (for IPC handlers)
 // ============================================================================
