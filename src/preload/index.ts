@@ -559,8 +559,7 @@ const electronAPI = {
     pauseDuringManualScan?: boolean
     pollingIntervals?: Record<string, number>
   }) => ipcRenderer.invoke(IPC_CHANNELS.monitoringSetConfig, config),
-  monitoringStart: () => ipcRenderer.invoke(IPC_CHANNELS.monitoringStart),
-  monitoringStop: () => ipcRenderer.invoke(IPC_CHANNELS.monitoringStop),
+  monitoringSetActive: (active: boolean) => ipcRenderer.invoke(IPC_CHANNELS.monitoringSetActive, active),
   monitoringIsActive: () => ipcRenderer.invoke(IPC_CHANNELS.monitoringIsActive),
   monitoringForceCheck: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.monitoringForceCheck, sourceId),
 
@@ -618,8 +617,7 @@ const electronAPI = {
   taskQueueClearQueue: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearQueue),
 
   // Queue Control
-  taskQueuePause: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueuePause),
-  taskQueueResume: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueResume),
+  taskQueueSetPaused: (paused: boolean) => ipcRenderer.invoke(IPC_CHANNELS.taskQueueSetPaused, paused),
   taskQueueCancelCurrent: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueCancelCurrent),
 
   // History
@@ -763,8 +761,7 @@ const electronAPI = {
   // WEB ACCESS
   // ============================================================================
   webAccessGetStatus: () => ipcRenderer.invoke(IPC_CHANNELS.webAccessGetStatus),
-  webAccessStart: () => ipcRenderer.invoke(IPC_CHANNELS.webAccessStart),
-  webAccessStop: () => ipcRenderer.invoke(IPC_CHANNELS.webAccessStop),
+  webAccessSetRunning: (running: boolean) => ipcRenderer.invoke(IPC_CHANNELS.webAccessSetRunning, running),
 
   // Operations
   dbCancelOperation: (requestId: string) => ipcRenderer.invoke(IPC_CHANNELS.dbCancelOperation, requestId),
@@ -1680,8 +1677,7 @@ interface ExistingElectronAPI {
     pauseDuringManualScan?: boolean
     pollingIntervals?: Record<string, number>
   }) => Promise<{ success: boolean }>
-  monitoringStart: () => Promise<{ success: boolean }>
-  monitoringStop: () => Promise<{ success: boolean }>
+  monitoringSetActive: (active: boolean) => Promise<{ success: boolean }>
   monitoringIsActive: () => Promise<boolean>
   monitoringForceCheck: (sourceId: string) => Promise<Array<{
     sourceId: string
@@ -1753,8 +1749,7 @@ interface ExistingElectronAPI {
   taskQueueClearQueue: () => Promise<{ success: boolean }>
 
   // Queue Control
-  taskQueuePause: () => Promise<{ success: boolean }>
-  taskQueueResume: () => Promise<{ success: boolean }>
+  taskQueueSetPaused: (paused: boolean) => Promise<{ success: boolean }>
   taskQueueCancelCurrent: () => Promise<{ success: boolean }>
 
   // History
@@ -1833,8 +1828,7 @@ interface ExistingElectronAPI {
     connectedClients: number
     localUrl: string | null
   }>
-  webAccessStart: () => Promise<{ success: boolean; message?: string }>
-  webAccessStop: () => Promise<{ success: boolean }>
+  webAccessSetRunning: (running: boolean) => Promise<{ success: boolean; message?: string }>
 
   // Timelines & Transcoding
   timelinesListRecipes: () => Promise<TimelineRecipeSummary[]>

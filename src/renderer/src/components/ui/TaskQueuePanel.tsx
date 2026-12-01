@@ -64,8 +64,7 @@ export function TaskQueuePanel({ isOpen, onClose }: TaskQueuePanelProps) {
   }, [])
 
   const handlePauseResume = useCallback(() => {
-    if (queueState.isPaused) window.electronAPI.taskQueueResume?.()
-    else window.electronAPI.taskQueuePause?.()
+    window.electronAPI.taskQueueSetPaused?.(!queueState.isPaused)
   }, [queueState.isPaused])
 
   const handleCancelCurrent = useCallback(() => { window.electronAPI.taskQueueCancelCurrent?.() }, [])

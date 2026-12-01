@@ -8,7 +8,8 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { getWebServerService } from '../services/WebServerService'
 import { getDatabase } from '../database/getDatabase'
 import { SETTING_KEYS } from '../../shared/settingKeys'
-import { createIpcHandler } from './utils/createHandler'
+import { createIpcHandler, createValidatedIpcHandler } from './utils/createHandler'
+import { z } from 'zod'
 import os from 'os'
 
 function getLocalIp(): string {
@@ -43,19 +44,15 @@ export function registerWebAccessHandlers() {
     }
   })
 
-  createIpcHandler(IPC_CHANNELS.webAccessStart, async () => {
+  createValidatedIpcHandler(IPC_CHANNELS.webAccessSetRunning, z.boolean(), async running => {
     const ws = getWebServerService()
     if (!ws) throw new Error('Web server not initialized')
-    if (ws.isRunning()) return { success: true, message: 'Already running' }
-
-    await ws.start()
-    return { success: true }
-  })
-
-  createIpcHandler(IPC_CHANNELS.webAccessStop, async () => {
-    const ws = getWebServerService()
-    if (!ws) throw new Error('Web server not initialized')
-    ws.stop()
+    if (running) {
+      if (ws.isRunning()) return { success: true, message: 'Already running' }
+      await ws.start()
+    } else {
+      ws.stop()
+    }
     return { success: true }
   })
 
