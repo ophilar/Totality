@@ -4,15 +4,9 @@ import electron from 'vite-plugin-electron'
 import renderer from 'vite-plugin-electron-renderer'
 import path from 'node:path'
 import { buildAliases } from './buildAliases'
+import { productionMinify } from './buildMinify'
 import { ffprobeWorkerBuild, ffprobeWorkerEntry } from './buildFFprobeWorker'
 
-const productionMinify = {
-  compress: {
-    dropDebugger: true,
-    treeshake: { manualPureFunctions: ['console.log', 'console.debug', 'console.info'] }
-  },
-  mangle: true
-}
 
 // https://vitejs.dev/config/
 export default defineConfig({

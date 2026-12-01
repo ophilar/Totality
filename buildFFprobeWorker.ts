@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { UserConfig } from 'vite'
 import { buildAliases } from './buildAliases'
+import { productionMinify } from './buildMinify'
 
 // Share the real production worker build with its integration tests.
 export const ffprobeWorkerEntry = path.resolve(import.meta.dirname, 'src/main/workers/ffprobe-worker.ts')
@@ -19,13 +20,7 @@ export function ffprobeWorkerBuild(outDir: string): UserConfig {
       rolldownOptions: {
         external: ['worker_threads', 'child_process', 'fs', 'node:path'],
         output: {
-          minify: {
-            compress: {
-              dropDebugger: true,
-              treeshake: { manualPureFunctions: ['console.log', 'console.debug', 'console.info'] }
-            },
-            mangle: true
-          },
+          minify: productionMinify,
           format: 'cjs',
           entryFileNames: 'ffprobe-worker.cjs'
         }
