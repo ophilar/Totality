@@ -152,9 +152,9 @@ export class BetterSQLiteService {
           .run(...values, matching[0].id, mediaItemId)
         this.updateMediaItemVersionQuality(matching[0].id!, score)
       }
-      db.prepare(`UPDATE media_items SET ${assignments}, dolby_vision_profile = ?, deep_analysis = ?,
+      db.prepare(`UPDATE media_items SET ${assignments}, deep_analysis = ?,
         deep_analysis_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`)
-        .run(...values, analysis.video?.dolbyVisionProfile ?? null, deepAnalysis, mediaItemId)
+        .run(...values, deepAnalysis, mediaItemId)
       this.upsertQualityScore(score)
     })()
   }
@@ -496,6 +496,28 @@ export class BetterSQLiteService {
     }
 
     const db = this.db
+    const versionColumns = db.pragma('table_info(media_item_versions)') as Array<{ name: string }>
+    if (!versionColumns.some(column => column.name === 'dolby_vision_profile')) {
+      // A historical multi-edition parent may carry a sibling's profile.
+      // Only single-edition, matching-file records can inherit that evidence.
+      db.transaction(() => {
+        db.exec('ALTER TABLE media_item_versions ADD COLUMN dolby_vision_profile INTEGER')
+        db.exec(`
+          UPDATE media_item_versions AS v
+          SET dolby_vision_profile = (
+            SELECT m.dolby_vision_profile FROM media_items m WHERE m.id = v.media_item_id
+          )
+          WHERE EXISTS (
+            SELECT 1 FROM media_items m
+            WHERE m.id = v.media_item_id AND m.file_path = v.file_path
+              AND m.file_size_bytes = v.file_size_bytes
+              AND m.dolby_vision_profile IS NOT NULL
+              AND (m.file_mtime IS NULL OR v.file_mtime IS NULL OR m.file_mtime = v.file_mtime)
+              AND (SELECT COUNT(*) FROM media_item_versions sibling WHERE sibling.media_item_id = m.id) = 1
+          )
+        `)
+      })()
+    }
     const qualityScoreColumns = db.pragma('table_info(quality_scores)') as Array<{ name: string; notnull: number }>
     const nullableQualityScoreColumns = ['tier_score', 'bitrate_tier_score', 'audio_tier_score', 'overall_score', 'resolution_score', 'bitrate_score', 'audio_score']
     if (qualityScoreColumns.some(column => nullableQualityScoreColumns.includes(column.name) && column.notnull === 1)) {
@@ -939,7 +961,7 @@ export class BetterSQLiteService {
           resolution, width, height, video_codec, video_bitrate_kbps,
           audio_codec, audio_channels, audio_bitrate_kbps,
           video_frame_rate, color_bit_depth, hdr_format, color_space,
-          video_profile, video_level, audio_profile, audio_sample_rate,
+          video_profile, video_level, dolby_vision_profile, audio_profile, audio_sample_rate,
           has_object_audio, audio_tracks, subtitle_tracks, container, file_mtime,
           is_best, created_at, updated_at
         )
@@ -948,7 +970,7 @@ export class BetterSQLiteService {
           resolution, width, height, video_codec, video_bitrate_kbps,
           audio_codec, audio_channels, audio_bitrate_kbps,
           video_frame_rate, color_bit_depth, hdr_format, color_space,
-          video_profile, video_level, audio_profile, audio_sample_rate,
+          video_profile, video_level, dolby_vision_profile, audio_profile, audio_sample_rate,
           has_object_audio, audio_tracks, subtitle_tracks, container, file_mtime,
           1, created_at, updated_at
         FROM media_items
@@ -2559,11 +2581,11 @@ export class BetterSQLiteService {
         resolution, width, height, video_codec, video_bitrate_kbps,
         audio_codec, audio_channels, audio_bitrate_kbps,
         video_frame_rate, color_bit_depth, hdr_format, color_space,
-        video_profile, video_level, audio_profile, audio_sample_rate,
+        video_profile, video_level, dolby_vision_profile, audio_profile, audio_sample_rate,
         has_object_audio, audio_tracks, subtitle_tracks, container, file_mtime,
         quality_tier, tier_quality, tier_score, bitrate_tier_score, audio_tier_score, is_best
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
       ON CONFLICT(media_item_id, file_path) DO UPDATE SET
         version_source = excluded.version_source,
@@ -2585,6 +2607,11 @@ export class BetterSQLiteService {
         color_space = excluded.color_space,
         video_profile = excluded.video_profile,
         video_level = excluded.video_level,
+        dolby_vision_profile = CASE
+          WHEN excluded.dolby_vision_profile IS NOT NULL THEN excluded.dolby_vision_profile
+          WHEN excluded.file_size_bytes = media_item_versions.file_size_bytes
+            AND excluded.file_mtime IS NOT NULL AND excluded.file_mtime = media_item_versions.file_mtime
+          THEN media_item_versions.dolby_vision_profile ELSE NULL END,
         audio_profile = excluded.audio_profile,
         audio_sample_rate = excluded.audio_sample_rate,
         has_object_audio = excluded.has_object_audio,
@@ -2623,6 +2650,7 @@ export class BetterSQLiteService {
       version.color_space || null,
       version.video_profile || null,
       version.video_level || null,
+      version.dolby_vision_profile ?? null,
       version.audio_profile || null,
       version.audio_sample_rate || null,
       version.has_object_audio ? 1 : 0,
@@ -2772,7 +2800,7 @@ export class BetterSQLiteService {
         video_codec = ?, video_bitrate_kbps = ?,
         audio_codec = ?, audio_channels = ?, audio_bitrate_kbps = ?,
         video_frame_rate = ?, color_bit_depth = ?, hdr_format = ?, color_space = ?,
-        video_profile = ?, video_level = ?,
+        video_profile = ?, video_level = ?, dolby_vision_profile = ?,
         audio_profile = ?, audio_sample_rate = ?, has_object_audio = ?,
         audio_tracks = ?, subtitle_tracks = ?, container = ?, file_mtime = ?,
         version_count = ?,
@@ -2785,7 +2813,7 @@ export class BetterSQLiteService {
       best.audio_codec, best.audio_channels, best.audio_bitrate_kbps,
       best.video_frame_rate || null, best.color_bit_depth || null,
       best.hdr_format || null, best.color_space || null,
-      best.video_profile || null, best.video_level || null,
+      best.video_profile || null, best.video_level || null, best.dolby_vision_profile ?? null,
       best.audio_profile || null, best.audio_sample_rate || null,
       best.has_object_audio ? 1 : 0,
       best.audio_tracks || null, best.subtitle_tracks || null,

@@ -1869,6 +1869,7 @@ export class LocalFolderProvider implements MediaProvider {
       hdr_format: hdrFormat === 'None' ? undefined : hdrFormat,
       color_space: metadata.colorSpace,
       video_profile: metadata.videoProfile,
+      dolby_vision_profile: metadata.dolbyVisionProfile,
       audio_profile: metadata.audioProfile,
       audio_sample_rate: metadata.audioSampleRate,
       has_object_audio: metadata.hasObjectAudio,
@@ -1944,6 +1945,7 @@ export class LocalFolderProvider implements MediaProvider {
       hdrFormat: item.hdr_format,
       colorSpace: item.color_space,
       videoProfile: item.video_profile,
+      dolbyVisionProfile: item.dolby_vision_profile ?? undefined,
 
       // Audio quality (primary track)
       audioCodec: item.audio_codec,

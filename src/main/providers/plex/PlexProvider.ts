@@ -1238,6 +1238,7 @@ export class PlexProvider implements MediaProvider {
         color_space: videoStream?.colorSpace,
         video_profile: videoStream?.profile,
         video_level: videoStream?.level,
+        dolby_vision_profile: parseDolbyVisionProfile(videoStream?.profile, videoStream?.displayTitle, videoStream?.extendedDisplayTitle, videoStream?.title),
         audio_profile: audioStream?.profile,
         audio_sample_rate: audioStream ? normalizeSampleRate(audioStream.samplingRate) : undefined,
         has_object_audio: audioStream ? hasObjectAudio(
@@ -1267,9 +1268,6 @@ export class PlexProvider implements MediaProvider {
 
     // Pick the best version for parent MediaItem (highest resolution tier, then HDR, then bitrate)
     const best = versions.reduce((a, b) => scoreVersion(b) > scoreVersion(a) ? b : a)
-    const bestPart = allMedia.flatMap(media => media.Part ?? []).find(part => part.file === best.file_path)
-    const bestVideoStream = bestPart?.Stream?.find(stream => stream.streamType === 1)
-    const dolbyVisionProfile = parseDolbyVisionProfile(bestVideoStream?.profile, bestVideoStream?.displayTitle, bestVideoStream?.extendedDisplayTitle, bestVideoStream?.title)
 
     // Extract external IDs
     let imdbId: string | undefined
@@ -1319,7 +1317,6 @@ export class PlexProvider implements MediaProvider {
         season_number: item.parentIndex,
         episode_number: item.index,
         ...projectVersionMetadata(best),
-        dolby_vision_profile: dolbyVisionProfile,
         version_count: versions.length,
         imdb_id: imdbId,
         tmdb_id: tmdbId,
