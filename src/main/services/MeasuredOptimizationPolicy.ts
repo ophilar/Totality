@@ -230,6 +230,16 @@ export function findLongestContinuousLowVmafRun(
   return best
 }
 
+/** Observational evidence attached to the existing measured catalogue, never an approval authority. */
+export interface CalibrationPriorApplicability {
+  scopeFingerprint?: string
+  scopeMatchedCount: number
+  scopedPriorCount: number
+  rateLimits: EncoderRateLimits
+  maximumOutputBytesPerSecond: number
+  eligibleSeeds: CandidateEncodingParameters[]
+}
+
 export interface CachedMeasurement {
   version: number
   searchVersion?: number
@@ -239,6 +249,7 @@ export interface CachedMeasurement {
   candidates: MeasuredCandidate[]
   sampleHashes: string[][]
   sourcePreparation?: MeasurementSourcePreparation
+  calibrationApplicability?: CalibrationPriorApplicability
   partialSamples: MeasuredCandidateSample[]
   partialSampleHashes: string[]
 }
@@ -313,6 +324,17 @@ export function selectCalibrationPrior(entries: readonly OptimizationCalibration
     .sort((a, b) => a.outputBytesPerSecond - b.outputBytesPerSecond ||
       (a.encodingMsPerSecond ?? Infinity) - (b.encodingMsPerSecond ?? Infinity) ||
       a.preset.localeCompare(b.preset) || b.quality - a.quality)[0]
+}
+
+/** Report the eligible seed in each actual search family using the search policy itself. */
+export function eligibleCalibrationSeeds(ladder: readonly CandidateEncodingParameters[], entries: readonly OptimizationCalibrationEntry[],
+  profile: OptimizationQualityProfile, targetCodec: OptimizationVideoCodec, maximumOutputBytesPerSecond: number): CandidateEncodingParameters[] {
+  const families = [...new Map(ladder.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
+  return families.flatMap(family => {
+    const qualities = ladder.filter(candidate => candidateFamilyKey(candidate) === candidateFamilyKey(family)).map(candidate => candidate.quality)
+    const prior = selectCalibrationPrior(entries, profile, targetCodec, maximumOutputBytesPerSecond, family, [family.preset], qualities)
+    return prior ? [{ encoder: family.encoder, gpuId: family.gpuId, preset: family.preset, quality: prior.quality }] : []
+  })
 }
 
 /** Returns the next measurement batch for adaptive search across the configured encoder and preset domain. */
