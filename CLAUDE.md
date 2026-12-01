@@ -37,7 +37,7 @@ DevTools open automatically in development mode (docked to bottom).
 
 ## Versioning & Releases
 
-Uses [standard-version](https://github.com/conventional-changelog/standard-version) for automatic semantic versioning based on conventional commits.
+Uses [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for automatic semantic versioning based on conventional commits.
 
 ### Release Commands
 
