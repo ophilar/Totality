@@ -44,7 +44,7 @@ import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOpt
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
-import { collectProtectedSampleKeys, pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
+import { collectProtectedSampleKeys, pruneAbandonedCalibrationSamples, pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
 import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '@shared/settingKeys'
 import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
@@ -636,6 +636,10 @@ export class TranscodingService {
         deleteRecord: async key => { await db.deleteSetting(key) },
         isActive: key => this.activePreflights > 0 || (this.sampleCacheUsers.get(key) ?? 0) > 0,
       })
+      const abandoned = await pruneAbandonedCalibrationSamples(path.dirname(root), () =>
+        isOptimizationArtifactCleanupInProgress() || this.activePreflights > 0 || this.activeJobs.size > 0 ||
+        getTaskQueueService().getTasks().some(task => task.type === 'optimization-calibration' || task.type === 'optimization-preflight' || task.type === TaskType.Transcode))
+      if (abandoned.removed) getLoggingService().info('[TVOptimization]', `Pruned ${abandoned.removed} abandoned calibration directories (${abandoned.reclaimedBytes} bytes)`)
       this.sampleCacheLastPrunedAt = Date.now()
       if (removed.removed) getLoggingService().info('[TVOptimization]', `Pruned ${removed.removed} unused sample-cache entries (${removed.reclaimedBytes} bytes)`)
     })().catch(error => {
