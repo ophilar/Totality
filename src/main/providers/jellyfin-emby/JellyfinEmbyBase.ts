@@ -1,3 +1,4 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { getErrorMessage, isHttpError, isNodeError } from '../../services/utils/errorUtils'
 import { parseDolbyVisionProfile } from '../../services/utils/dolbyVision'
 import { retryWithBackoff } from '../../services/utils/retryWithBackoff'
@@ -250,7 +251,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
   protected abstract clientVersion: string
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId(this.providerType, config.sourceId)
     this.config = { ...config, sourceId: this.sourceId }
 
     // Load from connection config if provided
@@ -263,9 +264,6 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
   }
 
-  protected generateSourceId(): string {
-    return `${this.providerType}_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   protected getAuthHeaders(): Record<string, string> {
     const headers: Record<string, string> = {

@@ -1,3 +1,4 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { persistKodiVideoInventory, reconcileKodiVideoInventory } from './KodiVideoInventory'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
@@ -182,7 +183,7 @@ export class KodiProvider implements MediaProvider {
   private musicScanCancelled = false
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId('kodi', config.sourceId)
 
     // Load from connection config if provided
     if (config.connectionConfig) {
@@ -194,9 +195,6 @@ export class KodiProvider implements MediaProvider {
 
   }
 
-  private generateSourceId(): string {
-    return `kodi_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   private getBaseUrl(): string {
     return `http://${this.host}:${this.port}`
