@@ -154,16 +154,19 @@ async function startApplication(appRoot, profile) {
     throw error
   }
 }
-async function configureWeb(page, pin) {
-  await page.evaluate(async ({ port, pin }) => {
+async function configureWeb(page, pin, version) {
+  // The frozen upstream 0.4.4 reference exposes the historical IPC contract.
+  // All current builds must use the canonical boolean running-state operation.
+  const historical = version === '0.4.4'
+  await page.evaluate(async ({ port, pin, historical }) => {
     const api = window.electronAPI
     await api.setSetting('web_access_https', 'false')
     await api.setSetting('web_access_port', String(port))
     await api.setSetting('web_access_pin', pin)
     await api.setSetting('web_access_enabled', 'true')
-    const status = await api.webAccessStart()
+    const status = historical ? await api.webAccessStart() : await api.webAccessSetRunning(true)
     if (status.success === false) throw new Error(status.message || 'Web server failed')
-  }, { port, pin })
+  }, { port, pin, historical })
 }
 async function navigate(page, screen, viewport) {
   const tabs = {
@@ -248,7 +251,7 @@ async function shootApp(appRoot, mediaRoot, outputDir, version, seedDb) {
   const results = { version, dbPath, screenshots: {}, interactions: {}, pointerObstructions: {}, errors: [] }
   const browser = await chromium.launch({ headless: true })
   try {
-    await configureWeb(instance.page, pin)
+    await configureWeb(instance.page, pin, version)
     const context = await browser.newContext({ viewport: viewportSizes.desktop, locale: 'en-US', colorScheme: 'dark', deviceScaleFactor: 1, reducedMotion: 'reduce' })
     const page = await context.newPage()
     page.on('pageerror', error => results.errors.push('Page error: ' + error.message))
