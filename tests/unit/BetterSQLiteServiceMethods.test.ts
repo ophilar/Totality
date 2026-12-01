@@ -1602,3 +1602,25 @@ describe('BetterSQLiteService — resetLibraryData', () => {
     expect(service.countMediaItems({})).toBe(0)
   })
 })
+
+describe('canonical library configuration writes', () => {
+  it('preserves metadata, scan checkpoints and upgrade targets across toggles and bulk setup', async () => {
+    const service = await createService()
+    insertSource(service)
+    service.setLibraryEnabled('src-1', 'lib-1', 'Movies', 'movie', true)
+    service.updateLibraryScanTime('src-1', 'lib-1', 'Movies', 'movie', 42)
+    service.setLibraryUpgradeTier('src-1', 'lib-1', '4K')
+    const before = service.getSourceLibraries('src-1')[0]
+    service.toggleLibrary('src-1', 'lib-1', false)
+    expect(service.getSourceLibraries('src-1')[0]).toEqual({ ...before, isEnabled: false })
+    service.setLibrariesEnabled('src-1', [
+      { id: 'lib-1', name: 'Renamed', type: 'movie', enabled: true },
+      { id: 'lib-2', name: 'Music', type: 'music', enabled: false },
+    ])
+    const libraries = service.getSourceLibraries('src-1')
+    expect(libraries.find(lib => lib.libraryId === 'lib-1')).toEqual({ ...before, libraryName: 'Renamed', isEnabled: true })
+    expect(libraries.find(lib => lib.libraryId === 'lib-2')).toMatchObject({ libraryName: 'Music', libraryType: 'music', isEnabled: false, itemsScanned: 0 })
+    service.toggleLibrary('src-1', 'lib-3', true)
+    expect(service.getSourceLibraries('src-1').find(lib => lib.libraryId === 'lib-3')).toMatchObject({ libraryName: '', libraryType: 'unknown', isEnabled: true })
+  })
+})

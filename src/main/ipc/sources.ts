@@ -31,6 +31,7 @@ import {
   SafeUrlSchema,
   SourceIdSchema,
   ScanModeSchema,
+  LibraryEnabledBatchSchema,
   BooleanSchema,
   FilePathSchema,
   OptionalProviderTypeSchema,
@@ -285,16 +286,12 @@ export function registerSourceHandlers(): void {
   /**
    * Set multiple libraries' enabled status at once (used during source setup)
    */
-  createIpcHandler(IPC_CHANNELS.sourcesSetLibrariesEnabled, async (sourceId: unknown, libraries: Array<{
-    id: string
-    name: string
-    type: string
-    enabled: boolean
-  }>) => {
+  createIpcHandler(IPC_CHANNELS.sourcesSetLibrariesEnabled, async (sourceId: unknown, libraries: unknown) => {
     try {
       const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:setLibrariesEnabled')
+      const validLibraries = validateInput(LibraryEnabledBatchSchema, libraries, 'sources:setLibrariesEnabled.libraries')
       const db = getDatabase()
-      await db.setLibrariesEnabled(validSourceId, libraries)
+      await db.setLibrariesEnabled(validSourceId, validLibraries)
       return { success: true }
     } catch (error: unknown) {
       console.error('Error setting libraries enabled:', error)
