@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertAcceptedBenchmarkSample, independentWindows } from './calibration-output-evaluation.mjs'
+import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, independentWindows, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
 
 test('independent windows remain outside every production interval', () => {
   for (const duration of [5, 18, 90, 100, 300, 600, 7200]) {
@@ -38,4 +38,23 @@ test('every accepted sample requires complete matching evidence and positive sav
   assert.throws(() => check(plan, { ...cache, complete: false }), /Accepted sample lacks/)
   assert.throws(() => check(plan, { ...cache, sourceSha256: 'other' }), /Accepted sample lacks/)
   assert.doesNotThrow(() => check({ decisionStatus: 'incompatible' }, null))
+})
+
+test('benchmark coverage distinguishes policy outcomes from failed or unavailable evidence', () => {
+  const completed = decision => ({ taskStatus: 'completed', decision })
+  const arms = [completed('sample_required'), completed('actionable'), completed('already_optimized'),
+    completed('incompatible'), completed('quality_threshold_unmet'), completed('no_positive_savings'), completed('no_savings'),
+    completed('measurement_failed'), { taskStatus: 'failed', decision: 'sample_required' }, completed('insufficient_evidence'), completed(undefined)]
+  assert.deepEqual(summarizeBenchmarkArms(arms), { arms: 11, accepted: 1, nonEncoding: 1, preserved: 1, rejected: 4, failed: 2, unavailable: 2 })
+  assert.equal(classifyBenchmarkArm({ taskStatus: 'cancelled' }), 'failed')
+})
+
+test('paired measurement deltas require independent complete evidence and stable capabilities', () => {
+  const empty = { taskStatus: 'completed', decision: 'sample_required', complete: true, cacheKey: 'empty', capabilityFingerprint: 'gpu', candidateCount: 5, elapsedMs: 100 }
+  const learned = { ...empty, cacheKey: 'learned', candidateCount: 3, elapsedMs: 70 }
+  assert.deepEqual(compareBenchmarkMeasurements(empty, learned), { comparable: true, candidates: -2, elapsedMs: -30 })
+  for (const change of [{ complete: false }, { cacheKey: undefined }, { cacheKey: 'empty' }, { capabilityFingerprint: undefined },
+    { capabilityFingerprint: 'other' }, { taskStatus: 'failed' }, { decision: 'measurement_failed' }, { decision: 'insufficient_evidence' }]) {
+    assert.deepEqual(compareBenchmarkMeasurements(empty, { ...learned, ...change }), { comparable: false, candidates: null, elapsedMs: null })
+  }
 })
