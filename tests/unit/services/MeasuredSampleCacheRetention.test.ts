@@ -117,6 +117,26 @@ describe('measured-sample disk cache retention', () => {
     await expect(pruneAbandonedCalibrationSamples(linkedRoot, () => false)).rejects.toThrow('not an ordinary directory')
   })
 
+  it('rejects a redirected cache root or sample-root parent without touching external files', async () => {
+    const base = await root()
+    const external = join(base, 'external'), parent = join(base, 'samples')
+    await mkdir(external)
+    await mkdir(parent)
+    const externalCache = join(external, 'cache')
+    await mkdir(externalCache)
+    const name = key('a')
+    const media = await sample(externalCache, name)
+    await symlink(externalCache, join(parent, 'cache'), 'junction')
+    await symlink(external, join(base, 'linked-parent'), 'junction')
+    const deleteRecord = vi.fn(async () => undefined)
+    for (const cacheRoot of [join(parent, 'cache'), join(base, 'linked-parent', 'cache')]) {
+      await expect(pruneMeasuredSampleCache({ root: cacheRoot, records: {}, protectedKeys: new Set(),
+        settingPrefix: prefix, deleteRecord, force: true, now })).rejects.toThrow('not an ordinary directory')
+    }
+    expect(deleteRecord).not.toHaveBeenCalled()
+    expect(await readFile(join(media, 'sample.mkv'), 'utf8')).toBe('sample bytes')
+  })
+
   it('never follows or deletes unrelated directories or symbolic links', async () => {
     const dir = await root()
     await sample(dir, 'user-made-directory')

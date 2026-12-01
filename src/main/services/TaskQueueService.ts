@@ -268,6 +268,7 @@ export class TaskQueueService {
       this.resolveTaskCompletion(task)
       this.emitTaskComplete(task)
     }
+    if (!this.queue.length && !this.currentTask) void this.processNext()
   }
 
   waitForTask(taskId: string): Promise<QueuedTask> {
@@ -703,6 +704,11 @@ export class TaskQueueService {
   }
 
   private async processNext(): Promise<void> {
+    // Maintenance must run after durable recovery/completion has released all queue owners.
+    if (!this.executionDeferred && !this.recoveryInProgress && !this.recoveryFailed && !this.shuttingDown &&
+        !this.isProcessing && !this.pendingTerminalTask && !this.pendingRequeue && !this.queue.length && !this.currentTask) {
+      void getTranscodingService().pruneMeasuredSamples()
+    }
     // Don't start if paused, already processing, or queue is empty
     if (this.executionDeferred || this.recoveryInProgress || this.recoveryFailed || this.shuttingDown || this.isPaused || this.isProcessing || this.pendingTerminalTask || this.pendingRequeue || this.queue.length === 0) {
       // If queue is empty and we paused monitoring, resume after a brief delay
