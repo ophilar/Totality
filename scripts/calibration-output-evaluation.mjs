@@ -37,6 +37,17 @@ async function inspect(file) {
   return JSON.parse(stdout)
 }
 
+/** Every accepted sample must carry complete, matching measured evidence. */
+export function assertAcceptedBenchmarkSample(plan, cache, sourceSha256, gate) {
+  if (plan?.decisionStatus !== 'sample_required') return
+  const selected = plan.params?.measuredCandidate
+  assert.ok(selected && cache?.complete && cache.sourceSha256 === sourceSha256 &&
+    selected.vmafMean >= gate.vmafMean && selected.vmafP5 >= gate.vmafP5 &&
+    selected.cambiMean <= gate.cambiMean && !selected.incompleteMeasurement &&
+    !selected.qualityRejectedReason && !selected.playbackBlockers?.length && plan.estimatedSavingsBytes > 0,
+    'Accepted sample lacks matching complete quality and savings evidence')
+}
+
 function mean(values) { return values.reduce((sum, value) => sum + value, 0) / values.length }
 
 /** Independent CLI metric check, intentionally outside the production sampler.
