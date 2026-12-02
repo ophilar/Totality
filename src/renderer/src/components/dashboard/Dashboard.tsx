@@ -5,6 +5,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { useScopedRequests } from '../library/hooks/useScopedRequests'
 import { useToast } from '../../contexts/ToastContext'
 import { List, useListRef } from 'react-window'
 import { Sparkles, Library, ListChecks, Tv, Film, Music, Disc3, CircleFadingArrowUp, ChevronDown, Plus, EyeOff, HardDrive, BarChart3, Users, Search, Loader2, X, ArrowUpDown, Star } from 'lucide-react'
@@ -179,14 +180,14 @@ export function Dashboard({
     return () => resizeObserver.disconnect()
   }, [hasMovies, hasTV, hasMusic, isLoading, completenessTab])
 
-  const dashboardRequestIdRef = useRef(0)
-
+  const beginDashboardRequest = useScopedRequests<'dashboard'>(activeSourceId)
 
   const loadDashboardData = useCallback(async () => {
+    const isCurrent = beginDashboardRequest('dashboard')
+    if (!isCurrent()) return
     // Only show loading skeleton on initial load — subsequent refreshes update in-place
     if (!hasLoadedOnce.current) setIsLoading(true)
     setError(null)
-    const requestId = ++dashboardRequestIdRef.current
     try {
       // Filter by active source if one is selected
       const sourceId = activeSourceId || undefined
@@ -229,7 +230,7 @@ export function Dashboard({
         window.electronAPI.wishlistGetCountsByReason(),
       ])
 
-      if (requestId !== dashboardRequestIdRef.current) return
+      if (!isCurrent()) return
 
       const failures = allResults.filter(r => r.status === 'rejected')
       if (failures.length > 0) {
@@ -375,17 +376,17 @@ export function Dashboard({
         })
       setArtists(incompleteArtists)
     } catch (err) {
-      if (requestId === dashboardRequestIdRef.current) {
+      if (isCurrent()) {
         console.error('Failed to load dashboard data:', err)
         setError('Failed to load dashboard data. Please try again.')
       }
     } finally {
-      if (requestId === dashboardRequestIdRef.current) {
+      if (isCurrent()) {
         setIsLoading(false)
         hasLoadedOnce.current = true
       }
     }
-  }, [activeSourceId])
+  }, [activeSourceId, beginDashboardRequest])
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -407,7 +408,6 @@ export function Dashboard({
 
     return () => {
       clearTimeout(timer)
-      dashboardRequestIdRef.current++
       cleanupSettings?.()
       cleanupScan?.()
       cleanupLibrary?.()
