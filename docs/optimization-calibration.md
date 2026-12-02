@@ -824,3 +824,7 @@ The repository living plan remains canonical for technical remaining work; exist
 
 - Renderer refactoring frozen except reproduced defects; earlier CI failure at d5dced0 was TS1005, already fixed in 841e6bb. Latest integrated verification remains pending.
 - Consolidated single/bulk wishlist insertion into one prepared statement and duplicate-check implementation; bulk insertion now honors the existing media-item upgrade deduplication and retains missing-poster backfill. Unified global and scoped orphaned music cleanup with one transaction, deleting empty parents before derived records so cleanup completes in one pass. Source-limited parent deletion and global orphan cleanup semantics retained. Added three database regression cases; executable verification pending.
+
+### R1.3 checkpoint — scoped collection ownership and atomic deletion (2026-12-02)
+
+- Shared collection ownership reconciliation checks actual movie rows within each collection's source/library; exact item removal excludes only the deleted row so another owned copy retains membership. Global cleanup shares the same predicate and supports legacy global scopes. Source deletion repairs remaining collections, deletes link rows explicitly, and limits ID-based exclusion removal to media upgrades. Source-wide media deletion is transactional; item deletion no longer swallows SQLite mutation failures. Added two scoped ownership regression cases. Existing legacy bulk deletion notification retains its declared source/ID semantics. CI and real database/runtime verification pending.
