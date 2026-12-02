@@ -196,34 +196,35 @@ export function Dashboard({
       const val = <T,>(r: PromiseSettledResult<T>, fallback: T): T =>
         r.status === 'fulfilled' ? r.value : fallback
 
-      const allResults = await Promise.allSettled([
-        // Settings (0-5)
+      const [
+        epsSettingResult, singlesSettingResult, upgradeSortResult, collectionSortResult, seriesSortResult, artistSortResult,
+        movieUpgradesResult, tvUpgradesResult, musicUpgradesResult, collectionsResult, seriesResult, artistsResult,
+        collectionExclusionsResult, seriesExclusionsResult, artistExclusionsResult, upgradeExclusionsResult, personMovieExclusionsResult,
+        duplicatesResult, storageResult, peopleResult, autoRulesResult, personSortResult,
+        libraryStatsResult, musicStatsResult, qualityDistributionResult, wishlistCountsResult,
+      ] = await Promise.allSettled([
         window.electronAPI.getSetting(SETTING_KEYS.completeness_include_eps),
         window.electronAPI.getSetting(SETTING_KEYS.completeness_include_singles),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_upgrade_sort),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_collection_sort),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_series_sort),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_artist_sort),
-        // Data (6-11)
         window.electronAPI.getMediaItems({ needsUpgrade: true, type: 'movie', sortBy: 'title', sortOrder: 'asc', sourceId }),
         window.electronAPI.getMediaItems({ needsUpgrade: true, type: 'episode', sortBy: 'title', sortOrder: 'asc', sourceId }),
         window.electronAPI.musicGetAlbumsNeedingUpgrade({ sourceId }),
         window.electronAPI.collectionsListCompleteness('incomplete', sourceId),
         window.electronAPI.seriesListCompleteness('incomplete', sourceId),
         window.electronAPI.musicGetAllArtistCompleteness(sourceId),
-        // Exclusions (12-15)
         window.electronAPI.getExclusions('collection_movie'),
         window.electronAPI.getExclusions('series_episode'),
         window.electronAPI.getExclusions('artist_album'),
         window.electronAPI.getExclusions('media_upgrade'),
         window.electronAPI.getExclusions('person_movie'),
-        // Dashboard features (17-21)
         window.electronAPI.getDuplicateMedia(),
         window.electronAPI.getStorageAnalytics(),
         window.electronAPI.personGetCompleteness(),
         window.electronAPI.getSetting(SETTING_KEYS.auto_dismiss_rules),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_person_sort),
-        // Bento cards (22-25)
         window.electronAPI.getLibraryStats(sourceId),
         window.electronAPI.musicGetStats(sourceId),
         window.electronAPI.qualityGetDistribution(),
@@ -232,18 +233,25 @@ export function Dashboard({
 
       if (!isCurrent()) return
 
-      const failures = allResults.filter(r => r.status === 'rejected')
+      const results = {
+        epsSettingResult, singlesSettingResult, upgradeSortResult, collectionSortResult, seriesSortResult, artistSortResult,
+        movieUpgradesResult, tvUpgradesResult, musicUpgradesResult, collectionsResult, seriesResult, artistsResult,
+        collectionExclusionsResult, seriesExclusionsResult, artistExclusionsResult, upgradeExclusionsResult, personMovieExclusionsResult,
+        duplicatesResult, storageResult, peopleResult, autoRulesResult, personSortResult,
+        libraryStatsResult, musicStatsResult, qualityDistributionResult, wishlistCountsResult,
+      }
+      const failures = Object.entries(results).flatMap(([name, result]) =>
+        result.status === 'rejected' ? [{ name, reason: result.reason }] : [])
       if (failures.length > 0) {
-        console.warn(`[Dashboard] ${failures.length}/${allResults.length} IPC calls failed:`,
-          failures.map(f => (f as PromiseRejectedResult).reason))
+        console.warn(`[Dashboard] ${failures.length}/${Object.keys(results).length} IPC calls failed:`, failures)
       }
 
-      const epsSettingVal = val(allResults[0], null)
-      const singlesSettingVal = val(allResults[1], null)
-      const upgSort = val(allResults[2], null)
-      const collSort = val(allResults[3], null)
-      const serSort = val(allResults[4], null)
-      const artSort = val(allResults[5], null)
+      const epsSettingVal = val(epsSettingResult, null)
+      const singlesSettingVal = val(singlesSettingResult, null)
+      const upgSort = val(upgradeSortResult, null)
+      const collSort = val(collectionSortResult, null)
+      const serSort = val(seriesSortResult, null)
+      const artSort = val(artistSortResult, null)
 
       const epsEnabled = epsSettingVal !== 'false'
       const singlesEnabled = singlesSettingVal !== 'false'
@@ -260,17 +268,17 @@ export function Dashboard({
       setSeriesSortBy(effectiveSerSort)
       setArtistSortBy(effectiveArtSort)
 
-      const movieUpgradeData = val(allResults[6], []) as MediaItem[]
-      const tvUpgradeData = val(allResults[7], []) as MediaItem[]
-      const musicUpgradeData = val(allResults[8], []) as MusicAlbumUpgrade[]
-      const collectionsData = val(allResults[9], []) as MovieCollectionData[]
-      const seriesData = val(allResults[10], []) as SeriesCompletenessData[]
-      const artistsData = val(allResults[11], []) as ArtistCompletenessData[]
+      const movieUpgradeData = val(movieUpgradesResult, []) as MediaItem[]
+      const tvUpgradeData = val(tvUpgradesResult, []) as MediaItem[]
+      const musicUpgradeData = val(musicUpgradesResult, []) as MusicAlbumUpgrade[]
+      const collectionsData = val(collectionsResult, []) as MovieCollectionData[]
+      const seriesData = val(seriesResult, []) as SeriesCompletenessData[]
+      const artistsData = val(artistsResult, []) as ArtistCompletenessData[]
 
-      const collectionExclusions = val(allResults[12], []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-      const seriesExclusions = val(allResults[13], []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-      const artistExclusions = val(allResults[14], []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-      const upgradeExclusions = val(allResults[15], []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
+      const collectionExclusions = val(collectionExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
+      const seriesExclusions = val(seriesExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
+      const artistExclusions = val(artistExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
+      const upgradeExclusions = val(upgradeExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
 
       // Build exclusion lookup sets
       const excludedCollectionMovies = new Set(collectionExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
@@ -279,21 +287,21 @@ export function Dashboard({
       const excludedUpgradeIds = new Set(upgradeExclusions.map(e => e.reference_id))
 
       // Dashboard features
-      const personMovieExclusions = val(allResults[16], []) as Array<{ parent_key: string | null; reference_key: string | null }>
+      const personMovieExclusions = val(personMovieExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null }>
       const excludedPersonMovies = new Set(personMovieExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
 
-      const dupData = val(allResults[17], []) as Array<{ copies: unknown[] }>
-      const storData = val(allResults[18], null) as typeof storageAnalytics
-      const personData = val(allResults[19], []) as typeof personCompleteness
-      const autoRulesJson = val(allResults[20], null) as string | null
+      const dupData = val(duplicatesResult, []) as Array<{ copies: unknown[] }>
+      const storData = val(storageResult, null) as typeof storageAnalytics
+      const personData = val(peopleResult, []) as typeof personCompleteness
+      const autoRulesJson = val(autoRulesResult, null) as string | null
       const autoRules = parseAutoRules(autoRulesJson)
-      const personSort = val(allResults[21], null) as string | null
+      const personSort = val(personSortResult, null) as string | null
       const effectivePersonSort = (personSort as 'completeness' | 'name') || 'completeness'
       setPersonSortBy(effectivePersonSort)
-      const statsData = val(allResults[22], null)
-      const mStats = val(allResults[23], null) as typeof musicStats
-      const qDistribution = val(allResults[24], null) as typeof qualityDistribution
-      const wCounts = val(allResults[25], { missing: 0, upgrade: 0, active: 0, completed: 0, total: 0 }) as typeof wishlistCounts
+      const statsData = val(libraryStatsResult, null)
+      const mStats = val(musicStatsResult, null) as typeof musicStats
+      const qDistribution = val(qualityDistributionResult, null) as typeof qualityDistribution
+      const wCounts = val(wishlistCountsResult, { missing: 0, upgrade: 0, active: 0, completed: 0, total: 0 }) as typeof wishlistCounts
 
       setDuplicateCount(dupData.length)
       setStorageAnalytics(storData)
