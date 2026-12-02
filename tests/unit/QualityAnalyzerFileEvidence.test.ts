@@ -174,6 +174,26 @@ describe('QualityAnalyzer - File Evidence Analysis Caching', () => {
     })
   })
 
+  it('does not carry reviewed measurements across a different path with the same stat identity', async () => {
+    const filePath = '/media/movies/Current.mkv'
+    const item = {
+      plex_id: 'different-path', title: 'Current', type: 'movie', file_path: filePath,
+      deep_analysis: JSON.stringify({
+        success: true, filePath: '/media/movies/Other.mkv',
+        fileAnalysisFingerprint: { size: 1048576, mtimeMs: 1700000000000, ctimeMs: 1700000000300, ino: 15 },
+        analysisOptions: { scanBitrate: true, detectVolume: true },
+        optimizationMeasurement: { preflightId: 'other-review', cacheKey: 'other-cache' },
+        audioTracks: [], subtitleTracks: [],
+      }),
+    } as MediaItem
+    mockGetMediaItemByPath.mockReturnValue(item)
+    mockAnalyzeCompleteFile.mockResolvedValue({ success: true, filePath, audioTracks: [], subtitleTracks: [] })
+    const { analysis } = await analyzer.analyzeMediaItemFileEvidence(item)
+    expect(mockAnalyzeCompleteFile).toHaveBeenCalledTimes(1)
+    expect(analysis.optimizationMeasurement).toBeUndefined()
+    expect(mockUpdateDeepAnalysisByPath.mock.calls[0][1].optimizationMeasurement).toBeUndefined()
+  })
+
   it('runs deep analysis and persists fingerprint when no cache matches', async () => {
     const item: MediaItem = {
       plex_id: '20',
