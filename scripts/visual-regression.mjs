@@ -25,8 +25,8 @@ const viewportSizes = {
 const screens = ['dashboard', 'movies', 'tv', 'music', 'wishlist', 'settings', 'movie-search']
 const port = 9470
 
-function requireArgs(n) {
-  if (args.length !== n) throw new Error('Expected ' + n + ' arguments for ' + command)
+function requireArgs(min, max = min) {
+  if (args.length < min || args.length > max) throw new Error('Expected ' + (min === max ? min : min + '–' + max) + ' arguments for ' + command)
 }
 function fail(commandName, result) {
   if (result.status !== 0) throw new Error(commandName + ': ' + (result.stderr?.toString() || result.error?.message || 'failed'))
@@ -935,7 +935,7 @@ try {
     requireArgs(3)
     await calibrationBenchmark(path.resolve(args[0]), path.resolve(args[1]), path.resolve(args[2]))
   } else if (command === 'report') {
-    requireArgs(1)
+    requireArgs(1, 2)
     await report(path.resolve(args[0]), args[1])
   } else {
     throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | safe-operation APP_ROOT OUTPUT_DIR | calibration-benchmark APP_ROOT MANIFEST OUTPUT_DIR | report OUTPUT_DIR [BASELINE_VERSION]')
