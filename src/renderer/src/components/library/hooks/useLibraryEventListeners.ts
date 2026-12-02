@@ -1,6 +1,8 @@
 import { useEffect, useRef, useCallback } from 'react'
 import { SETTING_KEYS } from '../../../../../shared/settingKeys'
 import type { AnalysisProgress } from '../types'
+import type { LibraryUpdateEvent } from '@main/types/ipc'
+import { mergeLibraryRefresh, type LibraryRefreshPlan } from './libraryRefreshPlan'
 import { formatOptimizationBytes } from '../transcoding/optimizationResults'
 
 interface UseLibraryEventListenersOptions {
@@ -55,36 +57,29 @@ export function useLibraryEventListeners({
   markLibraryAsNew,
   addToast,
 }: UseLibraryEventListenersOptions): void {
-  // Debounced library update handler for live refresh during scans/analysis
+  // Coalesce refresh scopes rather than dropping all but the last event.
   const pendingUpdateRef = useRef<NodeJS.Timeout | null>(null)
+  const pendingRefreshRef = useRef<LibraryRefreshPlan | null>(null)
 
   const handleLibraryUpdate = useCallback(
-    (data: { type: 'media' | 'music' | 'libraryToggle'; sourceId?: string }) => {
-      // Debounce updates to avoid excessive refreshes
-      if (pendingUpdateRef.current) {
-        clearTimeout(pendingUpdateRef.current)
-      }
-      pendingUpdateRef.current = setTimeout(() => {
-        // Only refresh if it's the active source or no sourceId specified
-        if (data.sourceId && data.sourceId !== activeSourceId) return
+    (data: LibraryUpdateEvent) => {
+      const plan = mergeLibraryRefresh(pendingRefreshRef.current, data, activeSourceId)
+      if (!plan) return
+      pendingRefreshRef.current = plan
+      if (pendingUpdateRef.current) clearTimeout(pendingUpdateRef.current)
 
-        if (data.type === 'libraryToggle') {
-          // Refresh enabled libraries when a library is toggled
-          loadActiveSourceLibraries().then(() => {
-            loadMedia()
-            loadCompletenessData()
-          })
-        } else if (data.type === 'media') {
-          // Refresh media data when items are added/removed/updated
-          loadMedia()
-          loadCompletenessData()
-        } else if (data.type === 'music') {
-          // Refresh music data when tracks are added/removed/updated
-          loadMusicData()
-          loadMusicCompletenessData()
-        }
+      pendingUpdateRef.current = setTimeout(async () => {
+        const refresh = pendingRefreshRef.current
+        pendingRefreshRef.current = null
         pendingUpdateRef.current = null
-      }, 500) // 500ms debounce for live updates
+        if (!refresh) return
+
+        if (refresh.libraries) await loadActiveSourceLibraries()
+        const updates: Promise<void>[] = []
+        if (refresh.media) updates.push(loadMedia(), loadCompletenessData())
+        if (refresh.music) updates.push(loadMusicData(), loadMusicCompletenessData())
+        await Promise.all(updates)
+      }, 500)
     },
     [
       activeSourceId,
@@ -287,7 +282,9 @@ export function useLibraryEventListeners({
     return () => {
       if (pendingUpdateRef.current) {
         clearTimeout(pendingUpdateRef.current)
+        pendingUpdateRef.current = null
       }
+      pendingRefreshRef.current = null
       cleanupSeriesProgress?.()
       cleanupCollectionsProgress?.()
       cleanupMusicAnalysisProgress?.()
