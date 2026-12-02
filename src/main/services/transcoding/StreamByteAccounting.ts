@@ -160,7 +160,7 @@ class PacketBitrateAccumulator {
 export class StreamByteAccumulator {
   private pendingLine = ''
   private readonly totals = new Map<number, { bytes: number; complete: boolean }>()
-  private readonly timings = new Map<number, { first: number; end: number; complete: boolean }>()
+  private readonly timings = new Map<number, { first: number; last: number; end: number; lastHasDuration: boolean; complete: boolean }>()
   private targetVideoStreamIndex: number | undefined
   private findFirstPacketStream: boolean
   private bitrate: PacketBitrateAccumulator | null = null
@@ -188,7 +188,7 @@ export class StreamByteAccumulator {
   finishWithBitrate(): { streamBytes: Record<number, number>; bitrate?: PacketBitrateMetrics; streamDurationTicks?: Record<number, number> } {
     const streamBytes = this.finish()
     const bitrate = this.bitrate?.finish()
-    const streamDurationTicks = Object.fromEntries([...this.timings].filter(([, t]) => t.complete && Number.isSafeInteger(t.end - t.first) && t.end > t.first).map(([index, t]) => [index, t.end - t.first]))
+    const streamDurationTicks = Object.fromEntries([...this.timings].filter(([, t]) => t.complete && t.lastHasDuration && Number.isSafeInteger(t.end - t.first) && t.end > t.first).map(([index, t]) => [index, t.end - t.first]))
     return { streamBytes, ...(bitrate ? { bitrate } : {}), ...(Object.keys(streamDurationTicks).length ? { streamDurationTicks } : {}) }
   }
 
@@ -196,12 +196,24 @@ export class StreamByteAccumulator {
     const record = parsePacketByteLine(line)
     if (!record) return
     addPacketByteRecord(this.totals, record)
-    const timing = this.timings.get(record.streamIndex) ?? { first: Infinity, end: -Infinity, complete: true }
-    if (record.ptsTicks === undefined || record.durationTicks === undefined || record.durationTicks <= 0 || !Number.isSafeInteger(record.ptsTicks + record.durationTicks)) {
+    const timing = this.timings.get(record.streamIndex) ?? { first: Infinity, last: -Infinity, end: -Infinity, lastHasDuration: false, complete: true }
+    // An initial AAC priming packet in Matroska can have no duration.
+    // Presentation extent requires every PTS and a known terminal packet end,
+    // not the duration of each interior packet.
+    if (record.ptsTicks === undefined) {
       timing.complete = false
     } else {
-      timing.first = Math.min(timing.first, record.ptsTicks)
-      timing.end = Math.max(timing.end, record.ptsTicks + record.durationTicks)
+      const pts = record.ptsTicks
+      const duration = record.durationTicks
+      const hasEnd = duration !== undefined && duration > 0 && Number.isSafeInteger(pts + duration)
+      timing.first = Math.min(timing.first, pts)
+      if (pts > timing.last) {
+        timing.last = pts
+        timing.lastHasDuration = hasEnd
+      } else if (pts === timing.last) {
+        timing.lastHasDuration &&= hasEnd
+      }
+      if (hasEnd) timing.end = Math.max(timing.end, pts + duration!)
     }
     this.timings.set(record.streamIndex, timing)
     if (this.findFirstPacketStream) {
