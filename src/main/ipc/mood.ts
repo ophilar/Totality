@@ -22,7 +22,7 @@ import { createIpcHandler } from './utils/createHandler'
 
 let mainWindow: BrowserWindow | null = null
 
-export function setMoodMainWindow(win: BrowserWindow) {
+export function setMoodMainWindow(win: BrowserWindow | null) {
   mainWindow = win
 }
 
