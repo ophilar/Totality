@@ -804,3 +804,9 @@ The repository living plan remains canonical for technical remaining work; exist
 
 - [Exact-head CI at bdf0db3](https://github.com/ophilar/Totality/actions/runs/46908847877) succeeded on Windows, macOS and Linux, superseding the older integration failure. Completeness summary derivation, renderer scope coalescing and committed mutation publication are integrated in that revision.
 - Scan, quality and completeness progress callbacks now share the existing typed library event publisher and one throttle implementation. Request-specific progress delivery and intervals remain unchanged; final library refreshes reach every desktop and authenticated web client, including web-only requests. Three regression cases cover throttling, flush, and web-only delivery. Fresh CI and mounted-client acceptance remain pending for this change.
+
+### R1.4b checkpoint — scope-bound pagination and availability (2026-12-02)
+
+- Reconciled current branch `dabeca82f28b6a9e37c96661531dfadafa0741f1`, preserving shared progress-triggered publication. Latest verified integrated CI remains [bdf0db3](https://github.com/ophilar/Totality/actions/runs/46908847877).
+- Pagination append cursors now belong to a successful page scope (including page size, source, filters and sorting); an old cursor cannot append to a changed selection before its reset succeeds. Movie/TV sorting uses one React state authority, with the existing filter-change effects replacing delayed manual reloads. Movie optimization summary remains independent of sorting. SourceContext listens to existing library toggle publication for known sources without reloading incomplete onboarding sources.
+- Source changes require fresh exact-revision CI and mounted-client pagination tests, including rapid sorting/source switching and append before initial page completion. No mounted React test environment was found in the inspected manifest; do not claim behavioral verification from source inspection alone.

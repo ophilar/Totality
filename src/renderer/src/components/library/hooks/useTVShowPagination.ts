@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
+import { useState, useCallback, useMemo, useEffect } from 'react'
 import { useScopedRequests } from './useScopedRequests'
 import { LIBRARY_PAGE_SIZE, usePagination } from './usePagination'
 import type { MediaItem, TVShowSummary } from '../types'
@@ -35,12 +35,7 @@ export function useTVShowPagination({
   activeLibraryId,
   searchQuery,
 }: UseTVShowPaginationOptions): UseTVShowPaginationReturn {
-  const [tvSortBy, setTvSortByState] = useState<TVShowSortBy>('title')
-  const tvSortByRef = useRef<TVShowSortBy>('title')
-  const setTvSortBy = useCallback((sort: TVShowSortBy) => {
-    tvSortByRef.current = sort
-    setTvSortByState(sort)
-  }, [])
+  const [tvSortBy, setTvSortBy] = useState<TVShowSortBy>('title')
   const [selectedShowEpisodes, setSelectedShowEpisodes] = useState<MediaItem[]>([])
   const [selectedShowEpisodesLoading, setSelectedShowEpisodesLoading] = useState(false)
   const episodeScope = useMemo(() => ({ activeSourceId, activeLibraryId }), [activeSourceId, activeLibraryId])
@@ -60,7 +55,7 @@ export function useTVShowPagination({
       return { totalCount: showCount as number, episodeCount: episodeCount as number }
     },
     buildFilters: () => {
-      const sortBy = tvSortByRef.current
+      const sortBy = tvSortBy
       const sortOrder = getSortDirection(sortBy)
       const filters: Record<string, unknown> = { sortBy, sortOrder }
       if (activeSourceId) filters.sourceId = activeSourceId
@@ -68,7 +63,7 @@ export function useTVShowPagination({
       if (searchQuery.trim()) filters.searchQuery = searchQuery.trim()
       return filters
     },
-    deps: [activeSourceId, activeLibraryId, searchQuery],
+    deps: [activeSourceId, activeLibraryId, searchQuery, tvSortBy],
   })
 
   const loadSelectedShowEpisodes = useCallback(async (showTitleOrSummary: string | TVShowSummary) => {
