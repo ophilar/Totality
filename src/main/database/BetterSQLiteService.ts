@@ -4571,73 +4571,6 @@ export class BetterSQLiteService {
       WHERE r.position = 1
     `).get(...params) as { totalSeries: number; completeSeries: number; incompleteSeries: number; totalMissingEpisodes: number; averageCompleteness: number }
     return { ...row, averageCompleteness: Math.round(row.averageCompleteness) }
-  } {
-    if (!this.db) throw new Error('Database not initialized')
-
-    const sourceFilter = sourceId ? ' AND sc.source_id = ?' : ''
-    const sourceFilter2 = sourceId ? ' AND sc2.source_id = ?' : ''
-    const params = sourceId ? [sourceId] : []
-
-    // Get unique series with their best completeness
-    const stmt = this.db.prepare(`
-      SELECT sc.series_title, MAX(sc.completeness_percentage) as best_completeness, sc.tmdb_id
-      FROM series_completeness sc
-      LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
-      WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)${sourceFilter}
-      GROUP BY sc.series_title
-    `)
-    const rows = stmt.all(...params) as Array<{
-      series_title: string
-      best_completeness: number
-      tmdb_id: string | null
-    }>
-
-    const seriesWithTmdb = rows.filter(r => r.tmdb_id !== null)
-    const totalSeries = seriesWithTmdb.length
-    const completeSeries = seriesWithTmdb.filter(r => r.best_completeness === 100).length
-    const incompleteSeries = seriesWithTmdb.filter(r => r.best_completeness < 100).length
-
-    let averageCompleteness = 0
-    if (seriesWithTmdb.length > 0) {
-      const total = seriesWithTmdb.reduce((sum, r) => sum + r.best_completeness, 0)
-      averageCompleteness = Math.round(total / seriesWithTmdb.length)
-    }
-
-    // Count missing episodes
-    const missingParams = sourceId ? [sourceId, sourceId] : []
-    const missingStmt = this.db.prepare(`
-      SELECT sc.missing_episodes
-      FROM series_completeness sc
-      LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
-      INNER JOIN (
-        SELECT sc2.series_title, MAX(sc2.completeness_percentage) as max_pct
-        FROM series_completeness sc2
-        LEFT JOIN library_scans ls2 ON sc2.source_id = ls2.source_id AND sc2.library_id = ls2.library_id
-        WHERE sc2.tmdb_id IS NOT NULL AND (ls2.is_enabled = 1 OR ls2.is_enabled IS NULL)${sourceFilter2}
-        GROUP BY sc2.series_title
-      ) best ON sc.series_title = best.series_title AND sc.completeness_percentage = best.max_pct
-      WHERE sc.tmdb_id IS NOT NULL AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)${sourceFilter}
-      GROUP BY sc.series_title
-    `)
-    const missingRows = missingStmt.all(...missingParams) as Array<{ missing_episodes: string }>
-
-    let totalMissingEpisodes = 0
-    for (const row of missingRows) {
-      try {
-        const missing = JSON.parse(row.missing_episodes || '[]')
-        totalMissingEpisodes += Array.isArray(missing) ? missing.length : 0
-      } catch {
-        // Ignore parse errors
-      }
-    }
-
-    return {
-      totalSeries,
-      completeSeries,
-      incompleteSeries,
-      totalMissingEpisodes,
-      averageCompleteness,
-    }
   }
 
   // ============================================================================
@@ -4805,40 +4738,6 @@ export class BetterSQLiteService {
       ${sql}
     `).get(...params) as { total: number; complete: number; incomplete: number; totalMissing: number; avgCompleteness: number }
     return { ...row, avgCompleteness: Math.round(row.avgCompleteness) }
-  } {
-    if (!this.db) throw new Error('Database not initialized')
-
-    const sourceFilter = sourceId ? ' AND mc.source_id = ?' : ''
-    const params = sourceId ? [sourceId] : []
-
-    const enabledFilter = `
-      FROM movie_collections mc
-      LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-      WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)${sourceFilter}
-    `
-
-    const totalStmt = this.db.prepare(`SELECT COUNT(*) as count ${enabledFilter}`)
-    const total = (totalStmt.get(...params) as { count: number }).count
-
-    const completeStmt = this.db.prepare(
-      `SELECT COUNT(*) as count ${enabledFilter} AND mc.completeness_percentage = 100`
-    )
-    const complete = (completeStmt.get(...params) as { count: number }).count
-
-    const incompleteStmt = this.db.prepare(
-      `SELECT COUNT(*) as count ${enabledFilter} AND mc.completeness_percentage < 100`
-    )
-    const incomplete = (incompleteStmt.get(...params) as { count: number }).count
-
-    const missingStmt = this.db.prepare(
-      `SELECT SUM(json_array_length(mc.missing_movies)) as count ${enabledFilter} AND mc.missing_movies IS NOT NULL`
-    )
-    const totalMissing = (missingStmt.get(...params) as { count: number | null }).count || 0
-
-    const avgStmt = this.db.prepare(`SELECT AVG(mc.completeness_percentage) as avg ${enabledFilter}`)
-    const avgCompleteness = Math.round((avgStmt.get(...params) as { avg: number | null }).avg || 0)
-
-    return { total, complete, incomplete, totalMissing, avgCompleteness }
   }
 
   // ============================================================================
