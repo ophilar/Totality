@@ -2169,8 +2169,7 @@ export class BetterSQLiteService {
     const db = this.db
     const invalidatedSeriesScopes = new Map<string, { sourceId: string; libraryId: string }>()
     const txn = db.transaction(() => {
-    // Before deleting, update affected collections and series completeness
-    try {
+    // Before deleting, update affected collections and series completeness.
       const item = db.prepare(
         'SELECT tmdb_id, series_tmdb_id, series_identity_key, file_path, source_id, library_id, type, series_title, season_number, episode_number, title FROM media_items WHERE id = ?'
       ).get(id) as {
@@ -2189,7 +2188,7 @@ export class BetterSQLiteService {
 
       if (item) {
         if (item.tmdb_id && item.type === 'movie') {
-          this.updateCollectionsAfterDeletion([String(item.tmdb_id)], item.source_id)
+          this.reconcileCollectionOwnership({ sourceId: item.source_id, removedIds: new Set([String(item.tmdb_id)]), excludedItemId: id })
         }
         if (item.type === 'episode') {
           const libraryId = item.library_id || ''
@@ -2231,7 +2230,6 @@ export class BetterSQLiteService {
           return
         }
       }
-    } catch (e) { console.warn(`[BetterSQLite] Error updating completeness on delete (item ${id}):`, e) }
 
     // Delete associated data
     db.prepare('DELETE FROM media_item_versions WHERE media_item_id = ?').run(id)
@@ -2271,47 +2269,7 @@ export class BetterSQLiteService {
         'DELETE FROM media_item_collections WHERE media_item_id NOT IN (SELECT id FROM media_items)'
       ).run().changes
 
-      // Validate collection ownership — batch-query all owned TMDB IDs at once
-      try {
-        const collections = db.prepare(
-          'SELECT id, owned_movie_ids, owned_movies, total_movies, source_id FROM movie_collections'
-        ).all() as Array<{ id: number; owned_movie_ids: string; owned_movies: number; total_movies: number; source_id: string }>
-
-        // Collect all TMDB IDs across all collections, batch-check existence
-        const allTmdbIds = new Set<string>()
-        for (const coll of collections) {
-          const ownedIds: string[] = JSON.parse(coll.owned_movie_ids || '[]')
-          for (const id of ownedIds) allTmdbIds.add(id)
-        }
-
-        const existingTmdbIds = new Set<string>()
-        if (allTmdbIds.size > 0) {
-          const ids = Array.from(allTmdbIds)
-          const placeholders = ids.map(() => '?').join(',')
-          const rows = db.prepare(
-            `SELECT DISTINCT tmdb_id FROM media_items WHERE tmdb_id IN (${placeholders})`
-          ).all(...ids) as Array<{ tmdb_id: string }>
-          for (const row of rows) existingTmdbIds.add(row.tmdb_id)
-        }
-
-        for (const coll of collections) {
-          const ownedIds: string[] = JSON.parse(coll.owned_movie_ids || '[]')
-          const validIds = ownedIds.filter(tmdbId => existingTmdbIds.has(tmdbId))
-
-          if (validIds.length !== ownedIds.length) {
-            if (validIds.length === 0) {
-              db.prepare('DELETE FROM movie_collections WHERE id = ?').run(coll.id)
-              cleaned++
-            } else {
-              const newPct = coll.total_movies > 0 ? Math.round((validIds.length / coll.total_movies) * 100) : 0
-              db.prepare(
-                'UPDATE movie_collections SET owned_movies = ?, owned_movie_ids = ?, completeness_percentage = ?, updated_at = datetime(\'now\') WHERE id = ?'
-              ).run(validIds.length, JSON.stringify(validIds), newPct, coll.id)
-            }
-            cleaned++
-          }
-        }
-      } catch (e) { console.warn('[BetterSQLite] Cleanup warning:', e) }
+      cleaned += this.reconcileCollectionOwnership()
 
       // Remove truly orphaned series — no matching episodes in source and library
       try {
@@ -2352,67 +2310,77 @@ export class BetterSQLiteService {
    */
   updateCollectionsAfterDeletion(deletedTmdbIds: string[], sourceId: string): void {
     if (!this.db) throw new Error('Database not initialized')
+    // This legacy bulk notification supplies IDs slated for removal, not row IDs.
+    // Preserve that contract; exact row deletion uses the shared scope-aware reconciliation.
+    this.reconcileCollectionOwnership({ sourceId, removedIds: new Set(deletedTmdbIds) })
+  }
 
-    const deletedSet = new Set(deletedTmdbIds)
-    const collections = this.db.prepare(
-      'SELECT id, owned_movie_ids, owned_movies, total_movies, missing_movies FROM movie_collections WHERE source_id = ?'
-    ).all(sourceId) as Array<{ id: number; owned_movie_ids: string; owned_movies: number; total_movies: number; missing_movies: string }>
-
+  private reconcileCollectionOwnership(deletion?: {
+    sourceId: string
+    removedIds: Set<string>
+    excludedItemId?: number
+  }): number {
+    if (!this.db) throw new Error('Database not initialized')
+    const db = this.db
+    const collections = db.prepare(
+      'SELECT id, source_id, library_id, owned_movie_ids, total_movies, missing_movies FROM movie_collections'
+    ).all() as Array<{ id: number; source_id: string; library_id: string; owned_movie_ids: string; total_movies: number; missing_movies: string }>
+    const ownedStmt = db.prepare(`
+      SELECT DISTINCT CAST(tmdb_id AS TEXT) AS tmdb_id FROM media_items
+      WHERE type = 'movie'
+        AND (? = '' OR source_id = ?) AND (? = '' OR library_id = ?)
+        AND (? IS NULL OR id != ?)
+        AND CAST(tmdb_id AS TEXT) IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+    `)
+    const detailsStmt = db.prepare(
+      'SELECT title, year, poster_url FROM media_items WHERE type = ? AND tmdb_id = ? AND source_id = ? LIMIT 1'
+    )
+    const deleteStmt = db.prepare('DELETE FROM movie_collections WHERE id = ?')
+    const updateStmt = db.prepare(`
+      UPDATE movie_collections SET owned_movies = ?, owned_movie_ids = ?, missing_movies = ?,
+        completeness_percentage = ?, updated_at = datetime('now') WHERE id = ?
+    `)
     let updated = 0
     for (const coll of collections) {
+      if (deletion && coll.source_id && coll.source_id !== deletion.sourceId) continue
+      let ownedIds: string[]
+      let missingMovies: Array<{ tmdb_id: string; title: string; year?: number; poster_path?: string }>
       try {
-        const ownedIds: string[] = JSON.parse(coll.owned_movie_ids || '[]')
-        const filteredIds = ownedIds.filter(id => !deletedSet.has(id))
-
-        if (filteredIds.length !== ownedIds.length) {
-          const newOwned = filteredIds.length
-          const newPct = coll.total_movies > 0
-            ? Math.round((newOwned / coll.total_movies) * 100)
-            : 0
-
-          if (newOwned === 0) {
-            // Remove collection entirely if no owned movies remain
-            this.db!.prepare('DELETE FROM movie_collections WHERE id = ?').run(coll.id)
-          } else {
-            // Add deleted movies to missing_movies JSON
-            const missingMovies: Array<{ tmdb_id: string; title: string; year?: number; poster_path?: string }> =
-              JSON.parse(coll.missing_movies || '[]')
-            const removedIds = ownedIds.filter(tmdbId => deletedSet.has(tmdbId))
-            for (const tmdbId of removedIds) {
-              if (!missingMovies.some(m => String(m.tmdb_id) === tmdbId)) {
-                // Look up movie details (still in media_items at this point)
-                const movie = this.db!.prepare(
-                  'SELECT title, year, poster_url FROM media_items WHERE tmdb_id = ? AND source_id = ? LIMIT 1'
-                ).get(tmdbId, sourceId) as { title: string; year?: number; poster_url?: string } | undefined
-                if (movie) {
-                  missingMovies.push({
-                    tmdb_id: tmdbId,
-                    title: movie.title,
-                    year: movie.year,
-                    poster_path: movie.poster_url,
-                  })
-                }
-              }
-            }
-
-            this.db!.prepare(`
-              UPDATE movie_collections SET
-                owned_movies = ?,
-                owned_movie_ids = ?,
-                missing_movies = ?,
-                completeness_percentage = ?,
-                updated_at = datetime('now')
-              WHERE id = ?
-            `).run(newOwned, JSON.stringify(filteredIds), JSON.stringify(missingMovies), newPct, coll.id)
+        ownedIds = (JSON.parse(coll.owned_movie_ids || '[]') as Array<string | number>).map(String)
+        missingMovies = JSON.parse(coll.missing_movies || '[]')
+        if (!Array.isArray(missingMovies)) throw new Error('Expected missing movies array')
+      } catch (error) {
+        console.warn(`[BetterSQLite] Malformed collection data (id ${coll.id}):`, error)
+        continue
+      }
+      if (deletion && !ownedIds.some(id => deletion.removedIds.has(id))) continue
+      const scopedSource = coll.source_id || ''
+      const scopedLibrary = coll.library_id || ''
+      const excludedId = deletion?.excludedItemId ?? null
+      const rows = ownedStmt.all(scopedSource, scopedSource, scopedLibrary, scopedLibrary, excludedId, excludedId, JSON.stringify(ownedIds)) as Array<{ tmdb_id: string }>
+      const surviving = new Set(rows.map(row => row.tmdb_id))
+      const validIds = ownedIds.filter(id => {
+        if (deletion && !deletion.removedIds.has(id)) return true
+        if (deletion && excludedId === null && coll.source_id === deletion.sourceId) return false
+        return surviving.has(id)
+      })
+      if (validIds.length === ownedIds.length) continue
+      if (validIds.length === 0) {
+        deleteStmt.run(coll.id)
+      } else {
+        if (deletion) {
+          for (const id of ownedIds.filter(id => !validIds.includes(id))) {
+            if (missingMovies.some(movie => String(movie.tmdb_id) === id)) continue
+            const movie = detailsStmt.get('movie', id, deletion.sourceId) as { title: string; year?: number; poster_url?: string } | undefined
+            if (movie) missingMovies.push({ tmdb_id: id, title: movie.title, year: movie.year, poster_path: movie.poster_url })
           }
-          updated++
         }
-      } catch (e) { console.warn(`[BetterSQLite] Malformed collection data (id ${coll.id}):`, e) }
+        const percentage = coll.total_movies > 0 ? Math.round(validIds.length / coll.total_movies * 100) : 0
+        updateStmt.run(validIds.length, JSON.stringify(validIds), JSON.stringify(missingMovies), percentage, coll.id)
+      }
+      updated++
     }
-
-    if (updated > 0) {
-      console.log(`[BetterSQLite] Updated ${updated} collections after movie deletion`)
-    }
+    return updated
   }
 
   /**
@@ -2526,19 +2494,13 @@ export class BetterSQLiteService {
   deleteMediaItemsForSource(sourceId: string): void {
     if (!this.db) throw new Error('Database not initialized')
 
-    // Delete versions and quality scores first
-    this.db.prepare(`
-      DELETE FROM media_item_versions WHERE media_item_id IN (
-        SELECT id FROM media_items WHERE source_id = ?
-      )
-    `).run(sourceId)
-    this.db.prepare(`
-      DELETE FROM quality_scores WHERE media_item_id IN (
-        SELECT id FROM media_items WHERE source_id = ?
-      )
-    `).run(sourceId)
-
-    this.db.prepare('DELETE FROM media_items WHERE source_id = ?').run(sourceId)
+    const db = this.db
+    db.transaction(() => {
+      for (const table of ['media_item_versions', 'quality_scores', 'media_item_collections']) {
+        db.prepare(`DELETE FROM ${table} WHERE media_item_id IN (SELECT id FROM media_items WHERE source_id = ?)`).run(sourceId)
+      }
+      db.prepare('DELETE FROM media_items WHERE source_id = ?').run(sourceId)
+    })()
   }
 
   // ============================================================================
@@ -3102,8 +3064,8 @@ export class BetterSQLiteService {
     db.transaction(() => {
       // Delete exclusions BEFORE media items (subquery needs media_items to exist)
       db.prepare(`
-        DELETE FROM exclusions WHERE reference_id IN (
-          SELECT CAST(id AS TEXT) FROM media_items WHERE source_id = ?
+        DELETE FROM exclusions WHERE exclusion_type = 'media_upgrade' AND reference_id IN (
+          SELECT id FROM media_items WHERE source_id = ?
         )
       `).run(sourceId)
 
@@ -3149,6 +3111,7 @@ export class BetterSQLiteService {
       // Delete completeness and scan data
       db.prepare('DELETE FROM series_completeness WHERE source_id = ?').run(sourceId)
       db.prepare('DELETE FROM movie_collections WHERE source_id = ?').run(sourceId)
+      this.reconcileCollectionOwnership()
       db.prepare('DELETE FROM library_scans WHERE source_id = ?').run(sourceId)
 
       // Clear person completeness (global, re-analyzed on demand)

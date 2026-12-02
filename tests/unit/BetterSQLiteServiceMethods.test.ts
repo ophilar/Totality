@@ -875,6 +875,23 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getMediaItem(id)?.version_count).toBe(1)
   })
 
+  it('preserves collection ownership while another copy remains in the same library', () => {
+    const first = service.upsertMediaItem(makeMediaItem({ plex_id: 'first', tmdb_id: '42', library_id: 'movies' }))
+    const second = service.upsertMediaItem(makeMediaItem({ plex_id: 'second', tmdb_id: '42', library_id: 'movies', file_path: '/movies/second.mkv' }))
+    service.upsertMovieCollection({ tmdb_collection_id: '10', collection_name: 'Collection', source_id: 'src-1', library_id: 'movies', total_movies: 2, owned_movies: 1, owned_movie_ids: ['42'], missing_movies: [], completeness_percentage: 50 })
+    service.deleteMediaItem(first)
+    expect(service.getMovieCollectionByTmdbId('10')?.owned_movies).toBe(1)
+    service.deleteMediaItem(second)
+    expect(service.getMovieCollectionByTmdbId('10')).toBeNull()
+  })
+
+  it('does not count movies in other libraries as scoped collection ownership', () => {
+    service.upsertMediaItem(makeMediaItem({ plex_id: 'other', tmdb_id: '42', library_id: 'other' }))
+    service.upsertMovieCollection({ tmdb_collection_id: '11', collection_name: 'Collection', source_id: 'src-1', library_id: 'movies', total_movies: 2, owned_movies: 1, owned_movie_ids: ['42'], missing_movies: [], completeness_percentage: 50 })
+    service.cleanupOrphanedMediaData()
+    expect(service.getMovieCollectionByTmdbId('11')).toBeNull()
+  })
+
   it('deleteMediaItem removes item and cascades', () => {
     const id = service.upsertMediaItem(makeMediaItem())
     service.deleteMediaItem(id)
