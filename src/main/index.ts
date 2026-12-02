@@ -145,6 +145,16 @@ let tray: Tray | null = null
 let isQuitting = false
 const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
 
+// One window binding for initial startup, macOS reopen, and shutdown.
+function bindMainWindow(window: BrowserWindow | null): void {
+  getLiveMonitoringService().setMainWindow(window)
+  getTaskQueueService().setMainWindow(window)
+  getLoggingService().setMainWindow(window)
+  getAutoUpdateService().setMainWindow(window)
+  getWishlistCompletionService().setMainWindow(window)
+  setMoodMainWindow(window)
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1215,
@@ -167,6 +177,7 @@ function createWindow() {
 
   // Show window when React signals it's ready (via IPC)
   const window = win
+  bindMainWindow(window)
   const fallbackTimer = setTimeout(() => { if (!window.isDestroyed() && !isQuitting) window.show() }, 3000)
   const onReady = (event: Electron.IpcMainEvent) => {
     validateSenderFrame(event, IPC_CHANNELS.appReady)
@@ -177,27 +188,38 @@ function createWindow() {
   window.once('closed', () => {
     clearTimeout(fallbackTimer)
     ipcMain.removeListener(IPC_CHANNELS.appReady, onReady)
-    if (win === window) win = null
+    if (win === window) {
+      win = null
+      bindMainWindow(null)
+    }
   })
 
   // Disable default menu
   win.removeMenu()
 
   // Minimize to tray: intercept close to hide instead of quit
-  win.on('close', (event) => {
-    if (isQuitting) return
+  let closeApproved = false
+  let closeDecision: Promise<void> | undefined
+  window.on('close', (event) => {
+    if (isQuitting || closeApproved) return
 
     const db = getDatabaseServiceSync()
     if (!db.isInitialized) return
     event.preventDefault()
-    void db.getSetting(SETTING_KEYS.minimize_to_tray).then(minimizeToTray => {
-      if (minimizeToTray === 'true') win?.hide()
-      else { isQuitting = true; win?.close() }
+    if (closeDecision) return
+    const closeWindow = () => {
+      if (window.isDestroyed()) return
+      closeApproved = true
+      window.close()
+    }
+    closeDecision = db.getSetting(SETTING_KEYS.minimize_to_tray).then(minimizeToTray => {
+      if (window.isDestroyed() || isQuitting) return
+      if (minimizeToTray === 'true') window.hide()
+      else closeWindow()
     }).catch(error => {
       console.error('[Window] Failed to read minimize-to-tray setting:', error)
-      isQuitting = true
-      win?.close()
-    })
+      closeWindow()
+    }).finally(() => { closeDecision = undefined })
   })
 
   // Content Security Policy — defense-in-depth against XSS
@@ -243,7 +265,9 @@ function createTray() {
   updateTrayMenu()
 
   tray.on('click', () => {
-    if (win?.isVisible()) {
+    if (isQuitting) return
+    if (!win) createWindow()
+    else if (win.isVisible()) {
       win.hide()
     } else {
       win?.show()
@@ -365,8 +389,8 @@ app.on('before-quit', async (event) => {
       getLiveMonitoringService().stop()
       getAutoUpdateService().cleanup()
       // Stop renderer IPC producers before closing their backing database.
-      if (win && !win.isDestroyed()) getLoggingService().setMainWindow(null)
       for (const window of BrowserWindow.getAllWindows()) window.destroy()
+      bindMainWindow(null)
       win = null
     },
     pauseTaskQueue: async () => {
@@ -406,13 +430,6 @@ app.on('before-quit', async (event) => {
     autoUpdater.quitAndInstall(false, true)
   } else {
     app.exit()
-  }
-})
-
-app.on('activate', () => {
-  // On macOS, re-create window when dock icon is clicked and no other windows are open
-  if (!isQuitting && BrowserWindow.getAllWindows().length === 0) {
-    createWindow()
   }
 })
 
@@ -637,6 +654,9 @@ app.whenReady().then(async () => {
 
     // Create main window and system tray
     createWindow()
+    app.on('activate', () => {
+      if (!isQuitting && !win) createWindow()
+    })
     createTray()
     setTrayUpdateCallback(() => updateTrayMenu())
 
@@ -657,16 +677,7 @@ app.whenReady().then(async () => {
       )
     })
 
-    // Set main window references before starting the recovered queue.
-    if (win) {
-      liveMonitoringService.setMainWindow(win)
-      taskQueueService.setMainWindow(win)
-      getLoggingService().setMainWindow(win)
-      autoUpdateService.setMainWindow(win)
-      getWishlistCompletionService().setMainWindow(win)
-      setMoodMainWindow(win)
-    }
-
+    // Window references are bound by createWindow before renderer startup.
     taskQueueService.startRecoveredQueue()
     console.log('Task queue service initialized')
 
