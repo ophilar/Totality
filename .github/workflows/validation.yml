@@ -10,6 +10,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - '.node-version'
+      - 'electron-builder.yml'
+      - 'resources/**'
       - '*.config.*'
       - 'tsconfig*.json'
       - '.github/workflows/validation.yml'
@@ -27,7 +29,11 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
@@ -43,3 +49,29 @@ jobs:
       - name: Security audit
         if: ${{ always() && steps.install.outcome == 'success' }}
         run: npm audit --audit-level=high
+      - name: Verify packaged native binary
+        shell: bash
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const target = process.platform + '-' + process.arch + '.node'
+          const binaries = fs.readdirSync('release', {recursive:true, withFileTypes:true}).filter(d=>d.isFile()&&d.name.endsWith('.node')).map(d=>path.join(d.parentPath,d.name))
+          assert.ok(binaries.some(p=>p.endsWith(path.join('better-sqlite3','prebuilds',target))), 'Packaged SQLite prebuild is missing')
+          assert.ok(!binaries.some(p=>p.endsWith('better_sqlite3.node')), 'Unexpected locally compiled SQLite binary')
+          NODE
+      - name: Upload qualified installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: totality-0.9.0-${{ matrix.os }}-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            release/*.exe
+            release/*.exe.blockmap
+            release/*.AppImage
+            release/*.dmg
+            release/*.zip
+            release/*.blockmap
+            release/latest*.yml
