@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useMemo } from 'react'
+import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import { useScopedRequests } from './useScopedRequests'
 import { LIBRARY_PAGE_SIZE, usePagination } from './usePagination'
 import type { MediaItem, TVShowSummary } from '../types'
@@ -46,6 +46,9 @@ export function useTVShowPagination({
   const [selectedShowEpisodesLoading, setSelectedShowEpisodesLoading] = useState(false)
   const episodeScope = useMemo(() => ({ activeSourceId, activeLibraryId }), [activeSourceId, activeLibraryId])
   const beginEpisodeRequest = useScopedRequests<'episodes'>(episodeScope)
+  useEffect(() => {
+    setSelectedShowEpisodesLoading(false)
+  }, [episodeScope])
 
   const { items, setItems, totalCount, loading, load, loadMore } = usePagination<TVShowSummary>({
     pageSize: LIBRARY_PAGE_SIZE,
