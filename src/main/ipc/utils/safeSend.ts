@@ -10,27 +10,30 @@ import { getWebServerService } from '../../services/WebServerService'
 import { isAuthenticatedWebRpcEvent } from './createHandler'
 
 /**
- * Deliver one event independently to the desktop window and authenticated web clients.
+ * Deliver one event independently to the target desktop windows and authenticated web clients.
  * The return value reports desktop delivery, as before.
  *
- * @param win The target BrowserWindow (may be null)
+ * @param win The target BrowserWindow, list of windows, or null
  * @param channel The IPC channel name
  * @param args Arguments to send
- * @returns true if message was sent, false if window was invalid
+ * @returns true if at least one desktop window received the message
  *
  * @example
  * const win = BrowserWindow.fromWebContents(event.sender)
  * safeSend(win, 'sources:scanProgress', { current: 5, total: 100 })
  */
-export function safeSend(win: BrowserWindow | null, channel: string, ...args: unknown[]): boolean {
+export function safeSend(win: BrowserWindow | BrowserWindow[] | null, channel: string, ...args: unknown[]): boolean {
   let desktopDelivered = false
-  try {
-    if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
-      win.webContents.send(channel, ...args)
-      desktopDelivered = true
+  const windows = Array.isArray(win) ? win : win ? [win] : []
+  for (const target of windows) {
+    try {
+      if (!target.isDestroyed() && target.webContents && !target.webContents.isDestroyed()) {
+        target.webContents.send(channel, ...args)
+        desktopDelivered = true
+      }
+    } catch (error) {
+      console.debug(`[IPC] Failed to send ${channel} to the Electron window`, error)
     }
-  } catch (error) {
-    console.debug(`[IPC] Failed to send ${channel} to the Electron window`, error)
   }
   // Also broadcast to web clients
   try {

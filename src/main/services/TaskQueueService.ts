@@ -1645,7 +1645,7 @@ export class TaskQueueService {
    * Called after completeness tasks complete to refresh MediaBrowser
    */
   private sendLibraryUpdated(type: 'media' | 'music' = 'media'): void {
-    safeSend(BrowserWindow.getAllWindows()[0] ?? null, IPC_CHANNELS.libraryUpdated, { type })
+    safeSend(BrowserWindow.getAllWindows(), IPC_CHANNELS.libraryUpdated, { type })
   }
 
   private generateId(): string {

@@ -45,9 +45,7 @@ export class StatsCacheService {
     this.musicCompleteness.clear()
 
     // Notify all open UI windows reactively via library:updated
-    for (const win of BrowserWindow.getAllWindows()) {
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type: 'stats-cache-invalidated' })
-    }
+    safeSend(BrowserWindow.getAllWindows(), IPC_CHANNELS.libraryUpdated, { type: 'stats-cache-invalidated' })
   }
 }
 
