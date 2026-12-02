@@ -26,7 +26,7 @@ import {
   normalizeContainer,
   hasObjectAudio,
 } from '../../services/MediaNormalizer'
-import { groupByMediaIdentity, selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
+import { groupByMediaIdentity, selectBestAudioTrack, selectPrimaryVersionIndex } from '../utils/ProviderUtils'
 import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { getFileNameParser } from '../../services/FileNameParser'
 import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
@@ -1021,7 +1021,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
                 extractVersionNames(allVersions)
 
                 // Pick best version for parent item fields
-                const best = allVersions.reduce((a, b) => scoreVersion(b) > scoreVersion(a) ? b : a)
+                const best = allVersions[selectPrimaryVersionIndex(allVersions)]
                 Object.assign(canonicalItem, projectVersionMetadata(best))
               }
               canonicalItem.version_count = allVersions.length
@@ -1575,8 +1575,8 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       extractVersionNames(versions)
     }
 
-    // Pick the best version for parent MediaItem (highest resolution tier, then HDR, then bitrate)
-    const best = versions.reduce((a, b) => scoreVersion(b) > scoreVersion(a) ? b : a)
+    // Pick the best version for parent MediaItem (highest resolution tier)
+    const best = versions[selectPrimaryVersionIndex(versions)]
 
     const isEpisode = item.Type === 'Episode'
 
@@ -1656,7 +1656,6 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     }
   }
 
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   /**
    * Group movie items by TMDB ID (or title+year fallback) so that multiple

@@ -13,6 +13,7 @@ import {
   calculateAudioBitrateFromFile,
   isEstimatedBitrate,
   scoreVersion,
+  selectPrimaryVersionIndex,
 } from '../../src/main/providers/utils/ProviderUtils'
 import { normalizeResolution } from '../../src/main/services/MediaNormalizer'
 import type { AudioTrackInfo } from '../../src/main/providers/utils/ProviderUtils'
@@ -301,5 +302,20 @@ describe('isEstimatedBitrate', () => {
     expect(isEstimatedBitrate(129)).toBe(false)
     expect(isEstimatedBitrate(448)).toBe(false)
     expect(isEstimatedBitrate(7500)).toBe(false)
+  })
+})
+
+describe('selectPrimaryVersionIndex', () => {
+  it('selects the highest known tier without changing tie order', () => {
+    expect(selectPrimaryVersionIndex([
+      { resolution: 'unknown' }, { resolution: '1080p' },
+      { resolution: '4K' }, { resolution: '4k' },
+    ])).toBe(2)
+  })
+
+  it('preserves first-version behavior when ranking evidence is tied or unavailable', () => {
+    expect(selectPrimaryVersionIndex([{ resolution: 'unknown' }, { resolution: 'unknown' }])).toBe(0)
+    expect(selectPrimaryVersionIndex([{ resolution: '720p' }, { resolution: '720p' }])).toBe(0)
+    expect(selectPrimaryVersionIndex([{ resolution: '1080p' }])).toBe(0)
   })
 })

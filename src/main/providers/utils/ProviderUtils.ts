@@ -138,6 +138,23 @@ export function scoreVersion(v: { resolution: string; height?: number }): number
   return rank === null ? 0 : rank + 1
 }
 
+/** Select the provisional parent version using the existing resolution ranking.
+ * Keep input order for equal scores; persisted best-version selection retains
+ * its separate explicit tie and unknown-evidence semantics. */
+export function selectPrimaryVersionIndex(versions: readonly { resolution: string; height?: number }[]): number {
+  if (versions.length === 0) throw new Error('Cannot select a version from an empty inventory')
+  let bestIndex = 0
+  let bestScore = scoreVersion(versions[0])
+  for (let index = 1; index < versions.length; index++) {
+    const score = scoreVersion(versions[index])
+    if (score > bestScore) {
+      bestIndex = index
+      bestScore = score
+    }
+  }
+  return bestIndex
+}
+
 export function normalizeGroupTitle(title: string): string {
   return title
     .toLowerCase()
