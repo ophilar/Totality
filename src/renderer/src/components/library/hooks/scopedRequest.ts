@@ -8,3 +8,8 @@ export function beginScopedRequest<K>(
   scope.set(key, generation)
   return () => currentScope.current === scope && scope.get(key) === generation
 }
+
+/** Invalidate in-flight requests without reusing any generation identifiers. */
+export function invalidateScopedRequests<K>(scope: Map<K, number>): void {
+  for (const [key, generation] of scope) scope.set(key, generation + 1)
+}
