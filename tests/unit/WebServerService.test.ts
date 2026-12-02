@@ -11,6 +11,7 @@
 import crypto from 'crypto'
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
+import type { RegisteredIpcHandler } from '@main/ipc/utils/createHandler'
 import { OperationRequestRegistry } from '@main/ipc/utils/OperationRequestRegistry'
 
 // Mock getDatabase and getCredentialEncryptionService before importing the module
@@ -423,7 +424,7 @@ describe('protected settings at the production RPC boundary', () => {
     const write = vi.fn(async () => true)
     const read = vi.fn(async () => 'private-value')
     const readAll = vi.fn(async () => Object.fromEntries(protectedKeys.map(key => [key, 'private-value'])))
-    const service = new WebServerService(new Map<string, Function>([
+    const service = new WebServerService(new Map<string, RegisteredIpcHandler>([
       ['db:setSetting', write], ['db:getSetting', read], ['db:getAllSettings', readAll],
     ]))
     const send = vi.fn()

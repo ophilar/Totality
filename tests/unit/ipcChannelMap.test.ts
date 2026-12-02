@@ -60,8 +60,9 @@ describe('main process RPC registration coverage', () => {
       .map(match => IPC_CHANNELS[match[1] as keyof typeof IPC_CHANNELS]))
     const invokeChannels = [...new Set(Object.values(RPC_CHANNEL_MAP))].filter(channel => channel !== IPC_CHANNELS.appReady)
     expect(invokeChannels.filter(channel => registrations.filter(registered => registered === channel).length !== 1)).toEqual([])
-    const capture = main.slice(main.indexOf('ipcMain.handle = (('), main.indexOf('// Restore ipcMain.handle'))
-    expect(capture).toContain('createSyncHandler(IPC_CHANNELS.appGetVersion')
+    expect(main).toContain('createSyncHandler(IPC_CHANNELS.appGetVersion')
+    expect(main).toContain('initWebServerService(getRegisteredIpcHandlers()')
+    expect(sources.filter(source => /ipcMain\.handle\s*(?:=|\()/.test(source))).toEqual([])
   })
 })
 
