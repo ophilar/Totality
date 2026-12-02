@@ -4,7 +4,7 @@
  * All functions are pure — they return modified copies, never mutate inputs.
  */
 
-import type { MovieCollectionData, SeriesCompletenessData, ArtistCompletenessData, MissingMovie, MissingEpisode, SeriesStats, CollectionStats } from '../components/library/types'
+import type { MovieCollectionData, SeriesCompletenessData, ArtistCompletenessData, MissingMovie, MissingEpisode, SeriesStats, CollectionStats, MusicCompletenessStats } from '../components/library/types'
 
 // ---------------------------------------------------------------------------
 // Auto-Dismiss Rules
@@ -207,5 +207,36 @@ export function summarizeCollections(records: readonly MovieCollectionData[]): C
     avgCompleteness: records.length
       ? Math.round(records.reduce((sum, c) => sum + c.completeness_percentage, 0) / records.length)
       : 0,
+  }
+}
+
+/** Preserve the library panel's 3:2:1 album/EP/single completeness weighting. */
+export function summarizeMusic(
+  records: Iterable<ArtistCompletenessData>,
+  totalArtists: number | undefined,
+  includeEps: boolean,
+  includeSingles: boolean,
+): MusicCompletenessStats {
+  const entries = Array.from(records)
+  let completeArtists = 0
+  let totalMissingAlbums = 0
+  let percentageSum = 0
+  for (const artist of entries) {
+    const total = (artist.total_albums || 0) * 3 + (includeEps ? (artist.total_eps || 0) * 2 : 0) + (includeSingles ? artist.total_singles || 0 : 0)
+    const owned = (artist.owned_albums || 0) * 3 + (includeEps ? (artist.owned_eps || 0) * 2 : 0) + (includeSingles ? artist.owned_singles || 0 : 0)
+    const percentage = total > 0 ? Math.round(owned / total * 100) : 100
+    percentageSum += percentage
+    if (percentage >= 100) completeArtists++
+    totalMissingAlbums += Math.max(0, (artist.total_albums || 0) - (artist.owned_albums || 0))
+      + (includeEps ? Math.max(0, (artist.total_eps || 0) - (artist.owned_eps || 0)) : 0)
+      + (includeSingles ? Math.max(0, (artist.total_singles || 0) - (artist.owned_singles || 0)) : 0)
+  }
+  return {
+    totalArtists: totalArtists ?? entries.length,
+    analyzedArtists: entries.length,
+    completeArtists,
+    incompleteArtists: entries.length - completeArtists,
+    totalMissingAlbums,
+    averageCompleteness: entries.length ? Math.round(percentageSum / entries.length) : 0,
   }
 }
