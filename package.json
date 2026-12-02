@@ -4,7 +4,6 @@
   "description": "Analyze media library quality and recommend upgrades",
   "main": "dist-electron/main/index.cjs",
   "scripts": {
-    "postinstall": "electron-rebuild",
     "dev": "vite",
     "build": "npm run build:app",
     "lint": "oxlint --react-plugin --deny-warnings",
@@ -43,18 +42,11 @@
   "license": "MIT",
   "sideEffects": false,
   "dependencies": {
-    "adm-zip": "^0.6.1",
     "better-sqlite3": "^13.0.3",
     "chokidar": "^5.0.0",
-    "css-select": "^7.0.0",
-    "domhandler": "^6.0.1",
-    "domutils": "^4.0.2",
     "electron-updater": "^6.8.9",
-    "html5-qrcode": "^2.3.8",
-    "htmlparser2": "^12.0.0",
     "selfsigned": "^5.5.0",
-    "ws": "^8.22.0",
-    "zod": "^4.6.7"
+    "ws": "^8.22.0"
   },
   "optionalDependencies": {
     "mysql2": "^3.24.6",
@@ -66,7 +58,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@sqlite.org/sqlite-wasm": "^3.53.4-build2",
-    "@tailwindcss/postcss": "^4.3.3",
+    "@tailwindcss/vite": "^4.3.3",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.5",
     "@types/react": "^19.3.0",
@@ -76,12 +68,17 @@
     "@vitejs/plugin-react": "^6.1.2",
     "@vitest/coverage-v8": "^5.0.5",
     "@vitest/ui": "^5.0.5",
+    "adm-zip": "^0.6.1",
     "commit-and-tag-version": "^13.5.0",
+    "css-select": "^7.0.0",
+    "domhandler": "^6.0.1",
+    "domutils": "^4.0.2",
     "electron": "^45.5.0",
     "electron-builder": "^26.15.3",
+    "html5-qrcode": "^2.3.8",
+    "htmlparser2": "^12.0.0",
     "lucide-react": "^1.59.0",
     "oxlint": "^1.88.0",
-    "postcss": "^8.5.30",
     "prettier": "^3.9.10",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -92,7 +89,8 @@
     "vite": "^8.3.4",
     "vite-plugin-electron": "^1.1.2",
     "vite-plugin-electron-renderer": "^1.0.0",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "zod": "^4.6.7"
   },
   "overrides": {
     "@electron/get": "^5.1.0",
@@ -108,6 +106,13 @@
     },
     "app-builder-lib": {
       "minimatch": "^11.0.4"
-    }
+    },
+    "tar": "^8.0.2"
+  },
+  "allowScripts": {
+    "better-sqlite3": false,
+    "electron": true,
+    "electron-winstaller": true,
+    "fsevents": true
   }
 }

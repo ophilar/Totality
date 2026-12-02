@@ -119,9 +119,7 @@ async function seedViaRealApplication(page, root) {
   const evidence = await page.evaluate(async () => ({
     items: await window.electronAPI.getMediaItems({ type: 'movie' }),
     search: await window.electronAPI.mediaSearch('Regression Atlas'),
-    queue: await window.electronAPI.taskQueueGetState(),
   }))
-  console.log('FIXTURE_EVIDENCE', JSON.stringify(evidence))
   assert.ok(evidence.items.some(item => item.title?.includes('Regression Atlas')), 'Fixture movie was not indexed')
   assert.ok(evidence.search.movies.some(item => item.title?.includes('Regression Atlas')), 'Desktop IPC search did not find fixture movie')
 }
@@ -184,16 +182,19 @@ async function startApplication(appRoot, profile) {
     throw error
   }
 }
-async function configureWeb(page, pin) {
-  await page.evaluate(async ({ port, pin }) => {
+async function configureWeb(page, pin, version) {
+  // The frozen upstream 0.4.4 reference exposes the historical IPC contract.
+  // All current builds must use the canonical boolean running-state operation.
+  const historical = version === '0.4.4'
+  await page.evaluate(async ({ port, pin, historical }) => {
     const api = window.electronAPI
     await api.setSetting('web_access_https', 'false')
     await api.setSetting('web_access_port', String(port))
     await api.setSetting('web_access_pin', pin)
     await api.setSetting('web_access_enabled', 'true')
-    const status = await api.webAccessSetRunning(true)
+    const status = historical ? await api.webAccessStart() : await api.webAccessSetRunning(true)
     if (status.success === false) throw new Error(status.message || 'Web server failed')
-  }, { port, pin })
+  }, { port, pin, historical })
 }
 async function navigate(page, screen, viewport) {
   const tabs = {
@@ -278,12 +279,10 @@ async function shootApp(appRoot, mediaRoot, outputDir, version, seedDb) {
   const results = { version, dbPath, screenshots: {}, interactions: {}, pointerObstructions: {}, errors: [] }
   const browser = await chromium.launch({ headless: true })
   try {
-    await configureWeb(instance.page, pin)
+    await configureWeb(instance.page, pin, version)
     const context = await browser.newContext({ viewport: viewportSizes.desktop, locale: 'en-US', colorScheme: 'dark', deviceScaleFactor: 1, reducedMotion: 'reduce' })
     const page = await context.newPage()
     page.on('pageerror', error => results.errors.push('Page error: ' + error.message))
-    page.on('console', message => { if (message.type() === 'error') console.error('[Web renderer]', message.text()) })
-    page.on('websocket', socket => socket.on('framereceived', ({ payload }) => { try { const message = JSON.parse(String(payload)); if (message.error) console.error('[Web RPC error]', JSON.stringify({ id: message.id, error: message.error })) } catch { /* non-JSON frames are not RPC responses */ } }))
     await page.goto('http://127.0.0.1:' + port + '/', { waitUntil: 'domcontentloaded' })
     await page.getByPlaceholder('Enter PIN').fill(pin)
     await page.getByRole('button', { name: 'Unlock' }).click()
@@ -307,10 +306,6 @@ async function shootApp(appRoot, mediaRoot, outputDir, version, seedDb) {
           results.interactions[key] = 'passed'
           await closeScenario(page, screen, viewport)
         } catch (error) {
-          console.error('[Visual interaction failure]', key, error, await page.locator('body').innerText())
-          const failurePath = path.join(outputDir, version, viewport, screen + '-failure.png')
-          await mkdir(path.dirname(failurePath), { recursive: true })
-          await page.screenshot({ path: failurePath })
           results.interactions[key] = 'FAILED: ' + String(error)
           results.errors.push(key + ': ' + String(error))
           break
@@ -888,7 +883,7 @@ async function compareImages(reference, candidate, output) {
   return { changed, total: a.info.width * a.info.height }
 }
 async function report(outputDir) {
-  const baseline = JSON.parse(await readFile(path.join(outputDir, 'baseline.json'), 'utf8'))
+  const baseline = JSON.parse(await readFile(path.join(outputDir, '0.4.4.json'), 'utf8'))
   const candidate = JSON.parse(await readFile(path.join(outputDir, 'candidate.json'), 'utf8'))
   const keys = [...new Set([...Object.keys(baseline.interactions), ...Object.keys(candidate.interactions)])].sort()
   const rows = []
@@ -909,17 +904,17 @@ async function report(outputDir) {
     if (statusA.startsWith('FAILED') || statusB.startsWith('FAILED') || Boolean(a) !== Boolean(b)) failed = true
     const cell = file => file ? '<a href="' + encodeURI(file) + '"><img loading="lazy" src="' + encodeURI(file) + '"></a>' : 'not captured'
     const obstructed = [
-      'baseline pointer-obstructed: ' + (baseline.pointerObstructions?.[key] || []).join(', '),
+      '0.4.4 pointer-obstructed: ' + (baseline.pointerObstructions?.[key] || []).join(', '),
       'candidate pointer-obstructed: ' + (candidate.pointerObstructions?.[key] || []).join(', '),
     ]
     rows.push('<tr><th>' + escapeHtml(key) + '</th><td>' + cell(a) + '</td><td>' + cell(b) + '</td><td>' + cell(overlayFile) +
       '</td><td>' + percent + '<p>' + escapeHtml(statusA) + ' / ' + escapeHtml(statusB) + '</p><p>' +
       escapeHtml(obstructed.join('\n')) + '</p></td></tr>')
   }
-  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Totality UI pre-consolidation 0.9.0 vs candidate</title>' +
+  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Totality UI 0.4.4 vs candidate</title>' +
     '<style>body{font:14px system-ui;background:#17181c;color:#f8f9fa;margin:24px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #555;padding:10px;vertical-align:top}img{width:100%;max-width:400px}p{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#90caff}</style>' +
-    '<h1>Totality pre-consolidation 0.9.0 vs candidate — real application visual comparison</h1><p>Identical fixtures and separate profiles. Pixel changes are diagnostic, not automatic regressions; a human must classify intentional redesigns.</p>' +
-    '<table><thead><tr><th>Scenario</th><th>Pre-consolidation 0.9.0</th><th>Candidate</th><th>Pixel overlay</th><th>Changed pixels / result</th></tr></thead><tbody>' +
+    '<h1>Totality 0.4.4 vs candidate — real application visual comparison</h1><p>Identical fixtures and separate profiles. Pixel changes are diagnostic, not automatic regressions; a human must classify intentional redesigns.</p>' +
+    '<table><thead><tr><th>Scenario</th><th>0.4.4</th><th>Candidate</th><th>Pixel overlay</th><th>Changed pixels / result</th></tr></thead><tbody>' +
     rows.join('') + '</tbody></table><h2>Errors</h2><pre>' + escapeHtml(JSON.stringify({ baseline: baseline.errors, candidate: candidate.errors }, null, 2)) + '</pre></html>'
   await writeFile(path.join(outputDir, 'index.html'), html)
   if (failed) throw new Error('Interaction or screenshot capture failures; review index.html')

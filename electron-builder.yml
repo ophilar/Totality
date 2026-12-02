@@ -46,8 +46,8 @@ asar: true
 asarUnpack:
   - "**/*.node"
 
-# Rebuild native modules for Electron
-npmRebuild: true
+# Use the registry-provided Node-API SQLite binary, verified in Electron.
+npmRebuild: false
 buildDependenciesFromSource: false
 
 # Keep only English locale to reduce bundle size by ~30MB

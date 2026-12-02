@@ -30,7 +30,29 @@ jobs:
       - name: Install system media, display and secure-keyring tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb dbus-x11 gnome-keyring libsecret-1-0
+          sudo apt-get install -y xvfb dbus-x11 gnome-keyring libsecret-1-0
+      - name: Install and verify full FFmpeg build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Ubuntu distribution build omits libvmaf. Use the upstream
+          # BtbN static GPL build and verify the published asset digest.
+          release="$(curl --fail --silent --show-error --retry 3 https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest)"
+          asset="$(jq -cer '[.assets[] | select(.name == "ffmpeg-master-latest-linux64-gpl.tar.xz")] | if length == 1 then .[0] else error("Expected one Linux GPL FFmpeg archive") end' <<< "$release")"
+          url="$(jq -er '.browser_download_url' <<< "$asset")"
+          digest="$(jq -er '.digest | select(startswith("sha256:")) | sub("^sha256:";"")' <<< "$asset")"
+          work="$RUNNER_TEMP/ffmpeg-full"
+          mkdir -p "$work"
+          curl --fail --location --silent --show-error --retry 3 "$url" -o "$work/ffmpeg.tar.xz"
+          echo "$digest  $work/ffmpeg.tar.xz" | sha256sum --check -
+          tar -xJf "$work/ffmpeg.tar.xz" -C "$work" --strip-components=1
+          export PATH="$work/bin:$PATH"
+          ffmpeg -version
+          ffprobe -version
+          ffmpeg -hide_banner -filters > "$work/filters.txt"
+          grep -E '[[:space:]]libvmaf[[:space:]]' "$work/filters.txt"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=320x180:rate=24:duration=1' -filter_complex '[0:v]split=2[a][b];[a][b]libvmaf=feature=name=cambi' -f null -
+          echo "$work/bin" >> "$GITHUB_PATH"
       - name: Set up reference Node
         uses: actions/setup-node@v5
         with:
