@@ -892,6 +892,19 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getMovieCollectionByTmdbId('11')).toBeNull()
   })
 
+  it('deletes a source within its existing transaction and rolls back on failure', () => {
+    const id = service.upsertMediaItem(makeMediaItem())
+    const db = (service as any).db
+    db.exec(`CREATE TRIGGER reject_source_delete BEFORE DELETE ON media_sources
+      BEGIN SELECT RAISE(ABORT, 'source deletion failed'); END`)
+    expect(() => service.deleteMediaSource('src-1')).toThrow('source deletion failed')
+    expect(service.getMediaItem(id)).not.toBeNull()
+    db.exec('DROP TRIGGER reject_source_delete')
+    service.deleteMediaSource('src-1')
+    expect(service.getMediaItem(id)).toBeNull()
+    expect(db.inTransaction).toBe(false)
+  })
+
   it('deleteMediaItem removes item and cascades', () => {
     const id = service.upsertMediaItem(makeMediaItem())
     service.deleteMediaItem(id)
