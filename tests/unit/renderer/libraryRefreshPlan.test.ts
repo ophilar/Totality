@@ -29,7 +29,7 @@ describe('library refresh batching', () => {
 
   it('coalesces exclusions, settings and scan signals without duplicate domain work', () => {
     const exclusions = mergeLibraryRefresh(null, { type: 'exclusions' }, 'a')
-    expect(exclusions).toEqual({ libraries: false, media: false, music: false, mediaCompleteness: true, musicCompleteness: true })
+    expect(exclusions).toEqual({ libraries: false, media: true, music: true, mediaCompleteness: true, musicCompleteness: true })
     const settings = mergeLibraryRefresh(exclusions, { type: 'musicSettings' }, 'a')
     expect(mergeLibraryRefresh(settings, { type: 'scan', sourceId: 'b' }, 'a')).toBeNull()
     expect(mergeLibraryRefresh(settings, { type: 'scan', sourceId: 'a' }, 'a'))

@@ -914,7 +914,7 @@ export function registerDatabaseHandlers() {
       const validArgs = validateInput(AddExclusionSchema, { exclusionType, referenceId, referenceKey, parentKey, title }, 'db:addExclusion')
       console.log('[IPC db:addExclusion]', validArgs.exclusionType, validArgs.title || validArgs.referenceKey || '')
       const result = db.addExclusion(validArgs.exclusionType, validArgs.referenceId, validArgs.referenceKey, validArgs.parentKey, validArgs.title)
-      emitLibraryUpdated({ type: 'media' })
+      emitLibraryUpdated({ type: 'exclusions' })
       return result
     } catch (error) {
       console.error('Error adding exclusion:', error)
@@ -927,7 +927,7 @@ export function registerDatabaseHandlers() {
       const validId = validateInput(PositiveIntSchema, id, 'db:removeExclusion')
       console.log('[IPC db:removeExclusion] id:', validId)
       db.removeExclusion(validId)
-      emitLibraryUpdated({ type: 'media' })
+      emitLibraryUpdated({ type: 'exclusions' })
     } catch (error) {
       console.error('Error removing exclusion:', error)
       throw error
