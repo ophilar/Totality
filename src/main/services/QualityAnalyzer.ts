@@ -21,7 +21,8 @@ import { getVideoResolutionTier } from './VideoResolutionTier'
 import { AudioCodecRanker } from './AudioCodecRanker'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, MEASUREMENT_SETTING_PREFIX, SHOW_PREFLIGHT_SETTING_PREFIX, MeasuredQualityError, selectMeasuredCandidate, type CachedMeasurement } from './MeasuredOptimizationPolicy'
 import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
-import { fileIdentity, matchesFileIdentity, type FileIdentity } from './utils/FileIdentity'
+import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
+import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
 import type { ShowTranscodeRequest, ShowTranscodePreflight } from './TranscodingService'
 
 export interface OptimizationAdvice {
@@ -503,8 +504,7 @@ export class QualityAnalyzer {
     if (!analysis) {
       if (savedAnalysis?.success && savedAnalysis.fileAnalysisFingerprint && mediaItem.file_path) {
         const source = await stat(mediaItem.file_path)
-        if (matchesFileIdentity(savedAnalysis.fileAnalysisFingerprint, source) &&
-            PathUtils.arePathsEqual(savedAnalysis.filePath, mediaItem.file_path)) {
+        if (await validatePersistedFileAnalysis(savedAnalysis, mediaItem.file_path, source) === null) {
           analysis = savedAnalysis
         } else {
           savedAnalysis = undefined
@@ -596,21 +596,15 @@ export class QualityAnalyzer {
       detectVolume: options.detectVolume ?? true,
       includePacketMetrics: options.includePacketMetrics ?? true,
     }
-    type PersistedFileAnalysis = FileAnalysisResult & {
-      fileAnalysisFingerprint?: Partial<FileIdentity>
-      analysisOptions?: { scanBitrate?: boolean; detectVolume?: boolean; includePacketMetrics?: boolean }
-    }
     const cachedAnalysis = cachedItem.deep_analysis
-      ? parsePersistedJson<PersistedFileAnalysis>(cachedItem.deep_analysis, `deep analysis for ${filePath}`)
+      ? parsePersistedJson<FileAnalysisResult>(cachedItem.deep_analysis, `deep analysis for ${filePath}`)
       : null
     // Older cache entries without full file identity must be reanalyzed once;
     // matching only size and mtime can reuse a replaced source incorrectly.
-    const fingerprintMatches = matchesFileIdentity(cachedAnalysis?.fileAnalysisFingerprint, source)
+    const identityMatches = cachedAnalysis !== null &&
+      await validatePersistedFileAnalysis(cachedAnalysis, filePath, source) === null
     const analysisIsReusable = Boolean(
-      cachedAnalysis?.success &&
-      cachedAnalysis.filePath &&
-      PathUtils.arePathsEqual(cachedAnalysis.filePath, filePath) &&
-      fingerprintMatches &&
+      cachedAnalysis && identityMatches &&
       (cachedAnalysis.analysisOptions
         ? cachedAnalysis.analysisOptions.scanBitrate === requestedAnalysisOptions.scanBitrate &&
           cachedAnalysis.analysisOptions.detectVolume === requestedAnalysisOptions.detectVolume &&
@@ -620,7 +614,7 @@ export class QualityAnalyzer {
 
     getLoggingService().debug('[QualityAnalyzer]', `File evidence cache ${analysisIsReusable ? 'hit' : 'miss'}: mediaItem=${mediaItem.id}, filePath=${filePath}`)
 
-    let analysis: PersistedFileAnalysis
+    let analysis: FileAnalysisResult
     if (analysisIsReusable) {
       analysis = cachedAnalysis!
     } else {
@@ -632,7 +626,7 @@ export class QualityAnalyzer {
       }
       analysis = {
         ...analysis,
-        ...(fingerprintMatches ? { optimizationMeasurement: cachedAnalysis?.optimizationMeasurement } : {}),
+        ...(identityMatches ? { optimizationMeasurement: cachedAnalysis?.optimizationMeasurement } : {}),
         fileAnalysisFingerprint: fileIdentity(source),
         analysisOptions: requestedAnalysisOptions,
       }
