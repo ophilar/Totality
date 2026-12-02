@@ -27,16 +27,17 @@ jobs:
           node-version-file: .node-version
       - name: Resolve secure prebuilt-only candidate
         run: |
+          cp package-lock.json "$RUNNER_TEMP/original-lock.json"
           npm pkg delete scripts.postinstall
           npm pkg set "overrides.tar=^8.0.2"
           npm update better-sqlite3 ws --package-lock-only --ignore-scripts
           npm audit --audit-level=high
+          node -e "const fs=require('node:fs'); const before=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/original-lock.json')); const after=JSON.parse(fs.readFileSync('package-lock.json')); const delta={remove:Object.keys(before.packages).filter(k=>!(k in after.packages)),change:Object.entries(after.packages).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(before.packages[k]))}; const emit=(kind,obj)=>{const s=JSON.stringify(obj); for(let i=0;i<s.length;i+=4000) console.log('RESOLVED_'+kind+'_'+i+' '+s.slice(i,i+4000));}; emit('MANIFEST',JSON.parse(fs.readFileSync('package.json'))); emit('DELTA',delta);"
           node -e "const fs=require('node:fs'); const p='electron-builder.yml'; const s=fs.readFileSync(p,'utf8'); if(!s.includes('npmRebuild: true')) throw Error('unexpected rebuild configuration'); fs.writeFileSync(p,s.replace('npmRebuild: true','npmRebuild: false'));"
       - name: Inspect registry-provided SQLite binaries without native compilation
         run: |
-          npm ci --ignore-scripts
+          npm ci
           node -e "const p=require('better-sqlite3/package.json'); console.log('SQLITE_PACKAGE', JSON.stringify({version:p.version,gypfile:p.gypfile,scripts:p.scripts}));"
-          node node_modules/electron/install.js
           node <<'NODE'
           const assert = require('node:assert/strict')
           const fs = require('node:fs')
