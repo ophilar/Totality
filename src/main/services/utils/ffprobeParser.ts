@@ -29,6 +29,7 @@ interface FFprobeStream {
   sample_fmt?: string
   bits_per_sample?: number
   duration?: string
+  time_base?: string
   tags?: {
     language?: string
     title?: string
@@ -255,6 +256,13 @@ function getArtworkMimeType(codecName?: string): string {
   return 'image/jpeg' // Default to JPEG (most common for album art)
 }
 
+function parseStreamTimestampPrecision(stream: FFprobeStream): { timestampPrecisionMs?: number } {
+  const parts = stream.time_base?.match(/^(\d+)\/(\d+)$/)
+  if (!parts) return {}
+  const precision = Number(parts[1]) * 1000 / Number(parts[2])
+  return Number.isFinite(precision) && precision > 0 ? { timestampPrecisionMs: precision } : {}
+}
+
 function parseVideoStream(stream: FFprobeStream, durationMs?: number, log?: (message: string) => void): AnalyzedVideoStream {
   const bitrate = extractBitrate(stream, durationMs, log)
   const frameRate = parseFrameRate(stream.avg_frame_rate || stream.r_frame_rate)
@@ -265,6 +273,7 @@ function parseVideoStream(stream: FFprobeStream, durationMs?: number, log?: (mes
 
   return {
     index: stream.index,
+    ...parseStreamTimestampPrecision(stream),
     codec: stream.codec_name || 'unknown',
     profile: stream.profile,
     level: stream.level,
@@ -295,6 +304,7 @@ function parseAudioStream(stream: FFprobeStream, durationMs?: number, log?: (mes
 
   return {
     index: stream.index,
+    ...parseStreamTimestampPrecision(stream),
     codec: stream.codec_name || 'unknown',
     profile: stream.profile,
     channels,
