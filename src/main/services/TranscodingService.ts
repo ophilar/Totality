@@ -39,6 +39,7 @@ import { getTaskQueueService } from './TaskQueueService'
 import { getSourceManager } from './SourceManager'
 import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredOutputBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
+import { normalizeLanguage } from '../constants/languages'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
@@ -2451,11 +2452,15 @@ export class TranscodingService {
       const source = sourceAnalysis.audioTracks.find(track => track.index === sourceIndex)!
       const output = outputAnalysis.audioTracks[index]
       const conversion = options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex) ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)
-      if (output.codec !== (conversion?.codec ?? source.codec) || output.channels !== source.channels || output.language !== source.language || output.title !== source.title || output.hasObjectAudio !== source.hasObjectAudio) throw new Error(`Retained audio stream ${sourceIndex} changed unexpectedly`)
+      if (output.codec !== (conversion?.codec ?? source.codec) || output.channels !== source.channels || normalizeLanguage(output.language) !== normalizeLanguage(source.language) || output.title !== source.title || output.hasObjectAudio !== source.hasObjectAudio) {
+        throw new Error(`Retained audio stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: { ...source, codec: conversion?.codec ?? source.codec }, actual: output })}`)
+      }
     }
     for (const [index, sourceIndex] of streamPlan.subtitleStreamIndexes.entries()) {
       const source = sourceAnalysis.subtitleTracks.find(track => track.index === sourceIndex)!, output = outputAnalysis.subtitleTracks[index]
-      if (output.codec !== source.codec || output.language !== source.language || output.title !== source.title || output.isForced !== source.isForced) throw new Error(`Retained subtitle stream ${sourceIndex} changed unexpectedly`)
+      if (output.codec !== source.codec || normalizeLanguage(output.language) !== normalizeLanguage(source.language) || output.title !== source.title || output.isForced !== source.isForced) {
+        throw new Error(`Retained subtitle stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: source, actual: output })}`)
+      }
     }
   }
 
