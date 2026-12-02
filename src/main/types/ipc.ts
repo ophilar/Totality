@@ -25,3 +25,12 @@ export interface IPCResponse<T = unknown> {
   data?: T
   error?: string
 }
+
+/** Library changes shared by Electron and web clients. */
+export interface LibraryUpdateEvent {
+  type: 'media' | 'music' | 'libraryToggle' | 'stats-cache-invalidated'
+  sourceId?: string
+  libraryId?: string
+  enabled?: boolean
+  count?: number
+}
