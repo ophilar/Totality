@@ -3,6 +3,8 @@ export interface PacketByteRecord {
   streamIndex: number
   bytes: number | null
   durationSeconds?: number
+  ptsTicks?: number
+  durationTicks?: number
 }
 
 export function parsePacketByteLine(line: string): PacketByteRecord | null {
@@ -37,13 +39,21 @@ export function parsePacketByteLine(line: string): PacketByteRecord | null {
   if (!Number.isSafeInteger(bytes) || bytes < 0) {
     throw new Error(`Invalid packet byte value: ${normalizedLine}`)
   }
+  const timing: Pick<PacketByteRecord, 'ptsTicks' | 'durationTicks'> = {}
+  for (const [field, property] of [['pts', 'ptsTicks'], ['duration', 'durationTicks']] as const) {
+    const value = packetFields.get(field)?.trim()
+    if (value === undefined || value === '' || value === 'N/A') continue
+    const ticks = Number(value)
+    if (!Number.isSafeInteger(ticks) || (field === 'duration' && ticks < 0)) throw new Error(`Invalid packet ${field}: ${normalizedLine}`)
+    timing[property] = ticks
+  }
   const rawDuration = packetFields.get('duration_time')?.trim()
-  if (rawDuration === undefined || rawDuration === '' || rawDuration === 'N/A') return { streamIndex, bytes }
+  if (rawDuration === undefined || rawDuration === '' || rawDuration === 'N/A') return { streamIndex, bytes, ...timing }
   const durationSeconds = Number(rawDuration)
   if (!Number.isFinite(durationSeconds) || durationSeconds < 0) {
     throw new Error(`Invalid packet duration: ${normalizedLine}`)
   }
-  return { streamIndex, bytes, durationSeconds }
+  return { streamIndex, bytes, durationSeconds, ...timing }
 }
 
 export function parsePacketByteOutput(output: string): PacketByteRecord[] {
@@ -150,6 +160,7 @@ class PacketBitrateAccumulator {
 export class StreamByteAccumulator {
   private pendingLine = ''
   private readonly totals = new Map<number, { bytes: number; complete: boolean }>()
+  private readonly timings = new Map<number, { first: number; end: number; complete: boolean }>()
   private targetVideoStreamIndex: number | undefined
   private findFirstPacketStream: boolean
   private bitrate: PacketBitrateAccumulator | null = null
@@ -174,16 +185,25 @@ export class StreamByteAccumulator {
     return Object.fromEntries([...this.totals].filter(([, total]) => total.complete).map(([index, total]) => [index, total.bytes]))
   }
 
-  finishWithBitrate(): { streamBytes: Record<number, number>; bitrate?: PacketBitrateMetrics } {
+  finishWithBitrate(): { streamBytes: Record<number, number>; bitrate?: PacketBitrateMetrics; streamDurationTicks?: Record<number, number> } {
     const streamBytes = this.finish()
     const bitrate = this.bitrate?.finish()
-    return { streamBytes, ...(bitrate ? { bitrate } : {}) }
+    const streamDurationTicks = Object.fromEntries([...this.timings].filter(([, t]) => t.complete && Number.isSafeInteger(t.end - t.first) && t.end > t.first).map(([index, t]) => [index, t.end - t.first]))
+    return { streamBytes, ...(bitrate ? { bitrate } : {}), ...(Object.keys(streamDurationTicks).length ? { streamDurationTicks } : {}) }
   }
 
   private addLine(line: string): void {
     const record = parsePacketByteLine(line)
     if (!record) return
     addPacketByteRecord(this.totals, record)
+    const timing = this.timings.get(record.streamIndex) ?? { first: Infinity, end: -Infinity, complete: true }
+    if (record.ptsTicks === undefined || record.durationTicks === undefined || record.durationTicks <= 0 || !Number.isSafeInteger(record.ptsTicks + record.durationTicks)) {
+      timing.complete = false
+    } else {
+      timing.first = Math.min(timing.first, record.ptsTicks)
+      timing.end = Math.max(timing.end, record.ptsTicks + record.durationTicks)
+    }
+    this.timings.set(record.streamIndex, timing)
     if (this.findFirstPacketStream) {
       this.targetVideoStreamIndex = record.streamIndex
       this.findFirstPacketStream = false

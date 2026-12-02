@@ -805,6 +805,7 @@ export class MediaFileAnalyzer {
     _requestId?: string
   ): Promise<{
     streamBytes: Record<number, number>
+    streamDurationTicks?: Record<number, number>
     bitrate?: { peakBitrate: number; avgBitrate: number; bitrateVariance: number; isVariableBitrate: boolean }
   }> {
     const sanitizedPath = PathUtils.sanitizeAbsolutePath(filePath)
@@ -815,7 +816,7 @@ export class MediaFileAnalyzer {
       const args = [
         '-v', 'error',
         ...(videoStreamIndex === 'first' ? ['-select_streams', 'v:0'] : []),
-        '-show_entries', 'packet=stream_index,size,duration_time:packet_side_data=',
+        '-show_entries', 'packet=stream_index,size,pts,duration,duration_time:packet_side_data=',
         '-of', 'compact=p=1:nk=0',
         sanitizedPath,
       ]
@@ -886,8 +887,19 @@ export class MediaFileAnalyzer {
       )
       getLoggingService().debug('[MediaFileAnalyzer]', `Packet metrics completed: ${requestContext}, elapsedMs=${Date.now() - packetStartedAt}, success=true`)
 
+      // Packet presentation spans are measured in the stream's own time base.
+      // Never substitute container duration for missing stream timestamps.
+      const withDuration = <T extends AnalyzedVideoStream | AnalyzedAudioStream>(stream: T): T => {
+        const ticks = packetMetrics.streamDurationTicks?.[stream.index]
+        const precision = stream.timestampPrecisionMs
+        return ticks !== undefined && precision !== undefined
+          ? { ...stream, durationMs: ticks * precision }
+          : stream
+      }
       return {
         ...fileAnalysis,
+        ...(fileAnalysis.video ? { video: withDuration(fileAnalysis.video) } : {}),
+        audioTracks: fileAnalysis.audioTracks.map(withDuration),
         streamBytes: packetMetrics.streamBytes,
         deepAnalysis: packetMetrics.bitrate ? { ...packetMetrics.bitrate } : undefined,
       }
