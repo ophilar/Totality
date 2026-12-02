@@ -40,7 +40,7 @@ import { LIBRARY_PAGE_SIZE, usePagination } from './hooks/usePagination'
 import {
   emitDismissUpgrade,
 } from '../../utils/dismissEvents'
-import { applyCollectionFilters, applySeriesFilters, buildTheatricalCutoff } from '../../utils/completenessFilters'
+import { applyCollectionFilters, applySeriesFilters, buildTheatricalCutoff, summarizeCollections, summarizeSeries } from '../../utils/completenessFilters'
 
 // Import types from shared types file
 import type {
@@ -54,8 +54,6 @@ import type {
   LibraryStats,
   SeriesCompletenessData,
   MovieCollectionData,
-  SeriesStats,
-  CollectionStats,
   MusicCompletenessStats,
   ArtistCompletenessData,
   AlbumCompletenessData,
@@ -290,8 +288,9 @@ export function MediaBrowser({
   // Completeness state
   const [seriesCompleteness, setSeriesCompleteness] = useState<Map<string, SeriesCompletenessData>>(new Map())
   const [movieCollections, setMovieCollections] = useState<MovieCollectionData[]>([])
-  const [seriesStats, setSeriesStats] = useState<SeriesStats | null>(null)
-  const [collectionStats, setCollectionStats] = useState<CollectionStats | null>(null)
+  const [completenessLoaded, setCompletenessLoaded] = useState(false)
+  const seriesStats = useMemo(() => completenessLoaded ? summarizeSeries(seriesCompleteness.values()) : null, [completenessLoaded, seriesCompleteness])
+  const collectionStats = useMemo(() => completenessLoaded ? summarizeCollections(movieCollections) : null, [completenessLoaded, movieCollections])
   const [musicCompletenessStats, setMusicCompletenessStats] = useState<MusicCompletenessStats | null>(null)
   const [artistCompleteness, setArtistCompleteness] = useState<Map<string, ArtistCompletenessData>>(new Map())
   const [allAlbumCompleteness, setAllAlbumCompleteness] = useState<Map<number, AlbumCompletenessData>>(new Map())
@@ -525,26 +524,7 @@ export function MediaBrowser({
       })
       setSeriesCompleteness(seriesMap)
 
-      // Compute stats from filtered data so dismissed items are excluded
-      const seriesEntries = Array.from(seriesMap.values())
-      setSeriesStats({
-        totalSeries: seriesEntries.length,
-        completeSeries: seriesEntries.filter(s => (s.missing_episodes || []).length === 0).length,
-        incompleteSeries: seriesEntries.filter(s => (s.missing_episodes || []).length > 0).length,
-        totalMissingEpisodes: seriesEntries.reduce((sum, s) => sum + (s.missing_episodes || []).length, 0),
-        averageCompleteness: seriesEntries.length > 0
-          ? Math.round(seriesEntries.reduce((sum, s) => sum + (s.completeness_percentage || 0), 0) / seriesEntries.length)
-          : 0,
-      })
-      setCollectionStats({
-        total: filteredCollections.length,
-        complete: filteredCollections.filter(c => c.completeness_percentage >= 100).length,
-        incomplete: filteredCollections.filter(c => c.completeness_percentage < 100).length,
-        totalMissing: filteredCollections.reduce((sum, c) => sum + (c.missing_movies || []).length, 0),
-        avgCompleteness: filteredCollections.length > 0
-          ? Math.round(filteredCollections.reduce((sum, c) => sum + c.completeness_percentage, 0) / filteredCollections.length)
-          : 0,
-      })
+      setCompletenessLoaded(true)
     } catch (err) {
       console.warn('Failed to load completeness data:', err)
     }
