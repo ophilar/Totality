@@ -351,6 +351,18 @@ export function SourceProvider({ children }: SourceProviderProps) {
     return () => cleanup?.()
   }, [refreshSources])
 
+  // Library toggles are already published across transports. Refresh availability
+  // for known sources without reloading an incomplete source during onboarding.
+  useEffect(() => {
+    const cleanup = window.electronAPI.onLibraryUpdated(event => {
+      if (event.type === 'libraryToggle' &&
+          (!event.sourceId || sourcesRef.current.some(source => source.source_id === event.sourceId))) {
+        void refreshLibraryTypes()
+      }
+    })
+    return cleanup
+  }, [refreshLibraryTypes])
+
   // Add a new source
   const addSource = useCallback(async (config: {
     sourceType: ProviderType

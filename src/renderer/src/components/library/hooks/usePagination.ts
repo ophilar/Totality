@@ -41,10 +41,10 @@ export function usePagination<T, C extends number | { totalCount: number } = num
   const [loading, setLoading] = useState(false)
   const [currentStartOffset, setCurrentStartOffset] = useState(0)
   const loadingRef = useRef(false)
-  const offsetRef = useRef(0)
+  const cursorRef = useRef<{ scope: unknown[]; nextOffset: number } | null>(null)
   // Callers supply the filter dependency tuple, as for the existing load callback.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const scope = useMemo(() => deps, [...deps])
+  const scope = useMemo(() => [pageSize, ...deps], [pageSize, ...deps])
   const beginRequest = useScopedRequests<'page'>(scope)
 
   useEffect(() => {
@@ -53,13 +53,14 @@ export function usePagination<T, C extends number | { totalCount: number } = num
   }, [scope])
 
   const load = useCallback(async (reset = true, startOffset?: number) => {
-    if (loadingRef.current && !reset) return
+    const cursor = cursorRef.current
+    if (!reset && (loadingRef.current || cursor?.scope !== scope)) return
     const isCurrent = beginRequest('page')
     if (!isCurrent()) return
     loadingRef.current = true
     setLoading(true)
     try {
-      const offset = reset ? (startOffset ?? 0) : offsetRef.current
+      const offset = reset ? (startOffset ?? 0) : cursor!.nextOffset
       const filters = { ...buildFilters(), limit: pageSize, offset }
 
       const [fetchedItems, count] = await Promise.all([
@@ -76,11 +77,10 @@ export function usePagination<T, C extends number | { totalCount: number } = num
       if (reset) {
         setItems(fetchedItems)
         setCurrentStartOffset(startOffset ?? 0)
-        offsetRef.current = (startOffset ?? 0) + pageSize
       } else {
         setItems(prev => [...prev, ...fetchedItems])
-        offsetRef.current = offset + pageSize
       }
+      cursorRef.current = { scope, nextOffset: offset + pageSize }
       setCounts(count)
     } catch (err) {
       console.warn('Failed to load paginated items:', err)
@@ -94,10 +94,11 @@ export function usePagination<T, C extends number | { totalCount: number } = num
   }, [scope, beginRequest])
 
   const loadMore = useCallback(() => {
-    if (offsetRef.current < totalCount && !loading) {
+    const cursor = cursorRef.current
+    if (cursor?.scope === scope && cursor.nextOffset < totalCount && !loading) {
       load(false)
     }
-  }, [totalCount, loading, load])
+  }, [scope, totalCount, loading, load]
 
   return { items, setItems, totalCount, counts, loading, load, loadMore, startOffset: currentStartOffset }
 }
