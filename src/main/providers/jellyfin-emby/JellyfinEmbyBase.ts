@@ -784,7 +784,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         console.log(`[${this.providerType}Provider ${this.sourceId}] Scanning BoxSets/Collections library...`)
 
         // Phase 1: Fetch all BoxSet containers from the library
-        const boxsets = await this.fetchCompleteVideoInventory<JellyfinMediaItem>({
+        const boxsets = await this.fetchCompleteInventory<JellyfinMediaItem>({
           ParentId: libraryId,
           Recursive: true,
           IncludeItemTypes: 'BoxSet',
@@ -795,7 +795,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
         // Phase 2: For each BoxSet, fetch its child movies
         for (const boxset of boxsets) {
-          const movieItems = await this.fetchCompleteVideoInventory<JellyfinMediaItem>({
+          const movieItems = await this.fetchCompleteInventory<JellyfinMediaItem>({
             ParentId: boxset.Id,
             Recursive: true,
             IncludeItemTypes: 'Movie',
@@ -900,7 +900,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         if (isIncremental && sinceTimestamp) {
           params.MinDateLastSaved = sinceTimestamp.toISOString()
         }
-        allItems.push(...await this.fetchCompleteVideoInventory<JellyfinMediaItem>(
+        allItems.push(...await this.fetchCompleteInventory<JellyfinMediaItem>(
           params, batchSize, `${this.providerType} library inventory`,
         ))
       }
@@ -1150,17 +1150,18 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
   // ============================================================================
 
   /** A partial or unstable paginated inventory must never authorize reconciliation. */
-  private async fetchCompleteVideoInventory<T extends { Id: string }>(
+  private async fetchCompleteInventory<T extends { Id: string }>(
     params: Record<string, string | number | boolean | null | undefined>,
     batchSize: number,
     label: string,
+    endpoint = '/Items',
   ): Promise<T[]> {
     const items: T[] = []
     const ids = new Set<string>()
     let expectedCount: number | undefined
     while (true) {
       const response = await fetchJSON<{ Items: T[]; TotalRecordCount: number }>(
-        buildUrl(`${this.serverUrl}/Items`, {
+        buildUrl(`${this.serverUrl}${endpoint}`, {
           ...params,
           EnableTotalRecordCount: true,
           StartIndex: items.length,
@@ -1191,7 +1192,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     const stored: MediaItem[] = db.getMediaItems({
       type: 'movie', sourceId: this.sourceId, libraryId, includeDisabledLibraries: true,
     })
-    const inventory = await this.fetchCompleteVideoInventory<Pick<JellyfinMediaItem, 'Id' | 'MediaSources'>>({
+    const inventory = await this.fetchCompleteInventory<Pick<JellyfinMediaItem, 'Id' | 'MediaSources'>>({
       ParentId: libraryId,
       Recursive: true,
       IncludeItemTypes: 'Movie',
@@ -1242,7 +1243,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
    * Fetch all item IDs from server for a library (for deletion reconciliation).
    */
   private async getAllLibraryItemIds(libraryId: string, libraryType: string): Promise<Set<string>> {
-    const items = await this.fetchCompleteVideoInventory<{ Id: string }>({
+    const items = await this.fetchCompleteInventory<{ Id: string }>({
       ParentId: libraryId,
       Recursive: true,
       IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
@@ -1734,40 +1735,15 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     }
 
     try {
-      const allArtists: JellyfinMusicArtist[] = []
-      let startIndex = 0
-      const batchSize = 100
-      let hasMore = true
-
-      while (hasMore) {
-        // Use /Artists/AlbumArtists endpoint - this returns the actual album artists
-        // that appear in the Emby/Jellyfin UI, not all artist metadata entries
-        const response = await fetchJSON<{ Items: JellyfinMusicArtist[]; TotalRecordCount?: number }>(
-          buildUrl(`${this.serverUrl}/Artists/AlbumArtists`, {
-            ParentId: libraryId,
-            Fields: 'ProviderIds,Genres,Overview,ImageTags,SortName',
-            StartIndex: startIndex,
-            Limit: batchSize,
-            EnableTotalRecordCount: true,
-          }),
-          { headers: this.getAuthHeaders() }
-        )
-
-        const items = response.Items || []
-        allArtists.push(...items)
-
-        const total = response.TotalRecordCount
-        if (total == null) throw new Error('Missing music inventory count')
-        if (items.length === 0 && startIndex < total) throw new Error(`Incomplete music inventory: ${startIndex} of ${total}`)
-        startIndex += items.length
-        hasMore = startIndex < total
-      }
-
-      console.log(`[${this.providerType}] getMusicArtists: Found ${allArtists.length} album artists`)
-      return allArtists
+      const artists = await this.fetchCompleteInventory<JellyfinMusicArtist>({
+        ParentId: libraryId,
+        Fields: 'ProviderIds,Genres,Overview,ImageTags,SortName',
+      }, 100, 'music artist inventory', '/Artists/AlbumArtists')
+      console.log(`[${this.providerType}] getMusicArtists: Found ${artists.length} album artists`)
+      return artists
     } catch (error: unknown) {
       console.error(`[${this.providerType}] Failed to get music artists:`, error)
-      throw new Error('Failed to fetch music artists')
+      throw new Error(`Failed to fetch music artists: ${getErrorMessage(error)}`)
     }
   }
 
@@ -1780,49 +1756,17 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     }
 
     try {
-      const allAlbums: JellyfinMusicAlbum[] = []
-      let startIndex = 0
-      const batchSize = 100
-      let hasMore = true
-
-      while (hasMore) {
-        const params: Record<string, unknown> = {
-          IncludeItemTypes: 'MusicAlbum',
-          Recursive: true,
-          Fields: 'ProviderIds,Genres,ImageTags,ChildCount,RunTimeTicks,AlbumArtist,AlbumArtists,Artists,PrimaryImageAspectRatio',
-          EnableImages: true,
-          EnableImageTypes: 'Primary,Thumb',
-          StartIndex: startIndex,
-          Limit: batchSize,
-          EnableTotalRecordCount: true,
-        }
-
-        // If artistId provided, get albums by that artist; otherwise get all from library
-        if (artistId) {
-          params.AlbumArtistIds = artistId
-        } else {
-          params.ParentId = libraryId
-        }
-
-        const response = await fetchJSON<{ Items: JellyfinMusicAlbum[]; TotalRecordCount?: number }>(
-          buildUrl(`${this.serverUrl}/Items`, params as Record<string, string | number | boolean | null | undefined>),
-          { headers: this.getAuthHeaders() }
-        )
-
-        const items = response.Items || []
-        allAlbums.push(...items)
-
-        const total = response.TotalRecordCount
-        if (total == null) throw new Error('Missing music inventory count')
-        if (items.length === 0 && startIndex < total) throw new Error(`Incomplete music inventory: ${startIndex} of ${total}`)
-        startIndex += items.length
-        hasMore = startIndex < total
-      }
-
-      return allAlbums
+      return await this.fetchCompleteInventory<JellyfinMusicAlbum>({
+        IncludeItemTypes: 'MusicAlbum',
+        Recursive: true,
+        Fields: 'ProviderIds,Genres,ImageTags,ChildCount,RunTimeTicks,AlbumArtist,AlbumArtists,Artists,PrimaryImageAspectRatio',
+        EnableImages: true,
+        EnableImageTypes: 'Primary,Thumb',
+        ...(artistId ? { AlbumArtistIds: artistId } : { ParentId: libraryId }),
+      }, 100, 'music album inventory')
     } catch (error: unknown) {
       console.error(`[${this.providerType}] Failed to get music albums:`, error)
-      throw new Error('Failed to fetch music albums')
+      throw new Error(`Failed to fetch music albums: ${getErrorMessage(error)}`)
     }
   }
 
@@ -1833,31 +1777,11 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     if (!this.serverUrl) throw new Error('Not connected to server')
 
     try {
-      const allTracks: JellyfinMusicTrack[] = []
-      const batchSize = 100
-      let startIndex = 0
-      while (true) {
-        const response = await fetchJSON<{ Items: JellyfinMusicTrack[]; TotalRecordCount: number }>(
-          buildUrl(`${this.serverUrl}/Items`, {
-            ParentId: albumId,
-            IncludeItemTypes: 'Audio',
-            Fields: 'MediaSources,Path,ProviderIds,Artists,ArtistItems,ImageTags,PrimaryImageTag',
-            StartIndex: startIndex,
-            Limit: batchSize,
-            EnableTotalRecordCount: true,
-          }),
-          { headers: this.getAuthHeaders() }
-        )
-
-        if (response.TotalRecordCount == null) throw new Error('Missing music track inventory count')
-        const items = response.Items || []
-        allTracks.push(...items)
-        if (allTracks.length >= response.TotalRecordCount) return allTracks
-        if (items.length === 0) {
-          throw new Error(`Incomplete music track inventory: ${allTracks.length} of ${response.TotalRecordCount}`)
-        }
-        startIndex += items.length
-      }
+      return await this.fetchCompleteInventory<JellyfinMusicTrack>({
+        ParentId: albumId,
+        IncludeItemTypes: 'Audio',
+        Fields: 'MediaSources,Path,ProviderIds,Artists,ArtistItems,ImageTags,PrimaryImageTag',
+      }, 100, 'music track inventory')
     } catch (error: unknown) {
       throw new Error(`Failed to fetch music tracks: ${getErrorMessage(error)}`)
     }

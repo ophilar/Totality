@@ -898,7 +898,7 @@ export class PlexProvider implements MediaProvider {
    * Paginated fetch for Plex API endpoints that return MediaContainer with Metadata arrays.
    * Uses X-Plex-Container-Start/Size headers to avoid locking the PMS database for large libraries.
    */
-  private async paginatedPlexFetch<T>(
+  private async paginatedPlexFetch<T extends { ratingKey: string }>(
     url: string,
     params?: Record<string, unknown>,
     batchSize = 100
@@ -908,6 +908,8 @@ export class PlexProvider implements MediaProvider {
     }
 
     const allItems: T[] = []
+    const ids = new Set<string>()
+    let expectedCount: number | undefined
     let offset = 0
     let hasMore = true
 
@@ -929,13 +931,22 @@ export class PlexProvider implements MediaProvider {
       if (!container) throw new Error('Plex response missing MediaContainer')
 
       const items = container.Metadata || []
-      allItems.push(...items)
-
       const totalSize = container.totalSize
-      if (totalSize != null && items.length === 0 && allItems.length < totalSize) {
-        throw new Error(`Incomplete Plex inventory: received ${allItems.length} of ${totalSize} items`)
+      if (totalSize != null) {
+        if (!Number.isSafeInteger(totalSize) || totalSize < 0) throw new Error('Incomplete Plex inventory: invalid count')
+        if (expectedCount !== undefined && expectedCount !== totalSize) throw new Error('Incomplete Plex inventory: count changed')
+        expectedCount = totalSize
       }
-      if (items.length === 0 || (totalSize != null && allItems.length >= totalSize)) {
+      if (container.size != null && container.size !== items.length) throw new Error('Incomplete Plex inventory: page size mismatch')
+      for (const item of items) {
+        if (!item.ratingKey || ids.has(item.ratingKey)) throw new Error('Incomplete Plex inventory: missing or repeated item ID')
+        ids.add(item.ratingKey)
+        allItems.push(item)
+      }
+      if (expectedCount !== undefined && (allItems.length > expectedCount || (items.length === 0 && allItems.length < expectedCount))) {
+        throw new Error(`Incomplete Plex inventory: received ${allItems.length} of ${expectedCount} items`)
+      }
+      if (items.length === 0 || (expectedCount !== undefined && allItems.length === expectedCount)) {
         hasMore = false
       } else {
         offset += items.length
@@ -1383,15 +1394,8 @@ export class PlexProvider implements MediaProvider {
 
     let albums: PlexMusicAlbum[]
     if (artistKey) {
-      // Get albums for specific artist using /children endpoint (small dataset, no pagination needed)
       const url = `${this.selectedServer.uri}/library/metadata/${artistKey}/children`
-      const responseData = await fetchJSON<{ MediaContainer?: { Metadata?: PlexMusicAlbum[] } }>(url, {
-        headers: {
-          'X-Plex-Token': this.selectedServer.accessToken,
-          Accept: 'application/json',
-        },
-      })
-      albums = responseData?.MediaContainer?.Metadata || []
+      albums = await this.paginatedPlexFetch<PlexMusicAlbum>(url)
     } else {
       // Get all albums in library — paginated
       const url = `${this.selectedServer.uri}/library/sections/${libraryKey}/all`
@@ -1441,17 +1445,9 @@ export class PlexProvider implements MediaProvider {
     // Request tracks with Media information included
     // Using includeFields to ensure we get all track data
     // Fetch tracks with includeMeta to get Mood and other tag data
-    const responseData = await fetchJSON<{ MediaContainer?: { Metadata?: PlexMusicTrack[] } }>(
-      buildUrl(`${this.selectedServer.uri}/library/metadata/${albumKey}/children`, { includeMeta: 1 }),
-      {
-        headers: {
-          'X-Plex-Token': this.selectedServer.accessToken,
-          Accept: 'application/json',
-        },
-      }
+    const tracks = await this.paginatedPlexFetch<PlexMusicTrack>(
+      `${this.selectedServer.uri}/library/metadata/${albumKey}/children`, { includeMeta: 1 }
     )
-
-    const tracks = responseData?.MediaContainer?.Metadata || []
     console.log(`[PlexProvider] Found ${tracks.length} tracks`)
 
     // Log first track to check if Media data is present
@@ -1477,9 +1473,8 @@ export class PlexProvider implements MediaProvider {
               }
             )
             const detailedTrack = detailData?.MediaContainer?.Metadata?.[0]
-            if (detailedTrack) {
-              detailedTracks.push(detailedTrack)
-            }
+            // Missing enrichment must not remove an observed track from the inventory.
+            detailedTracks.push(detailedTrack?.ratingKey === track.ratingKey ? detailedTrack : track)
           } catch (error) {
             console.warn(`[PlexProvider] Failed to fetch track ${track.ratingKey}:`, error)
             detailedTracks.push(track) // Use basic track data as fallback
