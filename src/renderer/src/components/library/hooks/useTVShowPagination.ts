@@ -35,7 +35,6 @@ export function useTVShowPagination({
   activeLibraryId,
   searchQuery,
 }: UseTVShowPaginationOptions): UseTVShowPaginationReturn {
-  const [totalEpisodeCount, setTotalEpisodeCount] = useState(0)
   const [tvSortBy, setTvSortByState] = useState<TVShowSortBy>('title')
   const tvSortByRef = useRef<TVShowSortBy>('title')
   const setTvSortBy = useCallback((sort: TVShowSortBy) => {
@@ -50,17 +49,16 @@ export function useTVShowPagination({
     setSelectedShowEpisodesLoading(false)
   }, [episodeScope])
 
-  const { items, setItems, totalCount, loading, load, loadMore } = usePagination<TVShowSummary>({
+  const { items, setItems, totalCount, counts, loading, load, loadMore } = usePagination<TVShowSummary, { totalCount: number; episodeCount: number }>({
     pageSize: LIBRARY_PAGE_SIZE,
-    fetchItems: async (filters) => {
-      const [shows, episodeCount] = await Promise.all([
-        window.electronAPI.getTVShows(filters),
+    fetchItems: (filters) => window.electronAPI.getTVShows(filters) as Promise<TVShowSummary[]>,
+    fetchCount: async (filters) => {
+      const [showCount, episodeCount] = await Promise.all([
+        window.electronAPI.countTV('shows', filters),
         window.electronAPI.countTV('episodes', filters),
       ])
-      setTotalEpisodeCount(episodeCount as number)
-      return shows as TVShowSummary[]
+      return { totalCount: showCount as number, episodeCount: episodeCount as number }
     },
-    fetchCount: (filters) => window.electronAPI.countTV('shows', filters) as Promise<number>,
     buildFilters: () => {
       const sortBy = tvSortByRef.current
       const sortOrder = getSortDirection(sortBy)
@@ -122,7 +120,7 @@ export function useTVShowPagination({
     paginatedShows: items,
     setPaginatedShows: setItems,
     totalShowCount: totalCount,
-    totalEpisodeCount,
+    totalEpisodeCount: counts?.episodeCount ?? 0,
     showsLoading: loading,
     tvSortBy, setTvSortBy,
     selectedShowEpisodes, setSelectedShowEpisodes, selectedShowEpisodesLoading,

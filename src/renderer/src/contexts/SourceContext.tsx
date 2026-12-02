@@ -132,13 +132,15 @@ export function SourceProvider({ children }: SourceProviderProps) {
   const [newItemCounts, setNewItemCounts] = useState<Map<string, number>>(new Map())
   const { addToast } = useToast()
   const hasShownStartupToast = useRef(false)
-  const beginRequest = useScopedRequests<'sources' | 'stats' | 'libraries' | 'connections'>(null)
+  const beginRequest = useScopedRequests<'sources' | 'stats' | 'libraries'>(null)
 
   // Library type availability (global + per-source)
   const [sourceLibraryTypes, setSourceLibraryTypes] = useState<Map<string, { movies: boolean; tv: boolean; music: boolean }>>(new Map())
 
   // Computed: active (enabled) sources
   const activeSources = sources.filter(s => s.is_enabled)
+  const enabledSourceKey = JSON.stringify(activeSources.map(s => s.source_id).sort())
+  const beginConnectionRequest = useScopedRequests<'connections'>(enabledSourceKey)
 
   // Set active source for server-based navigation
   const setActiveSource = useCallback((sourceId: string | null) => {
@@ -167,7 +169,8 @@ export function SourceProvider({ children }: SourceProviderProps) {
 
   // Check connection status for all enabled sources
   const checkAllConnections = useCallback(async () => {
-    const isCurrent = beginRequest('connections')
+    const isCurrent = beginConnectionRequest('connections')
+    if (!isCurrent()) return
     const enabledSources = sourcesRef.current.filter(s => s.is_enabled)
     const newStatus = new Map<string, boolean>()
 
@@ -183,7 +186,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
     )
 
     if (isCurrent()) setConnectionStatus(newStatus)
-  }, [beginRequest])
+  }, [beginConnectionRequest])
 
   // Load sources on mount
   useEffect(() => {
@@ -211,18 +214,13 @@ export function SourceProvider({ children }: SourceProviderProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Check connections when sources change and periodically
+  // Refresh immediately on enabled-source membership changes, then every five minutes.
   useEffect(() => {
-    if (sources.length > 0) {
-      // Check immediately
-      checkAllConnections()
-
-      // Check every 30 seconds
-      const interval = setInterval(checkAllConnections, 300000) // 5 minutes
-      return () => clearInterval(interval)
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sources.length])
+    void checkAllConnections()
+    if (enabledSourceKey === '[]') return
+    const interval = setInterval(checkAllConnections, 300000)
+    return () => clearInterval(interval)
+  }, [enabledSourceKey, checkAllConnections])
 
   // Auto-select first enabled source when sources load
   useEffect(() => {
@@ -245,7 +243,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
   }
 
   // Load stats
-  const loadStats = async () => {
+  const loadStats = useCallback(async () => {
     const isCurrent = beginRequest('stats')
     try {
       const sourceStats = await window.electronAPI.sourcesGetStats()
@@ -253,11 +251,11 @@ export function SourceProvider({ children }: SourceProviderProps) {
     } catch (err) {
       console.error('Failed to load stats:', err)
     }
-  }
+  }, [beginRequest])
 
   // Detect which library types are available from enabled sources
   // Runs all sources in parallel with a per-source timeout to avoid blocking on unreachable servers
-  const detectLibraryTypesFromList = async (sourceList: MediaSourceResponse[]) => {
+  const detectLibraryTypesFromList = useCallback(async (sourceList: MediaSourceResponse[]) => {
     const isCurrent = beginRequest('libraries')
     const unreachable: string[] = []
 
@@ -301,13 +299,12 @@ export function SourceProvider({ children }: SourceProviderProps) {
       return unreachable
     }
     return []
-  }
+  }, [beginRequest])
 
   // Public function to refresh library types (e.g., after toggling a library)
   const refreshLibraryTypes = useCallback(async () => {
     await detectLibraryTypesFromList(sourcesRef.current)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [beginRequest])
+  }, [detectLibraryTypesFromList])
 
   // Refresh sources from backend
   const refreshSources = useCallback(async () => {
@@ -320,10 +317,10 @@ export function SourceProvider({ children }: SourceProviderProps) {
       if (!isCurrent()) return
       setSources(sourceList)
       sourcesRef.current = sourceList
-      await loadStats()
-      if (!isCurrent()) return
-      // Detect library types immediately after loading sources
-      const unreachable = await detectLibraryTypesFromList(sourceList)
+      const [, unreachable] = await Promise.all([
+        loadStats(),
+        detectLibraryTypesFromList(sourceList),
+      ])
 
       // Show toast for unreachable sources on initial load
       if (isCurrent() && unreachable.length > 0 && !hasShownStartupToast.current) {
@@ -344,8 +341,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
     } finally {
       if (isCurrent()) setIsLoading(false)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [beginRequest])
+  }, [beginRequest, loadStats, detectLibraryTypesFromList, addToast])
 
   // Refresh source data when a scan completes (updates last_scan_at)
   useEffect(() => {
@@ -446,7 +442,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
         return next
       })
     }
-  }, [])
+  }, [loadStats])
 
   // Scan all enabled sources
   const scanAllSources = useCallback(async () => {
@@ -459,7 +455,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
       setIsScanning(false)
       setScanProgress(new Map())
     }
-  }, [])
+  }, [loadStats])
 
   // Stop current scan
   const stopScan = useCallback(async () => {
