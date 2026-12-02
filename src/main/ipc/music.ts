@@ -11,7 +11,8 @@ import { getMusicBrainzService, MusicBrainzReleaseDataNotFoundError } from '../s
 import { getSourceManager } from '../services/SourceManager'
 import { scanProviderMusic } from '../providers/utils/scanProviderMusic'
 import type { MusicTrack } from '../types/database'
-import { safeSend, getWindowFromEvent } from './utils/safeSend'
+import { getWindowFromEvent } from './utils/safeSend'
+import { emitLibraryUpdated } from './utils/libraryEvents'
 import { createProgressUpdater } from './utils/progressUpdater'
 import { validateInput, CompletenessFilterSchema, PositiveIntSchema, NonEmptyStringSchema, OptionalSourceIdSchema, SourceIdSchema, LibraryIdSchema, MusicFiltersSchema } from '../validation/schemas'
 import { z } from 'zod'
@@ -529,13 +530,12 @@ export function registerMusicHandlers(): void {
    * Fix the MusicBrainz match for an artist
    * Updates the artist's musicbrainz_id and re-runs completeness analysis
    */
-  createIpcHandlerWithEvent(IPC_CHANNELS.musicFixArtistMatch, async (event, artistId: unknown, musicbrainzId: unknown) => {
+  createIpcHandler(IPC_CHANNELS.musicFixArtistMatch, async (artistId: unknown, musicbrainzId: unknown) => {
     try {
       const validArtistId = validateInput(PositiveIntSchema, artistId, 'music:fixArtistMatch')
       const validMusicbrainzId = validateInput(NonEmptyStringSchema, musicbrainzId, 'music:fixArtistMatch')
       const db = getDatabase()
       const mbService = getMusicBrainzService()
-      const win = getWindowFromEvent(event)
 
       // Get the artist
       const artist = db.getMusicArtistById(validArtistId)
@@ -563,7 +563,7 @@ export function registerMusicHandlers(): void {
       await db.upsertArtistCompleteness(completeness)
 
       // Send library update for live refresh
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type: 'music' })
+      emitLibraryUpdated({ type: 'music' })
 
       return {
         success: true,
@@ -594,13 +594,12 @@ export function registerMusicHandlers(): void {
    * Fix the MusicBrainz match for an album
    * Updates the album's musicbrainz_id and re-runs track completeness analysis
    */
-  createIpcHandlerWithEvent(IPC_CHANNELS.musicFixAlbumMatch, async (event, albumId: unknown, musicbrainzReleaseGroupId: unknown) => {
+  createIpcHandler(IPC_CHANNELS.musicFixAlbumMatch, async (albumId: unknown, musicbrainzReleaseGroupId: unknown) => {
     try {
       const validAlbumId = validateInput(PositiveIntSchema, albumId, 'music:fixAlbumMatch')
       const validMusicbrainzReleaseGroupId = validateInput(NonEmptyStringSchema, musicbrainzReleaseGroupId, 'music:fixAlbumMatch')
       const db = getDatabase()
       const mbService = getMusicBrainzService()
-      const win = getWindowFromEvent(event)
 
       // Get the album
       const album = db.getMusicAlbumById(validAlbumId)
@@ -629,7 +628,7 @@ export function registerMusicHandlers(): void {
       }
 
       // Send library update for live refresh
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type: 'music' })
+      emitLibraryUpdated({ type: 'music' })
 
       return {
         success: true,

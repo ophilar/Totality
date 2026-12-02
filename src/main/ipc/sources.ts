@@ -20,6 +20,7 @@ import type { ProviderType } from '../providers/base/MediaProvider'
 import type { KodiLocalProvider } from '../providers/kodi/KodiLocalProvider'
 import { KodiMySQLProvider } from '../providers/kodi/KodiMySQLProvider'
 import { safeSend, getWindowFromEvent } from './utils/safeSend'
+import { emitLibraryUpdated } from './utils/libraryEvents'
 import { getErrorMessage } from './utils'
 import { createProgressUpdater } from './utils/progressUpdater'
 import {
@@ -242,7 +243,7 @@ export function registerSourceHandlers(): void {
   /**
    * Toggle a library's enabled status
    */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesToggleLibrary, async (event, sourceId: unknown, libraryId: unknown, enabled: unknown) => {
+  createIpcHandler(IPC_CHANNELS.sourcesToggleLibrary, async (sourceId: unknown, libraryId: unknown, enabled: unknown) => {
     try {
       const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:toggleLibrary')
       const validLibraryId = validateInput(SourceIdSchema, libraryId, 'sources:toggleLibrary')
@@ -252,8 +253,7 @@ export function registerSourceHandlers(): void {
       await db.toggleLibrary(validSourceId, validLibraryId, validEnabled)
 
       // Notify renderer that library settings changed
-      const win = getWindowFromEvent(event)
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type: 'libraryToggle', sourceId: validSourceId, libraryId: validLibraryId, enabled: validEnabled })
+      emitLibraryUpdated({ type: 'libraryToggle', sourceId: validSourceId, libraryId: validLibraryId, enabled: validEnabled })
 
       return { success: true }
     } catch (error: unknown) {

@@ -14,8 +14,9 @@ import { getErrorMessage } from './utils/errorUtils'
  * - Activity logging
  */
 
-import { BrowserWindow } from 'electron'
+import type { BrowserWindow } from 'electron'
 import { safeSend } from '../ipc/utils/safeSend'
+import { emitLibraryUpdated } from '../ipc/utils/libraryEvents'
 import { emitNotificationCreated } from '../ipc/utils/notificationEmitter'
 import { getSourceManager } from './SourceManager'
 import { blocksSourceTask } from './utils/sourceMutationGate'
@@ -1645,7 +1646,7 @@ export class TaskQueueService {
    * Called after completeness tasks complete to refresh MediaBrowser
    */
   private sendLibraryUpdated(type: 'media' | 'music' = 'media'): void {
-    safeSend(BrowserWindow.getAllWindows(), IPC_CHANNELS.libraryUpdated, { type })
+    emitLibraryUpdated({ type })
   }
 
   private generateId(): string {

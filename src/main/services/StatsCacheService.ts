@@ -1,6 +1,4 @@
-import { IPC_CHANNELS } from '../../shared/ipcChannels'
-import { BrowserWindow } from 'electron'
-import { safeSend } from '@main/ipc/utils/safeSend'
+import { emitLibraryUpdated } from '../ipc/utils/libraryEvents'
 
 export class StatsCacheService {
   private generation = 0
@@ -45,7 +43,7 @@ export class StatsCacheService {
     this.musicCompleteness.clear()
 
     // Notify all open UI windows reactively via library:updated
-    safeSend(BrowserWindow.getAllWindows(), IPC_CHANNELS.libraryUpdated, { type: 'stats-cache-invalidated' })
+    emitLibraryUpdated({ type: 'stats-cache-invalidated' })
   }
 }
 

@@ -32,6 +32,7 @@ import { scanProviderMusic } from '../providers/utils/scanProviderMusic'
 import { getSupportedProviders } from '../providers/ProviderFactory'
 import type { ScanResult } from '../providers/base/MediaProvider'
 import { safeSend } from '../ipc/utils/safeSend'
+import { emitLibraryUpdated } from '../ipc/utils/libraryEvents'
 import { emitNotificationCreated } from '../ipc/utils/notificationEmitter'
 import {
   MonitoringConfig,
@@ -778,10 +779,10 @@ export class LiveMonitoringService {
         return libType !== 'music'
       })
       if (hasMediaChanges) {
-        this.sendToRenderer('library:updated', { type: 'media' })
+        emitLibraryUpdated({ type: 'media' })
       }
       if (hasMusicChanges) {
-        this.sendToRenderer('library:updated', { type: 'music' })
+        emitLibraryUpdated({ type: 'music' })
       }
     }
 
@@ -1098,14 +1099,14 @@ export class LiveMonitoringService {
           .map(l => l.libraryType)
       )
       if (libraryTypes.has('movie') || libraryTypes.has('show')) {
-        this.sendToRenderer('library:updated', { type: 'media' })
+        emitLibraryUpdated({ type: 'media' })
       }
       if (libraryTypes.has('music')) {
-        this.sendToRenderer('library:updated', { type: 'music' })
+        emitLibraryUpdated({ type: 'music' })
       }
       // Fallback: if we can't determine type, emit media
       if (!libraryTypes.has('movie') && !libraryTypes.has('show') && !libraryTypes.has('music')) {
-        this.sendToRenderer('library:updated', { type: 'media' })
+        emitLibraryUpdated({ type: 'media' })
       }
     }
 
@@ -1249,7 +1250,7 @@ export class LiveMonitoringService {
       }
 
       console.log(`[LiveMonitoring] Music quality analysis complete for ${libraryName}`)
-      this.sendToRenderer('library:updated', { type: 'music' })
+      emitLibraryUpdated({ type: 'music' })
     }
 
     doAnalysis().catch(err => {
@@ -1319,7 +1320,7 @@ export class LiveMonitoringService {
       }
 
       // Emit library updated so dashboard refreshes
-      this.sendToRenderer('library:updated', { type: 'media' })
+      emitLibraryUpdated({ type: 'media' })
     }
 
     doAnalysis().catch(err => {
