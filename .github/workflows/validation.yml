@@ -3,7 +3,7 @@ name: Validation
 on:
   push:
     branches:
-      - '0.9.0'
+      - 'maintenance/0.9.0-tar8-security'
     paths:
       - 'src/**'
       - 'scripts/**'
@@ -35,6 +35,21 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      - name: Resolve patched tar major and audit
+        shell: pwsh
+        run: |
+          Copy-Item package-lock.json "$env:RUNNER_TEMP/original-lock.json"
+          npm view tar versions --json
+          npm pkg set "overrides.tar=^8.0.2"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm install --package-lock-only --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm audit --audit-level=high
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Export resolver-produced lockfile delta
+        shell: pwsh
+        run: |
+          node -e "const fs=require('fs'); const before=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/original-lock.json')); const after=JSON.parse(fs.readFileSync('package-lock.json')); const delta={remove:Object.keys(before.packages).filter(k=>!(k in after.packages)),change:Object.entries(after.packages).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(before.packages[k]))}; const emit=(kind,obj)=>{const s=JSON.stringify(obj); for(let i=0;i<s.length;i+=4000) console.log('RESOLVED_'+kind+'_'+i+' '+s.slice(i,i+4000));}; emit('MANIFEST',JSON.parse(fs.readFileSync('package.json'))); emit('DELTA',delta);"
       - id: install
         run: npm ci
       - run: npm run build
