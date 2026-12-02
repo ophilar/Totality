@@ -1,5 +1,3 @@
-export type LibraryLoadKind = 'libraries' | 'stats' | 'completeness' | 'music' | 'musicCompleteness'
-
 /** A request is current only within its original scope and loader generation. */
 export function beginScopedRequest<K>(
   currentScope: { current: Map<K, number> },

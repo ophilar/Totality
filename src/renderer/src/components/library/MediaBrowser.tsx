@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { beginScopedRequest, type LibraryLoadKind } from './hooks/scopedRequest'
+import { useScopedRequests } from './hooks/useScopedRequests'
 import { createPortal } from 'react-dom'
 import { SETTING_KEYS } from '../../../../shared/settingKeys'
 import { MediaDetails } from './MediaDetails'
@@ -83,11 +83,7 @@ export function MediaBrowser({
   isTablet = false,
 }: MediaBrowserProps) {
   const { sources, activeSourceId, scanProgress, setActiveSource, markLibraryAsNew } = useSources()
-  const requestScope = useMemo(() => new Map<LibraryLoadKind, number>(), [activeSourceId])
-  const currentRequestScope = useRef(requestScope)
-  currentRequestScope.current = requestScope
-  const beginLibraryLoad = useCallback((kind: LibraryLoadKind) =>
-    beginScopedRequest(currentRequestScope, requestScope, kind), [requestScope])
+  const beginLibraryLoad = useScopedRequests<'libraries' | 'stats' | 'completeness' | 'music' | 'musicCompleteness'>(activeSourceId)
   const { addToast } = useToast()
   const reportViewPreferenceError = useCallback((error: unknown) => {
     addToast({ type: 'error', title: 'View preference failed', message: error instanceof Error ? error.message : String(error) })
