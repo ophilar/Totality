@@ -3,18 +3,19 @@ import { useScopedRequests } from './useScopedRequests'
 
 export const LIBRARY_PAGE_SIZE = 10_000
 
-interface UsePaginationOptions<T> {
+interface UsePaginationOptions<T, C> {
   pageSize: number
   fetchItems: (filters: Record<string, unknown>) => Promise<T[]>
-  fetchCount: (filters: Record<string, unknown>) => Promise<number>
+  fetchCount: (filters: Record<string, unknown>) => Promise<C>
   buildFilters: () => Record<string, unknown>
   deps: unknown[]
 }
 
-interface UsePaginationReturn<T> {
+interface UsePaginationReturn<T, C> {
   items: T[]
   setItems: React.Dispatch<React.SetStateAction<T[]>>
   totalCount: number
+  counts: C | null
   loading: boolean
   load: (reset?: boolean, startOffset?: number) => Promise<void>
   loadMore: () => void
@@ -27,15 +28,16 @@ interface UsePaginationReturn<T> {
  * Handles loading guard, request staleness detection, offset tracking,
  * and reset/append logic. Callers provide fetch functions and filter builders.
  */
-export function usePagination<T>({
+export function usePagination<T, C extends number | { totalCount: number } = number>({
   pageSize,
   fetchItems,
   fetchCount,
   buildFilters,
   deps,
-}: UsePaginationOptions<T>): UsePaginationReturn<T> {
+}: UsePaginationOptions<T, C>): UsePaginationReturn<T, C> {
   const [items, setItems] = useState<T[]>([])
-  const [totalCount, setTotalCount] = useState(0)
+  const [counts, setCounts] = useState<C | null>(null)
+  const totalCount = typeof counts === 'number' ? counts : counts?.totalCount ?? 0
   const [loading, setLoading] = useState(false)
   const [currentStartOffset, setCurrentStartOffset] = useState(0)
   const loadingRef = useRef(false)
@@ -79,7 +81,7 @@ export function usePagination<T>({
         setItems(prev => [...prev, ...fetchedItems])
         offsetRef.current = offset + pageSize
       }
-      setTotalCount(count)
+      setCounts(count)
     } catch (err) {
       console.warn('Failed to load paginated items:', err)
     } finally {
@@ -97,5 +99,5 @@ export function usePagination<T>({
     }
   }, [totalCount, loading, load])
 
-  return { items, setItems, totalCount, loading, load, loadMore, startOffset: currentStartOffset }
+  return { items, setItems, totalCount, counts, loading, load, loadMore, startOffset: currentStartOffset }
 }
