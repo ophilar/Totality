@@ -1388,6 +1388,15 @@ describe('BetterSQLiteService — Music', () => {
     expect(service.countMusicTracks(tracks)).toBe(1)
   })
 
+  it('removes newly orphaned artist completeness in the same scoped cleanup', () => {
+    service.upsertMusicArtist(makeMusicArtist())
+    const db = (service as any).db
+    db.prepare("INSERT INTO artist_completeness (artist_name) VALUES ('Test Artist')").run()
+    expect(service.cleanupOrphanedMusicData('src-1')).toBeGreaterThan(0)
+    expect(service.getArtistCompleteness('Test Artist')).toBeNull()
+    expect(service.cleanupOrphanedMusicData('src-1')).toBe(0)
+  })
+
   it('getMusicStats returns correct counts', () => {
     service.upsertMusicArtist(makeMusicArtist())
     service.upsertMusicAlbum(makeMusicAlbum())
@@ -1465,6 +1474,20 @@ describe('BetterSQLiteService — Wishlist', () => {
     expect(id).toBeGreaterThan(0)
     const items = service.getWishlistItems({})
     expect(items.some((i: any) => i.title === 'Wanted Movie' && i.status === 'active')).toBe(true)
+  })
+
+  it('deduplicates media upgrades across single and bulk insertion paths', () => {
+    const mediaId = service.upsertMediaItem(makeMediaItem())
+    const item = { title: 'Upgrade', media_type: 'movie' as const, reason: 'upgrade' as const, media_item_id: mediaId }
+    expect(service.addWishlistItemsBulk([item, item])).toBe(1)
+    expect(service.addWishlistItem(item)).toBe(-1)
+    expect(service.getWishlistItems({}).filter(row => row.media_item_id === mediaId)).toHaveLength(1)
+  })
+
+  it('preserves bulk poster backfill on an existing TMDB wishlist item', () => {
+    const id = service.addWishlistItem({ title: 'Wanted', tmdb_id: '42' })
+    expect(service.addWishlistItemsBulk([{ title: 'Wanted', tmdb_id: '42', poster_url: 'poster.jpg' }])).toBe(0)
+    expect(service.getWishlistItemById(id)?.poster_url).toBe('poster.jpg')
   })
 
   it('getWishlistItems filters by status', () => {

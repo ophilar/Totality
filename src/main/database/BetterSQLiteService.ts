@@ -2331,24 +2331,7 @@ export class BetterSQLiteService {
         `).run().changes
       } catch (e) { console.warn('[BetterSQLite] Cleanup warning:', e) }
 
-      // Clean up orphaned music data
-      try {
-        cleaned += db.prepare(
-          'DELETE FROM music_albums WHERE id NOT IN (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL)'
-        ).run().changes
-        cleaned += db.prepare(
-          'DELETE FROM music_artists WHERE id NOT IN (SELECT DISTINCT artist_id FROM music_tracks WHERE artist_id IS NOT NULL)'
-        ).run().changes
-        cleaned += db.prepare(
-          'DELETE FROM music_quality_scores WHERE album_id NOT IN (SELECT id FROM music_albums)'
-        ).run().changes
-        cleaned += db.prepare(
-          'DELETE FROM album_completeness WHERE album_id NOT IN (SELECT id FROM music_albums)'
-        ).run().changes
-        cleaned += db.prepare(
-          'DELETE FROM artist_completeness WHERE artist_name NOT IN (SELECT name FROM music_artists)'
-        ).run().changes
-      } catch (e) { console.warn('[BetterSQLite] Cleanup warning:', e) }
+      cleaned += this.cleanupOrphanedMusicData()
 
       if (cleaned > 0) {
         console.log(`[BetterSQLite] Cleaned up ${cleaned} orphaned rows`)
@@ -2507,49 +2490,33 @@ export class BetterSQLiteService {
   cleanupOrphanedMusicData(sourceId?: string): number {
     if (!this.db) throw new Error('Database not initialized')
 
-    let cleaned = 0
-
-    // Delete music quality scores for albums that no longer exist
-    cleaned += this.db.prepare(
-      'DELETE FROM music_quality_scores WHERE album_id NOT IN (SELECT id FROM music_albums)'
-    ).run().changes
-
-    // Delete album completeness for albums that no longer exist
-    cleaned += this.db.prepare(
-      'DELETE FROM album_completeness WHERE album_id NOT IN (SELECT id FROM music_albums)'
-    ).run().changes
-
-    // Delete artist completeness for artists that no longer exist
-    cleaned += this.db.prepare(
-      'DELETE FROM artist_completeness WHERE artist_name NOT IN (SELECT name FROM music_artists)'
-    ).run().changes
-
-    // Delete albums with 0 tracks (parameterized, no string interpolation)
-    if (sourceId) {
-      cleaned += this.db.prepare(
-        'DELETE FROM music_albums WHERE source_id = ? AND id NOT IN (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL)'
-      ).run(sourceId).changes
-    } else {
-      cleaned += this.db.prepare(
-        'DELETE FROM music_albums WHERE id NOT IN (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL)'
+    const db = this.db
+    const cleaned = db.transaction(() => {
+      let count = 0
+      // Remove empty parents first so the same transaction also clears their derived rows.
+      const sourcePredicate = sourceId ? 'source_id = ? AND ' : ''
+      const params = sourceId ? [sourceId] : []
+      count += db.prepare(
+        `DELETE FROM music_albums WHERE ${sourcePredicate}id NOT IN (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL)`
+      ).run(...params).changes
+      count += db.prepare(
+        `DELETE FROM music_artists WHERE ${sourcePredicate}id NOT IN (SELECT DISTINCT artist_id FROM music_tracks WHERE artist_id IS NOT NULL)`
+      ).run(...params).changes
+      count += db.prepare(
+        'DELETE FROM music_quality_scores WHERE album_id NOT IN (SELECT id FROM music_albums)'
       ).run().changes
-    }
-
-    // Delete artists with 0 tracks (parameterized)
-    if (sourceId) {
-      cleaned += this.db.prepare(
-        'DELETE FROM music_artists WHERE source_id = ? AND id NOT IN (SELECT DISTINCT artist_id FROM music_tracks WHERE artist_id IS NOT NULL)'
-      ).run(sourceId).changes
-    } else {
-      cleaned += this.db.prepare(
-        'DELETE FROM music_artists WHERE id NOT IN (SELECT DISTINCT artist_id FROM music_tracks WHERE artist_id IS NOT NULL)'
+      count += db.prepare(
+        'DELETE FROM album_completeness WHERE album_id NOT IN (SELECT id FROM music_albums)'
       ).run().changes
-    }
+      count += db.prepare(
+        'DELETE FROM artist_completeness WHERE artist_name NOT IN (SELECT name FROM music_artists)'
+      ).run().changes
+      return count
+    })()
 
     if (cleaned > 0) {
       console.log(`[BetterSQLite] Cleaned up ${cleaned} orphaned music rows`)
     }
-
     return cleaned
   }
 
@@ -5151,15 +5118,8 @@ export class BetterSQLiteService {
   /**
    * Add wishlist item
    */
-  addWishlistItem(item: Partial<WishlistItem>): number {
-    if (!this.db) throw new Error('Database not initialized')
-
-    // Skip if already exists (same logic as addWishlistItemsBulk)
-    if (item.tmdb_id && this.wishlistItemExists(item.tmdb_id)) return -1
-    if (item.musicbrainz_id && this.wishlistItemExists(undefined, item.musicbrainz_id)) return -1
-    if (item.media_item_id && this.wishlistItemExists(undefined, undefined, item.media_item_id)) return -1
-
-    const stmt = this.db.prepare(`
+  private prepareWishlistInsert() {
+    return this.db!.prepare(`
       INSERT INTO wishlist_items (
         media_type, title, subtitle, year, reason,
         tmdb_id, imdb_id, musicbrainz_id, series_title,
@@ -5170,6 +5130,12 @@ export class BetterSQLiteService {
         media_item_id, added_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
     `)
+  }
+
+  private insertWishlistItem(stmt: Database.Statement, item: Partial<WishlistItem>): number {
+    if (item.tmdb_id && this.wishlistItemExists(item.tmdb_id)) return -1
+    if (item.musicbrainz_id && this.wishlistItemExists(undefined, item.musicbrainz_id)) return -1
+    if (item.media_item_id && this.wishlistItemExists(undefined, undefined, item.media_item_id)) return -1
 
     const result = stmt.run(
       item.media_type || 'movie',
@@ -5201,72 +5167,34 @@ export class BetterSQLiteService {
     return Number(result.lastInsertRowid)
   }
 
+  addWishlistItem(item: Partial<WishlistItem>): number {
+    if (!this.db) throw new Error('Database not initialized')
+    return this.db.transaction(() => this.insertWishlistItem(this.prepareWishlistInsert(), item))()
+  }
+
   /**
-   * Add multiple wishlist items in bulk
+   * Add multiple wishlist items in bulk, preserving missing-poster backfill.
    */
   addWishlistItemsBulk(items: Partial<WishlistItem>[]): number {
     if (!this.db) throw new Error('Database not initialized')
     if (items.length === 0) return 0
 
-    let added = 0
-
-    const insertStmt = this.db.prepare(`
-      INSERT INTO wishlist_items (
-        media_type, title, subtitle, year, reason,
-        tmdb_id, imdb_id, musicbrainz_id, series_title,
-        season_number, episode_number, collection_name,
-        artist_name, album_title, poster_url, priority, notes,
-        status, current_quality_tier, current_quality_level,
-        current_resolution, current_video_codec, current_audio_codec,
-        media_item_id, added_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-    `)
-
+    const insertStmt = this.prepareWishlistInsert()
     const updatePosterStmt = this.db.prepare(
-      'UPDATE wishlist_items SET poster_url = ?, updated_at = datetime(\'now\') WHERE tmdb_id = ? AND (poster_url IS NULL OR poster_url = \'\')'
+      "UPDATE wishlist_items SET poster_url = ?, updated_at = datetime('now') WHERE tmdb_id = ? AND (poster_url IS NULL OR poster_url = '')"
     )
 
-    const insertMany = this.db.transaction((items: Partial<WishlistItem>[]) => {
+    return this.db.transaction(() => {
+      let added = 0
       for (const item of items) {
-        // If already exists, update poster if missing then skip insert
-        if (item.tmdb_id && this.wishlistItemExists(item.tmdb_id)) {
-          if (item.poster_url) updatePosterStmt.run(item.poster_url, item.tmdb_id)
+        if (item.tmdb_id && item.poster_url && this.wishlistItemExists(item.tmdb_id)) {
+          updatePosterStmt.run(item.poster_url, item.tmdb_id)
           continue
         }
-        if (item.musicbrainz_id && this.wishlistItemExists(undefined, item.musicbrainz_id)) continue
-
-        insertStmt.run(
-          item.media_type || 'movie',
-          item.title || '',
-          item.subtitle || null,
-          item.year || null,
-          item.reason || 'missing',
-          item.tmdb_id || null,
-          item.imdb_id || null,
-          item.musicbrainz_id || null,
-          item.series_title || null,
-          item.season_number || null,
-          item.episode_number || null,
-          item.collection_name || null,
-          item.artist_name || null,
-          item.album_title || null,
-          item.poster_url || null,
-          item.priority || 3,
-          item.notes || null,
-          item.status || 'active',
-          item.current_quality_tier || null,
-          item.current_quality_level || null,
-          item.current_resolution || null,
-          item.current_video_codec || null,
-          item.current_audio_codec || null,
-          item.media_item_id || null
-        )
-        added++
+        if (this.insertWishlistItem(insertStmt, item) !== -1) added++
       }
-    })
-
-    insertMany(items)
-    return added
+      return added
+    })()
   }
 
   /**
