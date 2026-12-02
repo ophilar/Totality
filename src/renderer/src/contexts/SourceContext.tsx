@@ -8,6 +8,7 @@
 
 import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react'
 import { useToast } from './ToastContext'
+import { useScopedRequests } from '../components/library/hooks/useScopedRequests'
 import type {
   MediaSourceResponse,
   MediaLibraryResponse,
@@ -131,6 +132,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
   const [newItemCounts, setNewItemCounts] = useState<Map<string, number>>(new Map())
   const { addToast } = useToast()
   const hasShownStartupToast = useRef(false)
+  const beginRequest = useScopedRequests<'sources' | 'stats' | 'libraries' | 'connections'>(null)
 
   // Library type availability (global + per-source)
   const [sourceLibraryTypes, setSourceLibraryTypes] = useState<Map<string, { movies: boolean; tv: boolean; music: boolean }>>(new Map())
@@ -165,6 +167,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
 
   // Check connection status for all enabled sources
   const checkAllConnections = useCallback(async () => {
+    const isCurrent = beginRequest('connections')
     const enabledSources = sourcesRef.current.filter(s => s.is_enabled)
     const newStatus = new Map<string, boolean>()
 
@@ -179,8 +182,8 @@ export function SourceProvider({ children }: SourceProviderProps) {
       })
     )
 
-    setConnectionStatus(newStatus)
-  }, [])
+    if (isCurrent()) setConnectionStatus(newStatus)
+  }, [beginRequest])
 
   // Load sources on mount
   useEffect(() => {
@@ -243,9 +246,10 @@ export function SourceProvider({ children }: SourceProviderProps) {
 
   // Load stats
   const loadStats = async () => {
+    const isCurrent = beginRequest('stats')
     try {
       const sourceStats = await window.electronAPI.sourcesGetStats()
-      setStats(sourceStats)
+      if (isCurrent()) setStats(sourceStats)
     } catch (err) {
       console.error('Failed to load stats:', err)
     }
@@ -254,6 +258,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
   // Detect which library types are available from enabled sources
   // Runs all sources in parallel with a per-source timeout to avoid blocking on unreachable servers
   const detectLibraryTypesFromList = async (sourceList: MediaSourceResponse[]) => {
+    const isCurrent = beginRequest('libraries')
     const unreachable: string[] = []
 
     const enabledSources = sourceList.filter(s => s.is_enabled)
@@ -291,30 +296,37 @@ export function SourceProvider({ children }: SourceProviderProps) {
       perSource.set(source.source_id, srcTypes)
     }
 
-    setSourceLibraryTypes(perSource)
-
-    return unreachable
+    if (isCurrent()) {
+      setSourceLibraryTypes(perSource)
+      return unreachable
+    }
+    return []
   }
 
   // Public function to refresh library types (e.g., after toggling a library)
   const refreshLibraryTypes = useCallback(async () => {
-    await detectLibraryTypesFromList(sources)
-  }, [sources])
+    await detectLibraryTypesFromList(sourcesRef.current)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [beginRequest])
 
   // Refresh sources from backend
   const refreshSources = useCallback(async () => {
+    const isCurrent = beginRequest('sources')
     setIsLoading(true)
     setError(null)
 
     try {
       const sourceList = await window.electronAPI.sourcesList()
+      if (!isCurrent()) return
       setSources(sourceList)
+      sourcesRef.current = sourceList
       await loadStats()
+      if (!isCurrent()) return
       // Detect library types immediately after loading sources
       const unreachable = await detectLibraryTypesFromList(sourceList)
 
       // Show toast for unreachable sources on initial load
-      if (unreachable.length > 0 && !hasShownStartupToast.current) {
+      if (isCurrent() && unreachable.length > 0 && !hasShownStartupToast.current) {
         hasShownStartupToast.current = true
         const names = unreachable.join(', ')
         addToast({
@@ -327,13 +339,13 @@ export function SourceProvider({ children }: SourceProviderProps) {
         })
       }
     } catch (err: unknown) {
-      setError((err as Error).message || 'Failed to load sources')
+      if (isCurrent()) setError((err as Error).message || 'Failed to load sources')
       console.error('Failed to refresh sources:', err)
     } finally {
-      setIsLoading(false)
+      if (isCurrent()) setIsLoading(false)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [beginRequest])
 
   // Refresh source data when a scan completes (updates last_scan_at)
   useEffect(() => {
