@@ -7,6 +7,7 @@ import {
   applyCollectionFilters,
   applySeriesFilters,
   applyArtistFilters,
+  summarizeMusic,
 } from '../../src/renderer/src/utils/completenessFilters'
 import type { MovieCollectionData, SeriesCompletenessData, ArtistCompletenessData } from '../../src/renderer/src/components/library/types'
 
@@ -245,6 +246,17 @@ describe('completenessFilters', () => {
       missing_eps: JSON.stringify([{ musicbrainz_id: 'e1' }]),
       completeness_percentage: 55,
     }
+
+    it('derives weighted music summaries from filtered records and inclusion settings', () => {
+      const artist = applyArtistFilters(baseArtist, new Set(['mbid-123:a1']), true, true)
+      expect(summarizeMusic([artist], 3, true, true)).toEqual({
+        totalArtists: 3, analyzedArtists: 1, completeArtists: 0, incompleteArtists: 1,
+        totalMissingAlbums: 4, averageCompleteness: 65,
+      })
+      expect(summarizeMusic([artist], 3, false, false).averageCompleteness).toBe(75)
+      expect(summarizeMusic([artist], 3, false, false).totalMissingAlbums).toBe(1)
+      expect(summarizeMusic([], undefined, true, true).analyzedArtists).toBe(0)
+    })
 
     it('excludes albums by key', () => {
       const excluded = new Set(['mbid-123:a1'])

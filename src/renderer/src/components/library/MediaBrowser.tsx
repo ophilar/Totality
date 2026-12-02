@@ -40,7 +40,7 @@ import { LIBRARY_PAGE_SIZE, usePagination } from './hooks/usePagination'
 import {
   emitDismissUpgrade,
 } from '../../utils/dismissEvents'
-import { applyCollectionFilters, applySeriesFilters, buildTheatricalCutoff, summarizeCollections, summarizeSeries } from '../../utils/completenessFilters'
+import { applyCollectionFilters, applySeriesFilters, buildTheatricalCutoff, summarizeCollections, summarizeSeries, applyArtistFilters, summarizeMusic } from '../../utils/completenessFilters'
 
 // Import types from shared types file
 import type {
@@ -54,7 +54,6 @@ import type {
   LibraryStats,
   SeriesCompletenessData,
   MovieCollectionData,
-  MusicCompletenessStats,
   ArtistCompletenessData,
   AlbumCompletenessData,
   MediaBrowserProps,
@@ -291,12 +290,15 @@ export function MediaBrowser({
   const [completenessLoaded, setCompletenessLoaded] = useState(false)
   const seriesStats = useMemo(() => completenessLoaded ? summarizeSeries(seriesCompleteness.values()) : null, [completenessLoaded, seriesCompleteness])
   const collectionStats = useMemo(() => completenessLoaded ? summarizeCollections(movieCollections) : null, [completenessLoaded, movieCollections])
-  const [musicCompletenessStats, setMusicCompletenessStats] = useState<MusicCompletenessStats | null>(null)
+  const [musicCompletenessLoaded, setMusicCompletenessLoaded] = useState(false)
   const [artistCompleteness, setArtistCompleteness] = useState<Map<string, ArtistCompletenessData>>(new Map())
   const [allAlbumCompleteness, setAllAlbumCompleteness] = useState<Map<number, AlbumCompletenessData>>(new Map())
   // EP/Singles inclusion settings (for real-time filtering)
   const [includeEps, setIncludeEps] = useState(true)
   const [includeSingles, setIncludeSingles] = useState(true)
+  const musicCompletenessStats = useMemo(() => musicCompletenessLoaded
+    ? summarizeMusic(artistCompleteness.values(), musicStats?.totalArtists, includeEps, includeSingles)
+    : null, [musicCompletenessLoaded, artistCompleteness, musicStats, includeEps, includeSingles])
   // isAnalyzing, analysisProgress, analysisType, tmdbApiKeySet, analysis handlers: see useAnalysisManager hook below
 
   // Collection modal state + helpers (extracted hook)
@@ -715,93 +717,31 @@ export function MediaBrowser({
     selectedMissingItem, setSelectedMissingItem, addToast,
   })
 
-  // Load music completeness data
-  // Optional overrides allow callers to pass fresh EP/Singles values to avoid stale state
-  const loadMusicCompletenessData = async (overrideEps?: boolean, overrideSingles?: boolean) => {
+  // Load source-scoped artist completeness and the existing album inventory.
+  const loadMusicCompletenessData = async () => {
     const isCurrent = beginLibraryLoad('musicCompleteness')
     if (!isCurrent()) return
     try {
-      const [completenessData, albumExclusions, albumCompletenessData, freshStats] = await Promise.all([
-        window.electronAPI.musicGetAllArtistCompleteness() as Promise<ArtistCompletenessData[]>,
+      const [completenessData, albumExclusions, albumCompletenessData] = await Promise.all([
+        window.electronAPI.musicGetAllArtistCompleteness(activeSourceId || undefined) as Promise<ArtistCompletenessData[]>,
         window.electronAPI.getExclusions('artist_album'),
         window.electronAPI.musicListAlbumCompleteness('all') as Promise<AlbumCompletenessData[]>,
-        window.electronAPI.musicGetStats(activeSourceId || undefined) as Promise<MusicStats | null>,
       ])
       if (!isCurrent()) return
 
-      // Build exclusion lookup set (by musicbrainz_id stored as ref_key)
-      const excludedAlbumIds = new Set(albumExclusions.map((e: { reference_key: string | null }) => e.reference_key ?? null))
-
-      // Filter excluded albums from missing lists
-      const filterMissingJson = (json: string | undefined): string => {
+      const exclusions = new Set(albumExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
+      const completenessMap = new Map<string, ArtistCompletenessData>()
+      for (const artist of completenessData) {
         try {
-          const parsed = JSON.parse(json || '[]') as Array<{ musicbrainz_id?: string }>
-          return JSON.stringify(parsed.filter(item => !excludedAlbumIds.has(item.musicbrainz_id ?? null)))
+          completenessMap.set(artist.artist_name, applyArtistFilters(artist, exclusions, true, true))
         } catch (error) {
           console.error('[MediaBrowser] Invalid artist completeness data:', error)
-          return json || '[]'
+          completenessMap.set(artist.artist_name, artist)
         }
       }
-
-      // Index by artist name, filtering exclusions
-      const completenessMap = new Map<string, ArtistCompletenessData>()
-      completenessData.forEach(c => {
-        completenessMap.set(c.artist_name, {
-          ...c,
-          missing_albums: filterMissingJson(c.missing_albums),
-          missing_eps: filterMissingJson(c.missing_eps),
-          missing_singles: filterMissingJson(c.missing_singles),
-        })
-      })
       setArtistCompleteness(completenessMap)
-
-      // Load album completeness data
-      const albumCompletenessMap = new Map<number, AlbumCompletenessData>()
-      albumCompletenessData.forEach(c => {
-        albumCompletenessMap.set(c.album_id, c)
-      })
-      setAllAlbumCompleteness(albumCompletenessMap)
-
-      // Calculate stats with real-time EP/Singles filtering
-      const effectiveEps = overrideEps ?? includeEps
-      const effectiveSingles = overrideSingles ?? includeSingles
-      const totalArtists = freshStats?.totalArtists ?? completenessData.length
-      const analyzedArtists = completenessData.length
-
-      // Recalculate completeness from raw counts using current settings
-      let completeArtists = 0
-      let totalMissingAlbums = 0
-      let totalPctSum = 0
-      for (const c of completenessData) {
-        const totalItems = (c.total_albums || 0) * 3
-          + (effectiveEps ? (c.total_eps || 0) * 2 : 0)
-          + (effectiveSingles ? (c.total_singles || 0) : 0)
-        const ownedItems = (c.owned_albums || 0) * 3
-          + (effectiveEps ? (c.owned_eps || 0) * 2 : 0)
-          + (effectiveSingles ? (c.owned_singles || 0) : 0)
-        const pct = totalItems > 0 ? Math.round((ownedItems / totalItems) * 100) : 100
-        totalPctSum += pct
-        if (pct >= 100) completeArtists++
-
-        const missingAlbumCount = Math.max(0, (c.total_albums || 0) - (c.owned_albums || 0))
-        const missingEpCount = effectiveEps ? Math.max(0, (c.total_eps || 0) - (c.owned_eps || 0)) : 0
-        const missingSingleCount = effectiveSingles ? Math.max(0, (c.total_singles || 0) - (c.owned_singles || 0)) : 0
-        totalMissingAlbums += missingAlbumCount + missingEpCount + missingSingleCount
-      }
-      const incompleteArtists = analyzedArtists - completeArtists
-
-      const avgCompleteness = analyzedArtists > 0
-        ? Math.round(totalPctSum / analyzedArtists)
-        : 0
-
-      setMusicCompletenessStats({
-        totalArtists,
-        analyzedArtists,
-        completeArtists,
-        incompleteArtists,
-        totalMissingAlbums,
-        averageCompleteness: avgCompleteness,
-      })
+      setAllAlbumCompleteness(new Map(albumCompletenessData.map(c => [c.album_id, c])))
+      setMusicCompletenessLoaded(true)
     } catch (err) {
       console.warn('Failed to load music completeness data:', err)
     }

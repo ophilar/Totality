@@ -11,7 +11,7 @@ interface UseLibraryEventListenersOptions {
   loadStats: (sourceId?: string) => Promise<void>
   loadCompletenessData: () => Promise<void>
   loadMusicData: () => Promise<void>
-  loadMusicCompletenessData: (overrideEps?: boolean, overrideSingles?: boolean) => Promise<void>
+  loadMusicCompletenessData: () => Promise<void>
   loadActiveSourceLibraries: () => Promise<void>
   loadEpSingleSettings: () => Promise<void>
   setIsAnalyzing: (analyzing: boolean) => void
@@ -176,16 +176,7 @@ export function useLibraryEventListeners({
         setTmdbApiKeySet(data.hasValue)
       }
       if (data.key === SETTING_KEYS.completeness_include_eps || data.key === SETTING_KEYS.completeness_include_singles) {
-        // Read fresh settings to avoid stale state race condition
-        const [epsVal, singlesVal] = await Promise.all([
-          window.electronAPI.getSetting(SETTING_KEYS.completeness_include_eps),
-          window.electronAPI.getSetting(SETTING_KEYS.completeness_include_singles),
-        ])
-        const freshEps = (epsVal as string) !== 'false'
-        const freshSingles = (singlesVal as string) !== 'false'
-        loadEpSingleSettings()
-        loadMusicData()
-        loadMusicCompletenessData(freshEps, freshSingles)
+        await Promise.all([loadEpSingleSettings(), loadMusicData(), loadMusicCompletenessData()])
       }
       if (data.key === SETTING_KEYS.exclude_empty_seasons || data.key === SETTING_KEYS.collection_theatrical_lag_days) {
         loadCompletenessData()

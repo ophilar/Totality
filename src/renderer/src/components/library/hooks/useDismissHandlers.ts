@@ -1,5 +1,5 @@
 import { useCallback, type Dispatch, type SetStateAction } from 'react'
-import { applyCollectionFilters, applySeriesFilters } from '../../../utils/completenessFilters'
+import { applyArtistFilters, applyCollectionFilters, applySeriesFilters } from '../../../utils/completenessFilters'
 import {
   emitDismissUpgrade,
   emitDismissCollectionMovie,
@@ -197,20 +197,11 @@ export function useDismissHandlers({
         const next = new Map(prev)
         const data = next.get(artistName)
         if (!data) return next
-        const removeFromJson = (json: string | undefined): string => {
-          try {
-            const parsed = JSON.parse(json || '[]') as Array<{ musicbrainz_id?: string }>
-            return JSON.stringify(parsed.filter(item => item.musicbrainz_id !== album.musicbrainz_id))
-          } catch (error) {
-            console.error(`[useDismissHandlers] Invalid missing-album data for ${artistName}:`, error)
-            return json ?? '[]'
-          }
+        try {
+          next.set(artistName, applyArtistFilters(data, new Set([`${data.musicbrainz_id || data.artist_name}:${album.musicbrainz_id}`]), true, true))
+        } catch (error) {
+          console.error(`[useDismissHandlers] Invalid missing-album data for ${artistName}:`, error)
         }
-        const updated = { ...data }
-        if (album.album_type === 'album') updated.missing_albums = removeFromJson(data.missing_albums)
-        else if (album.album_type === 'ep') updated.missing_eps = removeFromJson(data.missing_eps)
-        else if (album.album_type === 'single') updated.missing_singles = removeFromJson(data.missing_singles)
-        next.set(artistName, updated)
         return next
       })
       window.dispatchEvent(new CustomEvent('exclusions-changed'))
