@@ -8,6 +8,8 @@
 
 import { BrowserWindow } from 'electron'
 import { safeSend } from './safeSend'
+import { emitLibraryUpdated } from './libraryEvents'
+import type { LibraryUpdateEvent } from '../../types/ipc'
 
 /** Default interval between library:updated events (milliseconds) */
 export const DEFAULT_UPDATE_INTERVAL = 2000
@@ -34,13 +36,13 @@ const PROGRESS_THROTTLE_MS = 250
 export function createProgressUpdater(
   win: BrowserWindow | null,
   progressChannel: string,
-  updateType: string,
+  updateType: LibraryUpdateEvent['type'],
   interval: number = DEFAULT_UPDATE_INTERVAL
 ): {
   onProgress: (progress: unknown, extraData?: Record<string, unknown>) => void
   flush: () => void
 } {
-  let lastUpdateTime = 0
+  const library = createThrottledUpdater(win, updateType, interval)
   let lastProgressTime = 0
   let lastProgress: unknown = null
 
@@ -57,10 +59,7 @@ export function createProgressUpdater(
     }
 
     // Throttle library:updated events
-    if (now - lastUpdateTime >= interval) {
-      safeSend(win, 'library:updated', { type: updateType })
-      lastUpdateTime = now
-    }
+    library.update()
   }
 
   const flush = () => {
@@ -68,7 +67,7 @@ export function createProgressUpdater(
     if (lastProgress) {
       safeSend(win, progressChannel, lastProgress)
     }
-    safeSend(win, 'library:updated', { type: updateType })
+    library.flush()
   }
 
   return { onProgress, flush }
@@ -78,14 +77,14 @@ export function createProgressUpdater(
  * Creates a simple throttled updater that only sends library:updated events.
  * Use this when you don't need to forward progress events to a specific channel.
  *
- * @param win The target BrowserWindow
+ * @param _win Retained caller argument; library changes reach all clients
  * @param updateType Type to include in library:updated event
  * @param interval Throttle interval in ms (default: 2000)
  * @returns A throttled update function and a flush function
  */
 export function createThrottledUpdater(
-  win: BrowserWindow | null,
-  updateType: string,
+  _win: BrowserWindow | null,
+  updateType: LibraryUpdateEvent['type'],
   interval: number = DEFAULT_UPDATE_INTERVAL
 ): {
   update: () => void
@@ -96,13 +95,13 @@ export function createThrottledUpdater(
   const update = () => {
     const now = Date.now()
     if (now - lastUpdateTime >= interval) {
-      safeSend(win, 'library:updated', { type: updateType })
+      emitLibraryUpdated({ type: updateType })
       lastUpdateTime = now
     }
   }
 
   const flush = () => {
-    safeSend(win, 'library:updated', { type: updateType })
+    emitLibraryUpdated({ type: updateType })
   }
 
   return { update, flush }
