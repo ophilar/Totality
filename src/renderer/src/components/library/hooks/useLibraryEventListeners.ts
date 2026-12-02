@@ -1,7 +1,6 @@
 import { useEffect, useEffectEvent } from 'react'
 import { SETTING_KEYS } from '../../../../../shared/settingKeys'
 import type { AnalysisProgress } from '../types'
-import type { LibraryUpdateEvent } from '@main/types/ipc'
 import { mergeLibraryRefresh, type LibraryRefreshPlan } from './libraryRefreshPlan'
 import { formatOptimizationBytes } from '../transcoding/optimizationResults'
 
@@ -58,8 +57,11 @@ export function useLibraryEventListeners({
   const flushLibraryRefresh = useEffectEvent(async (refresh: LibraryRefreshPlan) => {
     if (refresh.libraries) await loadActiveSourceLibraries()
     const updates: Promise<void>[] = []
-    if (refresh.media) updates.push(loadStats(activeSourceId || undefined), loadMedia(), loadCompletenessData())
-    if (refresh.music) updates.push(loadMusicData(), loadMusicCompletenessData())
+    if (refresh.media) updates.push(loadStats(activeSourceId || undefined), loadMedia())
+    if (refresh.media || refresh.mediaCompleteness) updates.push(loadCompletenessData())
+    if (refresh.music) updates.push(loadMusicData())
+    if (refresh.music || refresh.musicCompleteness) updates.push(loadMusicCompletenessData())
+    if (refresh.musicSettings) updates.push(loadEpSingleSettings())
     await Promise.all(updates)
   })
 
@@ -69,7 +71,7 @@ export function useLibraryEventListeners({
     let timer: ReturnType<typeof setTimeout> | undefined
     let pending: LibraryRefreshPlan | null = null
 
-    const cleanup = window.electronAPI.onLibraryUpdated((data: LibraryUpdateEvent) => {
+    const schedule = (data: Parameters<typeof mergeLibraryRefresh>[1]) => {
       const plan = mergeLibraryRefresh(pending, data, activeSourceId)
       if (!plan) return
       pending = plan
@@ -84,11 +86,30 @@ export function useLibraryEventListeners({
           })
         }
       }, 500)
+    }
+    const cleanup = window.electronAPI.onLibraryUpdated(schedule)
+    const cleanupSettings = window.electronAPI.onSettingsChanged?.(data => {
+      if (data.key === SETTING_KEYS.completeness_include_eps || data.key === SETTING_KEYS.completeness_include_singles) {
+        schedule({ type: 'musicSettings' })
+      }
+      if (data.key === SETTING_KEYS.exclude_empty_seasons || data.key === SETTING_KEYS.collection_theatrical_lag_days) {
+        schedule({ type: 'mediaSettings' })
+      }
     })
+    const cleanupScan = window.electronAPI.onScanCompleted?.(data => {
+      if (data.itemsAdded > 0 || data.itemsUpdated > 0 || (data as { itemsRemoved?: number }).itemsRemoved) {
+        schedule({ type: 'scan', sourceId: data.sourceId || undefined })
+      }
+    })
+    const handleExclusionsChanged = () => schedule({ type: 'exclusions' })
+    window.addEventListener('exclusions-changed', handleExclusionsChanged)
 
     return () => {
       clearTimeout(timer)
       cleanup()
+      cleanupSettings?.()
+      cleanupScan?.()
+      window.removeEventListener('exclusions-changed', handleExclusionsChanged)
     }
   }, [activeSourceId])
 
@@ -118,21 +139,6 @@ export function useLibraryEventListeners({
     })
     const cleanupAutoRefreshComplete = window.electronAPI.onAutoRefreshComplete(() => {
       setIsAutoRefreshing(false)
-    })
-
-    // Listen for task queue task completion
-    const cleanupTaskComplete = window.electronAPI.onTaskQueueTaskComplete?.((task: unknown) => {
-      if (task == null || typeof task !== 'object') return
-      const t = task as { type?: string; status?: string }
-      // Refresh completeness data after completeness tasks (not scans — scans don't auto-reload)
-      if (t.status === 'completed') {
-        if (t.type === 'series-completeness' || t.type === 'collection-completeness') {
-          loadCompletenessData()
-        }
-        if (t.type === 'music-completeness') {
-          loadMusicCompletenessData()
-        }
-      }
     })
 
     // Listen for task queue state updates to sync analyzing state
@@ -170,25 +176,9 @@ export function useLibraryEventListeners({
       }
     })
 
-    // Listen for settings changes (e.g., API key added/removed in Settings)
-    const cleanupSettingsChanged = window.electronAPI.onSettingsChanged?.(async (data) => {
-      if (data.key === SETTING_KEYS.tmdb_api_key) {
-        setTmdbApiKeySet(data.hasValue)
-      }
-      if (data.key === SETTING_KEYS.completeness_include_eps || data.key === SETTING_KEYS.completeness_include_singles) {
-        await Promise.all([loadEpSingleSettings(), loadMusicData(), loadMusicCompletenessData()])
-      }
-      if (data.key === SETTING_KEYS.exclude_empty_seasons || data.key === SETTING_KEYS.collection_theatrical_lag_days) {
-        loadCompletenessData()
-      }
+    const cleanupSettingsChanged = window.electronAPI.onSettingsChanged?.(data => {
+      if (data.key === SETTING_KEYS.tmdb_api_key) setTmdbApiKeySet(data.hasValue)
     })
-
-    // Listen for exclusion changes (from Settings > Library tab)
-    const handleExclusionsChanged = () => {
-      loadCompletenessData()
-      loadMusicCompletenessData()
-    }
-    window.addEventListener('exclusions-changed', handleExclusionsChanged)
 
     // Listen for wishlist auto-completion
     const cleanupWishlistAutoCompleted = window.electronAPI.onWishlistAutoCompleted?.((items) => {
@@ -258,14 +248,6 @@ export function useLibraryEventListeners({
         markLibraryAsNew(`${data.sourceId}:${data.libraryId}`, data.itemsAdded)
       }
 
-      // Reload library data after scan completes with changes
-      if (data.itemsAdded > 0 || data.itemsUpdated > 0 || (data as { itemsRemoved?: number } | undefined)?.itemsRemoved) {
-        loadStats(activeSourceId || undefined)
-        loadMedia()
-        loadCompletenessData()
-        loadMusicData()
-        loadMusicCompletenessData()
-      }
     })
 
     // Cleanup all listeners on unmount
@@ -275,14 +257,11 @@ export function useLibraryEventListeners({
       cleanupMusicAnalysisProgress?.()
       cleanupAutoRefreshStarted?.()
       cleanupAutoRefreshComplete?.()
-      cleanupTaskComplete?.()
       cleanupTaskQueueUpdated?.()
       cleanupSettingsChanged?.()
       cleanupWishlistAutoCompleted?.()
       cleanupScanCompleted?.()
-      window.removeEventListener('exclusions-changed', handleExclusionsChanged)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadMedia is stable via parent; adding it causes re-subscription loops
   }, [
     addToast,
     setActiveSource,
@@ -292,11 +271,5 @@ export function useLibraryEventListeners({
     setAnalysisProgress,
     setTmdbApiKeySet,
     setIsAutoRefreshing,
-    activeSourceId,
-    loadStats,
-    loadEpSingleSettings,
-    loadCompletenessData,
-    loadMusicCompletenessData,
-    loadMusicData,
   ])
 }

@@ -27,6 +27,15 @@ describe('library refresh batching', () => {
       .toEqual({ libraries: true, media: true, music: true })
   })
 
+  it('coalesces exclusions, settings and scan signals without duplicate domain work', () => {
+    const exclusions = mergeLibraryRefresh(null, { type: 'exclusions' }, 'a')
+    expect(exclusions).toEqual({ libraries: false, media: false, music: false, mediaCompleteness: true, musicCompleteness: true })
+    const settings = mergeLibraryRefresh(exclusions, { type: 'musicSettings' }, 'a')
+    expect(mergeLibraryRefresh(settings, { type: 'scan', sourceId: 'b' }, 'a')).toBeNull()
+    expect(mergeLibraryRefresh(settings, { type: 'scan', sourceId: 'a' }, 'a'))
+      .toEqual({ libraries: false, media: true, music: true, mediaCompleteness: true, musicCompleteness: true, musicSettings: true })
+  })
+
   it('refreshes both media types after statistics invalidation', () => {
     expect(mergeLibraryRefresh(null, { type: 'stats-cache-invalidated' }, null))
       .toEqual({ libraries: false, media: true, music: true })
