@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react'
+import { useEffect, useEffectEvent } from 'react'
 import { SETTING_KEYS } from '../../../../../shared/settingKeys'
 import type { AnalysisProgress } from '../types'
 import type { LibraryUpdateEvent } from '@main/types/ipc'
@@ -57,39 +57,42 @@ export function useLibraryEventListeners({
   markLibraryAsNew,
   addToast,
 }: UseLibraryEventListenersOptions): void {
-  // Coalesce refresh scopes rather than dropping all but the last event.
-  const pendingUpdateRef = useRef<NodeJS.Timeout | null>(null)
-  const pendingRefreshRef = useRef<LibraryRefreshPlan | null>(null)
+  const flushLibraryRefresh = useEffectEvent(async (refresh: LibraryRefreshPlan) => {
+    if (refresh.libraries) await loadActiveSourceLibraries()
+    const updates: Promise<void>[] = []
+    if (refresh.media) updates.push(loadMedia(), loadCompletenessData())
+    if (refresh.music) updates.push(loadMusicData(), loadMusicCompletenessData())
+    await Promise.all(updates)
+  })
 
-  const handleLibraryUpdate = useCallback(
-    (data: LibraryUpdateEvent) => {
-      const plan = mergeLibraryRefresh(pendingRefreshRef.current, data, activeSourceId)
+  // Keep pending updates across ordinary renders. Only a source change or
+  // unmount invalidates this subscription's scope.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let pending: LibraryRefreshPlan | null = null
+
+    const cleanup = window.electronAPI.onLibraryUpdated((data: LibraryUpdateEvent) => {
+      const plan = mergeLibraryRefresh(pending, data, activeSourceId)
       if (!plan) return
-      pendingRefreshRef.current = plan
-      if (pendingUpdateRef.current) clearTimeout(pendingUpdateRef.current)
-
-      pendingUpdateRef.current = setTimeout(async () => {
-        const refresh = pendingRefreshRef.current
-        pendingRefreshRef.current = null
-        pendingUpdateRef.current = null
-        if (!refresh) return
-
-        if (refresh.libraries) await loadActiveSourceLibraries()
-        const updates: Promise<void>[] = []
-        if (refresh.media) updates.push(loadMedia(), loadCompletenessData())
-        if (refresh.music) updates.push(loadMusicData(), loadMusicCompletenessData())
-        await Promise.all(updates)
+      pending = plan
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const refresh = pending
+        pending = null
+        timer = undefined
+        if (refresh) {
+          void flushLibraryRefresh(refresh).catch(error => {
+            console.error('Failed to refresh library after update:', error)
+          })
+        }
       }, 500)
-    },
-    [
-      activeSourceId,
-      loadActiveSourceLibraries,
-      loadMedia,
-      loadCompletenessData,
-      loadMusicData,
-      loadMusicCompletenessData,
-    ]
-  )
+    })
+
+    return () => {
+      clearTimeout(timer)
+      cleanup()
+    }
+  }, [activeSourceId])
 
   useEffect(() => {
     // Shape guard for IPC event payloads
@@ -110,9 +113,6 @@ export function useLibraryEventListeners({
         if (isProgressLike(prog)) setAnalysisProgress(prog)
       }
     )
-
-    // Listen for library updates (live refresh during scans/analysis)
-    const cleanupLibraryUpdated = window.electronAPI.onLibraryUpdated(handleLibraryUpdate)
 
     // Listen for auto-refresh events (incremental scan on app start)
     const cleanupAutoRefreshStarted = window.electronAPI.onAutoRefreshStarted(() => {
@@ -280,15 +280,9 @@ export function useLibraryEventListeners({
 
     // Cleanup all listeners on unmount
     return () => {
-      if (pendingUpdateRef.current) {
-        clearTimeout(pendingUpdateRef.current)
-        pendingUpdateRef.current = null
-      }
-      pendingRefreshRef.current = null
       cleanupSeriesProgress?.()
       cleanupCollectionsProgress?.()
       cleanupMusicAnalysisProgress?.()
-      cleanupLibraryUpdated?.()
       cleanupAutoRefreshStarted?.()
       cleanupAutoRefreshComplete?.()
       cleanupTaskComplete?.()
@@ -300,7 +294,6 @@ export function useLibraryEventListeners({
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- loadMedia is stable via parent; adding it causes re-subscription loops
   }, [
-    handleLibraryUpdate,
     addToast,
     setActiveSource,
     markLibraryAsNew,
