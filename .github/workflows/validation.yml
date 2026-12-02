@@ -42,4 +42,4 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Security audit
         if: ${{ always() && steps.install.outcome == 'success' }}
-        run: npm audit --audit-level=critical
+        run: npm audit --audit-level=high
