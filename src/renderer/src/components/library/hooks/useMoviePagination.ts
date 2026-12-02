@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { LIBRARY_PAGE_SIZE, usePagination } from './usePagination'
 import { useScopedRequests } from './useScopedRequests'
 import type { MediaItem } from '../types'
@@ -36,22 +36,11 @@ export function useMoviePagination({
   qualityFilter,
   searchQuery,
 }: UseMoviePaginationOptions): UseMoviePaginationReturn {
-  const [movieSortBy, setMovieSortByState] = useState<MovieSortBy>('title')
-  const movieSortByRef = useRef<MovieSortBy>('title')
+  const [movieSortBy, setMovieSortBy] = useState<MovieSortBy>('title')
   const [optimizationSummary, setOptimizationSummary] = useState<OptimizationMetricsSummary | null>(null)
 
-  const setMovieSortBy = useCallback((sort: MovieSortBy) => {
-    movieSortByRef.current = sort
-    setMovieSortByState(sort)
-  }, [])
-
   const buildFilters = useCallback(() => {
-    const sortBy = movieSortByRef.current
-    const filters: Record<string, unknown> = {
-      type: 'movie',
-      sortBy,
-      sortOrder: getSortDirection(sortBy),
-    }
+    const filters: Record<string, unknown> = { type: 'movie' }
     if (activeSourceId) filters.sourceId = activeSourceId
     if (activeLibraryId) filters.libraryId = activeLibraryId
     if (tierFilter !== 'all') filters.qualityTier = tierFilter
@@ -65,8 +54,6 @@ export function useMoviePagination({
     const isCurrent = beginSummaryRequest('summary')
     if (!isCurrent()) return
     const filters = buildFilters()
-    delete filters.sortBy
-    delete filters.sortOrder
     try {
       const summary = await window.electronAPI.getOptimizationMetrics(filters) as OptimizationMetricsSummary
       if (isCurrent()) setOptimizationSummary(summary)
@@ -83,8 +70,8 @@ export function useMoviePagination({
     pageSize: LIBRARY_PAGE_SIZE,
     fetchItems: (filters) => window.electronAPI.getMediaItemsSlim(filters) as Promise<MediaItem[]>,
     fetchCount: (filters) => window.electronAPI.countMediaItems(filters) as Promise<number>,
-    buildFilters,
-    deps: [activeSourceId, activeLibraryId, tierFilter, qualityFilter, searchQuery],
+    buildFilters: () => ({ ...buildFilters(), sortBy: movieSortBy, sortOrder: getSortDirection(movieSortBy) }),
+    deps: [activeSourceId, activeLibraryId, tierFilter, qualityFilter, searchQuery, movieSortBy],
   })
 
   return {

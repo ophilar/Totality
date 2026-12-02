@@ -599,7 +599,7 @@ export function MediaBrowser({
       loadPaginatedMovies(true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, activeSourceId, activeLibraryId, debouncedTierFilter, debouncedQualityFilter, searchQuery])
+  }, [view, activeSourceId, activeLibraryId, debouncedTierFilter, debouncedQualityFilter, searchQuery, movieSortBy])
 
   // Trigger server-side TV show loading when TV view is active and filters change
   useEffect(() => {
@@ -607,7 +607,7 @@ export function MediaBrowser({
       loadPaginatedShows(true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, activeSourceId, activeLibraryId, searchQuery])
+  }, [view, activeSourceId, activeLibraryId, searchQuery, tvSortBy])
 
   // Load episodes when a show is selected
   useEffect(() => {
@@ -1932,11 +1932,7 @@ export function MediaBrowser({
               onOptimizeMovie={setOptimizingMovieId}
               moviesLoading={moviesLoading}
               movieSortBy={movieSortBy}
-              onMovieSortChange={(sort) => {
-                setMovieSortBy(sort)
-                // Trigger reload on next tick (after ref is updated)
-                setTimeout(() => loadPaginatedMovies(true), 0)
-              }}
+              onMovieSortChange={setMovieSortBy}
               onLoadMoreMovies={loadMoreMovies}
               collectionsOnly={collectionsOnly}
               isMobile={isMobile}
@@ -1998,10 +1994,7 @@ export function MediaBrowser({
             showsLoading={showsLoading}
             onLoadMoreShows={loadMoreShows}
             tvSortBy={tvSortBy}
-            onTvSortChange={(sort) => {
-              setTvSortBy(sort)
-              setTimeout(() => loadPaginatedShows(true), 0)
-            }}
+            onTvSortChange={setTvSortBy}
             isMobile={isMobile}
             isTablet={isTablet}
           />
