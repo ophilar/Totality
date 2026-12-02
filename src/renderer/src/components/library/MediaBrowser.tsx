@@ -758,14 +758,18 @@ export function MediaBrowser({
   }, [loadPaginatedMovies, loadPaginatedShows, paginatedShows, selectedShow, loadSelectedShowEpisodes])
 
   // Load EP/Singles inclusion settings
+  const beginSettingsRequest = useScopedRequests<'musicSettings'>(null)
   const loadEpSingleSettings = useCallback(async () => {
+    const isCurrent = beginSettingsRequest('musicSettings')
+    if (!isCurrent()) return
     const [epsVal, singlesVal] = await Promise.all([
       window.electronAPI.getSetting(SETTING_KEYS.completeness_include_eps),
       window.electronAPI.getSetting(SETTING_KEYS.completeness_include_singles),
     ])
+    if (!isCurrent()) return
     setIncludeEps((epsVal as string) !== 'false')
     setIncludeSingles((singlesVal as string) !== 'false')
-  }, [])
+  }, [beginSettingsRequest])
 
   // Event listeners: analysis progress, library updates, auto-refresh, task queue, scan completion (extracted hook)
   useLibraryEventListeners({
