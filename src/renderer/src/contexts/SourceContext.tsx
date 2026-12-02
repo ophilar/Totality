@@ -133,9 +133,6 @@ export function SourceProvider({ children }: SourceProviderProps) {
   const hasShownStartupToast = useRef(false)
 
   // Library type availability (global + per-source)
-  const [globalHasMovies, setGlobalHasMovies] = useState(false)
-  const [globalHasTV, setGlobalHasTV] = useState(false)
-  const [globalHasMusic, setGlobalHasMusic] = useState(false)
   const [sourceLibraryTypes, setSourceLibraryTypes] = useState<Map<string, { movies: boolean; tv: boolean; music: boolean }>>(new Map())
 
   // Computed: active (enabled) sources
@@ -258,7 +255,6 @@ export function SourceProvider({ children }: SourceProviderProps) {
   // Detect which library types are available from enabled sources
   // Runs all sources in parallel with a per-source timeout to avoid blocking on unreachable servers
   const detectLibraryTypesFromList = async (sourceList: MediaSourceResponse[]) => {
-    let movies = false, tv = false, music = false
     const unreachable: string[] = []
 
     const enabledSources = sourceList.filter(s => s.is_enabled)
@@ -288,17 +284,14 @@ export function SourceProvider({ children }: SourceProviderProps) {
       const srcTypes = { movies: false, tv: false, music: false }
       for (const lib of libraries) {
         if (lib.isEnabled) {
-          if (lib.type === 'movie') { movies = true; srcTypes.movies = true }
-          if (lib.type === 'show') { tv = true; srcTypes.tv = true }
-          if (lib.type === 'music') { music = true; srcTypes.music = true }
+          if (lib.type === 'movie') srcTypes.movies = true
+          if (lib.type === 'show') srcTypes.tv = true
+          if (lib.type === 'music') srcTypes.music = true
         }
       }
       perSource.set(source.source_id, srcTypes)
     }
 
-    setGlobalHasMovies(movies)
-    setGlobalHasTV(tv)
-    setGlobalHasMusic(music)
     setSourceLibraryTypes(perSource)
 
     return unreachable
@@ -505,15 +498,12 @@ export function SourceProvider({ children }: SourceProviderProps) {
   }, [])
 
   // Derive effective library types from selected source (or global if none selected)
-  const hasMovies = activeSourceId
-    ? sourceLibraryTypes.get(activeSourceId)?.movies ?? false
-    : globalHasMovies
-  const hasTV = activeSourceId
-    ? sourceLibraryTypes.get(activeSourceId)?.tv ?? false
-    : globalHasTV
-  const hasMusic = activeSourceId
-    ? sourceLibraryTypes.get(activeSourceId)?.music ?? false
-    : globalHasMusic
+  const visibleLibraryTypes = activeSourceId
+    ? [sourceLibraryTypes.get(activeSourceId)]
+    : [...sourceLibraryTypes.values()]
+  const hasMovies = visibleLibraryTypes.some(types => types?.movies)
+  const hasTV = visibleLibraryTypes.some(types => types?.tv)
+  const hasMusic = visibleLibraryTypes.some(types => types?.music)
 
   const value: SourceContextType = {
     sources,

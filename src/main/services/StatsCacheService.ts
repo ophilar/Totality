@@ -3,6 +3,7 @@ import { BrowserWindow } from 'electron'
 import { safeSend } from '@main/ipc/utils/safeSend'
 
 export class StatsCacheService {
+  private generation = 0
   private seriesStats: unknown = null
   private collectionStats: unknown = null
   private musicCompleteness: Map<string, unknown> = new Map()
@@ -11,8 +12,9 @@ export class StatsCacheService {
     if (this.seriesStats !== null) {
       return this.seriesStats as T
     }
+    const generation = this.generation
     const data = await fetchFn()
-    this.seriesStats = data
+    if (generation === this.generation) this.seriesStats = data
     return data
   }
 
@@ -20,8 +22,9 @@ export class StatsCacheService {
     if (this.collectionStats !== null) {
       return this.collectionStats as T
     }
+    const generation = this.generation
     const data = await fetchFn()
-    this.collectionStats = data
+    if (generation === this.generation) this.collectionStats = data
     return data
   }
 
@@ -29,12 +32,14 @@ export class StatsCacheService {
     if (this.musicCompleteness.has(key)) {
       return this.musicCompleteness.get(key) as T
     }
+    const generation = this.generation
     const data = await fetchFn()
-    this.musicCompleteness.set(key, data)
+    if (generation === this.generation) this.musicCompleteness.set(key, data)
     return data
   }
 
   invalidate(): void {
+    this.generation++
     this.seriesStats = null
     this.collectionStats = null
     this.musicCompleteness.clear()
