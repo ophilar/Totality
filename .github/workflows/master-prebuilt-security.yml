@@ -1,0 +1,38 @@
+name: Master prebuilt security qualification
+on:
+  push:
+    branches:
+      - 'maintenance/master-prebuilt-native'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+      - run: npm ci
+      - name: Verify registry binary in Node and Electron
+        shell: bash
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const root = path.dirname(require.resolve('better-sqlite3/package.json'))
+          assert.ok(fs.existsSync(path.join(root,'prebuilds',process.platform+'-'+process.arch+'.node')))
+          for (const mode of ['Release','Debug']) assert.ok(!fs.existsSync(path.join(root,'build',mode,'better_sqlite3.node')))
+          const code = "const assert=require('node:assert/strict');const Database=require('better-sqlite3');const db=new Database(':memory:');db.exec('CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (42)');assert.equal(db.prepare('SELECT v FROM t').get().v,42);console.log('SQLITE_PREBUILD_OK',process.versions.electron||process.version);db.close()"
+          for (const [binary,env] of [[process.execPath,process.env],[require('electron'),{...process.env,ELECTRON_RUN_AS_NODE:'1'}]]) assert.equal(require('node:child_process').spawnSync(binary,['-e',code],{env,stdio:'inherit'}).status,0)
+          NODE
+      - run: npm run lint
+      - run: npm run build
+      - run: npm audit --audit-level=high
+        if: always()
