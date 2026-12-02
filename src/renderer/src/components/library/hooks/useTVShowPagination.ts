@@ -1,4 +1,5 @@
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useMemo } from 'react'
+import { useScopedRequests } from './useScopedRequests'
 import { LIBRARY_PAGE_SIZE, usePagination } from './usePagination'
 import type { MediaItem, TVShowSummary } from '../types'
 import { getTVShowIdentity } from '../tv/showIdentity'
@@ -43,6 +44,8 @@ export function useTVShowPagination({
   }, [])
   const [selectedShowEpisodes, setSelectedShowEpisodes] = useState<MediaItem[]>([])
   const [selectedShowEpisodesLoading, setSelectedShowEpisodesLoading] = useState(false)
+  const episodeScope = useMemo(() => ({ activeSourceId, activeLibraryId }), [activeSourceId, activeLibraryId])
+  const beginEpisodeRequest = useScopedRequests<'episodes'>(episodeScope)
 
   const { items, setItems, totalCount, loading, load, loadMore } = usePagination<TVShowSummary>({
     pageSize: LIBRARY_PAGE_SIZE,
@@ -68,6 +71,8 @@ export function useTVShowPagination({
   })
 
   const loadSelectedShowEpisodes = useCallback(async (showTitleOrSummary: string | TVShowSummary) => {
+    const isCurrent = beginEpisodeRequest('episodes')
+    if (!isCurrent()) return
     setSelectedShowEpisodesLoading(true)
     try {
       let summary: TVShowSummary | undefined
@@ -101,14 +106,14 @@ export function useTVShowPagination({
           `Cannot load episodes without a canonical series identity key (received: "${typeof showTitleOrSummary === 'object' ? showTitleOrSummary?.series_title : showTitleOrSummary}"). Title-based lookups are not permitted.`
         )
       }
-      setSelectedShowEpisodes(episodes as MediaItem[])
+      if (isCurrent()) setSelectedShowEpisodes(episodes as MediaItem[])
     } catch (err) {
       console.error('Error loading episodes for show:', err)
-      setSelectedShowEpisodes([])
+      if (isCurrent()) setSelectedShowEpisodes([])
     } finally {
-      setSelectedShowEpisodesLoading(false)
+      if (isCurrent()) setSelectedShowEpisodesLoading(false)
     }
-  }, [activeSourceId, activeLibraryId, items])
+  }, [activeSourceId, activeLibraryId, items, beginEpisodeRequest])
 
   return {
     paginatedShows: items,
