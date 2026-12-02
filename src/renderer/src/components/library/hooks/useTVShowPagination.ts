@@ -75,7 +75,7 @@ export function useTVShowPagination({
     if (!isCurrent()) return
     setSelectedShowEpisodesLoading(true)
     try {
-      const episodes = await window.electronAPI.seriesGetEpisodesByIdentity('', sourceId || '', seriesIdentityKey, libraryId || '')
+      const episodes = await window.electronAPI.seriesGetEpisodes(seriesIdentityKey, sourceId || undefined, libraryId || undefined)
       if (isCurrent()) setSelectedShowEpisodes(episodes as MediaItem[])
     } catch (err) {
       console.error('Error loading episodes for show:', err)
