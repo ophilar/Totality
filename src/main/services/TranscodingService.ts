@@ -2114,8 +2114,17 @@ export class TranscodingService {
       } else if (options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') throw new Error('Optimization execution requires a reviewed library preflight')
       const params = queuePayload?.params ?? await this.getTranscodeParameters(inputPath, options)
       if (params.encoder !== 'copy' && (!queuePayload?.params?.measuredCandidate || !queuePayload.preflightId)) throw new Error('Video encoding requires an approved measured library preflight')
-      const sourceAnalysis = queuePayload?.sourceAnalysis ?? await getMediaFileAnalyzer().analyzeFile(inputPath)
-      const currentAnalysis = queuePayload?.sourceAnalysis ? await getMediaFileAnalyzer().analyzeFile(inputPath) : sourceAnalysis
+      const sourceAnalysis = queuePayload?.sourceAnalysis ?? await getMediaFileAnalyzer().analyzeCompleteFile(inputPath, { signal: controller.signal })
+      const hasTiming = (stream: { durationMs?: number; timestampPrecisionMs?: number } | undefined): boolean => Boolean(stream && Number.isFinite(stream.durationMs) && stream.durationMs! > 0 && Number.isFinite(stream.timestampPrecisionMs) && stream.timestampPrecisionMs! > 0)
+      // Re-measure legacy review evidence if it lacks stream timing; keep the
+      // approved plan unchanged and verify source identity before publication.
+      const needsTiming = !hasTiming(sourceAnalysis.video) || sourceAnalysis.audioTracks.some(track => !hasTiming(track))
+      const currentAnalysis = queuePayload?.sourceAnalysis
+        ? needsTiming
+          ? await getMediaFileAnalyzer().analyzeCompleteFile(inputPath, { signal: controller.signal })
+          : await getMediaFileAnalyzer().analyzeFile(inputPath, controller.signal)
+        : sourceAnalysis
+      const timingAnalysis = needsTiming ? currentAnalysis : sourceAnalysis
       if (!currentAnalysis.success || !currentAnalysis.video || !sourceAnalysis.success || !sourceAnalysis.video ||
           normalizeVideoCodec(currentAnalysis.video.codec) !== normalizeVideoCodec(sourceAnalysis.video.codec)) throw new Error('Current source video codec does not match reviewed evidence')
       if (params.encoder === 'copy') {
@@ -2237,16 +2246,17 @@ export class TranscodingService {
 
       const binary = getMediaFileAnalyzer().getFFmpegPath()!
       await new ChildProcessMeasurementRunner().run(binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', tempPath, '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], controller.signal)
-      const sourceVideo = sourceAnalysis.video!, outputVideo = outputAnalysis.video
+      const sourceVideo = timingAnalysis.video!, outputVideo = outputAnalysis.video
       if (sourceVideo.durationMs === undefined || outputVideo.durationMs === undefined || sourceVideo.timestampPrecisionMs === undefined || outputVideo.timestampPrecisionMs === undefined) throw new Error('Complete video stream timestamps are required before activation')
       const precisionMs = Math.max(sourceVideo.timestampPrecisionMs, outputVideo.timestampPrecisionMs)
       if (Math.abs(sourceVideo.durationMs - outputVideo.durationMs) > precisionMs) throw new Error('Output video duration does not match the source within stream timestamp precision')
       const streamPlan = buildStreamSelectionPlan(sourceAnalysis, options)
       for (const [index, sourceIndex] of streamPlan.audioStreamIndexes.entries()) {
-        const source = sourceAnalysis.audioTracks.find(track => track.index === sourceIndex)!, output = outputAnalysis.audioTracks[index]
-        if (source.durationMs === undefined || output.durationMs === undefined) throw new Error(`Audio stream ${sourceIndex} has no complete duration evidence`)
-      const converted = (options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps) !== undefined
-        const toleranceMs = converted ? 2 * (output.codec === 'aac' ? 1024 : 1536) * 1000 / output.sampleRate! : Math.max(source.timestampPrecisionMs!, output.timestampPrecisionMs!)
+        const source = timingAnalysis.audioTracks.find(track => track.index === sourceIndex), output = outputAnalysis.audioTracks[index]
+        if (!source || source.durationMs === undefined || output.durationMs === undefined || source.timestampPrecisionMs === undefined || output.timestampPrecisionMs === undefined) throw new Error(`Audio stream ${sourceIndex} has no complete duration evidence`)
+        const converted = (options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps) !== undefined
+        if (converted && (!output.sampleRate || output.sampleRate <= 0)) throw new Error(`Converted audio stream ${sourceIndex} has no sample-rate evidence`)
+        const toleranceMs = converted ? 2 * (output.codec === 'aac' ? 1024 : 1536) * 1000 / output.sampleRate! : Math.max(source.timestampPrecisionMs, output.timestampPrecisionMs)
         if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new Error(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
       }
       const playbackVerification = queuePayload?.targetProfile ? evaluatePlaybackTarget(queuePayload.targetProfile, outputAnalysis) : undefined

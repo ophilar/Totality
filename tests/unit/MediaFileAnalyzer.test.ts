@@ -156,6 +156,25 @@ describe('MediaFileAnalyzer', () => {
       expect(measurePacketMetrics).not.toHaveBeenCalled()
     })
 
+    it('uses measured packet spans and each stream time base without borrowing container duration', async () => {
+      vi.spyOn(analyzer, 'analyzeFile').mockResolvedValue({
+        success: true,
+        filePath: 'test.mkv',
+        durationMs: 5000,
+        video: { index: 0, codec: 'h264', width: 640, height: 360, timestampPrecisionMs: 1 },
+        audioTracks: [
+          { index: 1, codec: 'aac', channels: 2, isDefault: true, hasObjectAudio: false, timestampPrecisionMs: 1000 / 48000 },
+          { index: 2, codec: 'aac', channels: 2, isDefault: false, hasObjectAudio: false, timestampPrecisionMs: 1 },
+        ],
+        subtitleTracks: [],
+      })
+      vi.spyOn(analyzer, 'measurePacketMetrics').mockResolvedValue({ streamBytes: { 0: 100, 1: 100 }, streamDurationTicks: { 0: 4000, 1: 192000 } })
+      const result = await analyzer.analyzeCompleteFile('test.mkv')
+      expect(result.video?.durationMs).toBe(4000)
+      expect(result.audioTracks[0].durationMs).toBeCloseTo(4000)
+      expect(result.audioTracks[1].durationMs).toBeUndefined()
+    })
+
     it('returns packet-analysis failures instead of a successful partial analysis', async () => {
       vi.spyOn(analyzer, 'analyzeFile').mockResolvedValue({
         success: true,
