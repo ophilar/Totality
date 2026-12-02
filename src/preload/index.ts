@@ -2,7 +2,7 @@ import { IPC_CHANNELS } from '../shared/ipcChannels'
 import { RPC_ARGUMENTS } from '../shared/ipcArguments'
 import { contextBridge, ipcRenderer } from 'electron'
 // Import shared types from main process (type-only, no runtime code)
-import type { ConnectionTestResult } from '@main/types/ipc'
+import type { ConnectionTestResult, LibraryUpdateEvent } from '@main/types/ipc'
 import type { TimelineRecipeSummary } from '@main/services/timelines/ITimelineRecipeProvider'
 import type { TimelineResolutionOperationResult } from '@main/services/timelines/TimelineResolutionEngine'
 import type { TimelineParserPlugin, TimelineParserPluginInput } from '@main/services/timelines/TimelineParserPlugin'
@@ -106,8 +106,8 @@ const electronAPI = {
   },
 
   // Library Update Events - fired when media items are updated during scans/analysis
-  onLibraryUpdated: (callback: (data: { type: 'media' | 'music'; count?: number }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: { type: 'media' | 'music'; count?: number }) => callback(data)
+  onLibraryUpdated: (callback: (data: LibraryUpdateEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: LibraryUpdateEvent) => callback(data)
     ipcRenderer.on(IPC_CHANNELS.libraryUpdated, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.libraryUpdated, handler)
   },
@@ -942,7 +942,7 @@ interface ExistingElectronAPI {
   onSourcesScanProgress: (callback: (progress: unknown) => void) => () => void
 
   // Library Update Events
-  onLibraryUpdated: (callback: (data: { type: 'media' | 'music'; count?: number }) => void) => () => void
+  onLibraryUpdated: (callback: (data: LibraryUpdateEvent) => void) => () => void
 
   // Auto-refresh Events
   onAutoRefreshStarted: (callback: () => void) => () => void

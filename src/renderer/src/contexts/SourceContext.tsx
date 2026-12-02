@@ -186,7 +186,6 @@ export function SourceProvider({ children }: SourceProviderProps) {
   useEffect(() => {
     refreshSources()
     loadSupportedProviders()
-    loadStats()
 
     // Set up progress listener with optimized state updates
     const handleProgress = (progress: ScanProgress) => {
