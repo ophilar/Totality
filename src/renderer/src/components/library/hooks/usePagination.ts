@@ -98,7 +98,7 @@ export function usePagination<T, C extends number | { totalCount: number } = num
     if (cursor?.scope === scope && cursor.nextOffset < totalCount && !loading) {
       load(false)
     }
-  }, [scope, totalCount, loading, load]
+  }, [scope, totalCount, loading, load])
 
   return { items, setItems, totalCount, counts, loading, load, loadMore, startOffset: currentStartOffset }
 }

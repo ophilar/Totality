@@ -462,6 +462,7 @@ export function registerMusicHandlers(): void {
       if (completeness) {
         console.log(`[music:analyzeAlbumTrackCompleteness] Found completeness: ${completeness.owned_tracks}/${completeness.total_tracks} tracks, missing: ${completeness.total_tracks - completeness.owned_tracks}`)
         await db.upsertAlbumCompleteness(completeness)
+        emitLibraryUpdated({ type: 'music' })
       } else {
         console.log(`[music:analyzeAlbumTrackCompleteness] No completeness data found (album not in MusicBrainz?)`)
       }
