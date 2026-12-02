@@ -1,0 +1,77 @@
+name: Prebuilt native dependency qualification
+on:
+  push:
+    branches:
+      - 'maintenance/0.9.0-prebuilt-native'
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+      - name: Resolve secure prebuilt-only candidate
+        run: |
+          npm pkg delete scripts.postinstall
+          npm pkg set "overrides.tar=^8.0.2"
+          npm update better-sqlite3 ws --package-lock-only --ignore-scripts
+          npm audit --audit-level=high
+          node -e "const fs=require('node:fs'); const p='electron-builder.yml'; const s=fs.readFileSync(p,'utf8'); if(!s.includes('npmRebuild: true')) throw Error('unexpected rebuild configuration'); fs.writeFileSync(p,s.replace('npmRebuild: true','npmRebuild: false'));"
+      - name: Inspect registry-provided SQLite binaries without native compilation
+        run: |
+          npm ci --ignore-scripts
+          node -e "const p=require('better-sqlite3/package.json'); console.log('SQLITE_PACKAGE', JSON.stringify({version:p.version,gypfile:p.gypfile,scripts:p.scripts}));"
+          node node_modules/electron/install.js
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const root = path.dirname(require.resolve('better-sqlite3/package.json'))
+          const binding = path.join(root, 'prebuilds', process.platform + '-' + process.arch + '.node')
+          assert.ok(fs.existsSync(binding), 'Missing registry prebuild ' + binding)
+          for (const configuration of ['Release', 'Debug']) {
+            assert.ok(!fs.existsSync(path.join(root, 'build', configuration, 'better_sqlite3.node')), 'Unexpected locally compiled SQLite binary')
+          }
+          const code = "const assert=require('node:assert/strict');const Database=require('better-sqlite3'); const db=new Database(':memory:');db.exec('CREATE VIRTUAL TABLE search USING fts5(content); INSERT INTO search VALUES (\\'hello\\');');assert.equal(db.prepare('SELECT content FROM search WHERE search MATCH ?').get('hello').content,'hello');console.log('SQLITE_PREBUILD_OK',JSON.stringify({runtime:process.versions.electron||process.version,napi:process.versions.napi,sqlite:db.prepare('SELECT sqlite_version() AS version').get().version}));db.close()"
+          for (const [binary, env] of [[process.execPath,process.env],[require('electron'),{...process.env,ELECTRON_RUN_AS_NODE:'1'}]]) {
+            const result = require('node:child_process').spawnSync(binary,['-e',code],{env,stdio:'inherit'})
+            assert.equal(result.status,0,'Prebuilt SQLite failed in '+binary)
+          }
+          NODE
+      - name: Verify native tests and package with rebuild disabled
+        run: npm run build
+      - name: Verify packaged prebuilt, no compiled replacement
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const assert = require('node:assert/strict')
+          const binaries = fs.readdirSync('release', {recursive:true,withFileTypes:true}).filter(d=>d.isFile()&&d.name.endsWith('.node')).map(d=>path.join(d.parentPath,d.name))
+          const target = process.platform+'-'+process.arch+'.node'
+          assert.ok(binaries.some(p=>p.endsWith(path.join('better-sqlite3','prebuilds',target))),JSON.stringify(binaries))
+          assert.ok(!binaries.some(p=>p.endsWith('better_sqlite3.node')), 'Packaged an unexpected compiled replacement')
+          console.log('PACKAGED_PREBUILD_OK',JSON.stringify(binaries))
+          NODE
+      - name: Windows packaged runtime smoke
+        if: runner.os == 'Windows'
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.64.1
+          node scripts/packaged-equivalence.mjs .
+      - name: Security audit
+        if: always()
+        run: npm audit --audit-level=high
