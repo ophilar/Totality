@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { beginScopedRequest, type LibraryLoadKind } from './hooks/scopedRequest'
 import { createPortal } from 'react-dom'
 import { SETTING_KEYS } from '../../../../shared/settingKeys'
 import { MediaDetails } from './MediaDetails'
@@ -82,6 +83,11 @@ export function MediaBrowser({
   isTablet = false,
 }: MediaBrowserProps) {
   const { sources, activeSourceId, scanProgress, setActiveSource, markLibraryAsNew } = useSources()
+  const requestScope = useMemo(() => new Map<LibraryLoadKind, number>(), [activeSourceId])
+  const currentRequestScope = useRef(requestScope)
+  currentRequestScope.current = requestScope
+  const beginLibraryLoad = useCallback((kind: LibraryLoadKind) =>
+    beginScopedRequest(currentRequestScope, requestScope, kind), [requestScope])
   const { addToast } = useToast()
   const reportViewPreferenceError = useCallback((error: unknown) => {
     addToast({ type: 'error', title: 'View preference failed', message: error instanceof Error ? error.message : String(error) })
@@ -411,25 +417,27 @@ export function MediaBrowser({
   // Load libraries for active source - only include enabled libraries
   // This ensures unchecked libraries don't appear in the top menu bar
   const loadActiveSourceLibraries = useCallback(async () => {
+    const isCurrent = beginLibraryLoad('libraries')
+    if (!isCurrent()) return
     if (activeSourceId) {
       setLibrariesLoading(true)
       try {
         // Filter the canonical library response by enabled status
         const libsWithStatus = await window.electronAPI.sourcesGetLibraries(activeSourceId)
         const enabledLibs = libsWithStatus.filter(lib => lib.isEnabled)
-        setActiveSourceLibraries(enabledLibs)
+        if (isCurrent()) setActiveSourceLibraries(enabledLibs)
       } catch (err) {
         console.error('Failed to load active source libraries:', err)
         // Don't reset to empty on error - keep previous libraries visible
         // This prevents buttons from disappearing when a connection check fails
       } finally {
-        setLibrariesLoading(false)
+        if (isCurrent()) setLibrariesLoading(false)
       }
     } else {
       setActiveSourceLibraries([])
       setLibrariesLoading(false)
     }
-  }, [activeSourceId])
+  }, [activeSourceId, beginLibraryLoad])
 
   useEffect(() => {
     loadActiveSourceLibraries()
@@ -473,18 +481,23 @@ export function MediaBrowser({
   }, [hasMovies, hasTV, hasMusic, view, loading, switchView])
 
   const loadStats = async (sourceId?: string) => {
+    const isCurrent = beginLibraryLoad('stats')
+    if (!isCurrent()) return
     try {
       const libraryStats = await window.electronAPI.getLibraryStats(sourceId || undefined)
+      if (!isCurrent()) return
       setStats(libraryStats)
       setLoadError(null)
     } catch (err) {
       console.warn('Failed to load library stats:', err)
-      setLoadError('Failed to load library data. Check your source connection.')
+      if (isCurrent()) setLoadError('Failed to load library data. Check your source connection.')
     }
   }
 
   // Load completeness data (non-blocking background load)
   const loadCompletenessData = async () => {
+    const isCurrent = beginLibraryLoad('completeness')
+    if (!isCurrent()) return
     try {
       const [seriesData, collectionsData, collectionExclusions, seriesExclusions, emptySeasonsSetting, theatricalLagSetting] = await Promise.all([
         window.electronAPI.seriesListCompleteness('all', activeSourceId || undefined),
@@ -494,6 +507,7 @@ export function MediaBrowser({
         window.electronAPI.getSetting(SETTING_KEYS.exclude_empty_seasons),
         window.electronAPI.getSetting(SETTING_KEYS.collection_theatrical_lag_days),
       ])
+      if (!isCurrent()) return
       const excludeEmptySeasons = emptySeasonsSetting === 'true'
       const theatricalLagDays = parseInt((theatricalLagSetting as string) || '0', 10) || 0
 
@@ -552,12 +566,15 @@ export function MediaBrowser({
 
   // Load music stats (non-blocking background load)
   const loadMusicData = async () => {
+    const isCurrent = beginLibraryLoad('music')
+    if (!isCurrent()) return
     try {
       const mStats = await window.electronAPI.musicGetStats(activeSourceId || undefined)
-      setMusicStats(mStats as MusicStats)
+      if (isCurrent()) setMusicStats(mStats as MusicStats)
     } catch (err) {
       console.warn('Failed to load music stats:', err)
     }
+    if (!isCurrent()) return
     // Reload paginated artists and albums when music data refreshes
     loadPaginatedArtists(true)
     loadPaginatedAlbums(true)
@@ -567,7 +584,7 @@ export function MediaBrowser({
       try {
         const artists = await window.electronAPI.musicGetArtists({ sourceId: activeSourceId || undefined })
         const fresh = (artists as MusicArtist[]).find(a => a.id === selectedArtist.id)
-        if (fresh) setSelectedArtist(fresh)
+        if (fresh && isCurrent()) setSelectedArtist(current => current?.id === fresh.id ? fresh : current)
       } catch (error) {
         console.warn('Failed to refresh selected artist after music update:', error)
       }
@@ -725,11 +742,16 @@ export function MediaBrowser({
   // Load music completeness data
   // Optional overrides allow callers to pass fresh EP/Singles values to avoid stale state
   const loadMusicCompletenessData = async (overrideEps?: boolean, overrideSingles?: boolean) => {
+    const isCurrent = beginLibraryLoad('musicCompleteness')
+    if (!isCurrent()) return
     try {
-      const [completenessData, albumExclusions] = await Promise.all([
+      const [completenessData, albumExclusions, albumCompletenessData, freshStats] = await Promise.all([
         window.electronAPI.musicGetAllArtistCompleteness() as Promise<ArtistCompletenessData[]>,
         window.electronAPI.getExclusions('artist_album'),
+        window.electronAPI.musicListAlbumCompleteness('all') as Promise<AlbumCompletenessData[]>,
+        window.electronAPI.musicGetStats(activeSourceId || undefined) as Promise<MusicStats | null>,
       ])
+      if (!isCurrent()) return
 
       // Build exclusion lookup set (by musicbrainz_id stored as ref_key)
       const excludedAlbumIds = new Set(albumExclusions.map((e: { reference_key: string | null }) => e.reference_key ?? null))
@@ -758,7 +780,6 @@ export function MediaBrowser({
       setArtistCompleteness(completenessMap)
 
       // Load album completeness data
-      const albumCompletenessData = await window.electronAPI.musicListAlbumCompleteness('all') as AlbumCompletenessData[]
       const albumCompletenessMap = new Map<number, AlbumCompletenessData>()
       albumCompletenessData.forEach(c => {
         albumCompletenessMap.set(c.album_id, c)
@@ -768,7 +789,6 @@ export function MediaBrowser({
       // Calculate stats with real-time EP/Singles filtering
       const effectiveEps = overrideEps ?? includeEps
       const effectiveSingles = overrideSingles ?? includeSingles
-      const freshStats = await window.electronAPI.musicGetStats(activeSourceId || undefined) as MusicStats | null
       const totalArtists = freshStats?.totalArtists ?? completenessData.length
       const analyzedArtists = completenessData.length
 
