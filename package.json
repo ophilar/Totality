@@ -104,5 +104,12 @@
       "minimatch": "^11.0.4"
     },
     "tar": "^8.0.2"
+  },
+  "allowScripts": {
+    "better-sqlite3": false,
+    "electron": true,
+    "electron-winstaller": true,
+    "fsevents": true,
+    "esbuild": true
   }
 }
