@@ -20,12 +20,19 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item package-lock.json "$env:RUNNER_TEMP/original-lock.json"
-          npm view tar versions --json
-          npm pkg set "overrides.tar=^8.0.2"
+          # Tar 8 changes the streaming extraction API: validate its current
+          # maintained consumers, not an override against obsolete call sites.
+          npm view node-gyp@latest version engines dependencies.tar --json
+          npm view @electron/rebuild@latest version engines dependencies.node-gyp --json
+          npm view electron-builder@latest version engines dependencies --json
+          npm view app-builder-lib@latest version engines dependencies.tar --json
+          $gyp = (npm view node-gyp@latest version).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $gyp) { throw "Unable to resolve node-gyp" }
+          npm pkg set "overrides.tar=^8.0.2" "overrides.node-gyp=^$gyp"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm install --package-lock-only --ignore-scripts
+          npm update electron-builder ws --package-lock-only --ignore-scripts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm install --package-lock-only --ignore-scripts
+          npm audit fix --package-lock-only --ignore-scripts --audit-level=high
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm audit --audit-level=high
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
