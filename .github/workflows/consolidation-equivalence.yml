@@ -104,7 +104,7 @@ jobs:
             "$GITHUB_WORKSPACE/candidate" "$GITHUB_WORKSPACE/visual-report/safe-operation"
           SESSION
       - name: Generate visual difference report
-        run: node candidate/scripts/visual-regression.mjs report "$GITHUB_WORKSPACE/visual-report"
+        run: node candidate/scripts/visual-regression.mjs report "$GITHUB_WORKSPACE/visual-report" baseline
       - name: Upload inspectable HTML comparison
         if: always()
         uses: actions/upload-artifact@v4

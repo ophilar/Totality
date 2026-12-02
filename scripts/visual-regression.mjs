@@ -882,8 +882,8 @@ async function compareImages(reference, candidate, output) {
   await sharp(overlay, { raw: { width: a.info.width, height: a.info.height, channels: 4 } }).png().toFile(output)
   return { changed, total: a.info.width * a.info.height }
 }
-async function report(outputDir) {
-  const baseline = JSON.parse(await readFile(path.join(outputDir, '0.4.4.json'), 'utf8'))
+async function report(outputDir, baselineVersion = '0.4.4') {
+  const baseline = JSON.parse(await readFile(path.join(outputDir, baselineVersion + '.json'), 'utf8'))
   const candidate = JSON.parse(await readFile(path.join(outputDir, 'candidate.json'), 'utf8'))
   const keys = [...new Set([...Object.keys(baseline.interactions), ...Object.keys(candidate.interactions)])].sort()
   const rows = []
@@ -904,17 +904,17 @@ async function report(outputDir) {
     if (statusA.startsWith('FAILED') || statusB.startsWith('FAILED') || Boolean(a) !== Boolean(b)) failed = true
     const cell = file => file ? '<a href="' + encodeURI(file) + '"><img loading="lazy" src="' + encodeURI(file) + '"></a>' : 'not captured'
     const obstructed = [
-      '0.4.4 pointer-obstructed: ' + (baseline.pointerObstructions?.[key] || []).join(', '),
+      baselineVersion + ' pointer-obstructed: ' + (baseline.pointerObstructions?.[key] || []).join(', '),
       'candidate pointer-obstructed: ' + (candidate.pointerObstructions?.[key] || []).join(', '),
     ]
     rows.push('<tr><th>' + escapeHtml(key) + '</th><td>' + cell(a) + '</td><td>' + cell(b) + '</td><td>' + cell(overlayFile) +
       '</td><td>' + percent + '<p>' + escapeHtml(statusA) + ' / ' + escapeHtml(statusB) + '</p><p>' +
       escapeHtml(obstructed.join('\n')) + '</p></td></tr>')
   }
-  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Totality UI 0.4.4 vs candidate</title>' +
+  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Totality UI ' + escapeHtml(baselineVersion) + ' vs candidate</title>' +
     '<style>body{font:14px system-ui;background:#17181c;color:#f8f9fa;margin:24px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #555;padding:10px;vertical-align:top}img{width:100%;max-width:400px}p{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#90caff}</style>' +
-    '<h1>Totality 0.4.4 vs candidate — real application visual comparison</h1><p>Identical fixtures and separate profiles. Pixel changes are diagnostic, not automatic regressions; a human must classify intentional redesigns.</p>' +
-    '<table><thead><tr><th>Scenario</th><th>0.4.4</th><th>Candidate</th><th>Pixel overlay</th><th>Changed pixels / result</th></tr></thead><tbody>' +
+    '<h1>Totality ' + escapeHtml(baselineVersion) + ' vs candidate — real application visual comparison</h1><p>Identical fixtures and separate profiles. Pixel changes are diagnostic, not automatic regressions; a human must classify intentional redesigns.</p>' +
+    '<table><thead><tr><th>Scenario</th><th>' + escapeHtml(baselineVersion) + '</th><th>Candidate</th><th>Pixel overlay</th><th>Changed pixels / result</th></tr></thead><tbody>' +
     rows.join('') + '</tbody></table><h2>Errors</h2><pre>' + escapeHtml(JSON.stringify({ baseline: baseline.errors, candidate: candidate.errors }, null, 2)) + '</pre></html>'
   await writeFile(path.join(outputDir, 'index.html'), html)
   if (failed) throw new Error('Interaction or screenshot capture failures; review index.html')
@@ -936,9 +936,9 @@ try {
     await calibrationBenchmark(path.resolve(args[0]), path.resolve(args[1]), path.resolve(args[2]))
   } else if (command === 'report') {
     requireArgs(1)
-    await report(path.resolve(args[0]))
+    await report(path.resolve(args[0]), args[1])
   } else {
-    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | safe-operation APP_ROOT OUTPUT_DIR | calibration-benchmark APP_ROOT MANIFEST OUTPUT_DIR | report OUTPUT_DIR')
+    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | safe-operation APP_ROOT OUTPUT_DIR | calibration-benchmark APP_ROOT MANIFEST OUTPUT_DIR | report OUTPUT_DIR [BASELINE_VERSION]')
   }
 } catch (error) {
   console.error(error)
