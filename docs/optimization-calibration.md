@@ -819,3 +819,8 @@ The repository living plan remains canonical for technical remaining work; exist
 ### R1.4b checkpoint — canonical TV selection (2026-12-02)
 
 - TV selection stores the existing source/library-scoped canonical identity instead of an ambiguous title. The shared episode loader owns the selected scope and clears obsolete detail state; explicit refresh paths reuse one callback. Legacy title selections resolve only when unique; canonical identity navigation remains supported before pagination completes. User-facing title and completeness lookups continue to use the series title. Added identity resolution regressions. CI and mounted navigation acceptance remain outstanding.
+
+### R1.3 checkpoint — transactional database consolidation (2026-12-02)
+
+- Renderer refactoring frozen except reproduced defects; earlier CI failure at d5dced0 was TS1005, already fixed in 841e6bb. Latest integrated verification remains pending.
+- Consolidated single/bulk wishlist insertion into one prepared statement and duplicate-check implementation; bulk insertion now honors the existing media-item upgrade deduplication and retains missing-poster backfill. Unified global and scoped orphaned music cleanup with one transaction, deleting empty parents before derived records so cleanup completes in one pass. Source-limited parent deletion and global orphan cleanup semantics retained. Added three database regression cases; executable verification pending.
