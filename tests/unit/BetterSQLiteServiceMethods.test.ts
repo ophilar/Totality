@@ -1647,3 +1647,44 @@ describe('confirmed library inventory checkpoints', () => {
     expect(service.getLibraryScanTimes('src-1').get('configured')).toEqual({ lastScanAt: checkpoint, itemsScanned: 0 })
   })
 })
+
+describe('canonical completeness query scopes', () => {
+  it('ranks distinct series identities and excludes disabled libraries consistently from lists and statistics', async () => {
+    const service = await createService()
+    insertSource(service)
+    service.setLibraryEnabled('src-1', 'disabled', 'Disabled', 'show', false)
+    const insert = testDb.prepare(`INSERT INTO series_completeness
+      (series_identity_key, series_title, source_id, library_id, tmdb_id,
+       total_seasons, total_episodes, owned_seasons, owned_episodes,
+       completeness_percentage, missing_episodes)
+      VALUES (?, ?, ?, ?, ?, 1, 4, 1, ?, ?, ?)`)
+    insert.run('tmdb:101', 'Same Title', 'src-1', 'active', '101', 2, 50, '[1,2]')
+    insert.run('tmdb:101', 'Renamed Title', 'src-1', 'disabled', '101', 4, 100, '[]')
+    insert.run('tmdb:102', 'Same Title', 'src-1', 'active', '102', 4, 100, '[]')
+    insert.run('tmdb:101', 'Alternative Title', 'src-2', 'active', '101', 3, 75, '[1]')
+    expect(service.getSeriesCompleteness().map(row => row.tmdb_id).sort()).toEqual(['101', '102'])
+    expect(service.getIncompleteSeries().map(row => row.completeness_percentage)).toEqual([75])
+    expect(service.getSeriesCompletenessStats()).toEqual({
+      totalSeries: 2, completeSeries: 1, incompleteSeries: 1, totalMissingEpisodes: 1, averageCompleteness: 88,
+    })
+    expect(service.getIncompleteSeries('src-1').map(row => row.completeness_percentage)).toEqual([50])
+    expect(service.getSeriesCompletenessStats('src-1')).toMatchObject({ totalSeries: 2, totalMissingEpisodes: 2, averageCompleteness: 75 })
+  })
+
+  it('uses the same enabled-library scope for collection lists and one aggregate query', async () => {
+    const service = await createService()
+    insertSource(service)
+    service.setLibraryEnabled('src-1', 'disabled', 'Disabled', 'movie', false)
+    const insert = testDb.prepare(`INSERT INTO movie_collections
+      (tmdb_collection_id, collection_name, source_id, library_id, total_movies,
+       owned_movies, completeness_percentage, missing_movies)
+      VALUES (?, ?, ?, ?, 4, ?, ?, ?)`)
+    insert.run('1', 'Partial', 'src-1', 'active', 2, 50, '[1,2]')
+    insert.run('2', 'Complete', 'src-1', 'active', 4, 100, '[]')
+    insert.run('3', 'Excluded', 'src-1', 'disabled', 1, 25, '[1,2,3]')
+    expect(service.getMovieCollections('src-1').map(row => row.collection_name)).toEqual(['Complete', 'Partial'])
+    expect(service.getIncompleteMovieCollections('src-1').map(row => row.collection_name)).toEqual(['Partial'])
+    expect(service.getMovieCollectionStats('src-1')).toEqual({ total: 2, complete: 1, incomplete: 1, totalMissing: 2, avgCompleteness: 75 })
+    expect(service.getMovieCollectionStats('missing')).toEqual({ total: 0, complete: 0, incomplete: 0, totalMissing: 0, avgCompleteness: 0 })
+  })
+})
