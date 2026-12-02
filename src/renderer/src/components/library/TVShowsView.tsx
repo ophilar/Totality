@@ -17,6 +17,7 @@ import { logOptimizationDiagnostic } from './optimizationDiagnostics'
 import { EstimatedSavingsDisplay } from './EstimatedSavingsDisplay'
 import { tvSortOptions, type TVShowSortBy } from './sortDefinitions'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
+import { findSelectedTVShow } from './tv/showIdentity'
 
 function plexArtworkUrl(episode: MediaItem, kind: 'episode' | 'season', url: string): string {
   return episode.source_type === 'plex' && episode.id && !isWebMode() &&
@@ -449,8 +450,9 @@ export function TVShowsView({
     if (!selectedShow || selectedSeason !== null) return
 
     let cancelled = false
-    const show = shows.find(item => item.series_identity_key === selectedShow || item.series_title === selectedShow)
-    const completenessData = seriesCompleteness.get(selectedShow)
+    const show = findSelectedTVShow(shows, selectedShow)
+    const title = show?.series_title || selectedShowData?.title || (selectedShow.includes('\u001f') ? '' : selectedShow)
+    const completenessData = seriesCompleteness.get(title)
     const identityTmdbId = show?.series_identity_key?.startsWith('tmdb:')
       ? show.series_identity_key.slice('tmdb:'.length)
       : undefined
@@ -463,8 +465,9 @@ export function TVShowsView({
         return
       }
 
-      const matches = await window.electronAPI.seriesSearchTMDB(show?.series_title || selectedShow)
-      const exactMatch = matches.find(result => result.name.trim().toLocaleLowerCase() === (show?.series_title || selectedShow).trim().toLocaleLowerCase())
+      if (!title) return
+      const matches = await window.electronAPI.seriesSearchTMDB(title)
+      const exactMatch = matches.find(result => result.name.trim().toLocaleLowerCase() === title.trim().toLocaleLowerCase())
       if (!cancelled) setShowOverview(exactMatch?.overview || null)
     }
 
@@ -472,7 +475,7 @@ export function TVShowsView({
       if (!cancelled) console.error('Failed to load TV show overview:', error)
     })
     return () => { cancelled = true }
-  }, [selectedShow, selectedSeason, seriesCompleteness, shows])
+  }, [selectedShow, selectedSeason, seriesCompleteness, shows, selectedShowData?.title])
 
   // IntersectionObserver for infinite scroll
   const showSentinelRef = useRef<HTMLDivElement>(null)
@@ -831,7 +834,7 @@ export function TVShowsView({
     const ownedSeasons = Array.from(selectedShowData.seasons.values()).sort((a, b) => a.seasonNumber - b.seasonNumber)
     const regularOwnedSeasons = ownedSeasons.filter(season => season.seasonNumber > 0)
     const specialsEpisodes = selectedShowData.seasons.get(0)?.episodes
-    const completenessData = seriesCompleteness.get(selectedShow)
+    const completenessData = seriesCompleteness.get(selectedShowData.title)
 
     const missingSeasonNumbers = completenessData?.missing_seasons || []
 
@@ -1034,7 +1037,7 @@ export function TVShowsView({
   if (selectedShow && selectedSeason !== null && selectedShowData) {
     const season = selectedShowData.seasons.get(selectedSeason)
     const seasonHasCanonicalIdentity = season?.episodes.some(episode => episode.series_identity_key?.trim()) ?? false
-    const completenessData = seriesCompleteness.get(selectedShow)
+    const completenessData = seriesCompleteness.get(selectedShowData.title)
 
     // Get owned episodes for this season, filtered by resolution/quality
     const allOwnedEpisodes = season ? season.episodes : []

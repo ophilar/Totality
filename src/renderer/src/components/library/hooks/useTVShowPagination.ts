@@ -2,13 +2,14 @@ import { useState, useCallback, useMemo, useEffect } from 'react'
 import { useScopedRequests } from './useScopedRequests'
 import { LIBRARY_PAGE_SIZE, usePagination } from './usePagination'
 import type { MediaItem, TVShowSummary } from '../types'
-import { getTVShowIdentity } from '../tv/showIdentity'
+import { resolveTVShowSelection } from '../tv/showIdentity'
 import { getSortDirection, type TVShowSortBy } from '../sortDefinitions'
 
 interface UseTVShowPaginationOptions {
   activeSourceId: string | null
   activeLibraryId: string | null
   searchQuery: string
+  selectedShow: string | null
 }
 
 interface UseTVShowPaginationReturn {
@@ -24,7 +25,7 @@ interface UseTVShowPaginationReturn {
   selectedShowEpisodesLoading: boolean
   loadPaginatedShows: (reset?: boolean, startOffset?: number) => Promise<void>
   loadMoreShows: () => void
-  loadSelectedShowEpisodes: (showTitleOrSummary: string | TVShowSummary) => Promise<void>
+  loadSelectedShowEpisodes: () => Promise<void>
 }
 
 /**
@@ -34,16 +35,11 @@ export function useTVShowPagination({
   activeSourceId,
   activeLibraryId,
   searchQuery,
+  selectedShow,
 }: UseTVShowPaginationOptions): UseTVShowPaginationReturn {
   const [tvSortBy, setTvSortBy] = useState<TVShowSortBy>('title')
   const [selectedShowEpisodes, setSelectedShowEpisodes] = useState<MediaItem[]>([])
   const [selectedShowEpisodesLoading, setSelectedShowEpisodesLoading] = useState(false)
-  const episodeScope = useMemo(() => ({ activeSourceId, activeLibraryId }), [activeSourceId, activeLibraryId])
-  const beginEpisodeRequest = useScopedRequests<'episodes'>(episodeScope)
-  useEffect(() => {
-    setSelectedShowEpisodesLoading(false)
-  }, [episodeScope])
-
   const { items, setItems, totalCount, counts, loading, load, loadMore } = usePagination<TVShowSummary, { totalCount: number; episodeCount: number }>({
     pageSize: LIBRARY_PAGE_SIZE,
     fetchItems: (filters) => window.electronAPI.getTVShows(filters) as Promise<TVShowSummary[]>,
@@ -66,42 +62,20 @@ export function useTVShowPagination({
     deps: [activeSourceId, activeLibraryId, searchQuery, tvSortBy],
   })
 
-  const loadSelectedShowEpisodes = useCallback(async (showTitleOrSummary: string | TVShowSummary) => {
+  const identity = resolveTVShowSelection(items, selectedShow, activeSourceId, activeLibraryId)
+  const seriesIdentityKey = identity?.seriesIdentityKey
+  const sourceId = identity?.sourceId
+  const libraryId = identity?.libraryId
+  const episodeScope = useMemo(() => ({ activeSourceId, activeLibraryId, selectedShow, seriesIdentityKey, sourceId, libraryId }), [activeSourceId, activeLibraryId, selectedShow, seriesIdentityKey, sourceId, libraryId])
+  const beginEpisodeRequest = useScopedRequests<'episodes'>(episodeScope)
+
+  const loadSelectedShowEpisodes = useCallback(async () => {
+    if (!seriesIdentityKey) return
     const isCurrent = beginEpisodeRequest('episodes')
     if (!isCurrent()) return
     setSelectedShowEpisodesLoading(true)
     try {
-      let summary: TVShowSummary | undefined
-      if (typeof showTitleOrSummary === 'object' && showTitleOrSummary !== null) {
-        summary = showTitleOrSummary
-      } else {
-        summary = items.find((s: TVShowSummary) => s.series_identity_key === showTitleOrSummary || s.series_title === showTitleOrSummary)
-      }
-
-      let episodes: unknown[]
-      if (summary?.series_identity_key) {
-        const { seriesIdentityKey, sourceId, libraryId } = getTVShowIdentity(summary)
-        episodes = await window.electronAPI.seriesGetEpisodesByIdentity(
-          summary.series_title,
-          sourceId,
-          seriesIdentityKey,
-          libraryId
-        )
-      } else if (
-        typeof showTitleOrSummary === 'string' &&
-        (showTitleOrSummary.startsWith('tmdb:') || showTitleOrSummary.startsWith('tvdb:') || showTitleOrSummary.startsWith('unresolved:'))
-      ) {
-        episodes = await window.electronAPI.seriesGetEpisodesByIdentity(
-          '',
-          activeSourceId || '',
-          showTitleOrSummary,
-          activeLibraryId || ''
-        )
-      } else {
-        throw new Error(
-          `Cannot load episodes without a canonical series identity key (received: "${typeof showTitleOrSummary === 'object' ? showTitleOrSummary?.series_title : showTitleOrSummary}"). Title-based lookups are not permitted.`
-        )
-      }
+      const episodes = await window.electronAPI.seriesGetEpisodesByIdentity('', sourceId || '', seriesIdentityKey, libraryId || '')
       if (isCurrent()) setSelectedShowEpisodes(episodes as MediaItem[])
     } catch (err) {
       console.error('Error loading episodes for show:', err)
@@ -109,7 +83,13 @@ export function useTVShowPagination({
     } finally {
       if (isCurrent()) setSelectedShowEpisodesLoading(false)
     }
-  }, [activeSourceId, activeLibraryId, items, beginEpisodeRequest])
+  }, [seriesIdentityKey, sourceId, libraryId, beginEpisodeRequest])
+
+  useEffect(() => {
+    setSelectedShowEpisodes([])
+    setSelectedShowEpisodesLoading(false)
+    void loadSelectedShowEpisodes()
+  }, [loadSelectedShowEpisodes])
 
   return {
     paginatedShows: items,

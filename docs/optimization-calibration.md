@@ -815,3 +815,7 @@ The repository living plan remains canonical for technical remaining work; exist
 
 - Corrected a missing closing parenthesis in the preceding pagination commit. Selected album completeness now projects from the already-loaded authoritative album completeness map (the single/all database queries read the same table); album analysis publishes the existing music event after persistence. Album tracks follow the selected album, source and view through the shared request scope, including history restoration and navigation. Removed per-entry-point requests and separate selected-album completeness state. Initial source load completion is scoped to the owning effect.
 - Source reviewed; CI and mounted-client verification pending. Existing direct album completeness IPC capability remains intact. Test rapid album changes, back/forward, analysis while navigating, and source changes during initial load.
+
+### R1.4b checkpoint — canonical TV selection (2026-12-02)
+
+- TV selection stores the existing source/library-scoped canonical identity instead of an ambiguous title. The shared episode loader owns the selected scope and clears obsolete detail state; explicit refresh paths reuse one callback. Legacy title selections resolve only when unique; canonical identity navigation remains supported before pagination completes. User-facing title and completeness lookups continue to use the series title. Added identity resolution regressions. CI and mounted navigation acceptance remain outstanding.

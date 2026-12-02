@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useScopedRequests } from './hooks/useScopedRequests'
+import { findSelectedTVShow, getTVShowIdentityKey } from './tv/showIdentity'
 import { createPortal } from 'react-dom'
 import { SETTING_KEYS } from '../../../../shared/settingKeys'
 import { MediaDetails } from './MediaDetails'
@@ -195,6 +196,8 @@ export function MediaBrowser({
   // Library filter within current view (declared early — needed by pagination hooks)
   const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null)
 
+  const [selectedShow, setSelectedShow] = useState<string | null>(null)
+
   // Movie and TV show pagination (extracted hooks)
   const {
     paginatedMovies, setPaginatedMovies, totalMovieCount, moviesLoading, optimizationSummary, refreshOptimizationSummary,
@@ -213,7 +216,7 @@ export function MediaBrowser({
     tvSortBy, setTvSortBy,
     selectedShowEpisodes, setSelectedShowEpisodes, selectedShowEpisodesLoading,
     loadPaginatedShows, loadMoreShows, loadSelectedShowEpisodes,
-  } = useTVShowPagination({ activeSourceId, activeLibraryId, searchQuery })
+  } = useTVShowPagination({ activeSourceId, activeLibraryId, searchQuery, selectedShow })
 
   // Music pagination (artists, tracks, albums via generic hook)
   const {
@@ -280,7 +283,6 @@ export function MediaBrowser({
   const [collectionsOnly, setCollectionsOnly] = useState(false)
 
   // TV Show navigation
-  const [selectedShow, setSelectedShow] = useState<string | null>(null)
   const [selectedSeason, setSelectedSeason] = useState<number | null>(null)
 
   // Completeness state
@@ -604,19 +606,6 @@ export function MediaBrowser({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, activeSourceId, activeLibraryId, searchQuery, tvSortBy])
 
-  // Load episodes when a show is selected
-  useEffect(() => {
-    if (selectedShow) {
-      const summary = paginatedShows.find(s => s.series_title === selectedShow || s.series_identity_key === selectedShow)
-      if (summary) {
-        loadSelectedShowEpisodes(summary)
-      }
-    } else {
-      setSelectedShowEpisodes([])
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedShow, paginatedShows, loadSelectedShowEpisodes])
-
   // Event listeners and initial data load placed after loadMusicCompletenessData (see below)
 
   // Track requests follow the selected album, including navigation restoration.
@@ -664,20 +653,15 @@ export function MediaBrowser({
   }
 
   // Media actions (match fix modal, missing item popup, rescan) — extracted hook
-  const reloadAfterRescan = useCallback(async () => {
-    loadPaginatedMovies(true)
-    loadPaginatedShows(true)
-    if (selectedShow) {
-      const matched = paginatedShows.find(s => s.series_title === selectedShow || s.series_identity_key === selectedShow)
-      if (matched) await loadSelectedShowEpisodes(matched)
-    }
-  }, [loadPaginatedMovies, loadPaginatedShows, paginatedShows, selectedShow, loadSelectedShowEpisodes])
+  const reloadMediaForEvents = useCallback(async () => {
+    await Promise.all([loadPaginatedMovies(true), loadPaginatedShows(true), loadSelectedShowEpisodes()])
+  }, [loadPaginatedMovies, loadPaginatedShows, loadSelectedShowEpisodes])
 
   const {
     matchFixModal, setMatchFixModal,
     selectedMissingItem, setSelectedMissingItem,
     handleRescanItem,
-  } = useMediaActions({ selectedMediaId, loadMedia: reloadAfterRescan, setDetailRefreshKey })
+  } = useMediaActions({ selectedMediaId, loadMedia: reloadMediaForEvents, setDetailRefreshKey })
 
   // Dismiss handlers (extracted hook)
   const {
@@ -725,16 +709,6 @@ export function MediaBrowser({
       console.warn('Failed to load music completeness data:', err)
     }
   }
-
-  // Reload media callback for event-driven updates
-  const reloadMediaForEvents = useCallback(async () => {
-    loadPaginatedMovies(true)
-    loadPaginatedShows(true)
-    if (selectedShow) {
-      const matched = paginatedShows.find(s => s.series_title === selectedShow || s.series_identity_key === selectedShow)
-      if (matched) loadSelectedShowEpisodes(matched)
-    }
-  }, [loadPaginatedMovies, loadPaginatedShows, paginatedShows, selectedShow, loadSelectedShowEpisodes])
 
   // Load EP/Singles inclusion settings
   const beginSettingsRequest = useScopedRequests<'musicSettings'>(null)
@@ -823,11 +797,11 @@ export function MediaBrowser({
     })
 
     return {
-      title: selectedShow,
+      title: selectedShowEpisodes[0]?.series_title || findSelectedTVShow(paginatedShows, selectedShow)?.series_title || selectedShow,
       poster_url: selectedShowEpisodes[0]?.poster_url,
       seasons
     }
-  }, [selectedShow, selectedShowEpisodes])
+  }, [selectedShow, selectedShowEpisodes, paginatedShows])
 
   const filterItem = useCallback((item: MediaItem): boolean => {
     // Search filter
@@ -1929,10 +1903,9 @@ export function MediaBrowser({
                 pushNavState({ view: 'library', tab: 'tv', selectedShow: null })
                 setSelectedShow(null)
               } else {
-                const title = typeof show === 'string' ? show : show.series_title
-                pushNavState({ view: 'library', tab: 'tv', selectedShow: title })
-                setSelectedShow(title)
-                loadSelectedShowEpisodes(show)
+                const selection = typeof show === 'string' ? show : getTVShowIdentityKey(show)
+                pushNavState({ view: 'library', tab: 'tv', selectedShow: selection })
+                setSelectedShow(selection)
               }
             }}
             onSelectSeason={(season) => {
@@ -2243,12 +2216,7 @@ export function MediaBrowser({
             if (matchFixModal.type === 'artist' || matchFixModal.type === 'album') {
               loadMusicData()
             } else {
-              loadPaginatedMovies(true)
-              loadPaginatedShows(true)
-              if (selectedShow) {
-                const matched = paginatedShows.find(s => s.series_title === selectedShow || s.series_identity_key === selectedShow)
-                if (matched) loadSelectedShowEpisodes(matched)
-              }
+              void reloadMediaForEvents()
             }
           }}
         />
