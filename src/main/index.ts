@@ -166,11 +166,18 @@ function createWindow() {
   })
 
   // Show window when React signals it's ready (via IPC)
-  const fallbackTimer = setTimeout(() => win?.show(), 3000)
-  ipcMain.once(IPC_CHANNELS.appReady, (event) => {
+  const window = win
+  const fallbackTimer = setTimeout(() => { if (!window.isDestroyed() && !isQuitting) window.show() }, 3000)
+  const onReady = (event: Electron.IpcMainEvent) => {
     validateSenderFrame(event, IPC_CHANNELS.appReady)
     clearTimeout(fallbackTimer)
-    win?.show()
+    if (!window.isDestroyed() && !isQuitting) window.show()
+  }
+  ipcMain.once(IPC_CHANNELS.appReady, onReady)
+  window.once('closed', () => {
+    clearTimeout(fallbackTimer)
+    ipcMain.removeListener(IPC_CHANNELS.appReady, onReady)
+    if (win === window) win = null
   })
 
   // Disable default menu
@@ -246,7 +253,7 @@ function createTray() {
 }
 
 function updateTrayMenu() {
-  if (!tray) return
+  if (!tray || isQuitting) return
 
   let taskLabel = ''
   try {
@@ -328,6 +335,7 @@ app.on('child-process-gone', (_event, details) => {
 
 // Guard against double database close from concurrent quit events
 let isClosing = false
+let allowFinalQuit = false
 
 // Quit when all windows are closed, except on macOS
 app.on('window-all-closed', async () => {
@@ -340,7 +348,10 @@ app.on('window-all-closed', async () => {
 // Before quit, close database and cleanup services
 app.on('before-quit', async (event) => {
   isQuitting = true
-  if (isClosing) return
+  if (isClosing) {
+    if (!allowFinalQuit) event.preventDefault()
+    return
+  }
   event.preventDefault()
   isClosing = true
 
@@ -353,6 +364,10 @@ app.on('before-quit', async (event) => {
     stopAcceptingWork: async () => {
       getLiveMonitoringService().stop()
       getAutoUpdateService().cleanup()
+      // Stop renderer IPC producers before closing their backing database.
+      if (win && !win.isDestroyed()) getLoggingService().setMainWindow(null)
+      for (const window of BrowserWindow.getAllWindows()) window.destroy()
+      win = null
     },
     pauseTaskQueue: async () => {
       await getTaskQueueService().stopForShutdown()
@@ -369,7 +384,7 @@ app.on('before-quit', async (event) => {
       await getTaskQueueService().persistInterruptedTasks()
     },
     checkpointWal: async () => {
-      // WAL checkpoint
+      await db.forceSave()
     },
     closeDatabase: async () => {
       await db.close()
@@ -387,6 +402,7 @@ app.on('before-quit', async (event) => {
 
   if (willAutoInstall) {
     const { autoUpdater } = await import('electron-updater')
+    allowFinalQuit = true
     autoUpdater.quitAndInstall(false, true)
   } else {
     app.exit()
@@ -395,7 +411,7 @@ app.on('before-quit', async (event) => {
 
 app.on('activate', () => {
   // On macOS, re-create window when dock icon is clicked and no other windows are open
-  if (BrowserWindow.getAllWindows().length === 0) {
+  if (!isQuitting && BrowserWindow.getAllWindows().length === 0) {
     createWindow()
   }
 })

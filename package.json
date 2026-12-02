@@ -78,7 +78,7 @@
     "domhandler": "^6.0.1",
     "domutils": "^4.0.2",
     "electron": "^45.5.0",
-    "electron-builder": "^26.15.3",
+    "electron-builder": "^26.18.0",
     "html5-qrcode": "^2.3.8",
     "htmlparser2": "^12.0.0",
     "lucide-react": "^1.59.0",
@@ -97,6 +97,10 @@
     "zod": "^4.6.7"
   },
   "overrides": {
+    "@electron/get": "^5.1.0",
+    "tsyringe": {
+      "tslib": "^2.8.1"
+    },
     "@electron/universal": {
       "minimatch": "^11.0.4"
     },
