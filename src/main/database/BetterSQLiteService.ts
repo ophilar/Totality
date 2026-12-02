@@ -2459,7 +2459,7 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const db = this.db
-    const cleaned = db.transaction(() => {
+    const cleanup = () => {
       let count = 0
       // Remove empty parents first so the same transaction also clears their derived rows.
       const sourcePredicate = sourceId ? 'source_id = ? AND ' : ''
@@ -2480,7 +2480,8 @@ export class BetterSQLiteService {
         'DELETE FROM artist_completeness WHERE artist_name NOT IN (SELECT name FROM music_artists)'
       ).run().changes
       return count
-    })()
+    }
+    const cleaned = db.inTransaction ? cleanup() : db.transaction(cleanup)()
 
     if (cleaned > 0) {
       console.log(`[BetterSQLite] Cleaned up ${cleaned} orphaned music rows`)
@@ -2495,12 +2496,14 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const db = this.db
-    db.transaction(() => {
+    const remove = () => {
       for (const table of ['media_item_versions', 'quality_scores', 'media_item_collections']) {
         db.prepare(`DELETE FROM ${table} WHERE media_item_id IN (SELECT id FROM media_items WHERE source_id = ?)`).run(sourceId)
       }
       db.prepare('DELETE FROM media_items WHERE source_id = ?').run(sourceId)
-    })()
+    }
+    if (db.inTransaction) remove()
+    else db.transaction(remove)()
   }
 
   // ============================================================================
