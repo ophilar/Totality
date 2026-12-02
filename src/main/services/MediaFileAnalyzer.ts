@@ -22,7 +22,7 @@ import { createWriteStream, mkdirSync, readFileSync } from 'fs'
 import { pipeline } from 'stream/promises'
 import { StreamByteAccumulator } from './transcoding/StreamByteAccounting'
 import { PathUtils } from './utils/PathUtils'
-import { parseFFprobeOutput, type FFprobeOutput } from './utils/ffprobeParser'
+import { probeFileMetadata } from './utils/ffprobeMetadataRunner'
 
 // Analyzed result types
 export interface AnalyzedVideoStream {
@@ -777,13 +777,7 @@ export class MediaFileAnalyzer {
     }
 
     try {
-      const ffprobeOutput = await this.runFFprobe(filePath, signal)
-      const result = parseFFprobeOutput(filePath, ffprobeOutput, console.log)
-
-      // Note: Packet analysis for accurate bitrates was removed for performance.
-      // MKV files without bitrate metadata will use codec-based estimates instead.
-
-      return result
+      return await probeFileMetadata(this.ffprobePath!, filePath, { signal, log: console.log })
     } catch (error: unknown) {
       return {
         success: false,
@@ -1104,52 +1098,6 @@ export class MediaFileAnalyzer {
 
       proc.on('error', () => {
         resolve(false)
-      })
-    })
-  }
-
-  private async runFFprobe(filePath: string, signal?: AbortSignal): Promise<FFprobeOutput> {
-    return new Promise((resolve, reject) => {
-      const args = [
-        '-v', 'quiet',
-        '-print_format', 'json',
-        '-show_format',
-        '-show_streams',
-        filePath,
-      ]
-
-      const proc = spawn(this.ffprobePath!, args, {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 60000, // 60 second timeout for large files
-        signal,
-      })
-
-      let stdout = ''
-      let stderr = ''
-
-      proc.stdout.on('data', (data) => {
-        stdout += data.toString()
-      })
-
-      proc.stderr.on('data', (data) => {
-        stderr += data.toString()
-      })
-
-      proc.on('close', (code) => {
-        if (code === 0 && stdout) {
-          try {
-            const output = JSON.parse(stdout) as FFprobeOutput
-            resolve(output)
-          } catch (e) {
-            reject(new Error(`Failed to parse FFprobe output: ${e}`))
-          }
-        } else {
-          reject(new Error(stderr || `FFprobe exited with code ${code}`))
-        }
-      })
-
-      proc.on('error', (error) => {
-        reject(new Error(`Failed to run FFprobe: ${getErrorMessage(error)}`))
       })
     })
   }

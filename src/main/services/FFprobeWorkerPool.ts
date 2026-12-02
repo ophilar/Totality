@@ -10,6 +10,7 @@ import { Worker } from 'worker_threads'
 import * as os from 'os'
 import * as path from 'node:path'
 import type { FileAnalysisResult } from './MediaFileAnalyzer'
+import { FFPROBE_METADATA_TIMEOUT_MS } from './utils/ffprobeMetadataRunner'
 
 interface WorkerTask {
   taskId: string
@@ -35,8 +36,8 @@ interface WorkerInfo {
   taskTimeout: NodeJS.Timeout | null
 }
 
-// How long to wait for a single ffprobe analysis before terminating the worker
-const FFPROBE_TASK_TIMEOUT_MS = 30_000
+// Let the shared probe terminate its child before the worker-level watchdog fires.
+const FFPROBE_TASK_TIMEOUT_MS = FFPROBE_METADATA_TIMEOUT_MS + 5_000
 
 // Singleton instance
 let poolInstance: FFprobeWorkerPool | null = null
@@ -60,7 +61,7 @@ export class FFprobeWorkerPool {
   private isShuttingDown = false
 
   constructor(workerScriptPath = path.join(__dirname, '..', 'workers', 'ffprobe-worker.cjs')) {
-    // Default to CPU cores - 1, minimum 1, maximum 8
+    // Default to CPU cores - 1, minimum 1, maximum 4
     this.maxWorkers = Math.min(4, Math.max(1, os.cpus().length - 1))
     this.workerScriptPath = workerScriptPath
   }
