@@ -7,7 +7,6 @@ import { formatOptimizationBytes } from '../transcoding/optimizationResults'
 
 interface UseLibraryEventListenersOptions {
   activeSourceId: string | null
-  scanProgressSize: number
   loadMedia: () => Promise<void>
   loadStats: (sourceId?: string) => Promise<void>
   loadCompletenessData: () => Promise<void>
@@ -40,9 +39,8 @@ interface UseLibraryEventListenersOptions {
  */
 export function useLibraryEventListeners({
   activeSourceId,
-  scanProgressSize: _scanProgressSize,
   loadMedia,
-  loadStats: _loadStats,
+  loadStats,
   loadCompletenessData,
   loadMusicData,
   loadMusicCompletenessData,
@@ -60,7 +58,7 @@ export function useLibraryEventListeners({
   const flushLibraryRefresh = useEffectEvent(async (refresh: LibraryRefreshPlan) => {
     if (refresh.libraries) await loadActiveSourceLibraries()
     const updates: Promise<void>[] = []
-    if (refresh.media) updates.push(loadMedia(), loadCompletenessData())
+    if (refresh.media) updates.push(loadStats(activeSourceId || undefined), loadMedia(), loadCompletenessData())
     if (refresh.music) updates.push(loadMusicData(), loadMusicCompletenessData())
     await Promise.all(updates)
   })
@@ -271,6 +269,7 @@ export function useLibraryEventListeners({
 
       // Reload library data after scan completes with changes
       if (data.itemsAdded > 0 || data.itemsUpdated > 0 || (data as { itemsRemoved?: number } | undefined)?.itemsRemoved) {
+        loadStats(activeSourceId || undefined)
         loadMedia()
         loadCompletenessData()
         loadMusicData()
@@ -302,6 +301,8 @@ export function useLibraryEventListeners({
     setAnalysisProgress,
     setTmdbApiKeySet,
     setIsAutoRefreshing,
+    activeSourceId,
+    loadStats,
     loadEpSingleSettings,
     loadCompletenessData,
     loadMusicCompletenessData,
