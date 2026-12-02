@@ -4,7 +4,7 @@ import type { QualityAnalyzer } from '../../services/QualityAnalyzer'
 import { MediaConverter } from '../../services/MediaConverter'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 import type { MediaMetadata, ScanOptions, ScanResult, ProviderType } from '../base/MediaProvider'
-import { groupByMediaIdentity, scoreVersion } from '../utils/ProviderUtils'
+import { groupByMediaIdentity, selectPrimaryVersionIndex } from '../utils/ProviderUtils'
 import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { extractVersionNames } from '../utils/VersionNaming'
 
@@ -46,7 +46,7 @@ export async function persistKodiVideoInventory(
     try {
       const versions = group.map(item => MediaConverter.toMediaItemVersion(item, context.versionSource))
       if (versions.length > 1) extractVersionNames(versions)
-      const bestIdx = versions.reduce((best, version, index) => scoreVersion(version) > scoreVersion(versions[best]) ? index : best, 0)
+      const bestIdx = selectPrimaryVersionIndex(versions)
       const mediaItem = MediaConverter.toMediaItem(group[bestIdx], {
         sourceId: context.sourceId, sourceType: context.sourceType, libraryId: context.libraryId,
       })

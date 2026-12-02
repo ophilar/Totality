@@ -36,7 +36,7 @@ import type {
 } from '../base/MediaProvider'
 import type { MediaItem, MediaItemVersion, AudioTrack } from '../../types/database'
 import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
-import { groupByMediaIdentity, scoreVersion } from '../utils/ProviderUtils'
+import { groupByMediaIdentity, selectPrimaryVersionIndex } from '../utils/ProviderUtils'
 import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { AudioCodecRanker } from '../../services/AudioCodecRanker'
 import { APP_CONFIG } from '../../config'
@@ -674,8 +674,7 @@ export class LocalFolderProvider implements MediaProvider {
             }
 
             // Pick best version for parent item
-            const bestIdx = versions.reduce((bi, v, i) =>
-              scoreVersion(v) > scoreVersion(versions[bi]) ? i : bi, 0)
+            const bestIdx = selectPrimaryVersionIndex(versions)
             const bestItem = group[bestIdx]
 
             const mediaItem = MediaConverter.toMediaItem(bestItem.metadata, { sourceId: this.sourceId, sourceType: this.providerType, libraryId })
@@ -1817,7 +1816,6 @@ export class LocalFolderProvider implements MediaProvider {
     return Math.abs(hash).toString(36)
   }
 
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   private convertMetadataToVersion(metadata: MediaMetadata, parsed: ParsedMovieInfo | ParsedEpisodeInfo, fileMtime: number): Omit<MediaItemVersion, 'id' | 'media_item_id'> {
     const audioTracks: AudioTrack[] = []
