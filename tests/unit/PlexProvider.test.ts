@@ -795,6 +795,30 @@ describe('PlexProvider', () => {
       expect(mockDeleteMediaItem).not.toHaveBeenCalled()
     })
 
+    it('rejects overlapping pages and changing counts', async () => {
+      const provider = createProviderWithServer()
+      mockFetchJSON
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [makeMovieItem()], totalSize: 2 } })
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [makeMovieItem()], totalSize: 2 } })
+      await expect((provider as any).paginatedPlexFetch('/library/sections/1/all')).rejects.toThrow('repeated item ID')
+      mockFetchJSON
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [makeMovieItem()], totalSize: 2 } })
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [], totalSize: 1 } })
+      await expect((provider as any).paginatedPlexFetch('/library/sections/1/all')).rejects.toThrow('count changed')
+    })
+
+    it('paginates artist albums and album tracks through the same inventory reader', async () => {
+      const provider = createProviderWithServer()
+      mockFetchJSON
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [{ ratingKey: 'a' }], totalSize: 2 } })
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [{ ratingKey: 'b' }], totalSize: 2 } })
+      expect((await provider.getMusicAlbums('music', 'artist')).map(album => album.ratingKey)).toEqual(['a', 'b'])
+      mockFetchJSON
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [{ ratingKey: 't1', Media: [] }], totalSize: 2 } })
+        .mockResolvedValueOnce({ MediaContainer: { Metadata: [{ ratingKey: 't2', Media: [] }], totalSize: 2 } })
+      expect((await provider.getMusicTracks('album')).map(track => track.ratingKey)).toEqual(['t1', 't2'])
+    })
+
     it('propagates TV episode-fetch failures instead of interpreting them as deletions', async () => {
       mockFetchJSON.mockRejectedValueOnce(new Error('Plex unavailable'))
       const provider = createProviderWithServer()

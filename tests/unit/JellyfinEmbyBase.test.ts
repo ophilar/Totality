@@ -347,6 +347,17 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
       expect(albums.map(a => a.Id)).toEqual(['album-1', 'album-2'])
     })
 
+    it('rejects repeated music IDs and changing inventory counts', async () => {
+      mockFetchJSON
+        .mockResolvedValueOnce({ Items: [{ Id: 'artist-1' }], TotalRecordCount: 2 })
+        .mockResolvedValueOnce({ Items: [{ Id: 'artist-1' }], TotalRecordCount: 2 })
+      await expect(provider.getMusicArtists('music-lib')).rejects.toThrow('repeated item ID')
+      mockFetchJSON
+        .mockResolvedValueOnce({ Items: [{ Id: 'album-1' }], TotalRecordCount: 2 })
+        .mockResolvedValueOnce({ Items: [], TotalRecordCount: 1 })
+      await expect(provider.getMusicAlbums('music-lib')).rejects.toThrow('count changed')
+    })
+
     it('retrieves every track rather than only the first page', async () => {
       mockFetchJSON
         .mockResolvedValueOnce({ Items: [{ Id: 'track-1' }], TotalRecordCount: 2 })
