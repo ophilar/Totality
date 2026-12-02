@@ -4,7 +4,7 @@
  * All functions are pure — they return modified copies, never mutate inputs.
  */
 
-import type { MovieCollectionData, SeriesCompletenessData, ArtistCompletenessData, MissingMovie, MissingEpisode } from '../components/library/types'
+import type { MovieCollectionData, SeriesCompletenessData, ArtistCompletenessData, MissingMovie, MissingEpisode, SeriesStats, CollectionStats } from '../components/library/types'
 
 // ---------------------------------------------------------------------------
 // Auto-Dismiss Rules
@@ -180,5 +180,32 @@ export function applyArtistFilters(
     total_eps: adjTotalEps,
     total_singles: adjTotalSingles,
     completeness_percentage: pct,
+  }
+}
+
+/** Summaries are projections of the current filtered records, not stored snapshots. */
+export function summarizeSeries(records: Iterable<SeriesCompletenessData>): SeriesStats {
+  const entries = Array.from(records)
+  const completeSeries = entries.filter(s => (s.missing_episodes || []).length === 0).length
+  return {
+    totalSeries: entries.length,
+    completeSeries,
+    incompleteSeries: entries.length - completeSeries,
+    totalMissingEpisodes: entries.reduce((sum, s) => sum + (s.missing_episodes || []).length, 0),
+    averageCompleteness: entries.length
+      ? Math.round(entries.reduce((sum, s) => sum + (s.completeness_percentage || 0), 0) / entries.length)
+      : 0,
+  }
+}
+
+export function summarizeCollections(records: readonly MovieCollectionData[]): CollectionStats {
+  return {
+    total: records.length,
+    complete: records.filter(c => c.completeness_percentage >= 100).length,
+    incomplete: records.filter(c => c.completeness_percentage < 100).length,
+    totalMissing: records.reduce((sum, c) => sum + (c.missing_movies || []).length, 0),
+    avgCompleteness: records.length
+      ? Math.round(records.reduce((sum, c) => sum + c.completeness_percentage, 0) / records.length)
+      : 0,
   }
 }

@@ -1,4 +1,5 @@
 import { useCallback, type Dispatch, type SetStateAction } from 'react'
+import { applyCollectionFilters, applySeriesFilters } from '../../../utils/completenessFilters'
 import {
   emitDismissUpgrade,
   emitDismissCollectionMovie,
@@ -126,12 +127,9 @@ export function useDismissHandlers({
         const next = new Map(prev)
         const data = next.get(seriesTitle)
         if (data?.missing_episodes) {
-          const missing = data.missing_episodes
-          const filtered = missing.filter(e => !(e.season_number === episode.season_number && e.episode_number === episode.episode_number))
-          // Also update missing_seasons if no episodes remain for dismissed season
-          const remainingSeasonsWithMissing = new Set(filtered.map(e => e.season_number))
-          const filteredSeasons = (data.missing_seasons || []).filter(s => remainingSeasonsWithMissing.has(s))
-          next.set(seriesTitle, { ...data, missing_episodes: filtered, missing_seasons: filteredSeasons })
+          const updated = applySeriesFilters(data, new Set([`${data.tmdb_id || data.series_title}:${refKey}`]))
+          const remainingSeasonsWithMissing = new Set(updated.missing_episodes.map(e => e.season_number))
+          next.set(seriesTitle, { ...updated, missing_seasons: (data.missing_seasons || []).filter(s => remainingSeasonsWithMissing.has(s)) })
         }
         return next
       })
@@ -156,10 +154,10 @@ export function useDismissHandlers({
         const next = new Map(prev)
         const d = next.get(seriesTitle)
         if (d?.missing_episodes) {
-          const filtered = d.missing_episodes.filter(e => e.season_number !== seasonNumber)
-          const remainingSeasonsWithMissing = new Set(filtered.map(e => e.season_number))
-          const filteredSeasons = (d.missing_seasons || []).filter(s => remainingSeasonsWithMissing.has(s))
-          next.set(seriesTitle, { ...d, missing_episodes: filtered, missing_seasons: filteredSeasons })
+          const exclusions = new Set(seasonEpisodes.map(e => `${d.tmdb_id || d.series_title}:S${e.season_number}E${e.episode_number}`))
+          const updated = applySeriesFilters(d, exclusions)
+          const remainingSeasonsWithMissing = new Set(updated.missing_episodes.map(e => e.season_number))
+          next.set(seriesTitle, { ...updated, missing_seasons: (d.missing_seasons || []).filter(s => remainingSeasonsWithMissing.has(s)) })
         }
         return next
       })
@@ -176,16 +174,8 @@ export function useDismissHandlers({
       const collectionId = selectedCollection.tmdb_collection_id
       await window.electronAPI.addExclusion('collection_movie', undefined, tmdbId, collectionId, movieTitle)
 
-      const updateCollection = (c: MovieCollectionData): MovieCollectionData => {
-        const filtered = (c.missing_movies || []).filter(m => m.tmdb_id !== tmdbId)
-        const newTotal = c.total_movies - 1
-        return {
-          ...c,
-          missing_movies: filtered,
-          total_movies: newTotal,
-          completeness_percentage: newTotal > 0 ? c.owned_movies / newTotal * 100 : 100,
-        }
-      }
+      const updateCollection = (c: MovieCollectionData): MovieCollectionData =>
+        applyCollectionFilters(c, new Set([`${collectionId}:${tmdbId}`]), null)
 
       setSelectedCollection(prev => prev ? updateCollection(prev) : prev)
       setMovieCollections(prev =>
@@ -240,16 +230,13 @@ export function useDismissHandlers({
       await Promise.all(missing.map(m =>
         window.electronAPI.addExclusion('collection_movie', undefined, m.tmdb_id, collectionId, m.title)
       ))
-      const markComplete = (c: MovieCollectionData): MovieCollectionData => ({
-        ...c,
-        missing_movies: [],
-        total_movies: c.owned_movies,
-        completeness_percentage: 100,
-      })
+      const exclusions = new Set(missing.map(m => `${collectionId}:${m.tmdb_id}`))
+      const markComplete = (c: MovieCollectionData): MovieCollectionData =>
+        applyCollectionFilters(c, exclusions, null)
       setSelectedCollection(prev => prev ? markComplete(prev) : prev)
       setMovieCollections(prev =>
         prev.map(c => c.tmdb_collection_id === collectionId ? markComplete(c) : c)
-            .filter(c => c.total_movies > 1 && c.completeness_percentage < 100)
+            .filter(c => c.total_movies > 1)
       )
       window.dispatchEvent(new CustomEvent('exclusions-changed'))
       addToast({
