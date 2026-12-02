@@ -82,7 +82,7 @@ export function MediaBrowser({
   isMobile = false,
   isTablet = false,
 }: MediaBrowserProps) {
-  const { sources, activeSourceId, scanProgress, setActiveSource, markLibraryAsNew } = useSources()
+  const { sources, activeSourceId, setActiveSource, markLibraryAsNew } = useSources()
   const beginLibraryLoad = useScopedRequests<'libraries' | 'stats' | 'completeness' | 'music' | 'musicCompleteness'>(activeSourceId)
   const { addToast } = useToast()
   const reportViewPreferenceError = useCallback((error: unknown) => {
@@ -850,7 +850,6 @@ export function MediaBrowser({
   // Event listeners: analysis progress, library updates, auto-refresh, task queue, scan completion (extracted hook)
   useLibraryEventListeners({
     activeSourceId,
-    scanProgressSize: scanProgress.size,
     loadMedia: reloadMediaForEvents,
     loadStats,
     loadCompletenessData,
