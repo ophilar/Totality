@@ -23,7 +23,7 @@ import {
   normalizeContainer,
   hasObjectAudio,
 } from '../../services/MediaNormalizer'
-import { selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
+import { selectBestAudioTrack, selectPrimaryVersionIndex } from '../utils/ProviderUtils'
 import { getFileNameParser } from '../../services/FileNameParser'
 import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
 import { projectVersionMetadata } from '../utils/VersionMetadata'
@@ -1266,8 +1266,8 @@ export class PlexProvider implements MediaProvider {
       extractVersionNames(versions)
     }
 
-    // Pick the best version for parent MediaItem (highest resolution tier, then HDR, then bitrate)
-    const best = versions.reduce((a, b) => scoreVersion(b) > scoreVersion(a) ? b : a)
+    // Pick the best version for parent MediaItem (highest resolution tier)
+    const best = versions[selectPrimaryVersionIndex(versions)]
 
     // Extract external IDs
     let imdbId: string | undefined
@@ -1341,7 +1341,6 @@ export class PlexProvider implements MediaProvider {
     }
   }
 
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   // ============================================================================
   // MUSIC LIBRARY METHODS
