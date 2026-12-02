@@ -118,7 +118,6 @@ export function MediaBrowser({
   const [selectedArtist, setSelectedArtist] = useState<MusicArtist | null>(null)
   const [selectedAlbum, setSelectedAlbum] = useState<MusicAlbum | null>(null)
   const [albumTracks, setAlbumTracks] = useState<MusicTrack[]>([])
-  const [selectedAlbumCompleteness, setSelectedAlbumCompleteness] = useState<AlbumCompletenessData | null>(null)
   const [musicViewMode, setMusicViewMode] = useState<'artists' | 'albums' | 'tracks'>('artists')
   const [trackSortColumn, setTrackSortColumn] = useState<'title' | 'artist' | 'album' | 'codec' | 'duration'>('title')
   const [trackSortDirection, setTrackSortDirection] = useState<'asc' | 'desc'>('asc')
@@ -293,6 +292,7 @@ export function MediaBrowser({
   const [musicCompletenessLoaded, setMusicCompletenessLoaded] = useState(false)
   const [artistCompleteness, setArtistCompleteness] = useState<Map<string, ArtistCompletenessData>>(new Map())
   const [allAlbumCompleteness, setAllAlbumCompleteness] = useState<Map<number, AlbumCompletenessData>>(new Map())
+  const selectedAlbumCompleteness = selectedAlbum ? allAlbumCompleteness.get(selectedAlbum.id) ?? null : null
   // EP/Singles inclusion settings (for real-time filtering)
   const [includeEps, setIncludeEps] = useState(true)
   const [includeSingles, setIncludeSingles] = useState(true)
@@ -375,13 +375,8 @@ export function MediaBrowser({
       if (state.selectedAlbum?.id) {
         const album = musicAlbums.find((a: { id?: number }) => a.id === state.selectedAlbum.id)
         setSelectedAlbum(album || null)
-        if (album?.id) {
-          window.electronAPI.musicGetTracksByAlbum(album.id).then((tracks: unknown[]) => setAlbumTracks(tracks as never[]))
-        }
       } else {
         setSelectedAlbum(null)
-        setAlbumTracks([])
-        setSelectedAlbumCompleteness(null)
       }
     }
     window.addEventListener('navigate-restore', handleRestore)
@@ -624,27 +619,20 @@ export function MediaBrowser({
 
   // Event listeners and initial data load placed after loadMusicCompletenessData (see below)
 
-  // Load tracks for a specific album
-  const loadAlbumTracks = async (albumId: number) => {
-    try {
-      const tracks = await window.electronAPI.musicGetTracksByAlbum(albumId)
-      setAlbumTracks(tracks as MusicTrack[])
-    } catch (err) {
-      console.warn('Failed to load album tracks:', err)
-      setAlbumTracks([])
-    }
-  }
-
-  // Load album completeness data
-  const loadAlbumCompleteness = async (albumId: number) => {
-    try {
-      const completeness = await window.electronAPI.musicGetAlbumCompleteness(albumId)
-      setSelectedAlbumCompleteness(completeness as AlbumCompletenessData | null)
-    } catch (err) {
-      console.warn('Failed to load album completeness:', err)
-      setSelectedAlbumCompleteness(null)
-    }
-  }
+  // Track requests follow the selected album, including navigation restoration.
+  const selectedAlbumId = selectedAlbum?.id
+  const albumTrackScope = useMemo(() => ({ activeSourceId, selectedAlbumId, view }), [activeSourceId, selectedAlbumId, view])
+  const beginAlbumTrackRequest = useScopedRequests<'tracks'>(albumTrackScope)
+  useEffect(() => {
+    setAlbumTracks([])
+    if (view !== 'music' || selectedAlbumId == null) return
+    const isCurrent = beginAlbumTrackRequest('tracks')
+    void window.electronAPI.musicGetTracksByAlbum(selectedAlbumId).then(tracks => {
+      if (isCurrent()) setAlbumTracks(tracks as MusicTrack[])
+    }).catch(error => {
+      console.warn('Failed to load album tracks:', error)
+    })
+  }, [view, selectedAlbumId, beginAlbumTrackRequest])
 
   // Analyze a single album for missing tracks
   const analyzeAlbumCompleteness = async (albumId: number) => {
@@ -653,16 +641,7 @@ export function MediaBrowser({
       const result = await window.electronAPI.musicAnalyzeAlbumTrackCompleteness(albumId)
       console.log(`[MediaBrowser] Analysis result:`, result)
 
-      // Reload selected album completeness if this is the selected album
-      await loadAlbumCompleteness(albumId)
-
-      // Also reload the all album completeness map for the grid view badges
-      const albumCompletenessData = await window.electronAPI.musicListAlbumCompleteness('all') as AlbumCompletenessData[]
-      const albumCompletenessMap = new Map<number, AlbumCompletenessData>()
-      albumCompletenessData.forEach(c => {
-        albumCompletenessMap.set(c.album_id, c)
-      })
-      setAllAlbumCompleteness(albumCompletenessMap)
+      // The committed analysis publishes a music library update to all clients.
     } catch (err) {
       console.error('Failed to analyze album completeness:', err)
     }
@@ -788,10 +767,12 @@ export function MediaBrowser({
 
   // Initial data load + reload on source change
   useEffect(() => {
-    loadStats(activeSourceId || undefined).then(() => {
-      hasInitialLoadRef.current = true
-    }).catch(() => { /* error already set in loadStats */ }).finally(() => {
-      setLoading(false)
+    let active = true
+    void loadStats(activeSourceId || undefined).finally(() => {
+      if (active) {
+        hasInitialLoadRef.current = true
+        setLoading(false)
+      }
     })
     loadCompletenessData()
     loadMusicData()
@@ -802,6 +783,7 @@ export function MediaBrowser({
     if (!viewPrefsLoadedRef.current) {
       void loadViewPrefs(view).catch(reportViewPreferenceError)
     }
+    return () => { active = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSourceId])
 
@@ -1090,7 +1072,6 @@ export function MediaBrowser({
       const album = musicAlbums.find(a => a.id === id)
       if (album) {
         setSelectedAlbum(album)
-        loadAlbumTracks(album.id)
       }
     } else if (type === 'track') {
       switchView('music')
@@ -1100,7 +1081,6 @@ export function MediaBrowser({
         const album = musicAlbums.find(a => a.id === extra.album_id)
         if (album) {
           setSelectedAlbum(album)
-          loadAlbumTracks(album.id)
         }
       }
     }
@@ -1152,7 +1132,6 @@ export function MediaBrowser({
       const album = musicAlbums.find(a => a.id === numId)
       if (album) {
         setSelectedAlbum(album)
-        loadAlbumTracks(album.id)
       }
     } else if (type === 'track') {
       switchView('music')
@@ -1166,7 +1145,6 @@ export function MediaBrowser({
           const album = musicAlbums.find(a => a.id === track.album_id)
           if (album) {
             setSelectedAlbum(album)
-            loadAlbumTracks(album.id)
           }
         }
       }).catch(err => console.error('Failed to find track for navigation:', err))
@@ -1738,7 +1716,6 @@ export function MediaBrowser({
                             setMusicViewMode(mode)
                             setSelectedArtist(null)
                             setSelectedAlbum(null)
-                            setAlbumTracks([])
                           }}
                           className={`px-2.5 py-1.5 rounded-md text-xs transition-colors ${
                             musicViewMode === mode
@@ -2032,8 +2009,6 @@ export function MediaBrowser({
               pushNavState({ view: 'library', tab: 'music', selectedArtist: artist ? { id: artist.id!, name: artist.name } : null })
               setSelectedArtist(artist)
               setSelectedAlbum(null)
-              setAlbumTracks([])
-              setSelectedAlbumCompleteness(null)
             }}
             onSelectAlbum={(album) => {
               pushNavState({
@@ -2042,15 +2017,11 @@ export function MediaBrowser({
                 selectedAlbum: album ? { id: album.id!, title: album.title } : null,
               })
               setSelectedAlbum(album)
-              loadAlbumTracks(album.id)
-              loadAlbumCompleteness(album.id)
             }}
             onBack={() => {
               if (selectedAlbum) {
                 pushNavState({ view: 'library', tab: 'music', selectedArtist: selectedArtist ? { id: selectedArtist.id!, name: selectedArtist.name } : null })
                 setSelectedAlbum(null)
-                setAlbumTracks([])
-                setSelectedAlbumCompleteness(null)
               } else if (selectedArtist) {
                 pushNavState({ view: 'library', tab: 'music' })
                 setSelectedArtist(null)
