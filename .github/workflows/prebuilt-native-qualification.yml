@@ -29,6 +29,7 @@ jobs:
         run: |
           cp package-lock.json "$RUNNER_TEMP/original-lock.json"
           npm pkg delete scripts.postinstall
+          npm pkg set --json 'allowScripts.better-sqlite3=false' 'allowScripts.electron=true' 'allowScripts.electron-winstaller=true' 'allowScripts.fsevents=true'
           npm pkg set "overrides.tar=^8.0.2"
           npm update better-sqlite3 ws --package-lock-only --ignore-scripts
           npm audit --audit-level=high
