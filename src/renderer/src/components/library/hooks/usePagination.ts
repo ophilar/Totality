@@ -1,4 +1,5 @@
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
+import { useScopedRequests } from './useScopedRequests'
 
 export const LIBRARY_PAGE_SIZE = 10_000
 
@@ -39,13 +40,22 @@ export function usePagination<T>({
   const [currentStartOffset, setCurrentStartOffset] = useState(0)
   const loadingRef = useRef(false)
   const offsetRef = useRef(0)
-  const requestIdRef = useRef(0)
+  // Callers supply the filter dependency tuple, as for the existing load callback.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const scope = useMemo(() => deps, [...deps])
+  const beginRequest = useScopedRequests<'page'>(scope)
+
+  useEffect(() => {
+    loadingRef.current = false
+    setLoading(false)
+  }, [scope])
 
   const load = useCallback(async (reset = true, startOffset?: number) => {
     if (loadingRef.current && !reset) return
+    const isCurrent = beginRequest('page')
+    if (!isCurrent()) return
     loadingRef.current = true
     setLoading(true)
-    const thisRequestId = ++requestIdRef.current
     try {
       const offset = reset ? (startOffset ?? 0) : offsetRef.current
       const filters = { ...buildFilters(), limit: pageSize, offset }
@@ -56,7 +66,7 @@ export function usePagination<T>({
       ])
 
       // Discard stale response if a newer request was started
-      if (requestIdRef.current !== thisRequestId) {
+      if (!isCurrent()) {
         // Don't reset loadingRef — the newer request owns it
         return
       }
@@ -73,13 +83,13 @@ export function usePagination<T>({
     } catch (err) {
       console.warn('Failed to load paginated items:', err)
     } finally {
-      if (requestIdRef.current === thisRequestId) {
+      if (isCurrent()) {
         loadingRef.current = false
         setLoading(false)
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps])
+  }, [scope, beginRequest])
 
   const loadMore = useCallback(() => {
     if (offsetRef.current < totalCount && !loading) {
