@@ -44,6 +44,21 @@ export function isAuthenticatedWebRpcEvent(event: object): event is Authenticate
   return authenticatedWebRpc in event
 }
 
+type InvokeEvent = IpcMainInvokeEvent | AuthenticatedWebRpcEvent
+export type RegisteredIpcHandler = (event: InvokeEvent, ...args: unknown[]) => unknown
+
+const registeredHandlers = new Map<string, RegisteredIpcHandler>()
+
+/** Both transports dispatch through the same registered validation boundary. */
+export function getRegisteredIpcHandlers(): ReadonlyMap<string, RegisteredIpcHandler> {
+  return registeredHandlers
+}
+
+function registerInvokeHandler(channel: string, handler: RegisteredIpcHandler): void {
+  ipcMain.handle(channel, handler)
+  registeredHandlers.set(channel, handler)
+}
+
 // Re-export error utilities for consumers
 export { getErrorMessage, isNodeError }
 
@@ -75,7 +90,7 @@ export function validateSenderFrame(event: Pick<IpcMainInvokeEvent, 'senderFrame
 }
 
 /** Shared IPC boundary: authenticate, log, then propagate the original error. */
-function beginIpcRequest(event: IpcMainInvokeEvent, channel: string, options: HandlerOptions, synchronous = false): void {
+function beginIpcRequest(event: InvokeEvent, channel: string, options: HandlerOptions, synchronous = false): void {
   validateSenderFrame(event, channel)
   if (options.logCalls) {
     getLoggingService().info('[IPC]', `${channel} called${synchronous ? ' (sync)' : ''}`)
@@ -99,10 +114,11 @@ function registerAsyncIpcHandler<T>(
   handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T>,
   options: HandlerOptions
 ): void {
-  ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+  registerInvokeHandler(channel, async (event, ...args) => {
     try {
       beginIpcRequest(event, channel, options)
-      return await handler(event, ...args)
+      // Event-aware handlers already accept authenticated web owners via the existing bridge.
+      return await handler(event as IpcMainInvokeEvent, ...args)
     } catch (error) {
       rethrowIpcFailure(channel, error, options)
     }
@@ -192,7 +208,7 @@ export function createSyncHandler<TArgs extends unknown[], TReturn>(
   handler: (...args: TArgs) => TReturn,
   options: HandlerOptions = {}
 ): void {
-  ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+  registerInvokeHandler(channel, (event, ...args) => {
     try {
       beginIpcRequest(event, channel, options, true)
       return handler(...(args as TArgs))

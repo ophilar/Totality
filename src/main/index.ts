@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, protocol, net, dialog, Tray, Menu, nativeImage, session } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
-import { createSyncHandler, validateSenderFrame } from './ipc/utils/createHandler'
+import { createSyncHandler, getRegisteredIpcHandlers, validateSenderFrame } from './ipc/utils/createHandler'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as os from 'os'
@@ -603,14 +603,6 @@ app.whenReady().then(async () => {
       }
     }, true)
 
-    // Intercept ipcMain.handle to build handler map for web server RPC bridge
-    const webHandlerMap = new Map<string, Function>()
-    const origHandle = ipcMain.handle.bind(ipcMain)
-    ipcMain.handle = ((channel: string, handler: (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
-      webHandlerMap.set(channel, handler)
-      return origHandle(channel, handler)
-    }) as typeof ipcMain.handle
-
     // Register application-scoped handlers once, including the web RPC bridge.
     createSyncHandler(IPC_CHANNELS.appGetVersion, () => app.getVersion())
     registerDatabaseHandlers()
@@ -636,11 +628,8 @@ app.whenReady().then(async () => {
     registerOptimizationHandlers()
     registerWebAccessHandlers()
 
-    // Restore ipcMain.handle to original (interception complete)
-    ipcMain.handle = origHandle
-
-    // Initialize web server (uses captured handler map)
-    const webServer = initWebServerService(webHandlerMap, VITE_DEV_SERVER_URL)
+    // The web bridge uses the same registered, validated invoke handlers.
+    const webServer = initWebServerService(getRegisteredIpcHandlers(), VITE_DEV_SERVER_URL)
     const webAccessEnabled = await db.getSetting(SETTING_KEYS.web_access_enabled)
     if (webAccessEnabled === 'true') {
       webServer.start().catch(err =>

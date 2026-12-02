@@ -81,7 +81,7 @@ vi.mock('fs/promises', () => ({
 
 // Import AFTER mocks
 const { registerDatabaseHandlers } = await import('../../src/main/ipc/database')
-const { createValidatedIpcHandler, createValidatedIpcHandlerWithEvent, createIpcHandler, createIpcHandlerWithEvent, createSyncHandler } = await import('../../src/main/ipc/utils/createHandler')
+const { createValidatedIpcHandler, createValidatedIpcHandlerWithEvent, createIpcHandler, createIpcHandlerWithEvent, createSyncHandler, getRegisteredIpcHandlers, createAuthenticatedWebRpcEvent } = await import('../../src/main/ipc/utils/createHandler')
 
 describe('IPC Handler Registration', () => {
   beforeEach(() => {
@@ -262,6 +262,25 @@ describe('Shared IPC handler behavior', () => {
     createSyncHandler('test:sync', (number: number) => number * 2)
     await expect(handlers.get('test:with-event')!(event, 'hello')).resolves.toBe('23:hello')
     expect(handlers.get('test:sync')!(event, 9)).toBe(18)
+  })
+
+  it('shares the same validated handler across Electron and authenticated web RPC', async () => {
+    const call = vi.fn(async (value: string) => value)
+    createValidatedIpcHandler('test:shared-transport', z.string().trim(), call)
+    const handler = getRegisteredIpcHandlers().get('test:shared-transport')!
+    expect(handler).toBe(handlers.get('test:shared-transport'))
+    const webEvent = createAuthenticatedWebRpcEvent({
+      id: -1, once: vi.fn(), removeListener: vi.fn(), send: vi.fn(), isDestroyed: () => false,
+    })
+    await expect(handler(webEvent, ' web ')).resolves.toBe('web')
+    await expect(handler(event, ' desktop ')).resolves.toBe('desktop')
+    await expect(handler(webEvent, 123)).rejects.toThrow('Validation failed')
+    expect(call).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares the exact synchronous handler with the web transport', () => {
+    createSyncHandler('test:shared-sync', () => 'ready')
+    expect(getRegisteredIpcHandlers().get('test:shared-sync')).toBe(handlers.get('test:shared-sync'))
   })
 
   it('rejects missing sender frames before executing the handler', async () => {

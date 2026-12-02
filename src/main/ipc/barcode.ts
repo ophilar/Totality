@@ -1,31 +1,20 @@
-import { ipcMain } from 'electron'
+import { createValidatedIpcHandler } from './utils/createHandler'
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { getBarcodeLookupService } from '../services/BarcodeLookupService'
 import type { BarcodeResult } from '../services/BarcodeLookupService'
 import { getDatabase } from '../database/getDatabase'
-import { validateInput } from '../validation/schemas'
 import { z } from 'zod/v4'
 
 const BarcodeSchema = z.string().min(8).max(20).regex(/^\d+$/)
 
 export function registerBarcodeHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.barcodeLookup, async (_event, barcode: unknown) => {
-    try {
-      const validBarcode = validateInput(BarcodeSchema, barcode, 'barcode:lookup')
-      const service = getBarcodeLookupService()
-      const results = await service.lookup(validBarcode)
-
-      // Enrich results with ownership and quality data
-      const db = getDatabase()
-      for (const result of results) {
-        enrichWithOwnership(db, result)
-      }
-
-      return results
-    } catch (error) {
-      console.error('[barcode:lookup] Error:', error)
-      throw error
+  createValidatedIpcHandler(IPC_CHANNELS.barcodeLookup, BarcodeSchema, async barcode => {
+    const results = await getBarcodeLookupService().lookup(barcode)
+    const db = getDatabase()
+    for (const result of results) {
+      enrichWithOwnership(db, result)
     }
+    return results
   })
 }
 

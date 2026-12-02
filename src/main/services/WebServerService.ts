@@ -31,7 +31,7 @@ import { getDatabase } from '../database/getDatabase'
 import { getCredentialEncryptionService } from './CredentialEncryptionService'
 import { SETTING_KEYS } from '../../shared/settingKeys'
 import { getLoggingService } from './LoggingService'
-import { createAuthenticatedWebRpcEvent, type AuthenticatedWebRpcEvent } from '../ipc/utils/createHandler'
+import { createAuthenticatedWebRpcEvent, type AuthenticatedWebRpcEvent, type RegisteredIpcHandler } from '../ipc/utils/createHandler'
 
 // Types
 interface RpcMessage {
@@ -113,7 +113,7 @@ export class WebServerService {
   private httpServer: http.Server | https.Server | null = null
   private httpRedirectServer: http.Server | null = null
   private wss: WebSocketServer | null = null
-  private handlerMap: Map<string, Function>
+  private handlerMap: ReadonlyMap<string, RegisteredIpcHandler>
   private sessions = new Map<string, Session>()
   private sessionPersistence: Promise<void> = Promise.resolve()
   private rateLimits = new Map<string, RateLimitEntry>()
@@ -131,7 +131,7 @@ export class WebServerService {
   private artworkBasePath: string
   private tlsDir: string
 
-  constructor(handlerMap: Map<string, Function>, devServerUrl?: string) {
+  constructor(handlerMap: ReadonlyMap<string, RegisteredIpcHandler>, devServerUrl?: string) {
     this.handlerMap = handlerMap
     this.devServerUrl = devServerUrl || null
     this.staticRoot = path.join(__dirname, '../../dist')
@@ -1077,7 +1077,7 @@ export class WebServerService {
 // Singleton
 let instance: WebServerService | null = null
 
-export function initWebServerService(handlerMap: Map<string, Function>, devServerUrl?: string): WebServerService {
+export function initWebServerService(handlerMap: ReadonlyMap<string, RegisteredIpcHandler>, devServerUrl?: string): WebServerService {
   instance = new WebServerService(handlerMap, devServerUrl)
   return instance
 }
