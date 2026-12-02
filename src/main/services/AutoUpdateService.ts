@@ -133,7 +133,7 @@ export class AutoUpdateService {
     console.log('[AutoUpdate] Initialized')
   }
 
-  setMainWindow(win: BrowserWindow): void {
+  setMainWindow(win: BrowserWindow | null): void {
     this.mainWindow = win
   }
 

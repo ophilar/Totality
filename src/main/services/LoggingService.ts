@@ -134,7 +134,7 @@ class LoggingService {
   }
 
   setMainWindow(window: BrowserWindow | null): void {
-    if (this.mainWindow && this.rendererConsoleListener) {
+    if (this.mainWindow && !this.mainWindow.isDestroyed() && this.rendererConsoleListener) {
       this.mainWindow.webContents.removeListener('console-message', this.rendererConsoleListener)
     }
     this.mainWindow = window
