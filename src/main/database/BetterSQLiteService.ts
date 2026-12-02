@@ -4252,29 +4252,38 @@ export class BetterSQLiteService {
    * Get series completeness (deduplicated by series_identity_key)
    */
   getSeriesCompleteness(sourceId?: string): SeriesCompleteness[] {
+    return this.listBestSeriesCompleteness(sourceId, false, false)
+  }
+
+  /** Rank enabled libraries within the canonical series identity, not display title. */
+  private bestSeriesCompletenessScope(sourceId?: string, matchedOnly = false) {
+    return {
+      sql: `WITH ranked_series AS (
+        SELECT sc.id, ROW_NUMBER() OVER (
+          PARTITION BY COALESCE(sc.series_identity_key, sc.series_title)
+          ORDER BY sc.completeness_percentage DESC, sc.id ASC
+        ) AS position
+        FROM series_completeness sc
+        LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
+        WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
+          ${sourceId ? 'AND sc.source_id = ?' : ''}
+          ${matchedOnly ? 'AND sc.tmdb_id IS NOT NULL' : ''}
+      )`,
+      params: sourceId ? [sourceId] : [],
+    }
+  }
+
+  private listBestSeriesCompleteness(sourceId: string | undefined, matchedOnly: boolean, incompleteOnly: boolean): SeriesCompleteness[] {
     if (!this.db) throw new Error('Database not initialized')
-
-    const sourceFilter = sourceId ? ' AND sc2.source_id = ?' : ''
-    const outerSourceFilter = sourceId ? ' AND sc.source_id = ?' : ''
-    const params: unknown[] = sourceId ? [sourceId] : []
-
-    const stmt = this.db.prepare(`
-      SELECT sc.*
-      FROM series_completeness sc
-      LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
-      INNER JOIN (
-        SELECT COALESCE(sc2.series_identity_key, sc2.series_title) as identity_key, MAX(sc2.completeness_percentage) as max_pct
-        FROM series_completeness sc2
-        LEFT JOIN library_scans ls2 ON sc2.source_id = ls2.source_id AND sc2.library_id = ls2.library_id
-        WHERE (ls2.is_enabled = 1 OR ls2.is_enabled IS NULL)${sourceFilter}
-        GROUP BY COALESCE(sc2.series_identity_key, sc2.series_title)
-      ) best ON COALESCE(sc.series_identity_key, sc.series_title) = best.identity_key AND sc.completeness_percentage = best.max_pct
-      WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)${outerSourceFilter}
-      GROUP BY COALESCE(sc.series_identity_key, sc.series_title)
-      ORDER BY sc.series_title ASC
-    `)
-    const allParams = sourceId ? [...params, ...params] : []
-    return (stmt.all(...allParams) as SeriesCompleteness[]).map(BetterSQLiteService.parseSeriesRow)
+    const { sql, params } = this.bestSeriesCompletenessScope(sourceId, matchedOnly)
+    const rows = this.db.prepare(`
+      ${sql}
+      SELECT sc.* FROM ranked_series r
+      JOIN series_completeness sc ON sc.id = r.id
+      WHERE r.position = 1 ${incompleteOnly ? 'AND sc.completeness_percentage < 100' : ''}
+      ORDER BY ${incompleteOnly ? 'sc.completeness_percentage ASC, sc.series_title ASC' : 'sc.series_title ASC'}, sc.id ASC
+    `).all(...params) as SeriesCompleteness[]
+    return rows.map(BetterSQLiteService.parseSeriesRow)
   }
 
   /**
@@ -4331,30 +4340,7 @@ export class BetterSQLiteService {
    * @param sourceId Optional source ID to filter by
    */
   getIncompleteSeries(sourceId?: string): SeriesCompleteness[] {
-    if (!this.db) throw new Error('Database not initialized')
-
-    const subqueryFilter = sourceId ? ' AND sc2.source_id = ?' : ''
-    const outerFilter = sourceId ? ' AND sc.source_id = ?' : ''
-    const params: unknown[] = sourceId ? [sourceId] : []
-
-    const stmt = this.db.prepare(`
-      SELECT sc.*
-      FROM series_completeness sc
-      LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
-      INNER JOIN (
-        SELECT sc2.series_title, MAX(sc2.completeness_percentage) as max_pct
-        FROM series_completeness sc2
-        WHERE sc2.tmdb_id IS NOT NULL${subqueryFilter}
-        GROUP BY sc2.series_title
-        HAVING max_pct < 100
-      ) best ON sc.series_title = best.series_title AND sc.completeness_percentage = best.max_pct
-      WHERE sc.tmdb_id IS NOT NULL${outerFilter}
-        AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-      GROUP BY sc.series_title
-      ORDER BY sc.completeness_percentage ASC
-    `)
-    const allParams = sourceId ? [...params, ...params] : []
-    return (stmt.all(...allParams) as SeriesCompleteness[]).map(BetterSQLiteService.parseSeriesRow)
+    return this.listBestSeriesCompleteness(sourceId, true, true)
   }
 
   /**
@@ -4571,6 +4557,22 @@ export class BetterSQLiteService {
     averageCompleteness: number
   } {
     if (!this.db) throw new Error('Database not initialized')
+    const { sql, params } = this.bestSeriesCompletenessScope(sourceId, true)
+    const row = this.db.prepare(`
+      ${sql}
+      SELECT COUNT(*) AS totalSeries,
+        COUNT(CASE WHEN sc.completeness_percentage = 100 THEN 1 END) AS completeSeries,
+        COUNT(CASE WHEN sc.completeness_percentage < 100 THEN 1 END) AS incompleteSeries,
+        COALESCE(SUM(CASE WHEN json_valid(sc.missing_episodes) THEN
+          CASE WHEN json_type(sc.missing_episodes) = 'array' THEN json_array_length(sc.missing_episodes) ELSE 0 END
+          ELSE 0 END), 0) AS totalMissingEpisodes,
+        COALESCE(AVG(sc.completeness_percentage), 0) AS averageCompleteness
+      FROM ranked_series r JOIN series_completeness sc ON sc.id = r.id
+      WHERE r.position = 1
+    `).get(...params) as { totalSeries: number; completeSeries: number; incompleteSeries: number; totalMissingEpisodes: number; averageCompleteness: number }
+    return { ...row, averageCompleteness: Math.round(row.averageCompleteness) }
+  } {
+    if (!this.db) throw new Error('Database not initialized')
 
     const sourceFilter = sourceId ? ' AND sc.source_id = ?' : ''
     const sourceFilter2 = sourceId ? ' AND sc2.source_id = ?' : ''
@@ -4701,23 +4703,27 @@ export class BetterSQLiteService {
    * Get all movie collections
    */
   getMovieCollections(sourceId?: string): MovieCollection[] {
-    if (!this.db) throw new Error('Database not initialized')
-    if (sourceId) {
-      const stmt = this.db.prepare(`
-        SELECT mc.* FROM movie_collections mc
+    return this.listMovieCollections(sourceId, false)
+  }
+
+  private movieCollectionScope(sourceId?: string) {
+    return {
+      sql: `FROM movie_collections mc
         LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-        WHERE mc.source_id = ? AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-        ORDER BY mc.collection_name ASC
-      `)
-      return (stmt.all(sourceId) as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
+        WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
+        ${sourceId ? 'AND mc.source_id = ?' : ''}`,
+      params: sourceId ? [sourceId] : [],
     }
-    const stmt = this.db.prepare(`
-      SELECT mc.* FROM movie_collections mc
-      LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-      WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-      ORDER BY mc.collection_name ASC
-    `)
-    return (stmt.all() as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
+  }
+
+  private listMovieCollections(sourceId: string | undefined, incompleteOnly: boolean): MovieCollection[] {
+    if (!this.db) throw new Error('Database not initialized')
+    const { sql, params } = this.movieCollectionScope(sourceId)
+    return (this.db.prepare(`
+      SELECT mc.* ${sql}
+      ${incompleteOnly ? 'AND mc.completeness_percentage < 100' : ''}
+      ORDER BY ${incompleteOnly ? 'mc.completeness_percentage ASC' : 'mc.collection_name ASC'}, mc.id ASC
+    `).all(...params) as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
   }
 
   /**
@@ -4735,27 +4741,7 @@ export class BetterSQLiteService {
    * @param sourceId Optional source ID to filter by
    */
   getIncompleteMovieCollections(sourceId?: string): MovieCollection[] {
-    if (!this.db) throw new Error('Database not initialized')
-
-    if (sourceId) {
-      const stmt = this.db.prepare(`
-        SELECT mc.* FROM movie_collections mc
-        LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-        WHERE mc.completeness_percentage < 100 AND mc.source_id = ?
-          AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-        ORDER BY mc.completeness_percentage ASC
-      `)
-      return (stmt.all(sourceId) as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
-    }
-
-    const stmt = this.db.prepare(`
-      SELECT mc.* FROM movie_collections mc
-      LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-      WHERE mc.completeness_percentage < 100
-        AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-      ORDER BY mc.completeness_percentage ASC
-    `)
-    return (stmt.all() as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
+    return this.listMovieCollections(sourceId, true)
   }
 
   /**
@@ -4807,6 +4793,18 @@ export class BetterSQLiteService {
     incomplete: number
     totalMissing: number
     avgCompleteness: number
+  } {
+    if (!this.db) throw new Error('Database not initialized')
+    const { sql, params } = this.movieCollectionScope(sourceId)
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS total,
+        COUNT(CASE WHEN mc.completeness_percentage = 100 THEN 1 END) AS complete,
+        COUNT(CASE WHEN mc.completeness_percentage < 100 THEN 1 END) AS incomplete,
+        COALESCE(SUM(json_array_length(mc.missing_movies)), 0) AS totalMissing,
+        COALESCE(AVG(mc.completeness_percentage), 0) AS avgCompleteness
+      ${sql}
+    `).get(...params) as { total: number; complete: number; incomplete: number; totalMissing: number; avgCompleteness: number }
+    return { ...row, avgCompleteness: Math.round(row.avgCompleteness) }
   } {
     if (!this.db) throw new Error('Database not initialized')
 
