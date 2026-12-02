@@ -33,6 +33,21 @@ describe('shared desktop and web event delivery', () => {
     expect(broadcastEvent).toHaveBeenCalledExactlyOnceWith('event', 3)
   })
 
+  it('delivers a multi-window event once per desktop and once to web clients', () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const closed = vi.fn(() => { throw new Error('window closed') })
+    expect(safeSend([windowWith(first), windowWith(closed), windowWith(second)], 'event', 5)).toBe(true)
+    expect(first).toHaveBeenCalledExactlyOnceWith('event', 5)
+    expect(second).toHaveBeenCalledExactlyOnceWith('event', 5)
+    expect(broadcastEvent).toHaveBeenCalledExactlyOnceWith('event', 5)
+  })
+
+  it('delivers a multi-window event to web clients even with zero desktop windows', () => {
+    expect(safeSend([], 'event', 6)).toBe(false)
+    expect(broadcastEvent).toHaveBeenCalledExactlyOnceWith('event', 6)
+  })
+
   it('does not broadcast when web access is stopped', () => {
     isRunning.mockReturnValue(false)
     const send = vi.fn()
