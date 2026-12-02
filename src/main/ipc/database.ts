@@ -1,5 +1,5 @@
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
-import { BrowserWindow, dialog, shell } from 'electron'
+import { dialog, shell } from 'electron'
 import * as path from 'node:path'
 import { z } from 'zod'
 import { getDatabase } from '../database/getDatabase'
@@ -10,6 +10,7 @@ import { getTMDBService } from '../services/TMDBService'
 import { invalidateNfsMappingsCache } from '../providers/kodi/KodiDatabaseSchema'
 import { getErrorMessage, isNodeError } from './utils'
 import { safeSend, getWindowFromEvent } from './utils/safeSend'
+import { emitLibraryUpdated } from './utils/libraryEvents'
 import fs from 'fs/promises'
 import type { MediaItem } from '../types/database'
 import { validateInput, PositiveIntSchema, NonEmptyStringSchema, SettingKeySchema, SettingValueSchema, MediaItemFiltersSchema, TVShowFiltersSchema, MediaItemSchema, QualityScoreSchema, NfsMappingsSchema, ExportCSVOptionsSchema, AddExclusionSchema, OptionalSourceIdSchema, FilePathSchema, LetterOffsetSchema } from '../validation/schemas'
@@ -148,6 +149,7 @@ export function registerDatabaseHandlers() {
     try {
       const validId = validateInput(PositiveIntSchema, id, 'db:deleteMediaItem')
       await db.deleteMediaItem(validId)
+      emitLibraryUpdated({ type: 'media' })
       return true
     } catch (error) {
       console.error('Error deleting media item:', error)
@@ -665,12 +667,11 @@ export function registerDatabaseHandlers() {
   /**
    * Fix the TMDB match for a movie
    */
-  createIpcHandlerWithEvent(IPC_CHANNELS.movieFixMatch, async (event, mediaItemId: unknown, tmdbId: unknown) => {
+  createIpcHandler(IPC_CHANNELS.movieFixMatch, async (mediaItemId: unknown, tmdbId: unknown) => {
     try {
       const validMediaItemId = validateInput(PositiveIntSchema, mediaItemId, 'movie:fixMatch')
       const validTmdbId = validateInput(PositiveIntSchema, tmdbId, 'movie:fixMatch')
       const tmdb = getTMDBService()
-      const win = getWindowFromEvent(event)
 
       // Get movie details from TMDB for the poster, title, and year
       await tmdb.initialize()
@@ -685,7 +686,7 @@ export function registerDatabaseHandlers() {
       await db.updateMovieMatch(validMediaItemId, validTmdbId.toString(), posterUrl, title, year, movieDetails.original_language)
 
       // Send library update for live refresh
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type: 'media' })
+      emitLibraryUpdated({ type: 'media' })
 
       return {
         success: true,
@@ -913,7 +914,7 @@ export function registerDatabaseHandlers() {
       const validArgs = validateInput(AddExclusionSchema, { exclusionType, referenceId, referenceKey, parentKey, title }, 'db:addExclusion')
       console.log('[IPC db:addExclusion]', validArgs.exclusionType, validArgs.title || validArgs.referenceKey || '')
       const result = db.addExclusion(validArgs.exclusionType, validArgs.referenceId, validArgs.referenceKey, validArgs.parentKey, validArgs.title)
-      safeSend(BrowserWindow.getAllWindows()[0] || null, IPC_CHANNELS.libraryUpdated, { type: 'media' })
+      emitLibraryUpdated({ type: 'media' })
       return result
     } catch (error) {
       console.error('Error adding exclusion:', error)
@@ -926,7 +927,7 @@ export function registerDatabaseHandlers() {
       const validId = validateInput(PositiveIntSchema, id, 'db:removeExclusion')
       console.log('[IPC db:removeExclusion] id:', validId)
       db.removeExclusion(validId)
-      safeSend(BrowserWindow.getAllWindows()[0] || null, IPC_CHANNELS.libraryUpdated, { type: 'media' })
+      emitLibraryUpdated({ type: 'media' })
     } catch (error) {
       console.error('Error removing exclusion:', error)
       throw error
