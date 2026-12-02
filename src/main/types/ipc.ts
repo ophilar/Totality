@@ -28,7 +28,7 @@ export interface IPCResponse<T = unknown> {
 
 /** Library changes shared by Electron and web clients. */
 export interface LibraryUpdateEvent {
-  type: 'media' | 'music' | 'libraryToggle' | 'stats-cache-invalidated'
+  type: 'media' | 'music' | 'libraryToggle' | 'stats-cache-invalidated' | 'exclusions'
   sourceId?: string
   libraryId?: string
   enabled?: boolean

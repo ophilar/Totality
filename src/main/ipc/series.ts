@@ -4,6 +4,7 @@ import { getSeriesCompletenessService } from '../services/SeriesCompletenessServ
 import { getDatabase } from '../database/getDatabase'
 import { getTMDBService } from '../services/TMDBService'
 import { getWindowFromEvent } from './utils/safeSend'
+import { emitLibraryUpdated } from './utils/libraryEvents'
 import { createProgressUpdater } from './utils/progressUpdater'
 import { validateInput, CompletenessFilterSchema, NonEmptyStringSchema, OptionalSourceIdSchema, PositiveIntSchema, CanonicalSeriesIdentityKeySchema } from '../validation/schemas'
 import { getTaskQueueService } from '../services/TaskQueueService'
@@ -322,12 +323,15 @@ export function registerSeriesHandlers() {
 
         // Re-analyze the series with the canonical identity key and library scope
         const newIdentityKey = `tmdb:${validTmdbId}`
+        // The match is already persisted even if follow-up analysis fails.
         const completeness = await service.analyzeSeries(
           newIdentityKey,
           validSourceId,
           validLibraryId,
           validTmdbId.toString()
-        )
+        ).finally(() => {
+          emitLibraryUpdated({ type: 'media', sourceId: validSourceId, libraryId: validLibraryId })
+        })
 
         return {
           success: true,

@@ -9,7 +9,7 @@ export interface LibraryRefreshPlan {
   musicSettings?: true
 }
 
-type RefreshSignal = LibraryUpdateEvent | { type: 'scan' | 'exclusions' | 'mediaSettings' | 'musicSettings'; sourceId?: string }
+type RefreshSignal = LibraryUpdateEvent | { type: 'scan' | 'mediaSettings' | 'musicSettings'; sourceId?: string }
 
 /** Merge only changes relevant to the current source (or the global view). */
 export function mergeLibraryRefresh(
@@ -20,7 +20,7 @@ export function mergeLibraryRefresh(
   if (activeSourceId && event.sourceId && event.sourceId !== activeSourceId) return null
 
   const libraries = event.type === 'libraryToggle'
-  const all = libraries || event.type === 'stats-cache-invalidated' || event.type === 'scan'
+  const all = libraries || event.type === 'stats-cache-invalidated' || event.type === 'scan' || event.type === 'exclusions'
   return {
     libraries: libraries || pending?.libraries === true,
     media: all || event.type === 'media' || pending?.media === true,

@@ -292,6 +292,7 @@ export function registerSourceHandlers(): void {
       const validLibraries = validateInput(LibraryEnabledBatchSchema, libraries, 'sources:setLibrariesEnabled.libraries')
       const db = getDatabase()
       await db.setLibrariesEnabled(validSourceId, validLibraries)
+      emitLibraryUpdated({ type: 'libraryToggle', sourceId: validSourceId })
       return { success: true }
     } catch (error: unknown) {
       console.error('Error setting libraries enabled:', error)

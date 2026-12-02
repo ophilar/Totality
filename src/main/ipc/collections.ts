@@ -1,6 +1,7 @@
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { getMovieCollectionService } from '../services/MovieCollectionService'
 import { getWindowFromEvent } from './utils/safeSend'
+import { emitLibraryUpdated } from './utils/libraryEvents'
 import { createProgressUpdater } from './utils/progressUpdater'
 import { validateInput, CompletenessFilterSchema, OptionalSourceIdSchema, PositiveIntSchema, NonEmptyStringSchema } from '../validation/schemas'
 import { getTaskQueueService } from '../services/TaskQueueService'
@@ -62,7 +63,9 @@ export function registerCollectionHandlers() {
   // Delete a collection
   createIpcHandler(IPC_CHANNELS.collectionsDelete, async (id: unknown) => {
     const validId = validateInput(PositiveIntSchema, id, 'collections:delete.id')
-    return service.deleteCollection(validId)
+    const deleted = await service.deleteCollection(validId)
+    if (deleted) emitLibraryUpdated({ type: 'media' })
+    return deleted
   })
 
   console.log('Movie collection IPC handlers registered')
