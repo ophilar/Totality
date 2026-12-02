@@ -828,3 +828,7 @@ The repository living plan remains canonical for technical remaining work; exist
 ### R1.3 checkpoint — scoped collection ownership and atomic deletion (2026-12-02)
 
 - Shared collection ownership reconciliation checks actual movie rows within each collection's source/library; exact item removal excludes only the deleted row so another owned copy retains membership. Global cleanup shares the same predicate and supports legacy global scopes. Source deletion repairs remaining collections, deletes link rows explicitly, and limits ID-based exclusion removal to media upgrades. Source-wide media deletion is transactional; item deletion no longer swallows SQLite mutation failures. Added two scoped ownership regression cases. Existing legacy bulk deletion notification retains its declared source/ID semantics. CI and real database/runtime verification pending.
+
+### R1.2 checkpoint — remote music inventory integrity (2026-12-02)
+
+- Jellyfin/Emby artists, albums and tracks now reuse the existing strict video inventory reader, preserving endpoint and field parameters and rejecting overlapping, truncated or unstable pages. Plex child album and track inventories use its existing paginated reader; missing/repeated IDs, inconsistent counts and page sizes now fail explicitly. Individual track enrichment preserves observed membership when optional metadata is absent. Three regression cases added. Live provider acceptance and exact-head CI remain pending.
