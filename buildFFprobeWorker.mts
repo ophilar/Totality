@@ -1,7 +1,7 @@
 import path from 'node:path'
 import type { UserConfig } from 'vite'
-import { buildAliases } from './buildAliases'
-import { productionMinify } from './buildMinify'
+import { buildAliases } from './buildAliases.mts'
+import { productionMinify } from './buildMinify.mts'
 
 // Share the real production worker build with its integration tests.
 export const ffprobeWorkerEntry = path.resolve(import.meta.dirname, 'src/main/workers/ffprobe-worker.ts')

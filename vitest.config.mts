@@ -1,5 +1,5 @@
 import { defineConfig } from 'vitest/config'
-import { buildAliases } from './buildAliases'
+import { buildAliases } from './buildAliases.mts'
 
 export default defineConfig({
   test: {

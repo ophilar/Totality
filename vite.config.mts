@@ -4,9 +4,9 @@ import tailwindcss from '@tailwindcss/vite'
 import electron from 'vite-plugin-electron'
 import renderer from 'vite-plugin-electron-renderer'
 import path from 'node:path'
-import { buildAliases } from './buildAliases'
-import { productionMinify } from './buildMinify'
-import { ffprobeWorkerBuild, ffprobeWorkerEntry } from './buildFFprobeWorker'
+import { buildAliases } from './buildAliases.mts'
+import { productionMinify } from './buildMinify.mts'
+import { ffprobeWorkerBuild, ffprobeWorkerEntry } from './buildFFprobeWorker.mts'
 
 
 // https://vitejs.dev/config/
@@ -106,6 +106,7 @@ export default defineConfig({
         minify: productionMinify,
         codeSplitting: {
           groups: [{
+            debugName: 'application-vendors',
             name(id) {
               const sourceId = id.replaceAll('\\', '/')
               if (sourceId.includes('/node_modules/react-window/')) return 'ui'
