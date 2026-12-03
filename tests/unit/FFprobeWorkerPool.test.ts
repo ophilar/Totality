@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { build } from 'vite'
-import { ffprobeWorkerBuild } from '../../buildFFprobeWorker'
+import { ffprobeWorkerBuild } from '../../buildFFprobeWorker.mts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { FFprobeWorkerPool } from '../../src/main/services/FFprobeWorkerPool'
 

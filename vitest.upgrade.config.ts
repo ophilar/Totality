@@ -1,5 +1,5 @@
 import { defineConfig } from 'vitest/config'
-import { buildAliases } from './buildAliases'
+import { buildAliases } from './buildAliases.mts'
 
 // Production-driver tests are intentionally separate from the portable Wasm suite.
 export default defineConfig({

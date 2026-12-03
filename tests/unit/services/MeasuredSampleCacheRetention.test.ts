@@ -25,6 +25,19 @@ describe('measured-sample disk cache retention', () => {
     await utimes(dir, age, age)
     return dir
   }
+  async function junctionOrSkip(skip: (reason?: string) => void, target: string, link: string): Promise<boolean> {
+    try {
+      await symlink(target, link, 'junction')
+      return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EPERM' || code === 'EACCES') {
+        skip('Windows junction creation is unavailable in this environment')
+        return false
+      }
+      throw error
+    }
+  }
   afterEach(async () => {
     await Promise.all(roots.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
   })
@@ -96,7 +109,7 @@ describe('measured-sample disk cache retention', () => {
     expect((await readdir(dir)).sort()).toEqual(names.filter(name => name !== oldMeasurement && name !== oldSearch).sort())
   })
 
-  it('reclaims abandoned calibration samples only when optimization is idle and never follows links', async () => {
+  it('reclaims abandoned calibration samples only when optimization is idle and never follows links', async ({ skip }) => {
     const parent = await root()
     const dir = join(parent, 'samples'), external = join(parent, 'media')
     await mkdir(dir)
@@ -106,18 +119,18 @@ describe('measured-sample disk cache retention', () => {
     const unrelated = ['cache', 'preflight_example', 'calibration_task_123_abc_unknown_0']
     for (const name of [abandoned, ...unrelated]) await sample(dir, name)
     const linked = 'calibration_task_123_abc_measuring-h264-to-av1_1'
-    await symlink(external, join(dir, linked), 'junction')
-    await symlink(external, join(dir, abandoned, 'external'), 'junction')
+    if (!await junctionOrSkip(skip, external, join(dir, linked))) return
+    if (!await junctionOrSkip(skip, external, join(dir, abandoned, 'external'))) return
     expect(await pruneAbandonedCalibrationSamples(dir, () => true)).toEqual({ removed: 0, reclaimedBytes: 0 })
     expect(await pruneAbandonedCalibrationSamples(dir, () => false)).toEqual({ removed: 1, reclaimedBytes: 12 })
     expect((await readdir(dir)).sort()).toEqual([linked, ...unrelated].sort())
     expect(await readFile(join(external, 'movie.mkv'), 'utf8')).toBe('media')
     const linkedRoot = join(parent, 'linked-root')
-    await symlink(external, linkedRoot, 'junction')
+    if (!await junctionOrSkip(skip, external, linkedRoot)) return
     await expect(pruneAbandonedCalibrationSamples(linkedRoot, () => false)).rejects.toThrow('not an ordinary directory')
   })
 
-  it('rejects a redirected cache root or sample-root parent without touching external files', async () => {
+  it('rejects a redirected cache root or sample-root parent without touching external files', async ({ skip }) => {
     const base = await root()
     const external = join(base, 'external'), parent = join(base, 'samples')
     await mkdir(external)
@@ -126,8 +139,8 @@ describe('measured-sample disk cache retention', () => {
     await mkdir(externalCache)
     const name = key('a')
     const media = await sample(externalCache, name)
-    await symlink(externalCache, join(parent, 'cache'), 'junction')
-    await symlink(external, join(base, 'linked-parent'), 'junction')
+    if (!await junctionOrSkip(skip, externalCache, join(parent, 'cache'))) return
+    if (!await junctionOrSkip(skip, external, join(base, 'linked-parent'))) return
     const deleteRecord = vi.fn(async () => undefined)
     for (const cacheRoot of [join(parent, 'cache'), join(base, 'linked-parent', 'cache')]) {
       await expect(pruneMeasuredSampleCache({ root: cacheRoot, records: {}, protectedKeys: new Set(),
