@@ -28,7 +28,7 @@ import { getQualityAnalyzer } from './QualityAnalyzer'
 import { OptimizationCandidateService, type OptimizationCandidateReason } from './OptimizationCandidateService'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, nextCandidateSearch, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MAX_MEASURED_CANDIDATES_PER_PRESET, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, nextCandidateSearch, nextAutomaticCandidateSearch, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MAX_MEASURED_CANDIDATES_PER_PRESET, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan, validateTargetTranscodeBitrate } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample } from './MeasuredOptimizationPolicy'
@@ -2576,9 +2576,8 @@ export class TranscodingService {
       const ladder = searchContext?.calibration
         ? devices.flatMap(device => buildCandidateLadder(options.targetCodec!, device.gpuId === undefined ? 'software' : 'hardware', device.encoder).map(candidate => ({ ...candidate, gpuId: device.gpuId })))
         : options.encoderPolicy === 'automatic'
-          ? hardware.length
-            ? buildCandidateLadder(options.targetCodec, 'automatic', undefined, hardware, automaticPrior)
-            : software ? buildCandidateLadder(options.targetCodec, 'automatic', software.encoder, undefined, automaticPrior) : []
+          ? devices.length ? buildCandidateLadder(options.targetCodec, 'automatic', undefined,
+            [...hardware, ...(software ? [software] : [])], automaticPrior) : []
           : buildCandidateLadder(options.targetCodec, options.encoderPolicy, selectedHardware?.encoder)
             .map(candidate => ({ ...candidate, gpuId: isMeasuredSoftwareEncoder(candidate.encoder) ? undefined : selectedHardware?.gpuId }))
       if (!ladder.length) throw new Error('No verified optimization candidates are available')
@@ -2595,9 +2594,11 @@ export class TranscodingService {
       const maxCandidatesPerPreset = searchContext?.calibration ? Math.max(...Object.values(APP_CONFIG.transcoding.sampleQualityDomains).map(domain => domain.length)) : options.measurementCandidateBudget ?? MAX_MEASURED_CANDIDATES_PER_PRESET
       if (!Number.isInteger(maxCandidatesPerPreset) || maxCandidatesPerPreset <= 0) throw new Error('Measured candidate budget must be a positive integer')
       const familyKeys = new Set(ladder.map(candidateFamilyKey))
-      const maximumCandidates = searchContext?.calibration ? ladder.length : familyKeys.size * maxCandidatesPerPreset
-      const budgetReached = () => !searchContext?.calibration && [...familyKeys].some(key =>
-        measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === key).length >= maxCandidatesPerPreset)
+      const budgetFamilyCount = options.encoderPolicy === 'automatic' && hardware.length
+        ? new Set(ladder.filter(candidate => candidate.gpuId !== undefined).map(candidateFamilyKey)).size : familyKeys.size
+      const maximumCandidates = searchContext?.calibration ? ladder.length : budgetFamilyCount * maxCandidatesPerPreset
+      const budgetReached = () => !searchContext?.calibration && (measuredCandidates.length >= maximumCandidates || [...familyKeys].some(key =>
+        measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === key).length >= maxCandidatesPerPreset))
       const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
         const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
         return {
@@ -2641,7 +2642,9 @@ export class TranscodingService {
       })
       const nextCandidates = () => searchContext?.calibration
         ? ladder.filter(candidate => !isMeasured(candidate)).slice(0, 1)
-        : nextCandidateSearch(ladder, measuredCandidates, options.qualityProfile!, maxCandidatesPerPreset, calibrationPrior)
+        : options.encoderPolicy === 'automatic'
+          ? nextAutomaticCandidateSearch(ladder, measuredCandidates, options.qualityProfile!, maxCandidatesPerPreset, maximumCandidates, calibrationPrior)
+          : nextCandidateSearch(ladder, measuredCandidates, options.qualityProfile!, maxCandidatesPerPreset, calibrationPrior)
       const validateSample = async (samplePath: string): Promise<string[]> => {
         const sample = await getMediaFileAnalyzer().analyzeCompleteFile(samplePath, { scanBitrate: true, detectVolume: false, signal })
         if (!sample.success) throw new Error(sample.error || 'Sample playback analysis failed')
