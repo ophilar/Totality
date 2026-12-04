@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { eligibleCalibrationSeeds, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { eligibleCalibrationSeeds, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, nextAutomaticCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('calibration observation acceptance', () => {
   it('retains complete observations even when one profile has no suitable candidate', () => {
@@ -390,4 +390,36 @@ it('preserves distinct device, family and quality identities despite delimiters 
   expect(candidateFamilyKey(first)).not.toBe(candidateFamilyKey(second))
   expect(candidateEncodingKey(first)).not.toBe(candidateEncodingKey({ ...first, quality: 23 }))
   expect(candidateDeviceKey({ encoder: 'enc' })).not.toBe(candidateDeviceKey({ encoder: 'enc', gpuId: 'software' }))
+})
+
+describe('bounded hardware-first Automatic search', () => {
+  const gpu = { encoder: 'nvenc_h265', gpuId: 'verified-gpu' }
+  const cpu = { encoder: 'x265' }
+  const measured = (point: CandidateEncodingParameters): MeasuredCandidate => ({
+    ...point, outputBytes: point.gpuId ? 2000 : 1000, sampledDurationSeconds: 1,
+    vmafMean: 98, vmafP5: 96, cambiMean: 1, playbackBlockers: [],
+  })
+  it('includes verified software, prefers hardware, and lets the measured software qualify within the old total cap', () => {
+    const points = buildCandidateLadder('hevc', 'automatic', undefined, [gpu, cpu])
+    expect(new Set(points.map(point => point.encoder))).toEqual(new Set(['nvenc_h265', 'x265']))
+    const [first] = nextAutomaticCandidateSearch(points, [], 'balanced', 5, 2)
+    expect(first).toMatchObject(gpu)
+    const [second] = nextAutomaticCandidateSearch(points, [measured(first)], 'balanced', 5, 2)
+    expect(second).toMatchObject(cpu)
+    const done = [measured(first), measured(second)]
+    expect(nextAutomaticCandidateSearch(points, done, 'balanced', 5, 2)).toEqual([])
+    expect(selectMeasuredCandidate('balanced', done, 1500).encoder).toBe('x265')
+  })
+  it('does not add work to a one-probe plan or invent a software device', () => {
+    const mixed = buildCandidateLadder('hevc', 'automatic', undefined, [gpu, cpu])
+    const [only] = nextAutomaticCandidateSearch(mixed, [], 'balanced', 1, 1)
+    expect(only).toMatchObject(gpu)
+    expect(nextAutomaticCandidateSearch(mixed, [measured(only)], 'balanced', 1, 1)).toEqual([])
+    const hardware = buildCandidateLadder('hevc', 'hardware', gpu.encoder)
+    expect(hardware.every(point => point.encoder === gpu.encoder)).toBe(true)
+  })
+  it('continues a software-only Automatic plan when no verified GPU exists', () => {
+    const points = buildCandidateLadder('hevc', 'automatic', undefined, [cpu])
+    expect(nextAutomaticCandidateSearch(points, [], 'balanced', 5, 5)[0]).toMatchObject(cpu)
+  })
 })
