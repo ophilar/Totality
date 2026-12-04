@@ -9,7 +9,7 @@ import { normalizeVideoCodec } from './MediaNormalizer'
 export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
 
 export const MEASUREMENT_VERSION = 20
-export const OPTIMIZATION_SEARCH_VERSION = 15
+export const OPTIMIZATION_SEARCH_VERSION = 16
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
 export const VMAF_LOW_PERCENTILE = 0.05
@@ -404,10 +404,31 @@ export function nextCandidateSearch(
   return []
 }
 
-export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: 'automatic' | 'hardware' | 'software' | 'compare', hardwareEncoder?: string, hardwareCandidates?: Array<{ encoder: string; gpuId: string }>, automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }): CandidateEncodingParameters[] {
+/** Use the existing hardware budget, reserving one measurement for verified software. */
+export function nextAutomaticCandidateSearch(
+  catalogue: CandidateEncodingParameters[], measured: MeasuredCandidate[],
+  profile: OptimizationQualityProfile, perFamily: number, maximum: number,
+  prior?: Parameters<typeof nextCandidateSearch>[4],
+): CandidateEncodingParameters[] {
+  const remaining = maximum - measured.length
+  if (remaining <= 0) return []
+  const hardware = catalogue.filter(candidate => candidate.gpuId !== undefined)
+  const software = catalogue.filter(candidate => candidate.gpuId === undefined)
+  if (!hardware.length || !software.length || maximum === 1) {
+    return nextCandidateSearch(hardware.length ? hardware : software, measured, profile, perFamily, prior).slice(0, remaining)
+  }
+  const reserve = measured.some(candidate => candidate.gpuId === undefined) ? 0 : 1
+  if (remaining > reserve) {
+    const next = nextCandidateSearch(hardware, measured, profile, perFamily, prior).slice(0, remaining - reserve)
+    if (next.length) return next
+  }
+  return nextCandidateSearch(software, measured, profile, perFamily, prior).slice(0, remaining)
+}
+
+export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: 'automatic' | 'hardware' | 'software' | 'compare', hardwareEncoder?: string, automaticDevices?: Array<{ encoder: string; gpuId?: string }>, automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }): CandidateEncodingParameters[] {
   const softwareEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
   const hardware = hardwareEncoder ?? ''
-  const encoders = encoderPolicy === 'hardware' ? [{ encoder: hardware, gpuId: undefined }] : encoderPolicy === 'software' ? [{ encoder: softwareEncoder, gpuId: undefined }] : encoderPolicy === 'automatic' ? (hardwareCandidates?.length ? hardwareCandidates : [{ encoder: hardware || softwareEncoder, gpuId: undefined }]) : [{ encoder: hardware, gpuId: undefined }, { encoder: softwareEncoder, gpuId: undefined }]
+  const encoders = encoderPolicy === 'hardware' ? [{ encoder: hardware, gpuId: undefined }] : encoderPolicy === 'software' ? [{ encoder: softwareEncoder, gpuId: undefined }] : encoderPolicy === 'automatic' ? (automaticDevices?.length ? automaticDevices : [{ encoder: hardware || softwareEncoder, gpuId: undefined }]) : [{ encoder: hardware, gpuId: undefined }, { encoder: softwareEncoder, gpuId: undefined }]
   if (encoders.some(candidate => !candidate.encoder)) throw new Error('A verified hardware encoder is required for hardware candidate measurement')
   return encoders.flatMap(({ encoder, gpuId }) => {
     const policy = measuredOptimizationEncoderSpec(encoder, targetCodec)
