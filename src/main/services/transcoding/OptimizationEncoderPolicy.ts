@@ -79,6 +79,15 @@ export function parseMeasuredEncoderControl(control: string, encoder?: string): 
   return sorted
 }
 
+export function candidateControlApplies(encoder: string): SingleMeasuredEncoderControl[]
+export function candidateControlApplies(encoder: string, control: string): boolean
+export function candidateControlApplies(encoder: string, control?: string): SingleMeasuredEncoderControl[] | boolean {
+  if (control === undefined) return MEASURED_CONTROL_ORDER.filter(name =>
+    (measuredControlSpec(name).encoders as readonly string[]).includes(encoder))
+  try { return parseMeasuredEncoderControl(control, encoder).length > 0 }
+  catch { return false }
+}
+
 export function canonicalMeasuredEncoderControl(controls: readonly string[], encoder?: string): MeasuredEncoderControl | undefined {
   if (controls.length === 0) return undefined
   const singles = controls.flatMap(control => parseMeasuredEncoderControl(control, encoder))

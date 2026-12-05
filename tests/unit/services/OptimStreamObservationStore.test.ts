@@ -1,4 +1,6 @@
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -36,14 +38,15 @@ describe('OptimStreamObservationStore', () => {
     await expect(store.read('not-a-sha256')).rejects.toThrow()
   })
 
-  it('treats malformed or over-bound files as recoverable misses', async () => {
+  it('imports valid historical evidence once without relying on the old JSON afterward', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
     const store = createOptimStreamObservationStore(directory, { maxBytes: 4096 })
-    await store.upsert(identity, observation)
     const file = path.join(directory, `observations-${identity}.json`)
     await writeFile(file, '{not-json')
     expect(await store.read(identity)).toEqual([])
     await writeFile(file, JSON.stringify({ version: 1, identity, observations: [observation] }))
+    expect(await store.read(identity)).toEqual([observation])
+    await writeFile(file, '{not-json')
     expect(await store.read(identity)).toEqual([observation])
   })
 
@@ -51,9 +54,53 @@ describe('OptimStreamObservationStore', () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
     const store = createOptimStreamObservationStore(directory, { maxEntries: 1 })
     const second = { ...observation, candidate: { ...candidate, quality: 20 } }
-    await store.write(identity, [observation, second])
+    await store.importMissing(identity, [observation, second])
     expect((await store.read(identity))?.map(item => item.candidate.quality)).toEqual([20])
-    expect((await readFile(path.join(directory, `observations-${identity}.json`), 'utf8'))).toContain('"version":1')
   })
+  it('does not overwrite a current observation when importing a stale prior', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-import-'))
+    const store = createOptimStreamObservationStore(directory)
+    await store.upsert(identity, { ...observation, probeWallMs: 55 })
+    const other = { ...observation, candidate: { ...candidate, quality: 20 } }
+    await store.importMissing(identity, [observation, other])
+    expect(await store.read(identity)).toEqual([{ ...observation, probeWallMs: 55 }, other])
+  })
+
+  it('preserves all independent concurrent candidate observations', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
+    const stores = Array.from({ length: 10 }, () => createOptimStreamObservationStore(directory))
+    await Promise.all(stores.map((store, quality) => store.upsert(identity, {
+      ...observation, candidate: { ...candidate, quality },
+    })))
+    const entries = await stores[0].read(identity)
+    expect(entries.map(item => item.candidate.quality).sort((a, b) => a - b)).toEqual(stores.map((_, i) => i))
+  })
+
+  it('keeps distinct evidence written by two processes to the same identity', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-processes-'))
+    // Each process loads and uses the actual store and its own native SQLite connection.
+    const program = `
+      import { createServer } from 'vite'
+      import { buildAliases } from './buildAliases.mts'
+      const [directory, identity, data, first] = process.argv.slice(1)
+      const vite = await createServer({ configFile: false, resolve: { alias: buildAliases },
+        server: { middlewareMode: true, hmr: false, ws: false, watch: null } })
+      try {
+        const { createOptimStreamObservationStore } = await vite.ssrLoadModule('/src/main/services/transcoding/OptimStreamObservationStore.ts')
+        const store = createOptimStreamObservationStore(directory)
+        const base = JSON.parse(data)
+        for (let i = 0; i < 10; i++) {
+          await store.upsert(identity, { ...base, candidate: { ...base.candidate, quality: Number(first) + i } })
+        }
+      } finally { await vite.close() }
+    `
+    const run = promisify(execFile)
+    await Promise.all([0, 10].map(first => run(process.execPath,
+      ['--input-type=module', '-e', program, directory, identity, JSON.stringify(observation), String(first)],
+      { windowsHide: true })))
+    const result = await createOptimStreamObservationStore(directory).read(identity)
+    expect(result.map(row => row.candidate.quality).sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i))
+  }, 15_000)
+
 })
 

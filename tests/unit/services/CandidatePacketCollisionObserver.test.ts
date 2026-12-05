@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createCandidatePacketCollisionObserver } from '@main/services/CandidatePacketCollisionObserver'
+import * as searchPolicy from '@main/services/MeasuredOptimizationPolicy'
 import type { MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 
 function sample(patch: Partial<MeasuredCandidateSample> = {}): MeasuredCandidateSample {
@@ -54,7 +55,8 @@ describe('fresh candidate sample packet collision telemetry', () => {
 const { logs } = vi.hoisted(() => ({ logs: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }))
 vi.mock('@main/services/LoggingService', () => ({ getLoggingService: () => logs }))
 
-it.each([false, true])('preserves rejection and the candidate budget with complete windows = %s', async complete => {
+it.each([{ complete: false, deadline: false }, { complete: true, deadline: false }, { complete: false, deadline: true }])(
+  'preserves packet evidence and resumability (complete windows: $complete, deadline: $deadline)', async ({ complete, deadline }) => {
   logs.info.mockClear()
   const { TranscodingService } = await import('@main/services/TranscodingService')
   const { getMediaFileAnalyzer } = await import('@main/services/MediaFileAnalyzer')
@@ -65,6 +67,14 @@ it.each([false, true])('preserves rejection and the candidate budget with comple
   const fixture = 'synthetic optimization sample; no video is opened'
   const digest = createHash('sha256').update(fixture).digest('hex')
   const persisted = vi.fn(async () => digest)
+  const checkpoint = vi.fn(async (_candidates: searchPolicy.MeasuredCandidate[], _complete: boolean) => {})
+  const timer = new AbortController()
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal)
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => deadline &&
+    ms === searchPolicy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS ? timer.signal : originalTimeout(ms))
+  // Select exact legal coordinates to exercise packet evidence, independently of optimizer preference.
+  const choose = vi.spyOn(searchPolicy, 'nextOptimStreamProbeAsync').mockImplementation(async (_, catalogue, _measured, attempted) =>
+    catalogue.find(point => point.preset === 'p6' && point.quality === (attempted.size === 0 ? 18 : 10) && !point.measuredRateControlMode))
   try {
     const source = path.join(directory, 'fixture-input.mkv')
     const output = path.join(directory, 'samples')
@@ -80,6 +90,10 @@ it.each([false, true])('preserves rejection and the candidate budget with comple
     } as never)
     const measure = vi.spyOn(service['measuredOptimizationService'], 'measure')
       .mockImplementation(async request => {
+        if (deadline && persisted.mock.calls.length) {
+          timer.abort(new DOMException('test search deadline', 'TimeoutError'))
+          request.signal?.throwIfAborted()
+        }
         const candidate = request.candidates[0]
         const timing = { frames: 2, timestamps: [0, 1], timestampPrecisionSeconds: 0.001 }
         request.sourcePreparation!.samples = [0, 1, 2].map(() => ({
@@ -100,10 +114,16 @@ it.each([false, true])('preserves rejection and the candidate budget with comple
       })
     await expect(service.selectMeasuredParameters(source, {
       targetCodec: 'hevc', qualityProfile: 'balanced', encoderPolicy: 'automatic', measurementCandidateBudget: 2,
-    }, output, undefined, undefined, undefined, [], false, [], persisted, undefined, undefined, {
+    }, output, undefined, undefined, checkpoint, [], false, [], persisted, undefined, undefined, {
       preflightId: 'preflight_fixture', batchId: 'batch_fixture', mediaItemId: 1, activeCalibration: [],
     }, createHash('sha256').update('synthetic metadata fixture; no video is opened').digest('hex'))).rejects.toMatchObject({ decisionStatus: 'quality_threshold_unmet' })
     expect(measure).toHaveBeenCalledTimes(2)
+    if (deadline) {
+      expect(checkpoint).toHaveBeenCalledTimes(1)
+      expect(checkpoint.mock.calls[0][0]).toHaveLength(1)
+      expect(checkpoint.mock.calls[0][1]).toBe(false)
+      return
+    }
     expect(persisted).toHaveBeenCalledTimes(complete ? 6 : 2)
     expect(probe).toHaveBeenCalledTimes(complete ? 8 : 2)
     expect(persisted.mock.invocationCallOrder[complete ? 3 : 1]).toBeLessThan(Math.min(...probe.mock.invocationCallOrder))
@@ -114,6 +134,8 @@ it.each([false, true])('preserves rejection and the candidate budget with comple
     expect(fullPlanLogs).toHaveLength(complete ? 1 : 0)
     if (complete) expect(fullPlanLogs[0][2]).toMatchObject({ packetsPerWindow: [2, 2, 2], scope: 'all-planned-sample-windows' })
   } finally {
+    timeout.mockRestore()
+    choose.mockRestore()
     probe.mockRestore()
     await rm(directory, { recursive: true, force: true })
   }
