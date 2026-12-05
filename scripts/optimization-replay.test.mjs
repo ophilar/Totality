@@ -417,10 +417,9 @@ test('public file CLI scans and samples its explicit input without writing media
     // continue using fresh evidence and disclose that reuse was unavailable.
     const withoutCache = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '3'],
       { env: { ...env, TOTALITY_USER_DATA_DIR: bad }, timeout })
-    assert.equal(withoutCache.status, 0, withoutCache.stderr)
-    const fresh = JSON.parse(withoutCache.stdout)
-    assert.equal(fresh.measurementCache.status, 'read-failed')
-    assert.equal(fresh.qualityAcceptance.evaluated, false)
+    assert.equal(withoutCache.status, 1)
+    assert.match(withoutCache.stderr, /Could not read OptimStream observations/)
+    assert.equal(withoutCache.stdout.trim(), '')
     assert.deepEqual(readFileSync(fixture), original)
     assert.deepEqual(readdirSync(temp).sort(), ['a sample.mkv', 'b clip.mkv', 'nested', 'readme.txt', 'z unreadable.mkv'])
   } finally {
@@ -447,7 +446,8 @@ test('OptimStream replay counts recorded probe wall time and preserves playback 
   assert.equal(result.optimStream.trace[0].encodeMs, 11)
   assert.equal(result.optimStream.best, undefined)
   assert.equal(result.bestKnown.quality, 20)
-  const { probeWallMs, ...untimed } = row(19)
+  const untimed = row(19)
+  delete untimed.probeWallMs
   const missing = await replayOptimStreamBenchmark({ ...base, measurements: [row(18), untimed, row(20)] })
   assert.equal(missing.optimStream.stop, 'missing-probe-wall-time')
 })
@@ -561,6 +561,8 @@ test('only a definitive rejection allows the next ranked finalist; missing/deadl
   stop.abort()
   const deadline = await auditRankedFinalists(candidates, stop.signal, async () => { assert.fail('probe started past deadline') })
   assert.equal(deadline.reason, 'search-deadline')
+  const failure = new Error('storage error')
+  await assert.rejects(() => auditRankedFinalists(candidates, signal, async () => { throw failure }), error => error === failure)
 })
 
 test('audit runs when a large search first qualifies and survives a later deadline', async () => {

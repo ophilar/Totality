@@ -43,7 +43,7 @@ describe('OptimStreamObservationStore', () => {
     const store = createOptimStreamObservationStore(directory, { maxBytes: 4096 })
     const file = path.join(directory, `observations-${identity}.json`)
     await writeFile(file, '{not-json')
-    expect(await store.read(identity)).toEqual([])
+    await expect(store.read(identity)).rejects.toThrow('Could not load existing OptimStream observations')
     await writeFile(file, JSON.stringify({ version: 1, identity, observations: [observation] }))
     expect(await store.read(identity)).toEqual([observation])
     await writeFile(file, '{not-json')
@@ -54,16 +54,16 @@ describe('OptimStreamObservationStore', () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
     const store = createOptimStreamObservationStore(directory, { maxEntries: 1 })
     const second = { ...observation, candidate: { ...candidate, quality: 20 } }
-    await store.importMissing(identity, [observation, second])
+    await store.upsert(identity, observation)
+    await store.upsert(identity, second)
     expect((await store.read(identity))?.map(item => item.candidate.quality)).toEqual([20])
   })
   it('does not overwrite a current observation when importing a stale prior', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-import-'))
     const store = createOptimStreamObservationStore(directory)
-    await store.upsert(identity, { ...observation, probeWallMs: 55 })
-    const other = { ...observation, candidate: { ...candidate, quality: 20 } }
-    await store.importMissing(identity, [observation, other])
-    expect(await store.read(identity)).toEqual([{ ...observation, probeWallMs: 55 }, other])
+    await writeFile(path.join(directory, 'observations-' + identity + '.json'), JSON.stringify({ version: 1, identity, observations: [observation] }))
+    await Promise.all([store.read(identity), store.upsert(identity, { ...observation, probeWallMs: 55 })])
+    expect(await store.read(identity)).toEqual([{ ...observation, probeWallMs: 55 }])
   })
 
   it('preserves all independent concurrent candidate observations', async () => {

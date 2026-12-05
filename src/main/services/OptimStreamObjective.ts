@@ -115,11 +115,6 @@ export function* optimStreamObjectiveSteps(
       categorical: [point.encoder, point.gpuId, point.preset, point.measuredBitDepth, point.measuredRateControlMode],
       controls: new Set(point.measuredEncoderControl?.split('+')) }
   }
-  const candidates: Coordinate[] = []
-  for (const point of pending) {
-    candidates.push(coordinate(point))
-    yield
-  }
   const explored = attempted.map(coordinate)
   const censored = budget?.censored?.filter(entry => Number.isFinite(entry.waitedMs) && entry.waitedMs > 0 && range.has(entry.point.encoder))
     .map(entry => ({ point: coordinate(entry.point), waitedMs: entry.waitedMs })) ?? []
@@ -143,11 +138,12 @@ export function* optimStreamObjectiveSteps(
     : 1 - Math.abs(point.numeric - 0.5)
   if (!timed.length || byteRateCap === undefined || !Number.isFinite(byteRateCap) || byteRateCap <= 0) {
     // The user's sole ordering rule applies only to the first probe.
-    const hardware = explored.length ? [] : candidates.filter(({ point }) => point.gpuId !== undefined)
-    const initial = hardware.length ? hardware : candidates
+    const hardwareFirst = !explored.length && pending.some(point => point.gpuId !== undefined)
     let best: Coordinate | undefined, priority = -Infinity
-    for (const point of initial) {
+    for (const candidate of pending) {
       yield
+      if (hardwareFirst && candidate.gpuId === undefined) continue
+      const point = coordinate(candidate)
       const finish = survivalWeight(point, availableMs(point))
       if (finish === 0) continue
       const value = gap(point) * finish
@@ -163,8 +159,9 @@ export function* optimStreamObjectiveSteps(
     quality, savings,
   ], timed.map(row => Math.log(row.probeMs! / 1000)))
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
-  for (const point of candidates) {
+  for (const candidate of pending) {
     yield
+    const point = coordinate(candidate)
     const [q, size, cost] = predict(point)
     const feasible = size.sd < Number.EPSILON ? Number(size.mean >= 0) : normalCdf(size.mean / size.sd)
     const seconds = Math.exp(cost.mean + cost.sd ** 2 / 2)
