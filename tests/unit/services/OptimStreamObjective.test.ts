@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { nextOptimStreamProbe, nextOptimStreamProbeAsync, candidateEncodingKey } from '@main/services/MeasuredOptimizationPolicy'
 import { solveOptimStreamProbe } from '@main/services/OptimStreamObjective'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -87,6 +88,15 @@ describe('objective-driven probe deadlines', () => {
     expect(pick?.completionProbability).toBeGreaterThan(0.99)
   })
 
+  it('does not rule out an unseen encoder based on one slow observation elsewhere', () => {
+    const a = point('p', 20)
+    const other = { ...a, encoder: 'different-encoder' }
+    const measuredRows = [{ point: measured(a), probeMs: 10_000 }]
+    const selected = solveOptimStreamProbe([a, other], [other], [a], measuredRows, 100, { remainingMs: 1000 })
+    expect(selected?.point).toBe(other)
+    expect(selected?.completionProbability).toBeGreaterThan(0)
+  })
+
   it('discounts a timeout only within the relevant encoder branch and budget', () => {
     const a = point('p', 20), expensive = point('p', 21)
     const other = { ...expensive, encoder: 'different-encoder' }
@@ -105,4 +115,50 @@ describe('objective-driven probe deadlines', () => {
       remainingMs: 20_000, candidateMs: () => 5000,
     })).toBeUndefined()
   })
+  it('yields a warm search to cancellation instead of choosing a stale probe', async () => {
+    const catalogue = Array.from({ length: 80_000 }, (_, quality) => ({ encoder: 'nvenc_h265', gpuId: 'gpu-0', preset: 'p7', quality }))
+    const measured = catalogue.slice(0, 40).map(point => ({ ...point, outputBytes: 200, sampledDurationSeconds: 3,
+      encodingDurationMs: 1, vmafMean: 94, vmafP5: 90, cambiMean: 0, incompleteMeasurement: false, playbackBlockers: [] }))
+    const measuredKeys = measured.map(candidateEncodingKey)
+    const attempted = new Set(measuredKeys)
+    const controller = new AbortController()
+    const pending = nextOptimStreamProbeAsync(controller.signal, catalogue, measured, attempted, 'balanced', {
+      maximumOutputBytesPerSecond: 100, objectiveDriven: true,
+      probeWallMs: new Map(measuredKeys.map(key => [key, 50])),
+    })
+    const firstTurn = setTimeout(() => controller.abort(new DOMException('stop', 'AbortError')), 0)
+    try { await expect(pending).rejects.toMatchObject({ name: 'AbortError' }) }
+    finally { clearTimeout(firstTurn) }
+  })
+
+  it('does not extrapolate implausibly fast costs from closely spaced conflicting timings', () => {
+    const make = (quality: number) => ({ encoder: 'nvenc_h265', preset: 'p7', quality })
+    const [a, b, candidate] = [10, 10.01, 12].map(make)
+    const measured = [a, b].map((point, i) => ({ point: { ...point, outputBytes: 200, sampledDurationSeconds: 3,
+      encodingDurationMs: 400, vmafMean: 94, vmafP5: 90, cambiMean: 0 }, probeMs: i ? 5000 : 500 }))
+    const result = solveOptimStreamProbe([a, b, candidate, make(30)], [candidate], [a, b], measured, 100, { remainingMs: 60_000 })
+    expect(result?.expectedProbeMs).toBeGreaterThanOrEqual(500)
+  })
+
+  it('uses scoped prior coordinates only when they respect hardware-first and have no measured incumbent timing', async () => {
+    const software = { encoder: 'x265', preset: 'slow', quality: 18 }
+    const first = { encoder: 'nvenc_h265', gpuId: 'gpu-0', preset: 'p7', quality: 18 }
+    const alternate = { ...first, quality: 26 }
+    const catalogue = [software, first, alternate]
+    const select = (calibrationSeeds: typeof catalogue, attempted = new Set<string>()) =>
+      nextOptimStreamProbeAsync(undefined, catalogue, [], attempted, 'balanced', { objectiveDriven: true, calibrationSeeds })
+    expect(await select([software, alternate])).toEqual(alternate)
+    expect((await select([software]))?.gpuId).toBe('gpu-0')
+    expect(await select([software], new Set([candidateEncodingKey(first)]))).toEqual(software)
+  })
+
+  it('keeps the same measured objective and hardware-first start when yielding', async () => {
+    const catalogue = [{ encoder: 'x265', preset: 'slow', quality: 18 },
+      { encoder: 'nvenc_h265', gpuId: 'gpu-0', preset: 'p7', quality: 18 }]
+    const args = [catalogue, [], new Set<string>(), 'balanced', { objectiveDriven: true }] as const
+    const selected = await nextOptimStreamProbeAsync(undefined, ...args)
+    expect(selected).toEqual(nextOptimStreamProbe(...args))
+    expect(selected?.gpuId).toBe('gpu-0')
+  })
+
 })

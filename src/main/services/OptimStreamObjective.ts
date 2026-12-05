@@ -1,5 +1,10 @@
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 
+export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObjectiveSteps>) {
+  const steps = optimStreamObjectiveSteps(...args)
+  for (let step = steps.next(); ; step = steps.next()) if (step.done) return step.value
+}
+
 type Coordinate = { point: CandidateEncodingParameters; numeric: number; categorical: readonly unknown[]; controls: ReadonlySet<string> }
 type Observation = { point: MeasuredCandidate; probeMs?: number }
 type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
@@ -21,14 +26,17 @@ function dot(a: number[], b: number[]): number {
   return a.reduce((sum, x, i) => sum + x * b[i], 0)
 }
 
-function fitPosterior(x: Coordinate[], observations: number[][]) {
+function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSeconds: number[]) {
   // Equal scale after domain normalization; categorical comparisons use equality only.
   const kernel = (a: Coordinate, b: Coordinate) => Math.exp(-squaredDistance(a, b) / 2)
   const l = x.map(() => x.map(() => 0))
-  for (let i = 0; i < x.length; i++) for (let j = 0; j <= i; j++) {
-    let v = kernel(x[i], x[j])
-    for (let k = 0; k < j; k++) v -= l[i][k] * l[j][k]
-    l[i][j] = i === j ? Math.sqrt(v + 1e-6) : v / l[j][j]
+  for (let i = 0; i < x.length; i++) {
+    for (let j = 0; j <= i; j++) {
+      let v = kernel(x[i], x[j])
+      for (let k = 0; k < j; k++) v -= l[i][k] * l[j][k]
+      l[i][j] = i === j ? Math.sqrt(v + 1e-6) : v / l[j][j]
+      yield
+    }
   }
   function whiten(y: number[]): number[] {
     const w: number[] = []
@@ -39,15 +47,28 @@ function fitPosterior(x: Coordinate[], observations: number[][]) {
     }
     return w
   }
-  const channels = observations.map((values, index) => {
+  const channels = observations.map(values => {
     const mean = values.reduce((a, b) => a + b, 0) / values.length
     const sd = Math.sqrt(values.reduce((v, y) => v + (y - mean) ** 2, 0) / Math.max(1, values.length - 1))
-    return { mean, scale: sd || (index === 2 ? 1 : 1 / Math.sqrt(12)), white: whiten(values.map(y => y - mean)) }
+    return { mean, scale: sd || 1 / Math.sqrt(12), white: whiten(values.map(y => y - mean)) }
   })
+  const logMean = logProbeSeconds.reduce((a, b) => a + b, 0) / logProbeSeconds.length
+  const logScale = Math.sqrt(logProbeSeconds.reduce((sum, value) => sum + (value - logMean) ** 2, 0) /
+    Math.max(1, logProbeSeconds.length - 1)) || 1
   return (point: Coordinate) => {
-    const w = whiten(x.map(row => kernel(point, row)))
+    const similarities = x.map(row => kernel(point, row))
+    const w = whiten(similarities)
     const latentSd = Math.sqrt(Math.max(0, 1 - dot(w, w)))
-    return channels.map(channel => ({ mean: channel.mean + dot(w, channel.white), sd: latentSd * channel.scale }))
+    const normalization = similarities.reduce((sum, weight) => sum + weight, 0)
+    const weights = similarities.map(weight => weight / normalization)
+    // Estimate a local log-duration distribution from measured times. GP extrapolation
+    // can otherwise predict sub-millisecond encodes from several one-second probes.
+    const mean = dot(weights, logProbeSeconds)
+    // Unseen coordinates retain posterior uncertainty even when the only
+    // recorded timings are equal. One slow probe cannot rule out other encoders.
+    const sd = Math.sqrt(dot(weights, logProbeSeconds.map(value => (value - mean) ** 2)) +
+      (latentSd * logScale) ** 2)
+    return [...channels.map(channel => ({ mean: channel.mean + dot(w, channel.white), sd: latentSd * channel.scale })), { mean, sd }]
   }
 }
 
@@ -73,17 +94,18 @@ function improvementAt(threshold: number, mean: number, sd: number): number {
  * Candidate selection does not approve output; measured size and quality still
  * control final ranking, validation, and publication.
  */
-export function solveOptimStreamProbe(
+export function* optimStreamObjectiveSteps(
   catalogue: readonly CandidateEncodingParameters[],
   pending: readonly CandidateEncodingParameters[],
   attempted: readonly CandidateEncodingParameters[],
   measured: readonly Observation[],
   byteRateCap?: number,
   budget?: OptimStreamTimeBudget,
-): { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number } | undefined {
+): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number } | undefined> {
   if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
   const range = new Map<string, [number, number]>()
   for (const p of catalogue) {
+    yield
     const [min, max] = range.get(p.encoder) ?? [p.quality, p.quality]
     range.set(p.encoder, [Math.min(min, p.quality), Math.max(max, p.quality)])
   }
@@ -93,7 +115,11 @@ export function solveOptimStreamProbe(
       categorical: [point.encoder, point.gpuId, point.preset, point.measuredBitDepth, point.measuredRateControlMode],
       controls: new Set(point.measuredEncoderControl?.split('+')) }
   }
-  const candidates = pending.map(coordinate)
+  const candidates: Coordinate[] = []
+  for (const point of pending) {
+    candidates.push(coordinate(point))
+    yield
+  }
   const explored = attempted.map(coordinate)
   const censored = budget?.censored?.filter(entry => Number.isFinite(entry.waitedMs) && entry.waitedMs > 0 && range.has(entry.point.encoder))
     .map(entry => ({ point: coordinate(entry.point), waitedMs: entry.waitedMs })) ?? []
@@ -121,6 +147,7 @@ export function solveOptimStreamProbe(
     const initial = hardware.length ? hardware : candidates
     let best: Coordinate | undefined, priority = -Infinity
     for (const point of initial) {
+      yield
       const finish = survivalWeight(point, availableMs(point))
       if (finish === 0) continue
       const value = gap(point) * finish
@@ -132,11 +159,12 @@ export function solveOptimStreamProbe(
   const savings = timed.map(({ point }) =>
     1 - point.outputBytes / point.sampledDurationSeconds / byteRateCap)
   const incumbent = quality.reduce((best, score, i) => savings[i] >= 0 ? Math.max(best, score) : best, 0)
-  const predict = fitPosterior(timed.map(row => coordinate(row.point)), [
-    quality, savings, timed.map(row => Math.log(row.probeMs! / 1000)),
-  ])
+  const predict = yield* fitPosterior(timed.map(row => coordinate(row.point)), [
+    quality, savings,
+  ], timed.map(row => Math.log(row.probeMs! / 1000)))
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
   for (const point of candidates) {
+    yield
     const [q, size, cost] = predict(point)
     const feasible = size.sd < Number.EPSILON ? Number(size.mean >= 0) : normalCdf(size.mean / size.sd)
     const seconds = Math.exp(cost.mean + cost.sd ** 2 / 2)

@@ -97,6 +97,14 @@ describe('ShowOptimizationQueueAndPersistence', () => {
       const fractionalPlan = await service.getTranscodeParameters(source, fractional, analysis as any, { ...evidence, measuredRateControlMode: undefined, preset: 'p4', quality: 18.5 })
       expect(fractionalPlan.ffmpegArgs[fractionalPlan.ffmpegArgs.indexOf('-cq') + 1]).toBe('18.5')
       await expect(service.getTranscodeParameters(source, fractional, analysis as any)).rejects.toThrow('Invalid video quality')
+      const reviewedSettings = { measuredBitDepth: 10, measuredEncoderControl: 'spatial-aq-on' } as const
+      const controlled = await service.getTranscodeParameters(source, { ...options, ...reviewedSettings }, analysis as any,
+        { ...evidence, measuredRateControlMode: undefined, ...reviewedSettings })
+      expect(controlled.ffmpegArgs[controlled.ffmpegArgs.indexOf('-spatial-aq') + 1]).toBe('1')
+      const pixelFormatFlag = process.platform === 'win32' ? '-vf' : '-pix_fmt'
+      expect(controlled.ffmpegArgs[controlled.ffmpegArgs.indexOf(pixelFormatFlag) + 1]).toContain('p010le')
+      await expect(service.getTranscodeParameters(source, { ...options, ...reviewedSettings }, analysis as any,
+        { ...evidence, measuredRateControlMode: undefined, ...reviewedSettings, measuredBitDepth: 8 })).rejects.toThrow('do not match')
     } finally {
       for (const spy of spies) spy.mockRestore()
     }

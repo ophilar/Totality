@@ -11,17 +11,27 @@ import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQua
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters } from './transcoding/FfmpegFilterCapabilities'
 import { getLoggingService } from './LoggingService'
-import { withOptimStreamCpuBudget } from './transcoding/FfmpegCpuBudget'
+import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget } from './transcoding/FfmpegCpuBudget'
 export { withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+
+export class CandidateMeasurementError extends Error {
+  constructor(cause: unknown) {
+    super(getErrorMessage(cause), { cause })
+    this.name = 'CandidateMeasurementError'
+  }
+}
 
 export interface MeasurementProcessRunner {
   run(binary: string, args: string[], signal?: AbortSignal, cwd?: string): Promise<string>
 }
 
 export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
-  run(binary: string, args: string[], signal?: AbortSignal, cwd?: string): Promise<string> {
+  async run(binary: string, args: string[], signal?: AbortSignal, cwd?: string): Promise<string> {
+    signal?.throwIfAborted()
+    await ensureOptimStreamWindowsAffinity()
+    signal?.throwIfAborted()
     return new Promise((resolve, reject) => {
       const child = spawn(PathUtils.resolveExecutablePath(binary), withOptimStreamCpuBudget(args), { stdio: ['ignore', 'pipe', 'pipe'], signal, cwd, windowsHide: true, killSignal: 'SIGKILL', timeout: 30 * 60 * 1000 })
       let output = '', error = ''
@@ -44,6 +54,16 @@ export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
       child.once('close', code => processError ? reject(processError) : code === 0 ? resolve(output + error) : reject(new Error(error || `FFmpeg exited with code ${code}`)))
     })
   }
+}
+
+export async function verifyOptimStreamEncoderFrameProduction(
+  runner: MeasurementProcessRunner, binary: string, template: string[], signal: AbortSignal,
+): Promise<void> {
+  const args = template.slice(0, -1).flatMap((arg, i) => template[i + 1] === '<input>'
+    ? ['-f', 'lavfi', '-i'] : arg === '<input>' ? ['testsrc2=size=320x180:rate=24'] : [arg])
+  const progress = await runner.run(binary, ['-v', 'warning', '-xerror', ...args,
+    '-frames:v', '36', '-progress', 'pipe:1', '-f', 'null', '-'], signal)
+  if (!/^frame=\s*36\s*$/m.test(progress)) throw new Error('Encoder preflight did not produce every test frame')
 }
 
 export interface MeasuredSampleRequest {
@@ -302,13 +322,14 @@ function sampleTimingSummary(sample: SampleTimingEvidence): object {
 /** Shared online handoff; callers own the candidate policy, measurement and durable effects. */
 export async function runMeasuredSearchRounds<T>(options: {
   signal?: AbortSignal
-  nextRound: () => readonly T[]
+  nextRound: () => readonly T[] | Promise<readonly T[]>
   measureRound: (candidates: readonly T[]) => Promise<void>
   onExhausted?: () => Promise<void>
 }): Promise<void> {
   for (;;) {
     options.signal?.throwIfAborted()
-    const candidates = options.nextRound()
+    const candidates = await options.nextRound()
+    options.signal?.throwIfAborted()
     if (!candidates.length) {
       await options.onExhausted?.()
       options.signal?.throwIfAborted()
@@ -686,10 +707,24 @@ export class MeasuredOptimizationService {
             const args = buildMeasuredCandidateArgs(candidate.ffmpegArgs, request.inputPath, outputPath, { startSeconds: starts[index], durationSeconds: length })
             if (candidate.encoder.startsWith('qsv')) args.unshift('-v', 'verbose')
             const encodingStartedAt = performance.now()
-            const diagnostics = await this.processRunner.run(binary, args, request.signal)
+            let diagnostics: string
+            try {
+              diagnostics = await this.processRunner.run(binary, args, request.signal)
+            } catch (error) {
+              request.signal?.throwIfAborted()
+              const stderr = typeof error === 'object' && error && 'stderr' in error ? String(error.stderr) : getErrorMessage(error)
+              const infrastructureFailure = /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(stderr)
+              if (!infrastructureFailure && /(Error (initializing|while opening) (the )?(output stream|encoder|output encoder)|Error setting option|Unrecognized option|Undefined constant or missing)/i.test(stderr)) {
+                throw new CandidateMeasurementError(error)
+              }
+              throw error
+            }
             const encodingDurationMs = performance.now() - encodingStartedAt
             getLoggingService().info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
-            if (candidate.encoder.startsWith('qsv')) verifyQsvQualityMode(diagnostics, candidate.quality)
+            if (candidate.encoder.startsWith('qsv')) {
+              try { verifyQsvQualityMode(diagnostics, candidate.quality) }
+              catch (error) { throw new CandidateMeasurementError(error) }
+            }
             const outputSample = await this.inspectWindow(binary, outputPath, { startSeconds: 0, durationSeconds: length }, request.signal)
             try {
               validateBasis(outputSample)
@@ -705,7 +740,7 @@ export class MeasuredOptimizationService {
                 reference: sampleTimingSummary(referenceSamples[index]), output: sampleTimingSummary(outputSample),
                 ffmpegArgs: args, reason: getErrorMessage(error),
               })
-              throw error
+              throw new CandidateMeasurementError(error)
             }
             const outputBytes = (await fs.stat(outputPath)).size
             const maxBytesPerSecond = request.maximumSampleOutputBytesPerSecond

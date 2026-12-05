@@ -1,5 +1,5 @@
 
-interface FFprobeMetadata {
+export interface FFprobeMetadata {
   avg_frame_rate?: string
   r_frame_rate?: string
   bits_per_raw_sample?: string
@@ -7,6 +7,7 @@ interface FFprobeMetadata {
   color_transfer?: string
   color_primaries?: string
   color_space?: string
+  color_range?: string
   side_data_list?: Array<{ side_data_type: string }>
 }
 

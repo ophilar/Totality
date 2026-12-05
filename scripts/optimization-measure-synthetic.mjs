@@ -5,6 +5,7 @@ import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { setImmediate } from 'node:timers/promises'
 
 // Search order and other available candidates are not measurement inputs.
 export const optimStreamMeasurementKey = scope =>
@@ -432,23 +433,6 @@ export function createFinalistAudit({ signal, keyOf, measureOne, pickWinner }) {
   }
 }
 
-/** Do not charge the first candidate for shared source preparation. */
-export function createProbeDeadline(signal, computeBudgetMs) {
-  const local = new AbortController()
-  let timer, budgetMs
-  return {
-    signal: AbortSignal.any([signal, local.signal]),
-    get budgetMs() { return budgetMs },
-    arm() {
-      if (budgetMs !== undefined || signal.aborted) return
-      budgetMs = computeBudgetMs()
-      timer = setTimeout(() => local.abort(new DOMException('The operation timed out', 'TimeoutError')), budgetMs)
-      timer.unref?.()
-    },
-    dispose() { if (timer !== undefined) clearTimeout(timer) },
-  }
-}
-
 /** Time from the existing sample check, not decoder throughput or target playback. */
 export function summarizeSoftwareDecodeChecks(checks) {
   const passed = checks.filter(check => check.status === 'passed')
@@ -606,7 +590,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   const maximumOutputBytesPerSecond = sourceOnlyVideo || retainedBytesPerSecond !== undefined
     ? Number(input.size) * 1000 / analysis.durationMs - (retainedBytesPerSecond ?? 0) : undefined
-  const searchBudgetMs = modules.options.timeoutSeconds === undefined ? 900_000 : modules.options.timeoutSeconds * 1_000
+  const searchBudgetMs = modules.options.timeoutSeconds === undefined ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : modules.options.timeoutSeconds * 1_000
   let deadline = performance.now() + searchBudgetMs
   signal = AbortSignal.timeout(capture ? searchBudgetMs : 10_000)
   const samplePositions = capture?.positions ?? modules.config.transcoding.samplePositions
@@ -636,81 +620,21 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         encoderPolicy: device ? 'hardware' : 'software',
       }
     }
-    const checkedCombinations = new Set()
     const combinationChecks = []
-    const smokeControl = async (point, requestSignal) => {
+    const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
       const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
-      const smokeAnalysis = { ...analysis, audioTracks: [], subtitleTracks: [] }
-      const template = modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, smokeAnalysis, '.mkv')
-      const args = template.slice(0, -1).flatMap((arg, i) => template[i + 1] === '<input>'
-        ? ['-f', 'lavfi', '-i'] : arg === '<input>' ? ['testsrc2=size=320x180:rate=24'] : [arg])
-      const progress = await run('ffmpeg', ['-v', 'warning', '-xerror', '-filter_threads', '1', ...args,
-        '-frames:v', '36', '-progress', 'pipe:1', '-f', 'null', '-'], requestSignal)
-      if (!/^frame=\s*36\s*$/m.test(progress)) throw new Error('Encoder preflight did not produce every test frame')
+      return measurement.verifyOptimStreamEncoderFrameProduction({ run }, 'ffmpeg',
+        modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv'),
+        requestSignal)
     }
     if (!capture) {
-      const controlDeadline = performance.now() + 45_000
-      trace?.('preflight', { stage: 'encoder-control-smokes', budgetMs: 45_000 })
-      // Prove each depth/control lane on the selected adapter before adding its quality range.
-      // Test one control at a time; do not multiply independent encoder flags.
-      const families = Map.groupBy(catalogue.filter(point => !point.measuredRateControlMode), policy.candidateDeviceKey)
-      for (const rows of families.values()) {
-        const preset = rows.find(row => row.gpuId && row.preset === 'p7')?.preset ?? rows[0].preset
-        const baseline = rows.filter(point => point.preset === preset)
-        const seedPoint = baseline[Math.floor((baseline.length - 1) / 2)]
-        const { encoder } = seedPoint
-        const alternateDepth = nativeBitDepth === 8 ? 10 : 8
-        const crossDepth = metricBasis?.domain === 'sdr' && ['nvenc_h265', 'nvenc_av1', 'x265', 'svt_av1'].includes(encoder)
-        const controls = Object.entries(modules.eligibility.OPTIMSTREAM_ENCODER_CONTROLS).filter(([, control]) => control.encoders.includes(encoder))
-        const variants = [
-          ...(crossDepth ? [{ ...seedPoint, measuredBitDepth: alternateDepth }] : []),
-          ...((crossDepth ? [alternateDepth, nativeBitDepth] : [nativeBitDepth])
-            .flatMap(measuredBitDepth => controls.filter(([, control]) => !('probeOnDemand' in control)).map(([measuredEncoderControl]) =>
-              ({ ...seedPoint, measuredBitDepth, measuredEncoderControl })))),
-        ]
-        const verifiedControlsByDepth = new Map()
-        for (const point of variants) {
-          const availableMs = Math.floor(controlDeadline - performance.now())
-          if (availableMs <= 0) {
-            const row = { ...point, status: 'unverified', reason: 'preflight-budget' }
-            controlPreflight.push(row)
-            trace?.('control-preflight', row)
-            continue
-          }
-          try {
-            // Uses the same encoder flags as a scored probe, but writes no file.
-            await smokeControl(point, AbortSignal.timeout(Math.min(12_000, availableMs)))
-          } catch (error) {
-            const row = { ...point, status: 'unverified',
-              reason: error?.message === 'Standalone measurement reached its deadline' ? 'preflight-timeout' : 'encoder-preflight-failed' }
-            controlPreflight.push(row)
-            trace?.('control-preflight', row)
-            continue
-          }
-          catalogue.push(...baseline.map(({ quality }) => ({ ...point, quality })))
-          if (point.measuredEncoderControl) {
-            const controls = verifiedControlsByDepth.get(point.measuredBitDepth) ?? []
-            controls.push(point.measuredEncoderControl)
-            verifiedControlsByDepth.set(point.measuredBitDepth, controls)
-          }
-          const row = { ...point, status: 'verified-encode' }
-          controlPreflight.push(row)
-          trace?.('control-preflight', row)
-        }
-        const depths = [nativeBitDepth, ...(variants.some(point => point.measuredBitDepth === alternateDepth &&
-          !point.measuredEncoderControl && catalogue.some(row => policy.candidateEncodingKey(row) === policy.candidateEncodingKey(point))) ? [alternateDepth] : [])]
-        const onDemand = controls.filter(([, control]) => 'probeOnDemand' in control).map(([id]) => id)
-        for (const measuredBitDepth of new Set([...depths, ...verifiedControlsByDepth.keys()])) {
-          const verified = verifiedControlsByDepth.get(measuredBitDepth) ?? []
-          const candidates = [...verified, ...(depths.includes(measuredBitDepth) ? onDemand : [])]
-          if (!candidates.length) continue
-          const combinations = modules.eligibility.enumerateMeasuredEncoderControlCombinations(encoder, candidates, Math.max(2, verified.length))
-          for (const measuredEncoderControl of combinations) if (modules.eligibility.measuredEncoderControlNeedsProbe(measuredEncoderControl)) {
-            catalogue.push(...baseline.map(point => ({ ...point, measuredBitDepth, measuredEncoderControl })))
-          }
-        }
-      }
+      trace?.('preflight', { stage: 'encoder-control-smokes' })
+      catalogue = await policy.verifyOptimStreamControlLanes(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr', smokeControl, ({ point, ...outcome }) => {
+        const row = { ...point, ...outcome }
+        controlPreflight.push(row)
+        trace?.('control-preflight', row)
+      })
       deadline = performance.now() + searchBudgetMs
       signal = AbortSignal.timeout(searchBudgetMs)
     }
@@ -799,25 +723,40 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const startedAt = performance.now()
     let searchTimedOut = false
-    const probeTimeouts = []
     const probeWallMsByCandidate = new Map()
     const attempted = new Set()
-    const seededCodecs = new Set()
+    const probeFailures = []
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
     if (measurementKey) {
       const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
-      let observations = await modules.observationStore.read(measurementKey)
-      if (observations.length === 0) {
+      const readObservations = async key => {
+        try { return await modules.observationStore.read(key) }
+        catch {
+          measurementCache.status = 'read-failed'
+          return []
+        }
+      }
+      let observations = await readObservations(measurementKey)
+      if (observations.length === 0 && measurementCache.status === 'ready') {
         // Existing files prove the exact old catalogue and command set, not merely candidate labels.
         const previousScope = createHash('sha256').update(JSON.stringify(measurementScope))
-        for (const row of catalogue) previousScope.update(JSON.stringify([policy.candidateEncodingKey(row), commandFor(row)]))
-        const prior = await modules.observationStore.read(previousScope.digest('hex'))
+        let yieldAt = performance.now() + 8
+        for (const row of catalogue) {
+          if (signal.aborted || performance.now() >= deadline) break
+          previousScope.update(JSON.stringify([policy.candidateEncodingKey(row), commandFor(row)]))
+          if (performance.now() >= yieldAt) {
+            await setImmediate()
+            yieldAt = performance.now() + 8
+          }
+        }
+        const prior = signal.aborted || performance.now() >= deadline
+          ? [] : await readObservations(previousScope.digest('hex'))
         observations = prior.flatMap(observation => {
           const point = byKey.get(policy.candidateEncodingKey(observation.candidate))
           return point ? [{ ...observation, commandFingerprint: optimStreamCommandFingerprint(commandFor(point)) }] : []
         })
         if (observations.length && await sourceUnchanged()) {
-          try { await modules.observationStore.write(measurementKey, observations) }
+          try { observations = await modules.observationStore.importMissing(measurementKey, observations) }
           catch { measurementCache.writeFailures++ }
         }
       }
@@ -827,9 +766,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (!point || attempted.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
           ['model', 'domain', 'vmafMaximum', 'qualityContract'].some(field => candidate.metricBasis?.[field] !== metricBasis[field])) continue
         measured.push({ ...candidate, playbackBlockers: [] })
-        if (candidate.measuredEncoderControl && modules.eligibility.measuredEncoderControlNeedsProbe(candidate.measuredEncoderControl)) checkedCombinations.add(policy.candidateFamilyKey(candidate))
         attempted.add(key)
-        seededCodecs.add(codecOf(candidate))
         probeWallMsByCandidate.set(key, probeWallMs)
         measurementCache.reused++
       }
@@ -852,7 +789,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const result = await measureRows([candidate], {
           positions: auditPlan.positions, durationSeconds: sampleDurationSeconds, preparation: auditPreparation, requestSignal: signal, phase: 'audit',
           maximumSampleRate: maximumOutputBytesPerSecond,
+        }).catch(error => {
+          if (signal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
+          trace?.('probe-end', { phase: 'audit', point: candidate, reason: error.message, outcome: 'candidate-unscored' })
+          return undefined
         })
+        if (!result) return { status: 'insufficient', reason: 'finalist-could-not-be-measured' }
         traceScores('audit', candidate, result)
         if (result.sampledSavingsRejections?.length) return { status: 'rejected', reason: 'sampled-projection-proven-no-savings',
           sampledSavingsRejection: result.sampledSavingsRejections[0] }
@@ -869,31 +811,23 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       },
     }) : undefined
-    const presentCodecs = new Set(catalogue.map(codecOf))
-    const hasUntriedHardware = () => catalogue.some(row => row.gpuId && !attempted.has(policy.candidateEncodingKey(row)))
-    const probeAllocation = (point, hardwarePending) => {
-      const remainingCodecSeeds = !capture ? targetCodecs.filter(codec =>
-        codec !== codecOf(point) && !seededCodecs.has(codec) && presentCodecs.has(codec)).length : 0
-      return { remainingCodecSeeds, shares: Math.max(1 + remainingCodecSeeds, !capture && !point.gpuId && hardwarePending ? 2 : 1) }
-    }
+    const verifyControl = policy.createOptimStreamControlVerification(smokeControl, measured, check => {
+      combinationChecks.push(check)
+      trace?.('combination-preflight', check)
+    })
     let stoppedForProbeBudget = false
     await measurement.runMeasuredSearchRounds({
       signal,
-      nextRound: () => {
+      nextRound: async () => {
         if (capture) {
           const point = catalogue.find(row => !attempted.has(policy.candidateEncodingKey(row)))
           trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size })
           return point ? [point] : []
         }
         const remainingMs = Math.max(0, deadline - performance.now())
-        const hardwarePending = hasUntriedHardware()
-        const point = policy.nextOptimStreamProbe(catalogue, measured, attempted, qualityProfile, {
+        const point = await policy.nextOptimStreamProbeAsync(signal, catalogue, measured, attempted, qualityProfile, {
           maximumOutputBytesPerSecond, probeWallMs: probeWallMsByCandidate, objectiveDriven: true,
-          timeBudget: {
-            remainingMs,
-            candidateMs: point => remainingMs / probeAllocation(point, hardwarePending).shares,
-            censored: probeTimeouts.map(timeout => ({ point: timeout, waitedMs: timeout.probeBudgetMs })),
-          },
+          timeBudget: { remainingMs },
           onDecision: choice => {
             stoppedForProbeBudget = choice.reason === 'objective-no-time-fit'
             trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs })
@@ -903,36 +837,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       async measureRound(rows) {
         const [point] = rows
-        const { remainingCodecSeeds, shares } = probeAllocation(point, !point.gpuId && hasUntriedHardware())
         attempted.add(policy.candidateEncodingKey(point))
-        seededCodecs.add(codecOf(point))
-        // Allocation is the same for selecting and for launching a probe.
-        const localDeadline = shares > 1 ? createProbeDeadline(signal, () =>
-          Math.max(1, Math.floor((deadline - performance.now()) / shares))) : undefined
-        if (sourcePreparation.samples.length) localDeadline?.arm()
-        const probeSignal = localDeadline?.signal ?? signal
-        trace?.('probe-start', { point, attempt: attempted.size, remainingCodecSeeds,
-          remainingBudgetMs: Math.max(0, Math.floor(deadline - performance.now())), probeBudgetMs: localDeadline?.budgetMs })
+        trace?.('probe-start', { point, attempt: attempted.size,
+          remainingBudgetMs: Math.max(0, Math.floor(deadline - performance.now())) })
         try {
-          const family = policy.candidateFamilyKey(point)
-          if (point.measuredEncoderControl && modules.eligibility.measuredEncoderControlNeedsProbe(point.measuredEncoderControl) && !checkedCombinations.has(family)) {
-            localDeadline?.arm()
-            try {
-              await smokeControl(point, AbortSignal.any([probeSignal, AbortSignal.timeout(12_000)]))
-              checkedCombinations.add(family)
-            } catch {
-              if (signal.aborted) throw new Error('Search ended during encoder control verification')
-            }
-            const check = { point, status: checkedCombinations.has(family) ? 'verified-encode' : 'unverified' }
-            combinationChecks.push(check)
-            trace?.('combination-preflight', check)
-            if (!checkedCombinations.has(family)) return
-          }
-          const probeStarted = performance.now()
+          if (!await verifyControl(point, signal)) return
+          let probeStarted = performance.now()
           const result = await measureRows(rows, {
-            positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: probeSignal,
+            positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: signal,
             maximumSampleRate: !capture && !approvalUnavailable ? maximumOutputBytesPerSecond : undefined,
-            onSourcePrepared: localDeadline ? async () => localDeadline.arm() : undefined,
+            onSourcePrepared: async () => { probeStarted = performance.now() },
           })
           const probeWallMs = performance.now() - probeStarted
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), probeWallMs)
@@ -951,14 +865,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
           }
         } catch (error) {
-          const cancelled = error?.name === 'AbortError' || error?.name === 'TimeoutError' ||
-            error?.message === 'Standalone measurement reached its deadline'
-          trace?.('probe-end', { point, outcome: signal.aborted ? 'search-deadline' : probeSignal.aborted && cancelled ? 'probe-timeout' : 'error',
-            probeBudgetMs: localDeadline?.budgetMs })
-          if (signal.aborted || !probeSignal.aborted || !cancelled) throw error
-          probeTimeouts.push({ ...point, probeBudgetMs: localDeadline?.budgetMs, status: 'probe-timeout' })
-        } finally {
-          localDeadline?.dispose()
+          if (signal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
+          const failure = { point, reason: error.message }
+          probeFailures.push(failure)
+          trace?.('probe-end', { ...failure, outcome: 'candidate-unscored' })
         }
         if (audit) await audit.visit(currentFrontier())
       },
@@ -969,11 +879,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const resolved = new Set(measured.filter(row => !row.incompleteMeasurement || row.qualityRejectedReason || row.playbackBlockers.length)
       .map(policy.candidateEncodingKey))
     for (const rejection of sampledSavingsRejections) resolved.add(policy.candidateEncodingKey(rejection))
-    const partialSearch = searchTimedOut || probeTimeouts.length > 0 || resolved.size !== catalogue.length
-    const searchStop = searchTimedOut ? 'measurement-deadline' : stoppedForProbeBudget ? 'no-probe-fits-remaining-budget' : probeTimeouts.length ? 'unscored-probe-timeouts' : partialSearch ? 'unresolved-measurements' : 'configured-catalogue-exhausted'
+    searchTimedOut ||= resolved.size < catalogue.length && performance.now() >= deadline
+    const partialSearch = searchTimedOut || resolved.size !== catalogue.length
+    const searchStop = searchTimedOut ? 'measurement-deadline' : stoppedForProbeBudget ? 'no-probe-fits-remaining-budget' : partialSearch ? 'unresolved-measurements' : 'configured-catalogue-exhausted'
     const elapsedMs = Math.round(performance.now() - startedAt)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: elapsedMs, attempted: attempted.size, resolved: resolved.size,
-      measured: measured.length, probeTimeouts: probeTimeouts.length, catalogueSize: catalogue.length })
+      measured: measured.length, probeFailures, catalogueSize: catalogue.length })
     const after = await lstat(sourcePath, { bigint: true })
     if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => after[key] !== input[key])) {
       throw new Error('The input changed during measurement; the result was discarded')
@@ -1106,7 +1017,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           stop: tested.size + provenOversized.length === qualities.length ? 'configured-family-exhausted' : 'unscored-coordinates',
         }
       }),
-      algorithm: 'OptimStream', algorithmRevision: capture ? 1 : 17, searchBudgetMs, probeTimeouts, catalogueCache, measurementCache,
+      algorithm: 'OptimStream', algorithmRevision: capture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs, probeFailures, catalogueCache, measurementCache,
       sampledSavingsPruning: !capture && !approvalUnavailable && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {
         total: catalogue.length, attempted: attempted.size, resolved: resolved.size,

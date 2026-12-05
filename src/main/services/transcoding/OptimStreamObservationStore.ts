@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
+import Database from 'better-sqlite3'
 import path from 'node:path'
 
-import type { MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import { candidateEncodingKey, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
@@ -45,14 +45,6 @@ function identityPath(directory: string, identity: string): string {
 
 function assertIdentity(identity: string): void {
   if (!SHA256.test(identity)) throw new Error('OptimStream observation identity must be a lowercase SHA-256 digest')
-}
-
-function candidateKey(candidate: CachedOptimStreamCandidate): string {
-  return JSON.stringify([
-    candidate.encoder, candidate.gpuId ?? null, candidate.preset, candidate.quality,
-    candidate.measuredRateControlMode ?? null, candidate.measuredBitDepth ?? null,
-    candidate.measuredEncoderControl ?? null,
-  ])
 }
 
 function validMetricBasis(value: unknown): boolean {
@@ -127,48 +119,90 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   if (!Number.isInteger(maxEntries) || maxEntries < 1 || !Number.isInteger(maxBytes) || maxBytes < 1024) throw new Error('Invalid OptimStream observation cache bounds')
 
+  const withDatabase = async <T>(run: (db: Database.Database) => T): Promise<T> => {
+    await mkdir(directory, { recursive: true })
+    const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'), { timeout: 1000 })
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS observations (
+        seq INTEGER PRIMARY KEY,
+        identity TEXT NOT NULL,
+        candidate_key TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        UNIQUE (identity, candidate_key)
+      );
+      CREATE INDEX IF NOT EXISTS observations_by_identity ON observations (identity, seq);`)
+      return run(db)
+    } finally {
+      db.close()
+    }
+  }
+
+  const select = (db: Database.Database, identity: string): OptimStreamObservation[] => {
+    const rows = db.prepare<[string], { payload: string }>(
+      'SELECT payload FROM observations WHERE identity = ? ORDER BY seq',
+    ).all(identity)
+    return rows.map(row => {
+      const observation: unknown = JSON.parse(row.payload)
+      if (!validateObservation(observation)) throw new Error('Invalid stored OptimStream observation')
+      return observation
+    })
+  }
+
+  const readPrevious = async (identity: string): Promise<OptimStreamObservation[]> => {
+    try {
+      return decode(JSON.parse(await readFile(identityPath(directory, identity), 'utf8')), identity) ?? []
+    } catch (error) {
+      if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+  }
+
+  const merge = (db: Database.Database, identity: string, initial: readonly OptimStreamObservation[],
+    updates: readonly OptimStreamObservation[], overwrite: boolean): OptimStreamObservation[] => db.transaction(() => {
+    const existing = select(db, identity)
+    const byKey = new Map((existing.length ? existing : initial).map(item => [candidateEncodingKey(item.candidate), item]))
+    const updatedKeys = new Set<string>()
+    for (const item of updates) {
+      const key = candidateEncodingKey(item.candidate)
+      if (!validateObservation(item) || !trimToBounds(identity, [item], 1, maxBytes).length) {
+        throw new Error('Invalid or oversized OptimStream observation')
+      }
+      if (!overwrite && byKey.has(key)) continue
+      byKey.delete(key)
+      byKey.set(key, item)
+      updatedKeys.add(key)
+    }
+    const bounded = trimToBounds(identity, [...byKey.values()], maxEntries, maxBytes)
+    const deleteRow = db.prepare('DELETE FROM observations WHERE identity = ? AND candidate_key = ?')
+    const insert = db.prepare('INSERT INTO observations (identity, candidate_key, payload) VALUES (?, ?, ?)')
+    const existingKeys = new Set(existing.map(item => candidateEncodingKey(item.candidate)))
+    const boundedKeys = new Set(bounded.map(item => candidateEncodingKey(item.candidate)))
+    for (const key of existingKeys) if (!boundedKeys.has(key) || updatedKeys.has(key)) deleteRow.run(identity, key)
+    for (const item of bounded) {
+      const key = candidateEncodingKey(item.candidate)
+      if (!existingKeys.has(key) || updatedKeys.has(key)) insert.run(identity, key, JSON.stringify(item))
+    }
+    return bounded
+  }).immediate()
+
   const read = async (identity: string): Promise<OptimStreamObservation[]> => {
     assertIdentity(identity)
-    try {
-      const raw = JSON.parse(await readFile(identityPath(directory, identity), 'utf8'))
-      const observations = decode(raw, identity)
-      if (!observations) return []
-      return trimToBounds(identity, observations, maxEntries, maxBytes)
-    } catch {
-      // A truncated or hand-edited cache is a recoverable miss, never a failed run.
-      return []
-    }
+    const current = await withDatabase(db => select(db, identity))
+    if (current.length) return trimToBounds(identity, current, maxEntries, maxBytes)
+    // Preserve measurement evidence already gathered in the JSON store.
+    const previous = await readPrevious(identity)
+    return previous.length ? withDatabase(db => merge(db, identity, previous, [], false)) : current
   }
 
-  const write = async (identity: string, input: readonly OptimStreamObservation[]): Promise<OptimStreamObservation[]> => {
+  const write = async (identity: string, updates: readonly OptimStreamObservation[], overwrite: boolean): Promise<OptimStreamObservation[]> => {
     assertIdentity(identity)
-    const observations = input.filter(validateObservation)
-    if (observations.length !== input.length) throw new Error('Invalid OptimStream observation')
-    const bounded = trimToBounds(identity, observations, maxEntries, maxBytes)
-    const file: PersistedObservationFile = { version: OPTIM_STREAM_OBSERVATION_STORE_VERSION, identity, observations }
-    file.observations = bounded
-    const bytes = encode(file)
-    if (bytes.byteLength > maxBytes) throw new Error('OptimStream observation cache entry exceeds its byte bound')
-    await mkdir(directory, { recursive: true })
-    const target = identityPath(directory, identity)
-    const temporary = `${target}.${randomUUID()}.tmp`
-    try {
-      await writeFile(temporary, bytes, { flag: 'wx' })
-      await rename(temporary, target)
-    } finally {
-      await rm(temporary, { force: true }).catch(() => undefined)
-    }
-    return observations
+    const previous = await readPrevious(identity)
+    return withDatabase(db => merge(db, identity, previous, updates, overwrite))
   }
 
-  const upsert = async (identity: string, observation: OptimStreamObservation): Promise<OptimStreamObservation[]> => {
-    if (!validateObservation(observation)) throw new Error('Invalid OptimStream observation')
-    const existing = await read(identity)
-    const key = candidateKey(observation.candidate)
-    const next = [...existing.filter(item => candidateKey(item.candidate) !== key), observation]
-    return write(identity, next)
+  return {
+    read,
+    importMissing: (identity: string, observations: readonly OptimStreamObservation[]) => write(identity, observations, false),
+    upsert: (identity: string, observation: OptimStreamObservation) => write(identity, [observation], true),
   }
-
-  return { read, write, upsert }
 }
-
