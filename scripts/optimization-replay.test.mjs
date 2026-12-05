@@ -27,6 +27,23 @@ test('OptimStream replay separates missing observations from quality failures un
   assert.equal(complete.optimStream.best.quality, 20)
 })
 
+test('OS benchmark replays the production first probe and keeps current-model results observational', async () => {
+  const catalogue = [10, 11, 20, 30].map(quality => ({
+    encoder: 'nvenc_h265', gpuId: 'fixture', preset: 'p7', quality,
+    measuredBitDepth: quality === 30 ? 10 : 8, measuredEncoderControl: 'spatial-aq-on',
+  }))
+  const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated' }
+  // Keep the distance geometry identical to the live regression for the first three points.
+  const measurements = catalogue.map(point => ({ ...point, metricBasis, outputBytes: 50,
+    sampledDurationSeconds: 1, encodingDurationMs: 10, probeWallMs: 12, vmafMean: 97, vmafP5: 96, cambiMean: 1, incompleteMeasurement: false }))
+  const result = await replayOptimStreamBenchmark({ catalogue, measurements, qualityProfile: 'balanced',
+    maximumOutputBytesPerSecond: 100, probeLimit: 1, encodeBudgetMs: 100, costBasis: 'probe-wall' })
+  assert.equal(result.optimStream.trace[0].quality, 20)
+  assert.equal(result.qualityAcceptanceEvaluated, false)
+  assert.equal(result.optimStream.trace[0].feasible, undefined)
+  assert.equal(result.optimStream.best.metricBasis.model, metricBasis.model)
+})
+
 const { policy } = fixtureResult
 
 test('quality-first replay reports a better candidate at the same capped probe count', () => {
@@ -614,7 +631,7 @@ test('OptimStream replay preserves explicit same-depth observations but rejects 
   const base = { qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200, probeLimit: 2, encodeBudgetMs: 20 }
   const real = await replayOptimStreamBenchmark({ ...base, catalogue: [eight], measurements: [observation(eight)] })
   assert.equal(real.optimStream.best.measuredBitDepth, 8)
-  assert.throws(() => replayOptimStreamBenchmark({ ...base, catalogue: [eight, ten], measurements: [observation(ten)] }), /cross-depth evidence is not calibrated/)
+  await assert.rejects(() => replayOptimStreamBenchmark({ ...base, catalogue: [eight, ten], measurements: [observation(ten)] }), /cross-depth evidence is not calibrated/)
 })
 
 test('uncalibrated output is blocked irrespective of an old winner', async () => {
