@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget } from './OptimStreamObjective'
-import { LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
 
@@ -11,10 +11,12 @@ import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
 import { ENCODER_PROBES } from './TranscodingCapabilities'
 
+export { isOptimizationMetricBasis } from './OptimizationMetricBasis'
+
 export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
 
 export const MEASUREMENT_VERSION = 22
-export const OPTIMIZATION_SEARCH_VERSION = 29
+export const OPTIMIZATION_SEARCH_VERSION = 30
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 15 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -29,6 +31,7 @@ export interface OptimizationCalibrationEntry {
   /** Interpolation envelope of the observed encoder rate ceilings, in bits/s. */
   rateLimitMin?: number
   rateLimitMax?: number
+  metricBasis?: OptimizationMetricBasis
   sourceCodec: string
   targetCodec: OptimizationVideoCodec
   encoder: string
@@ -54,6 +57,7 @@ export function isValidOptimizationCalibrationEntry(value: unknown): value is Op
   if (!value || typeof value !== 'object') return false
   const entry = value as Partial<OptimizationCalibrationEntry>
   return typeof entry.scopeKey === 'string' && entry.scopeKey.length > 0 &&
+    (entry.metricBasis === undefined || isOptimizationMetricBasis(entry.metricBasis)) &&
     ((entry.rateLimitMin === undefined && entry.rateLimitMax === undefined) ||
       (typeof entry.rateLimitMin === 'number' && Number.isFinite(entry.rateLimitMin) && entry.rateLimitMin > 0 &&
        typeof entry.rateLimitMax === 'number' && Number.isFinite(entry.rateLimitMax) && entry.rateLimitMax >= entry.rateLimitMin)) &&
@@ -74,6 +78,7 @@ export function isValidOptimizationCalibrationEntry(value: unknown): value is Op
 
 /** Profiles are views of one validated frontier, never separately persisted models. */
 export function calibrationEntrySupportsProfile(entry: OptimizationCalibrationEntry, profile: OptimizationQualityProfile): boolean {
+  if (entry.metricBasis?.qualityContract === 'uncalibrated') return false
   const gates = QUALITY_GATES[profile]
   return entry.vmafMean >= gates.vmafMean && entry.vmafP5 >= gates.vmafP5 && entry.cambiMean <= gates.cambiMean
 }
@@ -123,9 +128,11 @@ function groupMeasurementsBy<T, K>(values: T[], key: (value: T) => K): Map<K, T[
 export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateEvidence[], measuredAt: string): OptimizationCalibrationEntry[] {
   const contexts = groupMeasurementsBy(evidence, entry => entry.scopeKey)
   const result: OptimizationCalibrationEntry[] = []
-  for (const [scopeKey, observations] of [...contexts].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [, observations] of [...contexts].sort(([a], [b]) => a.localeCompare(b))) {
+    const scopeKey = observations[0].scopeKey
     const sourceCodec = normalizeVideoCodec(observations[0].sourceCodec)
     const targetCodec = observations[0].targetCodec
+    if (new Set(observations.map(row => row.measuredCandidate.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size !== 1) continue
     if (!sourceCodec || observations.some(entry => normalizeVideoCodec(entry.sourceCodec) !== sourceCodec ||
       entry.targetCodec !== targetCodec || isSameVideoCodec(entry.sourceCodec, entry.targetCodec))) continue
     const training = new Set(observations.filter(entry => entry.role === 'calibration').map(entry => entry.mediaItemId))
@@ -137,7 +144,7 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
     for (const group of candidates.values()) {
       if (group.length !== expected || new Set(group.map(entry => entry.mediaItemId)).size !== expected ||
         group.some(entry => !entry.preflightValidated || !Number.isFinite(entry.maximumOutputBytesPerSecond) ||
-          !isMeasuredCandidateValidForCalibration(entry.measuredCandidate, 'maximum_savings') ||
+          !supportsHoldoutSearchPrior(entry.measuredCandidate) ||
           entry.measuredCandidate.outputBytes / entry.measuredCandidate.sampledDurationSeconds >= entry.maximumOutputBytesPerSecond)) continue
       const rates = group.map(entry => entry.rateLimit)
       const bounded = rates.every(rate => typeof rate === 'number' && Number.isFinite(rate) && rate > 0)
@@ -149,6 +156,7 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
       if (rateLimitMin !== undefined && rateLimitMax! < rateLimitMin) continue
       const samples = group.map(entry => entry.measuredCandidate)
       aggregated.push({ rateLimitMin, rateLimitMax, candidate: {
+        metricBasis: samples[0].metricBasis, measuredBitDepth: samples[0].measuredBitDepth,
         encoder: samples[0].encoder, gpuId: samples[0].gpuId, preset: samples[0].preset, quality: samples[0].quality,
         outputBytes: Math.max(...samples.map(sample => sample.outputBytes / sample.sampledDurationSeconds)),
         sampledDurationSeconds: 1,
@@ -163,10 +171,14 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
     const families = groupMeasurementsBy(aggregated, entry => JSON.stringify([candidateFamilyKey(entry.candidate), entry.rateLimitMin ?? null, entry.rateLimitMax ?? null]))
     for (const family of families.values()) {
       const { rateLimitMin, rateLimitMax } = family[0]
-      for (const candidate of getNonDominatedMeasuredCandidates('maximum_savings', family.map(entry => entry.candidate))) {
+      const candidates = family.map(entry => entry.candidate)
+      const frontier = candidates[0].metricBasis?.qualityContract === 'uncalibrated'
+        ? measuredTradeoffFrontier(candidates, true)
+        : getNonDominatedMeasuredCandidates('maximum_savings', candidates)
+      for (const candidate of frontier) {
         const { encoder, gpuId, preset, quality, outputBytes, vmafMean, vmafP5, cambiMean, encodingDurationMs } = candidate
         result.push({ scopeKey, rateLimitMin, rateLimitMax, sourceCodec: observations[0].sourceCodec, targetCodec: observations[0].targetCodec,
-          encoder, gpuId, preset, quality, outputBytesPerSecond: outputBytes, vmafMean, vmafP5, cambiMean,
+          metricBasis: candidate.metricBasis, encoder, gpuId, preset, quality, outputBytesPerSecond: outputBytes, vmafMean, vmafP5, cambiMean,
           encodingMsPerSecond: encodingDurationMs, trainingCount: training.size, holdoutCount: holdouts.size, measuredAt })
       }
     }
@@ -349,15 +361,22 @@ export function selectCalibrationPrior(entries: readonly OptimizationCalibration
 /** Report the eligible seed in each actual search family using the search policy itself. */
 export function eligibleCalibrationSeeds(ladder: readonly CandidateEncodingParameters[], entries: readonly OptimizationCalibrationEntry[],
   profile: OptimizationQualityProfile, targetCodec: OptimizationVideoCodec, maximumOutputBytesPerSecond: number,
-  nativeBitDepth?: 8 | 10): CandidateEncodingParameters[] {
+  nativeBitDepth?: 8 | 10, metricBasis?: OptimizationMetricBasis): CandidateEncodingParameters[] {
   if (!entries.length) return []
+  const matchingEntries = entries.filter(entry => (entry.metricBasis?.model ?? LEGACY_VMAF_MODEL) === (metricBasis?.model ?? LEGACY_VMAF_MODEL))
+  if (!matchingEntries.length) return []
   const baseline = ladder.filter(point => point.measuredBitDepth === nativeBitDepth &&
     !point.measuredRateControlMode && !point.measuredEncoderControl)
   const groups = groupMeasurementsBy(baseline, candidateFamilyKey)
   return [...groups.values()].flatMap(points => {
     const byQuality = new Map(points.map(point => [point.quality, point]))
-    const prior = selectCalibrationPrior(entries.filter(entry => byQuality.has(entry.quality)), profile, targetCodec,
-      maximumOutputBytesPerSecond, points[0], [points[0].preset], [...byQuality.keys()])
+    const scoped = matchingEntries.filter(entry => byQuality.has(entry.quality))
+    const prior = metricBasis?.qualityContract === 'uncalibrated'
+      ? scoped.filter(entry => entry.targetCodec === targetCodec && entry.preset === points[0].preset &&
+        candidateDeviceKey(entry) === candidateDeviceKey(points[0]) && entry.outputBytesPerSecond < maximumOutputBytesPerSecond)
+        .sort((a, b) => b.vmafP5 - a.vmafP5 || b.vmafMean - a.vmafMean ||
+          a.outputBytesPerSecond - b.outputBytesPerSecond || (a.encodingMsPerSecond ?? Infinity) - (b.encodingMsPerSecond ?? Infinity))[0]
+      : selectCalibrationPrior(scoped, profile, targetCodec, maximumOutputBytesPerSecond, points[0], [points[0].preset], [...byQuality.keys()])
     const point = prior && byQuality.get(prior.quality)
     return point ? [point] : []
   })
@@ -1096,6 +1115,15 @@ function evaluateMeasuredCandidates(profile: OptimizationQualityProfile, candida
     failedGates.push(...candidate.playbackBlockers ?? [])
     return { candidate, passed: failedGates.length === 0, qualityPassed, failedGates }
   })
+}
+
+/** Cross-title measurements may guide new probes without defining an approval floor. */
+function supportsHoldoutSearchPrior(candidate: MeasuredCandidate): boolean {
+  if (candidate.measuredEncoderControl !== undefined) return false
+  if (candidate.metricBasis?.qualityContract !== 'uncalibrated') return isMeasuredCandidateValidForCalibration(candidate, 'maximum_savings')
+  return isOptimizationMetricBasis(candidate.metricBasis) && candidate.measuredRateControlMode === undefined &&
+    candidate.incompleteMeasurement === false && isComparableOptimStreamObservation(candidate) &&
+    Number.isFinite(candidate.cambiMean) && candidate.cambiMean >= 0
 }
 
 /** Returns whether a measured candidate has complete, quality-passing, playback-compatible evidence. */

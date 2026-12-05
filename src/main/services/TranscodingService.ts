@@ -32,7 +32,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, verifyOptimStreamControlLanes, createOptimStreamControlVerification, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, nextOptimStreamProbeAsync, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MAX_MEASURED_CANDIDATES_PER_PRESET, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, verifyOptimStreamControlLanes, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, nextOptimStreamProbeAsync, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample } from './MeasuredOptimizationPolicy'
@@ -2612,7 +2612,7 @@ export class TranscodingService {
         : await verifyOptimStreamControlLanes(baseLadder, measurementDepth, metricEligibility.metricBasis.domain === 'sdr', smoke, outcome => {
           getLoggingService().info('[TVOptimization]', 'Encoder control verification', { event: 'candidate-search.control-preflight', ...outcome })
         }, signal)
-      const calibrationSeeds = eligibleCalibrationSeeds(ladder, calibrationPrior.entries, options.qualityProfile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, measurementDepth)
+      const calibrationSeeds = eligibleCalibrationSeeds(ladder, calibrationPrior.entries, options.qualityProfile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, measurementDepth, metricEligibility.status === 'supported' ? metricEligibility.metricBasis : undefined)
       if (!ladder.length) throw new Error('No verified optimization candidates are available')
       if (!searchContext?.calibration && searchContext?.onCalibrationApplicability) {
         searchContext.onCalibrationApplicability({
@@ -2626,15 +2626,12 @@ export class TranscodingService {
       }
       const attemptLimit = options.measurementCandidateBudget
       if (attemptLimit !== undefined && (!Number.isInteger(attemptLimit) || attemptLimit <= 0)) throw new Error('Measured candidate budget must be a positive integer')
-      const familyKeys = new Set(ladder.map(candidateFamilyKey))
-      const maximumCandidates = searchContext?.calibration ? ladder.length
-        : Math.min(ladder.length, attemptLimit ?? familyKeys.size * MAX_MEASURED_CANDIDATES_PER_PRESET)
+      const maximumCandidates = searchContext?.calibration ? ladder.length : Math.min(ladder.length, attemptLimit ?? ladder.length)
       const deadline = performance.now() + OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS
       const timeout = searchContext?.calibration ? undefined : AbortSignal.timeout(OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS)
       const searchSignal = signal && timeout ? AbortSignal.any([signal, timeout]) : timeout ?? signal
       const budgetReached = () => !searchContext?.calibration && (Boolean(timeout?.aborted) ||
-        performance.now() >= deadline || attempted.size >= maximumCandidates && attempted.size < ladder.length ||
-        [...familyKeys].some(key => measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === key).length >= MAX_MEASURED_CANDIDATES_PER_PRESET))
+        performance.now() >= deadline || attempted.size >= maximumCandidates && attempted.size < ladder.length)
       const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
         const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
         return {
@@ -2692,7 +2689,7 @@ export class TranscodingService {
         if (searchContext?.calibration) return ladder.filter(candidate => !attempted.has(candidateEncodingKey(candidate))).slice(0, 1)
         if (attempted.size >= maximumCandidates) return []
         const point = await nextOptimStreamProbeAsync(searchSignal, ladder, measuredCandidates, attempted, options.qualityProfile!,
-          { maxPerFamily: MAX_MEASURED_CANDIDATES_PER_PRESET, maximumOutputBytesPerSecond, calibrationSeeds, probeWallMs, objectiveDriven: true,
+          { maximumOutputBytesPerSecond, calibrationSeeds, probeWallMs, objectiveDriven: true,
             timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) } })
         return point ? [point] : []
       }

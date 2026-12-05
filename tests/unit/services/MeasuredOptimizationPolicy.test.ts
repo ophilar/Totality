@@ -619,6 +619,27 @@ describe('VMAF v1 model-qualified evidence', () => {
   })
 
 
+  it('uses native holdout evidence as a model-scoped search prior without authorizing output', () => {
+    const collect = (row: MeasuredCandidate): CalibrationCandidateEvidence[] => [1, 2, 3].map(mediaItemId => ({
+      scopeKey: 'scope', sourceCodec: 'h264', targetCodec: 'hevc', role: mediaItemId === 3 ? 'holdout' : 'calibration',
+      mediaItemId, measuredCandidate: { ...row, incompleteMeasurement: false, measuredBitDepth: 10 },
+      preflightValidated: true, maximumOutputBytesPerSecond: 200,
+    }))
+    for (const source of [sdr, hdr]) {
+      const observations = collect(source)
+      const priors = buildValidatedCalibrationEntries(observations, '2026-12-05')
+      expect(priors).toHaveLength(1)
+      expect(priors[0].metricBasis).toEqual(source.metricBasis)
+      expect(priors[0].holdoutCount).toBe(1)
+      const point = { encoder: source.encoder, preset: source.preset, quality: source.quality, measuredBitDepth: 10 as const }
+      expect(eligibleCalibrationSeeds([point], priors, 'transparent', 'hevc', 200, 10, source.metricBasis)).toEqual([point])
+      expect(eligibleCalibrationSeeds([point], priors, 'transparent', 'hevc', 200, 10)).toEqual([])
+      expect(() => selectMeasuredCandidate('balanced', observations.map(row => row.measuredCandidate), 200)).toThrow('no calibrated quality contract')
+      expect(buildValidatedCalibrationEntries(observations.slice(0, 2), '2026-12-05')).toEqual([])
+    }
+    expect(buildValidatedCalibrationEntries([...collect(sdr).slice(0, 2), collect(hdr)[2]], '2026-12-05')).toEqual([])
+  })
+
   it('follows valid same-model observations before opening every preset and keeps coverage', () => {
     const hevc = [10, 20, 30].map(quality => ({ ...sdr, encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p5', quality }))
     const av1 = [24, 30, 36, 42, 48].map(quality => ({ ...sdr, encoder: 'nvenc_av1', gpuId: 'gpu', preset: 'p5', quality }))
