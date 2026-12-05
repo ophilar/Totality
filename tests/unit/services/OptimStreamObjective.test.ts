@@ -140,16 +140,20 @@ describe('objective-driven probe deadlines', () => {
     expect(result?.expectedProbeMs).toBeGreaterThanOrEqual(500)
   })
 
-  it('uses scoped prior coordinates only when they respect hardware-first and have no measured incumbent timing', async () => {
-    const software = { encoder: 'x265', preset: 'slow', quality: 18 }
-    const first = { encoder: 'nvenc_h265', gpuId: 'gpu-0', preset: 'p7', quality: 18 }
-    const alternate = { ...first, quality: 26 }
-    const catalogue = [software, first, alternate]
-    const select = (calibrationSeeds: typeof catalogue, attempted = new Set<string>()) =>
-      nextOptimStreamProbeAsync(undefined, catalogue, [], attempted, { calibrationSeeds })
-    expect(await select([software, alternate])).toEqual(alternate)
-    expect((await select([software]))?.gpuId).toBe('gpu-0')
-    expect(await select([software], new Set([candidateEncodingKey(first)]))).toEqual(software)
+  it('starts live probes on GPU even when cached software evidence warms the model', async () => {
+    const cached = { encoder: 'x265', preset: 'slow', quality: 18, outputBytes: 80, sampledDurationSeconds: 1,
+      encodingDurationMs: 200, vmafMean: 98, vmafP5: 96, cambiMean: 0 }
+    const software = { encoder: cached.encoder, preset: cached.preset, quality: 19 }
+    const gpu = { encoder: 'nvenc_av1', gpuId: 'gpu-0', preset: 'p7', quality: 22 }
+    const catalogue = [cached, software, gpu]
+    const cachedKey = candidateEncodingKey(cached)
+    const options = { firstProbe: true, maximumOutputBytesPerSecond: 100, probeWallMs: new Map([[cachedKey, 250]]),
+      timeBudget: { remainingMs: 10_000 } }
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [cached], new Set([cachedKey]), options)).toEqual(gpu)
+    expect(await nextOptimStreamProbeAsync(undefined, [cached, software], [cached], new Set([cachedKey]), options)).toEqual(software)
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [cached], new Set([cachedKey]), {
+      ...options, timeBudget: { ...options.timeBudget, candidateMs: point => point.gpuId === undefined ? 5_000 : 0 },
+    })).toBeUndefined()
   })
 
   it('keeps the objective hardware-first through the live async API', async () => {

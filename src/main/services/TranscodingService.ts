@@ -2700,7 +2700,7 @@ export class TranscodingService {
         if (searchContext?.calibration) return ladder.filter(candidate => !attempted.has(candidateEncodingKey(candidate))).slice(0, 1)
         if (attempted.size >= maximumCandidates) return []
         const point = await nextOptimStreamProbeAsync(searchSignal, ladder, measuredCandidates, attempted,
-          { maximumOutputBytesPerSecond, calibrationSeeds, probeWallMs,
+          { maximumOutputBytesPerSecond, firstProbe: candidateSearchRounds === 0, probeWallMs,
             timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) } })
         return point ? [point] : []
       }
