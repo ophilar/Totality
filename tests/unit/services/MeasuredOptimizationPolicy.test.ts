@@ -1,19 +1,39 @@
 import { describe, expect, it } from 'vitest'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
-import { verifyOptimStreamControlLanes, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
-  it('reports unsupported controls but does not mistake a broken probe for an unsupported encoder', async () => {
-    const point = { encoder: 'x265', preset: 'medium', quality: 22, measuredBitDepth: 8 as const }
+  it('offers registered control and depth lanes for every preset, without probing during catalogue construction', () => {
+    const base = ['p4', 'p6', 'p7'].map(preset => ({ encoder: 'nvenc_h265', gpuId: 'gpu', preset, quality: 18, measuredBitDepth: 8 as const }))
+    const expanded = buildOptimStreamControlCatalogue(base, 8, true)
+    for (const point of base) {
+      expect(expanded).toContainEqual({ ...point, measuredBitDepth: 10, measuredEncoderControl: 'spatial-aq-on' })
+      expect(expanded).toContainEqual({ ...point, measuredBitDepth: 10 })
+    }
+    expect(new Set(expanded.map(candidateEncodingKey)).size).toBe(expanded.length)
+    expect(buildOptimStreamControlCatalogue(base, 8, false).every(point => point.measuredBitDepth === 8)).toBe(true)
+  })
+
+  it('admits the selected control lane and preserves infrastructure errors', async () => {
+    const point = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p6', quality: 18,
+      measuredBitDepth: 10 as const, measuredEncoderControl: 'spatial-aq-on' as const }
     const reasons: Array<string | undefined> = []
+    const probed: CandidateEncodingParameters[] = []
     const report = (row: { reason?: string }) => { reasons.push(row.reason) }
+    const verify = createOptimStreamControlVerification(async command => { probed.push(command) }, [], 8, report)
+    expect(await verify(point, undefined)).toBe(true)
+    expect(await verify({ ...point, quality: 19 }, undefined)).toBe(true)
+    expect(await verify({ ...point, preset: 'p7' }, undefined)).toBe(true)
+    expect(probed).toEqual([point, { ...point, preset: 'p7' }])
+
     const unsupported = new CandidateMeasurementError('encoder rejected the control')
     const broken = new ReferenceError('measurement binding is missing')
-    const catalogue = await verifyOptimStreamControlLanes([point], 8, true, async () => { throw unsupported }, report)
-    expect(catalogue).toEqual([point])
+    reasons.length = 0
+    const rejectControl = createOptimStreamControlVerification(async () => { throw unsupported }, [], 8, report)
+    expect(await rejectControl(point, undefined)).toBe(false)
     expect(reasons).toEqual([unsupported.message])
-    await expect(verifyOptimStreamControlLanes([point], 8, true, async () => { throw broken }, report))
-      .rejects.toBe(broken)
+    const brokenProbe = createOptimStreamControlVerification(async () => { throw broken }, [], 8, report)
+    await expect(brokenProbe(point, undefined)).rejects.toBe(broken)
     expect(reasons).toEqual([unsupported.message])
   })
 

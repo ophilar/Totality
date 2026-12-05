@@ -383,11 +383,13 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.equal(trace[0].event, 'preflight')
     const start = trace.find(row => row.event === 'search-start')
     assert.equal(start.model, measured.scoringEvidence.model)
+    // Alternative depths belong to the catalogue; the solver chooses when to probe them.
+    const depths = start.families.map(({ key }) => JSON.parse(key)).filter(family => family[0] === 'x265').map(family => family[3])
+    assert.deepEqual([...new Set(depths)].sort((a, b) => a - b), [8, 10])
     const controls = trace.filter(row => row.event === 'control-preflight')
-    assert.ok(controls.some(row => row.encoder === 'x265' && row.measuredBitDepth === 10 &&
-      row.status === 'verified-encode'))
-    assert.ok(measured.controlPreflight.some(row => row.encoder === 'x265' && row.measuredBitDepth === 10 &&
-      row.status === 'verified-encode'))
+    const traceFields = new Set(['trace', 'event', 'file', 'elapsedMs'])
+    const observedControls = controls.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => !traceFields.has(key))))
+    assert.deepEqual(observedControls, measured.controlPreflight)
     const choices = trace.filter(row => row.event === 'search-choice')
     assert.equal(choices[0].reason, 'objective-coverage')
     assert.ok(choices.some(row => row.reason === 'objective-improvement' && Number.isFinite(row.priority)))

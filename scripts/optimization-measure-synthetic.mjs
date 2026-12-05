@@ -563,6 +563,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const sampleDurationSeconds = capture?.durationSeconds ?? 1
   const sourcePreparation = { samples: [] }
   const directory = await mkdtemp(path.join(os.tmpdir(), 'totality-synthetic-'))
+  let terminationUnconfirmed = false
   try {
     const runner = {
       run(binary, args, requestSignal, cwd) {
@@ -586,7 +587,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         encoderPolicy: device ? 'hardware' : 'software',
       }
     }
-    const combinationChecks = []
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
       const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
@@ -595,12 +595,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         requestSignal)
     }
     if (!capture) {
-      trace?.('preflight', { stage: 'encoder-control-smokes' })
-      catalogue = await policy.verifyOptimStreamControlLanes(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr', smokeControl, ({ point, ...outcome }) => {
-        const row = { ...point, ...outcome }
-        controlPreflight.push(row)
-        trace?.('control-preflight', row)
-      })
+      catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr')
     }
     const families = Map.groupBy(catalogue, policy.candidateFamilyKey)
     const commandFor = row => {
@@ -647,10 +642,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-threads', '1', '-i', filePath, '-map', '0:v:0', '-f', 'null', '-'], requestSignal)
               record('passed')
               return []
-            } catch {
-              requestSignal.throwIfAborted()
+            } catch (error) {
+              if (!measurement.isMediaDecodeFailure(error)) throw error
               record('failed')
-              return ['Sample failed software decode']
+              return ['Sample failed software decode: ' + error.stderr.trim()]
             }
           },
         })
@@ -756,9 +751,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       },
     }) : undefined
-    const verifyControl = policy.createOptimStreamControlVerification(smokeControl, measured, check => {
-      combinationChecks.push(check)
-      trace?.('combination-preflight', check)
+    const verifyControl = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
+      const row = { ...point, ...outcome }
+      controlPreflight.push(row)
+      trace?.('control-preflight', row)
     })
     let stoppedForProbeBudget = false
     let probesStarted = 0
@@ -984,7 +980,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           vmafMean: row.vmafMean, vmafP5: row.vmafP5, cambiMean: row.cambiMean, partial: row.incompleteMeasurement === true })),
         qualityAcceptance: { evaluated: false, reason: 'uncalibrated-model-quality-contract' },
       } : {}),
-      ...(!capture ? { controlPreflight, combinationChecks } : {}),
+      ...(!capture ? { controlPreflight } : {}),
       candidateBitDepths: { nativeSampleDepth: nativeBitDepth, measured: [...new Set(measured.map(row => row.measuredBitDepth).filter(Boolean))], crossDepth: 'not-qualified' },
       sampleSoftwareDecode: {
         scope: 'FFmpeg software check: demux, decode and process overhead; not device playback or throughput',
@@ -995,10 +991,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       executionScope: output && !approvalUnavailable ? 'read-only input; explicitly requested distinct verified output only' : 'read-only input; isolated temporary samples; no final transcode or publication',
     }
   } catch (error) {
+    terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
+    if (terminationUnconfirmed) throw error
     if (error instanceof Error && error.message.includes(sourcePath)) throw new Error(error.message.replaceAll(sourcePath, '<input>'), { cause: error })
     throw error
   } finally {
-    await cleanMeasurementDirectory(directory)
+    if (!terminationUnconfirmed) await cleanMeasurementDirectory(directory)
   }
 }
 

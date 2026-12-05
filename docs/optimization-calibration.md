@@ -879,3 +879,9 @@ A counterbalanced CPU microbenchmark on a 60,000-coordinate synthetic catalogue 
 ### GPU-first live search (2026-12-05)
 
 Search revision 31 supersedes the cross-title calibration start override described above. The first new automatic probe is selected from verified GPU settings when any remain, even after loading cached software observations. There is no preferred GPU codec, preset, or calibration seed. After that start, the same objective compares all eligible settings using evidence; software-only runs and GPU-free catalogues are unchanged. If no first GPU probe fits the budget, that search reports insufficient time rather than silently starting with software. Capability verification also checks GPU encoders before CPU encoders. Matching same-source observations still inform search and never authorize publication on their own.
+
+### Audit follow-through: desktop process and catalogue (2026-12-05)
+
+- Desktop final encoding uses the same reap-confirmed process runner as measurement. A watchdog resets only when FFmpeg's structured output time or frame count advances. The file-size guard does one asynchronous check at a time. Unconfirmed termination is fatal, with no unsafe cleanup or follow-on probe.
+- Desktop distinguishes no-fit and failed probes from completed search checkpoints. Interrupted work stays resumable. CLI decode checks only classify actual media decode errors as candidate failures; process, resource and storage failures propagate.
+- Revision 32 expands the registry-defined depth and control settings across presets, rather than preselecting a p7 lane. Admission runs on demand for the lane chosen by the common objective. First live probe remains GPU-first; software is not substituted when no pending GPU point fits. Publication gates and physical-device acceptance requirements are unchanged.
