@@ -34,7 +34,7 @@ describe('native HDR VMAF diagnostic contract', () => {
       },
     }
     try {
-      const service = new MeasuredOptimizationService(runner)
+      const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
       const result = await service.measureHdrVmaf('ffmpeg', path.resolve('reference.mkv'), path.resolve('sample.mkv'), directory, 0)
       expect(result).toMatchObject({ model: HDR_VMAF_MODEL_VERSION, frames: 2, vmafMean: 98, vmafP5: 97, cambiMean: 1.25, acceptanceEvaluated: false })
       expect(filter).toContain('libvmaf=model=version=' + HDR_VMAF_MODEL_VERSION)
@@ -54,7 +54,7 @@ describe('native HDR VMAF diagnostic contract', () => {
     try {
       await mkdir(directory, { recursive: true })
       expect(deepLog.length).toBeGreaterThanOrEqual(260)
-      const service = new MeasuredOptimizationService({
+      const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
         async run(_binary, args, _signal, cwd) {
           if (args.includes('-vf')) return showinfo()
           privateDirectory = cwd
@@ -80,7 +80,7 @@ describe('native HDR VMAF diagnostic contract', () => {
   })
 
   it('refuses unsupported transfer before attempting a score', async () => {
-    const service = new MeasuredOptimizationService({
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
       async run(_binary, args) {
         expect(args).toContain('-vf')
         return showinfo('arib-std-b67')
@@ -93,7 +93,7 @@ describe('native HDR VMAF diagnostic contract', () => {
   it('reports a build that drops required frame tags, instead of scoring as SDR', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'ttl-hdrvmaf-'))
     try {
-      const service = new MeasuredOptimizationService({
+      const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
         async run(_binary, args) {
           if (args.includes('-vf')) return showinfo()
           throw new Error('the model requires source colorimetry, but reference picture has unspecified')
@@ -116,7 +116,7 @@ it('does not choose native HDR from the first frame when later decoded frames ch
     'showinfo n: 1 pts: 500 pts_time:0.500 fmt:yuv420p10le s:320x180 duration_time:0.500',
     'showinfo color_range:tv color_space:bt2020nc color_primaries:bt2020 color_trc:arib-std-b67',
   ].join('\n')
-  const service = new MeasuredOptimizationService({
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
     async run(_binary, args) {
       if (!args.includes('-vf')) throw new Error('Metric was incorrectly started')
       return output

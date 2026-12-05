@@ -59,7 +59,7 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux')('keeps th
   expect(cq.slice(cq.indexOf('-rc'), cq.indexOf('-rc') + 4)).toEqual(['-rc', 'vbr', '-cq', '14'])
   const selected = { ...options, measuredRateControlMode: 'nvenc-hevc-constqp' as const }
   const qp = TranscodeCommandFactory.buildCommandTemplate('NVIDIA', selected, analysis, '.mkv')
-  const argsForProbe = buildMeasuredCandidateArgs(qp, process.platform === 'win32' ? 'C:\source.mkv' : '/source.mkv', 'sample.mkv', { startSeconds: 1, durationSeconds: 1 })
+  const argsForProbe = buildMeasuredCandidateArgs(qp, process.platform === 'win32' ? 'C:\\source.mkv' : '/source.mkv', 'sample.mkv', { startSeconds: 1, durationSeconds: 1 })
   expect(argsForProbe.slice(argsForProbe.indexOf('-rc'), argsForProbe.indexOf('-rc') + 4)).toEqual(['-rc', 'constqp', '-qp', '14'])
   expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, selected, analysis, '.mkv')).toThrow('verified NVIDIA HEVC')
   expect(qp.slice(qp.indexOf('-rc'), qp.indexOf('-rc') + 4)).toEqual(['-rc', 'constqp', '-qp', '14'])

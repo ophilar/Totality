@@ -1,27 +1,21 @@
-
-import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { tmpdir } from 'node:os'
-import { getMediaFileAnalyzer } from './MediaFileAnalyzer'
 import { PathUtils } from './utils/PathUtils'
 import { APP_CONFIG } from '@main/config'
 import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQualityReason, VMAF_LOW_PERCENTILE, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, type OptimizationQualityProfile } from './MeasuredOptimizationPolicy'
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters } from './transcoding/FfmpegFilterCapabilities'
-import { getLoggingService } from './LoggingService'
-import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget } from './transcoding/FfmpegCpuBudget'
-export { withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
+import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
+import { MediaProcessExitError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
+export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
+export { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
-export class CandidateMeasurementError extends Error {
-  constructor(cause: unknown) {
-    super(getErrorMessage(cause), { cause })
-    this.name = 'CandidateMeasurementError'
-  }
-}
+import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
+export { CandidateMeasurementError }
 
 export interface MeasurementProcessRunner {
   run(binary: string, args: string[], signal?: AbortSignal, cwd?: string): Promise<string>
@@ -32,27 +26,10 @@ export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
     signal?.throwIfAborted()
     await ensureOptimStreamWindowsAffinity()
     signal?.throwIfAborted()
-    return new Promise((resolve, reject) => {
-      const child = spawn(PathUtils.resolveExecutablePath(binary), withOptimStreamCpuBudget(args), { stdio: ['ignore', 'pipe', 'pipe'], signal, cwd, windowsHide: true, killSignal: 'SIGKILL', timeout: 30 * 60 * 1000 })
-      let output = '', error = ''
-      let processError: Error | undefined
-      let diagnosticBytes = 0
-      const readDiagnostic = (chunk: Buffer, stderr: boolean) => {
-        if (processError) return
-        diagnosticBytes += chunk.length
-        if (diagnosticBytes > 4 * 1024 * 1024) {
-          processError = new Error('FFmpeg diagnostics exceeded 4 MiB; measurement stopped')
-          child.kill('SIGKILL')
-          return
-        }
-        if (stderr) error += chunk.toString()
-        else output += chunk.toString()
-      }
-      child.stdout.on('data', chunk => readDiagnostic(chunk, false))
-      child.stderr.on('data', chunk => readDiagnostic(chunk, true))
-      child.once('error', error => { processError ??= error })
-      child.once('close', code => processError ? reject(processError) : code === 0 ? resolve(output + error) : reject(new Error(error || `FFmpeg exited with code ${code}`)))
-    })
+    const { stdout, stderr } = await runOptimStreamMediaProcess(
+      PathUtils.resolveExecutablePath(binary), withOptimStreamCpuBudget(args), signal, cwd,
+    )
+    return stdout + stderr
   }
 }
 
@@ -61,9 +38,15 @@ export async function verifyOptimStreamEncoderFrameProduction(
 ): Promise<void> {
   const args = template.slice(0, -1).flatMap((arg, i) => template[i + 1] === '<input>'
     ? ['-f', 'lavfi', '-i'] : arg === '<input>' ? ['testsrc2=size=320x180:rate=24'] : [arg])
-  const progress = await runner.run(binary, ['-v', 'warning', '-xerror', ...args,
-    '-frames:v', '36', '-progress', 'pipe:1', '-f', 'null', '-'], signal)
-  if (!/^frame=\s*36\s*$/m.test(progress)) throw new Error('Encoder preflight did not produce every test frame')
+  let progress: string
+  try {
+    progress = await runner.run(binary, ['-v', 'warning', '-xerror', ...args,
+      '-frames:v', '36', '-progress', 'pipe:1', '-f', 'null', '-'], signal)
+  } catch (error) {
+    if (!(error instanceof MediaProcessExitError) || error.code === null || /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr)) throw error
+    throw new CandidateMeasurementError(error)
+  }
+  if (!/^frame=\s*36\s*$/m.test(progress)) throw new CandidateMeasurementError('Encoder preflight did not produce every test frame')
 }
 
 export interface MeasuredSampleRequest {
@@ -340,6 +323,11 @@ export async function runMeasuredSearchRounds<T>(options: {
 }
 
 
+interface MeasurementEnvironment {
+  getFFmpegPath: () => string | Promise<string>
+  log?: Record<'debug' | 'info' | 'error', (source: string, message: unknown, ...details: unknown[]) => void>
+}
+
 export class MeasuredOptimizationService {
   private static readonly PROBE_CACHE_TTL_MS = 10 * 60 * 1000
   private static readonly MAX_PROBED_BINARIES = 8
@@ -349,6 +337,7 @@ export class MeasuredOptimizationService {
   private readonly sourcePreparations = new Map<string, MeasurementSourcePreparation>()
 
   constructor(
+    private readonly environment: MeasurementEnvironment,
     private readonly processRunner: MeasurementProcessRunner = new ChildProcessMeasurementRunner(),
     private readonly experiment: { skipPreliminaryScoring?: boolean } = {},
   ) {}
@@ -364,26 +353,36 @@ export class MeasuredOptimizationService {
     return value
   }
 
-  private getFilterListing(binary: string): Promise<string> {
+  private metadataSignal(signal?: AbortSignal): AbortSignal {
+    const timeout = AbortSignal.timeout(10_000)
+    return signal ? AbortSignal.any([signal, timeout]) : timeout
+  }
+
+  private getFilterListing(binary: string, signal?: AbortSignal): Promise<string> {
     const cached = this.filterListings.get(binary)
     if (cached && cached.expiresAt > Date.now()) return cached.value
-    const listing = this.processRunner.run(binary, ['-hide_banner', '-filters']).catch(error => {
+    const listing = this.processRunner.run(binary, ['-hide_banner', '-filters'], this.metadataSignal(signal)).catch(error => {
       if (this.filterListings.get(binary)?.value === listing) this.filterListings.delete(binary)
       throw error
     })
     return this.rememberProbe(this.filterListings, binary, listing)
   }
 
-  getMeasurementFingerprint(): Promise<string> {
-    const binary = getMediaFileAnalyzer().getFFmpegPath()
-    if (!binary) throw new Error('FFmpeg is unavailable for measured optimization')
+  async getMeasurementFingerprint(signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted()
+    return this.fingerprintBinary(await this.environment.getFFmpegPath(), signal)
+  }
+
+  private fingerprintBinary(binary: string, signal?: AbortSignal): Promise<string> {
     const cached = this.measurementFingerprints.get(binary)
     if (cached && cached.expiresAt > Date.now()) return cached.value
 
-    const fingerprint = Promise.all([
-      this.processRunner.run(binary, ['-version']),
-      this.processRunner.run(binary, ['-hide_banner', '-h', 'filter=libvmaf']),
-    ]).then(([version, filterHelp]) => createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, LEGACY_VMAF_MODEL], maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1' })).digest('hex')).catch(error => {
+    const budget = this.metadataSignal(signal)
+    const fingerprint = (async () => {
+      const version = await this.processRunner.run(binary, ['-version'], budget)
+      const filterHelp = await this.processRunner.run(binary, ['-hide_banner', '-h', 'filter=libvmaf'], budget)
+      return createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, LEGACY_VMAF_MODEL], maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1' })).digest('hex')
+    })().catch(error => {
       if (this.measurementFingerprints.get(binary)?.value === fingerprint) this.measurementFingerprints.delete(binary)
       throw error
     })
@@ -568,9 +567,8 @@ export class MeasuredOptimizationService {
   }
 
   async verifyOutputQuality(request: OutputQualityVerificationRequest): Promise<OutputQualityVerificationResult> {
-    const analyzer = getMediaFileAnalyzer()
-    if (!await analyzer.isFFmpegAvailable()) throw new Error('FFmpeg is unavailable for output quality verification')
-    const binary = analyzer.getFFmpegPath()!
+    request.signal?.throwIfAborted()
+    const binary = await this.environment.getFFmpegPath()
     const [window] = planMeasuredSampleWindows(request.durationMs, request.samplePositions ?? APP_CONFIG.transcoding.samplePositions, APP_CONFIG.transcoding.sampleDurationSeconds)
     const reference = await this.inspectWindow(binary, request.sourcePath, window, request.signal, request.referenceFilter, request.referenceInputArgs)
     const output = await this.inspectWindow(binary, request.outputPath, window, request.signal)
@@ -581,9 +579,8 @@ export class MeasuredOptimizationService {
   }
 
   async measure(request: MeasuredSampleRequest): Promise<MeasuredSampleResult> {
-    const analyzer = getMediaFileAnalyzer()
-    if (!await analyzer.isFFmpegAvailable()) throw new Error('FFmpeg is unavailable for measured optimization')
-    const binary = analyzer.getFFmpegPath()!
+    request.signal?.throwIfAborted()
+    const binary = await this.environment.getFFmpegPath()
     const legacyAudit = request.metricMode === 'legacy-audit'
     let metricBasis: OptimizationMetricBasis | undefined
     const validateBasis = (...frames: SampleTimingEvidence[]) => {
@@ -600,7 +597,7 @@ export class MeasuredOptimizationService {
         (request.retainSamples !== false || request.onSampleMeasured || request.onCandidateMeasured || request.previouslyMeasuredSamples?.length)) {
       throw new Error('Unscored savings-proof observations cannot populate a scored sample cache')
     }
-    const filterListing = await this.getFilterListing(binary)
+    const filterListing = await this.getFilterListing(binary, request.signal)
     const requiredFilters = ['libvmaf', ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : [])]
     requireFfmpegFilters(filterListing, requiredFilters)
     request.signal?.throwIfAborted()
@@ -611,7 +608,7 @@ export class MeasuredOptimizationService {
     await fs.mkdir(request.outputDirectory, { recursive: true })
     const sourcePreparationKey = request.sourceSha256 && JSON.stringify({
       sourceSha256: request.sourceSha256,
-      measurement: await this.getMeasurementFingerprint(),
+      measurement: await this.fingerprintBinary(binary, request.signal),
       metricMode: request.metricMode ?? 'automatic',
       durationMs: request.durationMs,
       referenceFilter: request.referenceFilter,
@@ -663,7 +660,7 @@ export class MeasuredOptimizationService {
         const control = await this.measureFrameMetrics(binary, request.inputPath, request.inputPath, sourceControlLogPath, source.frames, window, request.signal, undefined, start, undefined, [], scorerForBasis(metricBasis!))
         sourceSelfVmafs.push(control.vmafScores.reduce((sum, score) => sum + score, 0) / control.vmafScores.length)
         sourceCambiMeans.push(control.cambiScores.reduce((sum, score) => sum + score, 0) / control.cambiScores.length)
-        getLoggingService().debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
+        this.environment.log?.debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
         await fs.unlink(sourceControlLogPath)
       }
       if (request.sourcePreparation) {
@@ -683,7 +680,7 @@ export class MeasuredOptimizationService {
         }
         if (!providedSourcePreparation) await request.onSourcePrepared?.(request.sourcePreparation)
       }
-      getLoggingService().info('[MeasuredOptimization]', `stage=source-preparation directory=${request.outputDirectory} reused=${reusedSources} samples=${sourceSamples.length} durationMs=${Math.round(performance.now() - preparationStartedAt)}`)
+      this.environment.log?.info('[MeasuredOptimization]', `stage=source-preparation directory=${request.outputDirectory} reused=${reusedSources} samples=${sourceSamples.length} durationMs=${Math.round(performance.now() - preparationStartedAt)}`)
       const measured: MeasuredCandidate[] = []
       const sampledSavingsRejections: SampledSavingsRejection[] = []
       const plannedSampleDurationSeconds = sourceSamples.length === windows.length &&
@@ -711,7 +708,6 @@ export class MeasuredOptimizationService {
             try {
               diagnostics = await this.processRunner.run(binary, args, request.signal)
             } catch (error) {
-              request.signal?.throwIfAborted()
               const stderr = typeof error === 'object' && error && 'stderr' in error ? String(error.stderr) : getErrorMessage(error)
               const infrastructureFailure = /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(stderr)
               if (!infrastructureFailure && /(Error (initializing|while opening) (the )?(output stream|encoder|output encoder)|Error setting option|Unrecognized option|Undefined constant or missing)/i.test(stderr)) {
@@ -720,7 +716,7 @@ export class MeasuredOptimizationService {
               throw error
             }
             const encodingDurationMs = performance.now() - encodingStartedAt
-            getLoggingService().info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
+            this.environment.log?.info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
             if (candidate.encoder.startsWith('qsv')) {
               try { verifyQsvQualityMode(diagnostics, candidate.quality) }
               catch (error) { throw new CandidateMeasurementError(error) }
@@ -734,7 +730,7 @@ export class MeasuredOptimizationService {
               verifySampleFrameAlignment(referenceSamples[index], outputSample,
                 request.allowSdrBitDepthChange === true && metricBasis?.domain === 'sdr' && candidate.measuredBitDepth !== undefined)
             } catch (error) {
-              getLoggingService().error('[MeasuredOptimization]', 'Encoded candidate sample alignment failed', {
+              this.environment.log?.error('[MeasuredOptimization]', 'Encoded candidate sample alignment failed', {
                 encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality,
                 sampleIndex: index, startSeconds: starts[index], durationSeconds: length,
                 reference: sampleTimingSummary(referenceSamples[index]), output: sampleTimingSummary(outputSample),
@@ -754,7 +750,7 @@ export class MeasuredOptimizationService {
                 encodedWindows: index + 1, scoredWindows: candidateSamples.length,
               }
               sampledSavingsRejections.push(rejection)
-              getLoggingService().info('[MeasuredOptimization]', 'Exact sampled-savings bound reached before scoring', { ...rejection })
+              this.environment.log?.info('[MeasuredOptimization]', 'Exact sampled-savings bound reached before scoring', { ...rejection })
               savingsRejected = true
               break
             }
@@ -771,7 +767,7 @@ export class MeasuredOptimizationService {
               const screeningStartedAt = performance.now()
               const screening = await this.measureFrameMetrics(binary, outputPath, request.inputPath, screeningLogPath, screeningFrames, { startSeconds: starts[index], durationSeconds: length }, request.signal, screeningFrames, undefined, request.referenceFilter, request.referenceInputArgs)
               const reason = getImpossibleQualityReason(request.qualityProfile, [...candidateSamples.flatMap(sample => sample.vmafScores), ...screening.vmafScores], [...candidateSamples.flatMap(sample => sample.cambiScores), ...screening.cambiScores], totalFrames)
-              getLoggingService().info('[MeasuredOptimization]', `stage=preliminary-scoring encoder=${candidate.encoder} quality=${candidate.quality} sample=${index} frames=${screeningFrames} durationMs=${Math.round(performance.now() - screeningStartedAt)} rejected=${Boolean(reason)}`)
+              this.environment.log?.info('[MeasuredOptimization]', `stage=preliminary-scoring encoder=${candidate.encoder} quality=${candidate.quality} sample=${index} frames=${screeningFrames} durationMs=${Math.round(performance.now() - screeningStartedAt)} rejected=${Boolean(reason)}`)
               await fs.unlink(screeningLogPath)
               if (reason) {
                 metrics = screening
@@ -779,14 +775,14 @@ export class MeasuredOptimizationService {
               }
             }
             if (!screeningOnly) await request.onProgress?.(`Scoring sample ${index + 1} of ${starts.length} with VMAF and CAMBI: ${candidate.encoder} ${candidate.preset} q${candidate.quality}`)
-            getLoggingService().debug('[MeasuredOptimization]', 'Sample scoring started', {
+            this.environment.log?.debug('[MeasuredOptimization]', 'Sample scoring started', {
               encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset,
               quality: candidate.quality, sampleIndex: index, sampleCount: starts.length, screeningOnly,
             })
             const scoringStartedAt = performance.now()
             const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, request.inputPath, logPath, referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, 0, request.referenceFilter, request.referenceInputArgs, scorerForBasis(metricBasis!))
-            getLoggingService().debug('[MeasuredOptimization]', 'Candidate sample evidence', { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality, sampleIndex: index, sourcePath: request.inputPath, samplePath: outputPath, startSeconds: starts[index], durationSeconds: length, reference: sampleTimingSummary(referenceSamples[index]), output: sampleTimingSummary(outputSample), sourceSelfVmaf: sourceSelfVmafs[index], scoredFrames: vmafScores.length, vmafFirst: vmafScores.slice(0, 5), vmafLast: vmafScores.slice(-5), referenceFilter: request.referenceFilter, referenceInputArgs: request.referenceInputArgs, ffmpegArgs: args })
-            getLoggingService().info('[MeasuredOptimization]', 'Candidate quality window evidence', {
+            this.environment.log?.debug('[MeasuredOptimization]', 'Candidate sample evidence', { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality, sampleIndex: index, sourcePath: request.inputPath, samplePath: outputPath, startSeconds: starts[index], durationSeconds: length, reference: sampleTimingSummary(referenceSamples[index]), output: sampleTimingSummary(outputSample), sourceSelfVmaf: sourceSelfVmafs[index], scoredFrames: vmafScores.length, vmafFirst: vmafScores.slice(0, 5), vmafLast: vmafScores.slice(-5), referenceFilter: request.referenceFilter, referenceInputArgs: request.referenceInputArgs, ffmpegArgs: args })
+            this.environment.log?.info('[MeasuredOptimization]', 'Candidate quality window evidence', {
               encoder: candidate.encoder,
               gpuId: candidate.gpuId,
               preset: candidate.preset,
@@ -797,7 +793,7 @@ export class MeasuredOptimizationService {
                 ? findLongestContinuousLowVmafRun(request.qualityProfile, vmafScores, referenceSamples[index].timestamps.slice(0, vmafScores.length))
                 : undefined,
             })
-            getLoggingService().info('[MeasuredOptimization]', `stage=scoring encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - scoringStartedAt)}`)
+            this.environment.log?.info('[MeasuredOptimization]', `stage=scoring encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - scoringStartedAt)}`)
               sample = {
               metricBasis,
                 encoder: candidate.encoder,
@@ -830,10 +826,10 @@ export class MeasuredOptimizationService {
           if (!qualityRejectedReason) {
             const validationStartedAt = performance.now()
             for (const blocker of await request.validateSample?.(sample.samplePath) ?? []) playbackBlockers.add(blocker)
-            getLoggingService().info('[MeasuredOptimization]', `stage=playback-validation encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - validationStartedAt)}`)
+            this.environment.log?.info('[MeasuredOptimization]', `stage=playback-validation encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - validationStartedAt)}`)
           }
           if (playbackBlockers.size || qualityRejectedReason) {
-            getLoggingService().info('[MeasuredOptimization]', `stage=candidate-rejected encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} measuredSamples=${candidateSamples.length}/${starts.length} reason=${qualityRejectedReason ?? [...playbackBlockers].join('; ')}`)
+            this.environment.log?.info('[MeasuredOptimization]', `stage=candidate-rejected encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} measuredSamples=${candidateSamples.length}/${starts.length} reason=${qualityRejectedReason ?? [...playbackBlockers].join('; ')}`)
             break
           }
         }

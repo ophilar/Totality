@@ -1,10 +1,8 @@
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { promisify } from 'node:util'
 
 // Search order and other available candidates are not measurement inputs.
 export const optimStreamMeasurementKey = scope =>
@@ -15,29 +13,13 @@ export const optimStreamCommandFingerprint = command =>
 
 export const optimStreamObservationMatches = (fingerprint, command) =>
   typeof fingerprint === 'string' && fingerprint === optimStreamCommandFingerprint(command)
-const execute = promisify(execFile)
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
-// Supply only the OS/logging bindings used by the production scoring service.
-export function headlessMeasurementBindings() {
-  const prefix = '\0headless-measurement:'
-  return {
-    name: 'headless-measurement',
-    enforce: 'pre',
-    resolveId(source, importer) {
-      if (!importer?.replaceAll('\\', '/').endsWith('/MeasuredOptimizationService.ts')) return
-      if (source === './MediaFileAnalyzer' || source === './LoggingService') return prefix + source
-    },
-    load(id) {
-      if (id === prefix + './MediaFileAnalyzer') return `export const getMediaFileAnalyzer = () => ({
-        async isFFmpegAvailable() { return true },
-        getFFmpegPath() { return 'ffmpeg' },
-      })`
-      if (id === prefix + './LoggingService') return 'export const getLoggingService = () => ({ info() {}, debug() {}, error() {} })'
-    },
-  }
+async function readProbeMetadata(measurement, binary, args, signal) {
+  const { stdout, stderr } = await measurement.runOptimStreamMediaProcess(binary, args, signal)
+  if (stderr.trim()) throw new Error(stderr.trim())
+  return JSON.parse(stdout)
 }
-
 
 /** Replay two policies against the same measured points. No outcome is
  * invented for an unrecorded point, and an unavailable timer stays unknown. */
@@ -216,16 +198,8 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
   const mixed = fixture === 'mixed'
   const directory = await mkdtemp(path.join(os.tmpdir(), 'totality-synthetic-'))
   const signal = AbortSignal.timeout(30_000)
-  const run = async (binary, args, abortSignal = signal, cwd) => {
-    try {
-      const { stdout, stderr } = await execute(binary, args, { signal: abortSignal, cwd, maxBuffer: 4 * 1024 * 1024, windowsHide: true })
-      return stdout + stderr
-    } catch (error) {
-      if (error.code === 'ENOENT') throw new Error('FFmpeg executable not found on PATH', { cause: error })
-      if (signal.aborted) throw new Error('Synthetic measurement exceeded its 30-second limit', { cause: error })
-      throw error
-    }
-  }
+  const worker = new measurement.ChildProcessMeasurementRunner()
+  const run = (binary, args, abortSignal = signal, cwd) => worker.run(binary, args, abortSignal, cwd)
   try {
     const inputPath = path.join(directory, 'synthetic.mkv')
     const generator = mixed ? 'two seconds static color bars, two seconds moving testsrc2 with seeded noise, 320x180 12fps FFV1' : 'four-second testsrc2 320x180 12fps FFV1'
@@ -253,7 +227,7 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
       '-c:v', 'libx265', '-preset', row.preset, '-crf', String(row.quality), '-pix_fmt', 'yuv420p',
       '-x265-params', 'pools=1:frame-threads=1:log-level=error', '<output>',
     ] }))
-    const service = new measurement.MeasuredOptimizationService({
+    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
       run(binary, args, abortSignal, cwd) {
         return run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...args], abortSignal, cwd)
       },
@@ -318,7 +292,7 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
       evidenceKind: 'measured-synthetic-cpu', syntheticCase: fixture, runtimeMeasured: true, hardwareMeasured: false,
       playbackScope: 'ffmpeg software decode only; no device compatibility measured',
       qualityProfile, source: generator, maximumOutputBytesPerSecond,
-      measurementFingerprint: await service.getMeasurementFingerprint(),
+      measurementFingerprint: await service.getMeasurementFingerprint(signal),
       catalogueElapsedMs,
       samplePlan: { durationMs, sourceSha256, sourceGenerator: generator, samplePositions, sampleDurationSeconds,
         startsSeconds: measurement.planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds).map(window => window.startSeconds) },
@@ -347,7 +321,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
   const dir = await mkdtemp(path.join(os.tmpdir(), 'totality-vmaf-calibration-'))
   try {
     const worker = new measurement.ChildProcessMeasurementRunner()
-    const service = new measurement.MeasuredOptimizationService({
+    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, {
       run(binary, args, signal, cwd) {
         return worker.run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...args.flatMap(arg =>
           arg === '-i' ? ['-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2', '-threads', '1', arg] : [arg])], signal, cwd)
@@ -356,11 +330,10 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
     const signal = AbortSignal.timeout(20_000)
     if (hdr) {
       for (const input of new Set([reference, distorted])) {
-        const { stdout } = await execute(modules.ffprobe, [
+        const metadata = await readProbeMetadata(measurement, modules.ffprobe, [
           '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2',
           '-show_streams', '-show_format', '-of', 'json', input,
-        ], { signal, maxBuffer: 1024 * 1024, windowsHide: true })
-        const metadata = JSON.parse(stdout)
+        ], signal)
         const videoStreams = metadata.streams.filter(stream => stream.codec_type === 'video')
         const analysis = modules.parser.parseFFprobeOutput(input, metadata)
         if (videoStreams.length !== 1 || videoStreams[0].disposition?.attached_pic ||
@@ -488,20 +461,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const formats = 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
   const localInput = ['-protocol_whitelist', 'file', '-format_whitelist', formats]
   const ffmpegRunner = new measurement.ChildProcessMeasurementRunner()
-  const run = async (binary, args, requestSignal = signal, cwd) => {
-    try {
-      if (binary === 'ffmpeg') return await ffmpegRunner.run(modules.ffmpeg, args, requestSignal, cwd)
-      const { stdout, stderr } = await execute(modules.ffprobe, args, { signal: requestSignal, cwd, maxBuffer: 4 * 1024 * 1024, windowsHide: true })
-      return stdout + stderr
-    } catch (error) {
-      const label = binary === 'ffprobe' ? 'FFprobe' : 'FFmpeg'
-      if (error.code === 'ENOENT') throw new Error(label + ' executable not found on PATH', { cause: error })
-      if (isAbortFrom(error, requestSignal)) requestSignal.throwIfAborted()
-      if (binary === 'ffmpeg') throw error
-      throw new Error(label + ' could not read or process the supported source/sample (exit ' + error.code + ')', { cause: error })
-    }
-  }
-  const metadata = JSON.parse(await run('ffprobe', ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', sourcePath]))
+  const probe = file => readProbeMetadata(measurement, modules.ffprobe,
+    ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', file], signal)
+  const metadata = await probe(sourcePath)
   const videos = metadata.streams.filter(stream => stream.codec_type === 'video')
   const [video] = videos
   if (videos.length !== 1 || video.disposition?.attached_pic || !['yuv420p', 'yuv420p10le'].includes(video.pix_fmt)) {
@@ -606,12 +568,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       run(binary, args, requestSignal, cwd) {
         const singleThread = args.map((arg, index) => args[index - 1] === '-threads' ? '1' : arg)
         const scopedArgs = singleThread.flatMap(arg => arg === '-i' ? [...localInput, arg] : [arg])
-        return run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...measurement.withSingleThreadX265Pool(scopedArgs)], requestSignal, cwd)
+        return ffmpegRunner.run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...measurement.withSingleThreadX265Pool(scopedArgs)], requestSignal ?? signal, cwd)
       },
     }
-    const service = new measurement.MeasuredOptimizationService(runner)
+    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, runner)
     trace?.('preflight', { stage: 'measurement-fingerprint' })
-    const measurementFingerprint = await service.getMeasurementFingerprint()
+    const measurementFingerprint = await service.getMeasurementFingerprint(signal)
     const optionsFor = row => {
       if (capture && row.measuredBitDepth !== nativeBitDepth) throw new Error('The candidate depth is outside the verified native-depth lane')
       const device = snapshot.gpus.find(gpu => gpu.id === row.gpuId)
@@ -628,7 +590,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
       const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
-      return measurement.verifyOptimStreamEncoderFrameProduction({ run }, 'ffmpeg',
+      return measurement.verifyOptimStreamEncoderFrameProduction(ffmpegRunner, modules.ffmpeg,
         modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv'),
         requestSignal)
     }
@@ -682,7 +644,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               if (window) checks.push({ status, wallMs: performance.now() - started, plannedSampleSeconds: window.durationSeconds })
             }
             try {
-              await runner.run('ffmpeg', ['-v', 'error', '-xerror', '-threads', '1', '-i', filePath, '-map', '0:v:0', '-f', 'null', '-'], requestSignal)
+              await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-threads', '1', '-i', filePath, '-map', '0:v:0', '-f', 'null', '-'], requestSignal)
               record('passed')
               return []
             } catch {
@@ -927,10 +889,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
           const template = modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, analysis, outputExtension)
           const command = template.map(arg => arg === '<input>' ? sourcePath : arg === '<output>' ? staged : arg === '-y' ? '-n' : arg)
-          await runner.run('ffmpeg', command)
+          await runner.run(modules.ffmpeg, command)
           const stagedStat = await stat(staged, { bigint: true })
           if (stagedStat.size <= 0n || stagedStat.size > input.size) throw new Error('Encoded result is empty or exceeds the original size')
-          const stagedMetadata = JSON.parse(await run('ffprobe', ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', staged]))
+          const stagedMetadata = await probe(staged)
           const outputAnalysis = modules.parser.parseFFprobeOutput(staged, stagedMetadata)
           modules.verify.verifyPlannedStreams(analysis, outputAnalysis, options, {
             encoder: selected.encoder, expectedAudioCount: analysis.audioTracks.length, expectedSubtitleCount: analysis.subtitleTracks.length,
@@ -942,11 +904,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if (JSON.stringify(dispositionSignature(metadata.streams)) !== JSON.stringify(dispositionSignature(stagedMetadata.streams))) {
               throw new Error('Retained audio or subtitle dispositions changed')
             }
-            const copyHash = file => runner.run('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:a?', '-map', '0:s?',
+            const copyHash = file => runner.run(modules.ffmpeg, ['-v', 'error', '-i', file, '-map', '0:a?', '-map', '0:s?',
               '-c', 'copy', '-f', 'streamhash', '-hash', 'sha256', '-'])
             if ((await copyHash(sourcePath)).trim() !== (await copyHash(staged)).trim()) throw new Error('Retained audio or subtitle packet payloads changed')
           }
-          await runner.run('ffmpeg', ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', staged, '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'])
+          await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', staged, '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'])
           const heldOutPositions = finalOutputPlan?.positions ?? [0.25, 0.65, 0.75]
           const heldOutWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, heldOutPositions, validationSeconds)
           const overlaps = (a, b) => a.startSeconds < b.startSeconds + b.durationSeconds &&
@@ -1087,6 +1049,7 @@ export async function measureLocalFolder(policy, measurement, modules, directory
           result.decision === 'no-comparable-model-observations' ? 'insufficient-evidence' : 'measured'
         results.push({ name: entry.name, status, result })
       } catch (error) {
+        if (error instanceof measurement.OptimStreamTerminationError) throw error
         results.push({ name: entry.name, status: 'failed', error: error instanceof Error ? error.message.replaceAll(source, '<input>') : 'File measurement failed' })
       }
     }

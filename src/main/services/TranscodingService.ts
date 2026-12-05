@@ -441,7 +441,18 @@ export class TranscodingService {
   })
   private initializedPromise: Promise<void> | null = null
   private analysisCache = new ValidatedFileAnalysisCache<Awaited<ReturnType<ReturnType<typeof getMediaFileAnalyzer>['analyzeFile']>>>()
-  private measuredOptimizationService = new MeasuredOptimizationService()
+  private measuredOptimizationService = new MeasuredOptimizationService({
+    async getFFmpegPath() {
+      const analyzer = getMediaFileAnalyzer()
+      if (!await analyzer.isFFmpegAvailable()) throw new Error('FFmpeg is unavailable for measured optimization')
+      return analyzer.getFFmpegPath()
+    },
+    log: {
+      debug: (...args) => getLoggingService().debug(...args),
+      info: (...args) => getLoggingService().info(...args),
+      error: (...args) => getLoggingService().error(...args),
+    },
+  })
   private optimizationCandidateService = new OptimizationCandidateService()
   private activePreflights = 0
   private sampleCacheLastPrunedAt = 0
@@ -2568,7 +2579,7 @@ export class TranscodingService {
         sourcePixelFormat: analysis.video.pixelFormat,
         measurementVersion: MEASUREMENT_VERSION,
         searchVersion: OPTIMIZATION_SEARCH_VERSION,
-        measurementFingerprint: await this.measuredOptimizationService.getMeasurementFingerprint(),
+        measurementFingerprint: await this.measuredOptimizationService.getMeasurementFingerprint(signal),
         sampleDurationSeconds,
         samplePositions,
         qualityGates: APP_CONFIG.transcoding.qualityGates,

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { z } from 'zod'
-import { calibrateLocalVmaf, compareOptimStreamReplay, compareSameFamilyCatalogue, headlessMeasurementBindings, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
+import { calibrateLocalVmaf, compareOptimStreamReplay, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { buildAliases } from '../buildAliases.mts'
 
@@ -47,7 +47,7 @@ async function withPolicy(run, measure = false, localFile = null) {
     await ensureOptimStreamWindowsAffinity()
   }
   const vite = await createServer({
-    root, configFile: false, plugins: measure ? [headlessMeasurementBindings()] : [], resolve: { alias: buildAliases },
+    root, configFile: false, resolve: { alias: buildAliases },
     optimizeDeps: { noDiscovery: true, include: [] },
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   })

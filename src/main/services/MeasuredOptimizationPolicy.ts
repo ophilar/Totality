@@ -1,3 +1,4 @@
+import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -578,9 +579,10 @@ export async function verifyOptimStreamControlLanes(
         try {
           await verify(point, signal ? AbortSignal.any([signal, localSignal]) : localSignal)
         } catch (error) {
-          signal?.throwIfAborted()
-          report({ point, status: 'unverified', reason: localSignal.aborted ? 'control-preflight-timeout'
-            : error instanceof Error ? error.message : String(error) })
+          if (signal?.aborted && error === signal.reason) throw error
+          if (localSignal.aborted && error === localSignal.reason) report({ point, status: 'unverified', reason: 'control-preflight-timeout' })
+          else if (error instanceof CandidateMeasurementError) report({ point, status: 'unverified', reason: error.message })
+          else throw error
           continue
         }
         result.push(...baseline.map(row => ({ ...row, measuredBitDepth, measuredEncoderControl })))
@@ -613,9 +615,10 @@ export function createOptimStreamControlVerification(
     try {
       await verify(point, signal ? AbortSignal.any([signal, timeout]) : timeout)
     } catch (error) {
-      signal?.throwIfAborted()
-      report({ point, status: 'unverified', reason: timeout.aborted ? 'control-verification-timeout'
-        : error instanceof Error ? error.message : String(error) })
+      if (signal?.aborted && error === signal.reason) throw error
+      if (timeout.aborted && error === timeout.reason) report({ point, status: 'unverified', reason: 'control-verification-timeout' })
+      else if (error instanceof CandidateMeasurementError) report({ point, status: 'unverified', reason: error.message })
+      else throw error
       return false
     }
     checked.add(family)

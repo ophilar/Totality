@@ -1,7 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
+import { verifyOptimStreamControlLanes, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
+  it('reports unsupported controls but does not mistake a broken probe for an unsupported encoder', async () => {
+    const point = { encoder: 'x265', preset: 'medium', quality: 22, measuredBitDepth: 8 as const }
+    const reasons: Array<string | undefined> = []
+    const report = (row: { reason?: string }) => { reasons.push(row.reason) }
+    const unsupported = new CandidateMeasurementError('encoder rejected the control')
+    const broken = new ReferenceError('measurement binding is missing')
+    const catalogue = await verifyOptimStreamControlLanes([point], 8, true, async () => { throw unsupported }, report)
+    expect(catalogue).toEqual([point])
+    expect(reasons).toEqual([unsupported.message])
+    await expect(verifyOptimStreamControlLanes([point], 8, true, async () => { throw broken }, report))
+      .rejects.toBe(broken)
+    expect(reasons).toEqual([unsupported.message])
+  })
+
   it('keeps explicit 8-bit and 10-bit evidence distinct from each other and from unspecified depth', async () => {
     const point = { encoder: 'x265', preset: 'medium', quality: 22 }
     const eight = { ...point, measuredBitDepth: 8 as const }
