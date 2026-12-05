@@ -809,7 +809,7 @@ export class MediaFileAnalyzer {
     if (!this.ffprobePath) await this.isAvailable()
     const ffprobeCommand = this.ffprobePath || 'ffprobe'
 
-    return scanFFprobePacketMetrics(ffprobeCommand, sanitizedPath, { videoStreamIndex, signal, suppressWarnings: true })
+    return scanFFprobePacketMetrics(ffprobeCommand, sanitizedPath, { videoStreamIndex, signal })
   }
 
   /**

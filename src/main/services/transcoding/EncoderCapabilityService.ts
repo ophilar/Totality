@@ -1,5 +1,5 @@
 import { SETTING_KEYS } from '@shared/settingKeys'
-import { spawn } from 'node:child_process'
+import { MediaProcessExitError, runOptimStreamMediaProcess } from './OptimStreamMediaProcess'
 import { createHash } from 'node:crypto'
 import * as os from 'node:os'
 import { APP_CONFIG } from '@main/config'
@@ -53,6 +53,10 @@ export class EncoderCapabilityService {
       const persistedSelection = await this.environment.storage?.get(SETTING_KEYS.selected_transcoding_gpu_id)
       const selectedGpuId = resolveSelectedGpuId(gpus, persistedSelection)
       const fingerprint = await this.getCapabilitiesFingerprint(availability.ffmpeg, gpus)
+      if (!availability.ffmpeg) {
+        this.environment.log?.('warn', '[TranscodingService]', 'FFmpeg is unavailable; no encoders were probed')
+        return { ...buildTranscodingCapabilities(availability, gpus, selectedGpuId, { software: [] }), snapshotFingerprint: fingerprint }
+      }
       if (!options.refresh) {
         const cachedSnapshot = await this.environment.storage?.get(ENCODER_CAPABILITY_SNAPSHOT_KEY)
         if (cachedSnapshot) {
@@ -91,14 +95,9 @@ export class EncoderCapabilityService {
   private async getCapabilitiesFingerprint(ffmpegAvailable: boolean, gpus: GpuInfo[]): Promise<string> {
     const ffmpegPath = this.environment.getFFmpegPath()
     if (ffmpegAvailable && !ffmpegPath) throw new Error('Available FFmpeg has no executable path')
-    const ffmpegBuild = ffmpegAvailable && ffmpegPath ? await new Promise<string>((resolve, reject) => {
-      const proc = spawn(PathUtils.resolveExecutablePath(ffmpegPath), ['-hide_banner', '-version'], { windowsHide: true, timeout: 5000 })
-      let output = ''
-      proc.stdout.on('data', data => { output += data.toString() })
-      proc.stderr.on('data', data => { output += data.toString() })
-      proc.once('error', reject)
-      proc.once('close', code => code === 0 ? resolve(output) : reject(new Error(`FFmpeg version probe exited with code ${code}`)))
-    }) : 'unavailable'
+    const ffmpegBuild = ffmpegAvailable && ffmpegPath ? await runOptimStreamMediaProcess(
+      PathUtils.resolveExecutablePath(ffmpegPath), ['-hide_banner', '-version'], AbortSignal.timeout(5000),
+    ).then(({ stdout, stderr }) => stdout + stderr) : 'unavailable'
     const environment = JSON.stringify({
       ffmpegAvailable,
       platform: process.platform,
@@ -121,20 +120,17 @@ export class EncoderCapabilityService {
     const ffmpegPath = this.environment.getFFmpegPath()
     if (!ffmpegPath) return gpus
     if (process.platform === 'win32') {
-      const adapterResults = await Promise.all(gpus.map(async (_, adapterIndex) => {
-        try {
-          const result = await this.runCapabilityProcess(ffmpegPath, [
-            '-hide_banner', '-loglevel', 'info',
-            '-init_hw_device', `d3d11va=adapter:${adapterIndex}`,
-            '-f', 'lavfi', '-i', 'color=c=black:s=16x16:d=0.04',
-            '-frames:v', '1', '-f', 'null', '-'
-          ])
-          const match = result.output.match(/Using device [0-9a-f]{4}:[0-9a-f]{4} \((.+)\)\./i)
-          return match ? { adapterIndex, name: match[1].trim() } : { adapterIndex, error: result.output || `Adapter probe exited with code ${result.code}` }
-        } catch (error) {
-          return { adapterIndex, error: getErrorMessage(error) }
-        }
-      }))
+      const adapterResults: Array<{ adapterIndex: number; name: string } | { adapterIndex: number; error: string }> = []
+      for (const adapterIndex of gpus.keys()) {
+        const result = await this.runCapabilityProcess(ffmpegPath, [
+          '-hide_banner', '-loglevel', 'info',
+          '-init_hw_device', `d3d11va=adapter:${adapterIndex}`,
+          '-f', 'lavfi', '-i', 'color=c=black:s=16x16:d=0.04',
+          '-frames:v', '1', '-f', 'null', '-',
+        ])
+        const match = result.code === 0 && result.output.match(/Using device [0-9a-f]{4}:[0-9a-f]{4} \((.+)\)\./i)
+        adapterResults.push(match ? { adapterIndex, name: match[1].trim() } : { adapterIndex, error: result.output || `Adapter probe exited with code ${result.code}` })
+      }
       const validMatches = adapterResults.filter((result): result is { adapterIndex: number; name: string } => 'name' in result)
       const failures = adapterResults.filter((result): result is { adapterIndex: number; error: string } => 'error' in result)
       for (const failure of failures) this.environment.log?.('warn', '[TranscodingService]', `DirectX adapter ${failure.adapterIndex} could not be enumerated: ${failure.error}`)
@@ -163,6 +159,7 @@ export class EncoderCapabilityService {
     try {
       inventory = await this.runCapabilityProcess('nvidia-smi', ['--query-gpu=pci.bus_id,name', '--format=csv,noheader,nounits'])
     } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
       this.environment.log?.('warn', '[TranscodingService]', `NVIDIA PCI inventory unavailable: ${getErrorMessage(error)}`)
       return mappedGpus
     }
@@ -176,16 +173,10 @@ export class EncoderCapabilityService {
       const pciAddress = `${domain.slice(-4).padStart(4, '0')}:${bus}:${deviceFunction}`.toLowerCase()
       return { pciAddress, name: name.join(',') }
     })
-    let nvencListing: { code: number | null; output: string }
-    try {
-      nvencListing = await this.runCapabilityProcess(ffmpegPath, [
-        '-hide_banner', '-loglevel', 'verbose', '-f', 'lavfi', '-i', 'color=c=black:s=16x16:d=0.04',
-        '-frames:v', '1', '-c:v', 'h264_nvenc', '-gpu', 'list', '-f', 'null', '-'
-      ])
-    } catch (error) {
-      this.environment.log?.('warn', '[TranscodingService]', `NVENC device list unavailable: ${getErrorMessage(error)}`)
-      return mappedGpus
-    }
+    const nvencListing = await this.runCapabilityProcess(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'verbose', '-f', 'lavfi', '-i', 'color=c=black:s=16x16:d=0.04',
+      '-frames:v', '1', '-c:v', 'h264_nvenc', '-gpu', 'list', '-f', 'null', '-',
+    ])
     const nvencDevices = [...nvencListing.output.matchAll(/GPU #(\d+)\s*-\s*<\s*(.+?)\s*>/gi)]
       .map(match => ({ index: Number(match[1]), name: match[2].trim() }))
     return mappedGpus.map(gpu => {
@@ -204,33 +195,24 @@ export class EncoderCapabilityService {
     })
   }
 
-  private runCapabilityProcess(binary: string, args: string[], timeoutMs = 5000): Promise<{ code: number | null; output: string }> {
-    return new Promise((resolve, reject) => {
-      const child = spawn(PathUtils.resolveExecutablePath(binary), args, { windowsHide: true, timeout: timeoutMs })
-      let output = ''
-      child.stdout.on('data', data => { output += data.toString() })
-      child.stderr.on('data', data => { output += data.toString() })
-      child.once('error', reject)
-      child.once('close', code => resolve({ code, output }))
-    })
+  private async runCapabilityProcess(binary: string, args: string[], timeoutMs = 5000): Promise<{ code: number; output: string }> {
+    try {
+      const { stdout, stderr } = await runOptimStreamMediaProcess(PathUtils.resolveExecutablePath(binary), args, AbortSignal.timeout(timeoutMs))
+      return { code: 0, output: stdout + stderr }
+    } catch (error) {
+      // GPU listing and unsupported encoders may exit nonzero with useful diagnostics.
+      if (error instanceof MediaProcessExitError && error.code !== null) {
+        return { code: error.code, output: error.stdout + error.stderr }
+      }
+      throw error
+    }
   }
 
   private async probeFfmpegEncoders(gpus: GpuInfo[]): Promise<{ deviceEncoders: Record<string, string[]>; failures: string[] }> {
     const ffmpegPath = this.environment.getFFmpegPath()
-    if (!ffmpegPath) return {
-      deviceEncoders: { software: [], ...Object.fromEntries(gpus.map(gpu => [gpu.id, []])) },
-      failures: ['FFmpeg path is unavailable']
-    }
-    let encoderListing: { code: number | null; output: string }
-    try {
-      encoderListing = await this.runCapabilityProcess(ffmpegPath, ['-hide_banner', '-encoders'])
-    } catch (error) {
-      return { deviceEncoders: { software: [], ...Object.fromEntries(gpus.map(gpu => [gpu.id, []])) }, failures: [`Failed to execute ${ffmpegPath}: ${getErrorMessage(error)}`] }
-    }
-    if (encoderListing.code !== 0) return {
-      deviceEncoders: { software: [], ...Object.fromEntries(gpus.map(gpu => [gpu.id, []])) },
-      failures: [`FFmpeg encoder probe exited with code ${encoderListing.code}: ${encoderListing.output}`]
-    }
+    if (!ffmpegPath) throw new Error('FFmpeg path is unavailable')
+    const encoderListing = await this.runCapabilityProcess(ffmpegPath, ['-hide_banner', '-encoders'])
+    if (encoderListing.code !== 0) throw new Error(`FFmpeg encoder probe exited with code ${encoderListing.code}: ${encoderListing.output}`)
     const ffmpegNames = [...encoderListing.output.matchAll(/^\s*[A-Z.]+\s+(\S+)/gm)].map(match => match[1])
     const encoderByFfmpegName = new Map(Object.entries(ENCODER_PROBES).map(([encoder, probe]) => [probe.ffmpegName, encoder]))
     const encoderNames = ffmpegNames.flatMap(name => {
@@ -244,13 +226,9 @@ export class EncoderCapabilityService {
     for (const encoder of encoderNames) {
       const device = ENCODER_PROBES[encoder]
       if (device.vendor) continue
-      try {
-        const result = await this.runCapabilityProcess(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`, '-frames:v', '1', '-c:v', device.ffmpegName, ...(device.arguments ?? []), '-f', 'null', '-'], 30000)
-        if (result.code !== 0) throw new Error(result.output || `FFmpeg exited with code ${result.code}`)
-        softwareEncoders.push(encoder)
-      } catch (error) {
-        failures.push(`Encoder ${encoder} (software): ${getErrorMessage(error)}`)
-      }
+      const result = await this.runCapabilityProcess(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`, '-frames:v', '1', '-c:v', device.ffmpegName, ...(device.arguments ?? []), '-f', 'null', '-'], 30000)
+      if (result.code === 0) softwareEncoders.push(encoder)
+      else failures.push(`Encoder ${encoder} (software): ${result.output || `FFmpeg exited with code ${result.code}`}`)
     }
     deviceEncoders.software = softwareEncoders
 
@@ -265,19 +243,15 @@ export class EncoderCapabilityService {
       for (const encoder of encoderNames) {
         const device = ENCODER_PROBES[encoder]
         if (device.vendor !== gpu.vendor) continue
-        try {
-          const result = await this.runCapabilityProcess(ffmpegPath, [
-            '-v', 'error', ...encoderInitializationArgs,
-            '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`,
-            '-frames:v', '1', '-c:v', device.ffmpegName,
-            ...(process.platform === 'linux' && gpu.vendor === 'NVIDIA' ? ['-gpu', String(gpu.encoderDeviceSelector?.kind === 'nvenc' ? gpu.encoderDeviceSelector.index : ''), '-vf', 'format=nv12'] : ['-vf', 'format=nv12,hwupload']),
-            ...(device.arguments ?? []), '-f', 'null', '-'
-          ], 30000)
-          if (result.code !== 0) throw new Error(result.output || `FFmpeg exited with code ${result.code}`)
-          encoders.push(encoder)
-        } catch (error) {
-          failures.push(`Encoder ${encoder} on ${gpu.name}: ${getErrorMessage(error)}`)
-        }
+        const result = await this.runCapabilityProcess(ffmpegPath, [
+          '-v', 'error', ...encoderInitializationArgs,
+          '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`,
+          '-frames:v', '1', '-c:v', device.ffmpegName,
+          ...(process.platform === 'linux' && gpu.vendor === 'NVIDIA' ? ['-gpu', String(gpu.encoderDeviceSelector?.kind === 'nvenc' ? gpu.encoderDeviceSelector.index : ''), '-vf', 'format=nv12'] : ['-vf', 'format=nv12,hwupload']),
+          ...(device.arguments ?? []), '-f', 'null', '-'
+        ], 30000)
+        if (result.code === 0) encoders.push(encoder)
+        else failures.push(`Encoder ${encoder} on ${gpu.name}: ${result.output || `FFmpeg exited with code ${result.code}`}`)
       }
       deviceEncoders[gpu.id] = encoders
     }
