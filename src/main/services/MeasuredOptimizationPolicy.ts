@@ -12,7 +12,7 @@ import { ENCODER_PROBES } from './TranscodingCapabilities'
 
 export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
 
-export const MEASUREMENT_VERSION = 21
+export const MEASUREMENT_VERSION = 22
 export const OPTIMIZATION_SEARCH_VERSION = 28
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5

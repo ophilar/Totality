@@ -11,6 +11,8 @@ import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQua
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters } from './transcoding/FfmpegFilterCapabilities'
 import { getLoggingService } from './LoggingService'
+import { withOptimStreamCpuBudget } from './transcoding/FfmpegCpuBudget'
+export { withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
@@ -21,12 +23,24 @@ export interface MeasurementProcessRunner {
 export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
   run(binary: string, args: string[], signal?: AbortSignal, cwd?: string): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn(PathUtils.resolveExecutablePath(binary), args, { stdio: ['ignore', 'pipe', 'pipe'], signal, cwd, killSignal: 'SIGKILL', timeout: 30 * 60 * 1000 })
+      const child = spawn(PathUtils.resolveExecutablePath(binary), withOptimStreamCpuBudget(args), { stdio: ['ignore', 'pipe', 'pipe'], signal, cwd, windowsHide: true, killSignal: 'SIGKILL', timeout: 30 * 60 * 1000 })
       let output = '', error = ''
-      child.stdout.on('data', data => { output += data.toString() })
-      child.stderr.on('data', data => { error += data.toString() })
       let processError: Error | undefined
-      child.once('error', error => { processError = error })
+      let diagnosticBytes = 0
+      const readDiagnostic = (chunk: Buffer, stderr: boolean) => {
+        if (processError) return
+        diagnosticBytes += chunk.length
+        if (diagnosticBytes > 4 * 1024 * 1024) {
+          processError = new Error('FFmpeg diagnostics exceeded 4 MiB; measurement stopped')
+          child.kill('SIGKILL')
+          return
+        }
+        if (stderr) error += chunk.toString()
+        else output += chunk.toString()
+      }
+      child.stdout.on('data', chunk => readDiagnostic(chunk, false))
+      child.stderr.on('data', chunk => readDiagnostic(chunk, true))
+      child.once('error', error => { processError ??= error })
       child.once('close', code => processError ? reject(processError) : code === 0 ? resolve(output + error) : reject(new Error(error || `FFmpeg exited with code ${code}`)))
     })
   }

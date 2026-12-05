@@ -1,5 +1,6 @@
 
-import * as os from 'os'
+import { availableParallelism } from 'node:os'
+import { OPTIMSTREAM_MAX_CPU_THREADS } from './FfmpegCpuBudget'
 import type { ITranscodeCommandBuilder, TranscodeOptions } from './types'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { buildHdrMetadataArgs } from './HdrTranscodingPolicy'
@@ -17,8 +18,8 @@ export class SoftwareCommandBuilder implements ITranscodeCommandBuilder {
     const crf = (options.crf ?? APP_CONFIG.transcoding.defaultSoftwareCrf).toString()
 
     // Generic CPU reserve: leave at least 1-2 cores for UI and OS responsiveness
-    const totalCpus = os.cpus()?.length || 4
-    const softwareThreads = Math.max(1, totalCpus > 4 ? totalCpus - 2 : totalCpus - 1)
+    const totalCpus = availableParallelism()
+    const softwareThreads = Math.min(OPTIMSTREAM_MAX_CPU_THREADS, Math.max(1, totalCpus > 4 ? totalCpus - 2 : totalCpus - 1))
 
     const sourceBitrate = getSoftwareSourceRateLimitKbps(_analysis)
 
