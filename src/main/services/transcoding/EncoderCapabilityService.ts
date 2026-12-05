@@ -222,15 +222,6 @@ export class EncoderCapabilityService {
     this.environment.log?.('debug', '[TranscodingService]', `FFmpeg encoder verification completed: ${ffmpegNames.length} encoders found`)
     const deviceEncoders: Record<string, string[]> = {}
     const failures: string[] = []
-    const softwareEncoders: string[] = []
-    for (const encoder of encoderNames) {
-      const device = ENCODER_PROBES[encoder]
-      if (device.vendor) continue
-      const result = await this.runCapabilityProcess(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`, '-frames:v', '1', '-c:v', device.ffmpegName, ...(device.arguments ?? []), '-f', 'null', '-'], 30000)
-      if (result.code === 0) softwareEncoders.push(encoder)
-      else failures.push(`Encoder ${encoder} (software): ${result.output || `FFmpeg exited with code ${result.code}`}`)
-    }
-    deviceEncoders.software = softwareEncoders
 
     for (const gpu of gpus) {
       const encoders: string[] = []
@@ -255,6 +246,16 @@ export class EncoderCapabilityService {
       }
       deviceEncoders[gpu.id] = encoders
     }
+    const softwareEncoders: string[] = []
+    for (const encoder of encoderNames) {
+      const device = ENCODER_PROBES[encoder]
+      if (device.vendor) continue
+      const result = await this.runCapabilityProcess(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`, '-frames:v', '1', '-c:v', device.ffmpegName, ...(device.arguments ?? []), '-f', 'null', '-'], 30000)
+      if (result.code === 0) softwareEncoders.push(encoder)
+      else failures.push(`Encoder ${encoder} (software): ${result.output || `FFmpeg exited with code ${result.code}`}`)
+    }
+    deviceEncoders.software = softwareEncoders
+
     return { deviceEncoders, failures }
   }
 

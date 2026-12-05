@@ -16,7 +16,7 @@ export { isOptimizationMetricBasis } from './OptimizationMetricBasis'
 export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
 
 export const MEASUREMENT_VERSION = 22
-export const OPTIMIZATION_SEARCH_VERSION = 30
+export const OPTIMIZATION_SEARCH_VERSION = 31
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 15 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -553,7 +553,11 @@ export async function verifyOptimStreamControlLanes(
   const result = [...catalogue]
   const deadline = performance.now() + 45_000
   const devices = groupMeasurementsBy(catalogue.filter(point => !point.measuredRateControlMode), candidateDeviceKey)
-  for (const rows of devices.values()) {
+  // Apply the same hardware-first rule to capability verification without ordering codecs.
+  const groups = [...devices.values()]
+  const hardware = groups.filter(rows => rows[0].gpuId !== undefined)
+  const software = groups.filter(rows => rows[0].gpuId === undefined)
+  for (const rows of [...hardware, ...software]) {
     // Preserve the existing experimentally evaluated control lane. The base catalogue retains every configured preset.
     const preset = rows.find(point => point.gpuId && point.preset === 'p7')?.preset ?? rows[0].preset
     const baseline = rows.filter(point => point.preset === preset)
@@ -628,7 +632,7 @@ export function createOptimStreamControlVerification(
 }
 
 type OptimStreamProbeDecision = {
-  reason: 'validated-calibration' | 'objective-coverage' | 'objective-improvement' |
+  reason: 'objective-coverage' | 'objective-improvement' |
     'objective-no-time-fit' | 'no-eligible-coordinate'
   point?: CandidateEncodingParameters
   pending: number
@@ -639,7 +643,7 @@ type OptimStreamProbeDecision = {
 }
 
 type OptimStreamProbeOptions = {
-  calibrationSeeds?: readonly CandidateEncodingParameters[]
+  firstProbe?: boolean
   maximumOutputBytesPerSecond?: number
   probeWallMs?: ReadonlyMap<string, number>
   timeBudget?: OptimStreamTimeBudget
@@ -693,16 +697,8 @@ export async function nextOptimStreamProbeAsync(
   if (!pending.length) return choose('no-eligible-coordinate')
   const evidence = observations.filter(isComparableOptimStreamObservation)
     .map(point => ({ point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)) }))
-  if (options.calibrationSeeds?.length && !evidence.some(({ point, probeMs }) =>
-    Number.isFinite(probeMs) && probeMs! > 0 && Number.isFinite(point.encodingDurationMs) && point.encodingDurationMs! > 0)) {
-    // Scoped cross-title priors warm-start coverage; they are not observations on this title.
-    const hardwareFirst = !explored.length && pending.some(point => point.gpuId !== undefined)
-    const priorKeys = new Set(options.calibrationSeeds.map(candidateEncodingKey))
-    const prior = pending.find(point => (!hardwareFirst || point.gpuId !== undefined) && priorKeys.has(candidateEncodingKey(point)))
-    if (prior && performance.now() < deadline) return choose('validated-calibration', prior)
-  }
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
-  const steps = optimStreamObjectiveSteps(catalogue, pending, explored, evidence, options.maximumOutputBytesPerSecond, budget)
+  const steps = optimStreamObjectiveSteps(catalogue, pending, explored, evidence, options.maximumOutputBytesPerSecond, budget, options.firstProbe)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
     if (now >= deadline) return choose('objective-no-time-fit')

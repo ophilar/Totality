@@ -761,6 +761,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('combination-preflight', check)
     })
     let stoppedForProbeBudget = false
+    let probesStarted = 0
     await measurement.runMeasuredSearchRounds({
       signal,
       nextRound: async () => {
@@ -771,7 +772,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         const remainingMs = Math.max(0, deadline - performance.now())
         const point = await policy.nextOptimStreamProbeAsync(signal, catalogue, measured, attempted, {
-          maximumOutputBytesPerSecond, probeWallMs: probeWallMsByCandidate,
+          maximumOutputBytesPerSecond, firstProbe: probesStarted === 0, probeWallMs: probeWallMsByCandidate,
           timeBudget: { remainingMs },
           onDecision: choice => {
             stoppedForProbeBudget = choice.reason === 'objective-no-time-fit'
@@ -782,6 +783,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       async measureRound(rows) {
         const [point] = rows
+        probesStarted++
         attempted.add(policy.candidateEncodingKey(point))
         trace?.('probe-start', { point, attempt: attempted.size,
           remainingBudgetMs: Math.max(0, Math.floor(deadline - performance.now())) })
