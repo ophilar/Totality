@@ -101,8 +101,12 @@ export function* optimStreamObjectiveSteps(
   measured: readonly Observation[],
   byteRateCap?: number,
   budget?: OptimStreamTimeBudget,
+  firstProbe = attempted.length === 0,
 ): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number } | undefined> {
   if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
+  // Cached evidence may inform scoring, not waive the first live hardware probe.
+  const gpuFirst = firstProbe && pending.some(point => point.gpuId !== undefined)
+  const candidates = gpuFirst ? pending.filter(point => point.gpuId !== undefined) : pending
   const range = new Map<string, [number, number]>()
   for (const p of catalogue) {
     yield
@@ -137,12 +141,9 @@ export function* optimStreamObjectiveSteps(
   const gap = (point: Coordinate) => explored.length ? explored.reduce((min, x) => Math.min(min, squaredDistance(point, x)), Infinity)
     : 1 - Math.abs(point.numeric - 0.5)
   if (!timed.length || byteRateCap === undefined || !Number.isFinite(byteRateCap) || byteRateCap <= 0) {
-    // The user's sole ordering rule applies only to the first probe.
-    const hardwareFirst = !explored.length && pending.some(point => point.gpuId !== undefined)
     let best: Coordinate | undefined, priority = -Infinity
-    for (const candidate of pending) {
+    for (const candidate of candidates) {
       yield
-      if (hardwareFirst && candidate.gpuId === undefined) continue
       const point = coordinate(candidate)
       const finish = survivalWeight(point, availableMs(point))
       if (finish === 0) continue
@@ -159,7 +160,7 @@ export function* optimStreamObjectiveSteps(
     quality, savings,
   ], timed.map(row => Math.log(row.probeMs! / 1000)))
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
-  for (const candidate of pending) {
+  for (const candidate of candidates) {
     yield
     const point = coordinate(candidate)
     const [q, size, cost] = predict(point)
