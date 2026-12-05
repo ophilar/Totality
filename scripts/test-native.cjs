@@ -3,7 +3,7 @@ const { spawnSync } = require('node:child_process')
 const path = require('node:path')
 const electron = require('electron')
 const vitest = path.join(path.dirname(require.resolve('vitest/package.json')), 'vitest.mjs')
-const result = spawnSync(electron, [vitest, 'run', '--config', 'vitest.upgrade.config.ts', ...process.argv.slice(2)], {
+const result = spawnSync(electron, [vitest, 'run', '--config', 'vitest.upgrade.config.mts', ...process.argv.slice(2)], {
   cwd: path.resolve(__dirname, '..'),
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
   stdio: 'inherit',

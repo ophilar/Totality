@@ -4,6 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { TranscodingService } from '@main/services/TranscodingService'
+import { MediaPublicationService } from '@main/services/transcoding/MediaPublicationService'
 import { getDatabase } from '@main/database/getDatabase'
 import { getQualityAnalyzer } from '@main/services/QualityAnalyzer'
 import type { ActivationJournal, SiblingCopyJournal } from '@main/services/transcoding/ActivationJournal'
@@ -152,6 +153,89 @@ describe('Activation rollback recovery', () => {
     await expect(recover()).resolves.toEqual({ ffmpeg: true })
     expect(settings[key]).toBeUndefined()
   })
+  it('blocks sibling publication when the source changes during staging and preserves exact recovery', async () => {
+    const copy = prepareCopy()
+    await fs.writeFile(copy.inputPath, 'original')
+    await fs.writeFile(copy.tempPath, 'output')
+    let replaced = false
+    const publisher = new MediaPublicationService(async file => {
+      const bytes = await fs.readFile(file, 'utf8')
+      if (file === copy.stagingPath && !replaced) {
+        replaced = true
+        await fs.writeFile(copy.inputPath, 'modified')
+      }
+      return digest(bytes)
+    }, () => {})
+    await expect(publisher.finishSiblingCopy(copy, job)).rejects.toThrow('Original source changed before sibling-copy publication')
+    expect(replaced).toBe(true)
+    await expect(fs.readFile(copy.inputPath, 'utf8')).resolves.toBe('modified')
+    await expect(fs.readFile(copy.stagingPath, 'utf8')).resolves.toBe('output')
+    await expect(fs.readFile(copy.tempPath, 'utf8')).resolves.toBe('output')
+    await expect(fs.lstat(copy.targetPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(JSON.parse(settings[key]).phase).toBe('copy_staged')
+    expect(job.status).toBe('verified')
+    await fs.writeFile(copy.inputPath, 'original')
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    await expect(fs.readFile(copy.targetPath, 'utf8')).resolves.toBe('output')
+    expect(settings[key]).toBeUndefined()
+  })
+
+  it('preserves multiple originals across lost scratch storage, then resumes exact publications', async () => {
+    const first = prepareCopy()
+    const scratch = path.join(root, 'scratch')
+    const disconnectedScratch = path.join(root, 'disconnected-scratch')
+    const secondDirectory = path.join(root, 'second-source')
+    await Promise.all([fs.mkdir(scratch), fs.mkdir(secondDirectory)])
+    first.tempPath = path.join(scratch, 'first.mkv')
+    job.outputAnalysis = JSON.stringify({ ...first.outputStats, filePath: first.tempPath })
+    settings[key] = JSON.stringify(first)
+
+    const secondInput = path.join(secondDirectory, 'movie.mkv')
+    const secondTarget = path.join(secondDirectory, 'movie - Transcoded.mkv')
+    const secondTemp = path.join(scratch, 'second.mkv')
+    const secondOutput = { ...first.outputStats, filePath: secondTarget,
+      sourceFingerprint: { size: 6, mtimeMs: 2, sha256: digest('second') } }
+    const second: SiblingCopyJournal = { ...first, mediaItemId: 8, jobId: 43, inputPath: secondInput,
+      tempPath: secondTemp, stagingPath: path.join(secondDirectory, path.basename(first.stagingPath)),
+      targetPath: secondTarget, outputStats: secondOutput }
+    const secondJob: MediaRemuxJob = { ...job, id: 43, mediaItemId: 8, sourcePath: secondInput,
+      sourceSha256: digest('original2'), sourceSize: 9,
+      outputAnalysis: JSON.stringify({ ...secondOutput, filePath: secondTemp }) }
+    const secondKey = 'transcoding.activation.8'
+    settings[secondKey] = JSON.stringify(second)
+    const jobs = getDatabase().mediaRemuxJobs
+    vi.mocked(jobs.getActivationCandidates).mockImplementation(async id => [id === 7 ? job : secondJob])
+    vi.mocked(jobs.update).mockImplementation(async (id, changes) => { Object.assign(id === 42 ? job : secondJob, changes) })
+
+    await Promise.all([
+      fs.writeFile(first.inputPath, 'original'), fs.writeFile(second.inputPath, 'original2'),
+      fs.writeFile(first.tempPath, 'output'), fs.writeFile(second.tempPath, 'second'),
+      // An earlier copy stopped mid-write on the destination volume.
+      fs.writeFile(second.stagingPath, 'sec'),
+    ])
+    await fs.rename(scratch, disconnectedScratch)
+    await expect(recover()).rejects.toThrow('conflicting or missing files')
+    for (const entry of [first, second]) {
+      await expect(fs.lstat(entry.targetPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    await expect(fs.readFile(first.inputPath, 'utf8')).resolves.toBe('original')
+    await expect(fs.readFile(second.inputPath, 'utf8')).resolves.toBe('original2')
+    expect(Object.keys(settings)).toEqual([key, secondKey])
+    expect(jobs.update).not.toHaveBeenCalled()
+
+    // Fresh service initialization uses durable evidence, not prior process state.
+    await fs.rename(disconnectedScratch, scratch)
+    await expect(recover()).resolves.toEqual({ ffmpeg: true })
+    await expect(fs.readFile(first.targetPath, 'utf8')).resolves.toBe('output')
+    await expect(fs.readFile(second.targetPath, 'utf8')).resolves.toBe('second')
+    await expect(fs.readFile(first.inputPath, 'utf8')).resolves.toBe('original')
+    await expect(fs.readFile(second.inputPath, 'utf8')).resolves.toBe('original2')
+    expect(job.status).toBe('promoted')
+    expect(secondJob.status).toBe('promoted')
+    expect(settings).toEqual({})
+    expect(getDatabase().media.updatePathAndStats).not.toHaveBeenCalled()
+  })
+
   it.each(['', 'out'])('restarts a proven interrupted staging prefix (%s)', async prefix => {
     const copy = prepareCopy()
     await fs.writeFile(copy.inputPath, 'original')

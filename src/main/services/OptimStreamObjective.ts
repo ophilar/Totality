@@ -1,0 +1,165 @@
+import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
+
+type Coordinate = { point: CandidateEncodingParameters; numeric: number; categorical: readonly unknown[]; controls: ReadonlySet<string> }
+type Observation = { point: MeasuredCandidate; probeMs?: number }
+type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
+export type OptimStreamTimeBudget = {
+  remainingMs: number
+  candidateMs?: (point: CandidateEncodingParameters) => number
+  censored?: readonly CensoredProbe[]
+}
+
+function squaredDistance(a: Coordinate, b: Coordinate): number {
+  let changedControls = 0
+  for (const control of a.controls) if (!b.controls.has(control)) changedControls++
+  for (const control of b.controls) if (!a.controls.has(control)) changedControls++
+  return (a.numeric - b.numeric) ** 2 + changedControls +
+    a.categorical.reduce<number>((total, x, i) => total + Number(x !== b.categorical[i]), 0)
+}
+
+function dot(a: number[], b: number[]): number {
+  return a.reduce((sum, x, i) => sum + x * b[i], 0)
+}
+
+function fitPosterior(x: Coordinate[], observations: number[][]) {
+  // Equal scale after domain normalization; categorical comparisons use equality only.
+  const kernel = (a: Coordinate, b: Coordinate) => Math.exp(-squaredDistance(a, b) / 2)
+  const l = x.map(() => x.map(() => 0))
+  for (let i = 0; i < x.length; i++) for (let j = 0; j <= i; j++) {
+    let v = kernel(x[i], x[j])
+    for (let k = 0; k < j; k++) v -= l[i][k] * l[j][k]
+    l[i][j] = i === j ? Math.sqrt(v + 1e-6) : v / l[j][j]
+  }
+  function whiten(y: number[]): number[] {
+    const w: number[] = []
+    for (let i = 0; i < y.length; i++) {
+      let v = y[i]
+      for (let j = 0; j < i; j++) v -= l[i][j] * w[j]
+      w.push(v / l[i][i])
+    }
+    return w
+  }
+  const channels = observations.map((values, index) => {
+    const mean = values.reduce((a, b) => a + b, 0) / values.length
+    const sd = Math.sqrt(values.reduce((v, y) => v + (y - mean) ** 2, 0) / Math.max(1, values.length - 1))
+    return { mean, scale: sd || (index === 2 ? 1 : 1 / Math.sqrt(12)), white: whiten(values.map(y => y - mean)) }
+  })
+  return (point: Coordinate) => {
+    const w = whiten(x.map(row => kernel(point, row)))
+    const latentSd = Math.sqrt(Math.max(0, 1 - dot(w, w)))
+    return channels.map(channel => ({ mean: channel.mean + dot(w, channel.white), sd: latentSd * channel.scale }))
+  }
+}
+
+function normalCdf(x: number): number {
+  // A&S 26.2.17; error below 7.5e-8.
+  const t = 1 / (1 + 0.2316419 * Math.abs(x))
+  const tail = normalPdf(x) * t * (0.319381530 + t * (-0.356563782 +
+    t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
+  return x < 0 ? tail : 1 - tail
+}
+
+function normalPdf(x: number): number {
+  return Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI)
+}
+
+function improvementAt(threshold: number, mean: number, sd: number): number {
+  if (sd < Number.EPSILON) return Math.max(0, mean - threshold)
+  const z = (mean - threshold) / sd
+  return Math.max(0, sd * normalPdf(z) + (mean - threshold) * normalCdf(z))
+}
+
+/** Seek higher quality under the size cap per observed second of search.
+ * Candidate selection does not approve output; measured size and quality still
+ * control final ranking, validation, and publication.
+ */
+export function solveOptimStreamProbe(
+  catalogue: readonly CandidateEncodingParameters[],
+  pending: readonly CandidateEncodingParameters[],
+  attempted: readonly CandidateEncodingParameters[],
+  measured: readonly Observation[],
+  byteRateCap?: number,
+  budget?: OptimStreamTimeBudget,
+): { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number } | undefined {
+  if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
+  const range = new Map<string, [number, number]>()
+  for (const p of catalogue) {
+    const [min, max] = range.get(p.encoder) ?? [p.quality, p.quality]
+    range.set(p.encoder, [Math.min(min, p.quality), Math.max(max, p.quality)])
+  }
+  const coordinate = (point: CandidateEncodingParameters): Coordinate => {
+    const [min, max] = range.get(point.encoder)!
+    return { point, numeric: max === min ? 0.5 : (point.quality - min) / (max - min),
+      categorical: [point.encoder, point.gpuId, point.preset, point.measuredBitDepth, point.measuredRateControlMode],
+      controls: new Set(point.measuredEncoderControl?.split('+')) }
+  }
+  const candidates = pending.map(coordinate)
+  const explored = attempted.map(coordinate)
+  const censored = budget?.censored?.filter(entry => Number.isFinite(entry.waitedMs) && entry.waitedMs > 0 && range.has(entry.point.encoder))
+    .map(entry => ({ point: coordinate(entry.point), waitedMs: entry.waitedMs })) ?? []
+  const availableMs = (point: Coordinate) => budget ? Math.min(budget.remainingMs, budget.candidateMs?.(point.point) ?? budget.remainingMs) : Infinity
+  // A timeout says only that a similar probe didn't finish in the allotted time.
+  // It must not enter the quality, size, or completed-duration training data.
+  const survivalWeight = (point: Coordinate, available: number) => {
+    if (!(available > 0)) return 0
+    let strongest = 0
+    for (const timeout of censored) {
+      if (timeout.waitedMs >= available && timeout.point.point.encoder === point.point.encoder &&
+        timeout.point.point.gpuId === point.point.gpuId) {
+        strongest = Math.max(strongest, Math.exp(-squaredDistance(point, timeout.point) / 2))
+      }
+    }
+    return 1 - strongest
+  }
+  const timed = measured.filter(({ point, probeMs }) => Number.isFinite(point.encodingDurationMs) && point.encodingDurationMs! > 0 &&
+    Number.isFinite(probeMs) && probeMs! > 0)
+  const gap = (point: Coordinate) => explored.length ? explored.reduce((min, x) => Math.min(min, squaredDistance(point, x)), Infinity)
+    : 1 - Math.abs(point.numeric - 0.5)
+  if (!timed.length || byteRateCap === undefined || !Number.isFinite(byteRateCap) || byteRateCap <= 0) {
+    // The user's sole ordering rule applies only to the first probe.
+    const hardware = explored.length ? [] : candidates.filter(({ point }) => point.gpuId !== undefined)
+    const initial = hardware.length ? hardware : candidates
+    let best: Coordinate | undefined, priority = -Infinity
+    for (const point of initial) {
+      const finish = survivalWeight(point, availableMs(point))
+      if (finish === 0) continue
+      const value = gap(point) * finish
+      if (value > priority) { best = point; priority = value }
+    }
+    return best ? { point: best.point } : undefined
+  }
+  const quality = timed.map(({ point }) => point.vmafP5 / 100)
+  const savings = timed.map(({ point }) =>
+    1 - point.outputBytes / point.sampledDurationSeconds / byteRateCap)
+  const incumbent = quality.reduce((best, score, i) => savings[i] >= 0 ? Math.max(best, score) : best, 0)
+  const predict = fitPosterior(timed.map(row => coordinate(row.point)), [
+    quality, savings, timed.map(row => Math.log(row.probeMs! / 1000)),
+  ])
+  let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
+  for (const point of candidates) {
+    const [q, size, cost] = predict(point)
+    const feasible = size.sd < Number.EPSILON ? Number(size.mean >= 0) : normalCdf(size.mean / size.sd)
+    const seconds = Math.exp(cost.mean + cost.sd ** 2 / 2)
+    // Integrate only through the metric maximum; the surrogate itself is unbounded.
+    const available = availableMs(point)
+    const logDeadline = Math.log(available / 1000)
+    const finish = budget ? survivalWeight(point, available) * (cost.sd < Number.EPSILON
+      ? Number(cost.mean <= logDeadline) : normalCdf((logDeadline - cost.mean) / cost.sd)) : 1
+    if (!(finish > 0)) continue
+    const gain = finish * feasible *
+      Math.max(0, improvementAt(incumbent, q.mean, q.sd) - improvementAt(1, q.mean, q.sd)) / seconds
+    const sizeGain = finish * (improvementAt(0, size.mean, size.sd) - improvementAt(1, size.mean, size.sd))
+    if (gain > bestGain || gain === bestGain &&
+      (sizeGain > bestSavings || sizeGain === bestSavings &&
+        (seconds < bestCost || seconds === bestCost && best !== undefined && gap(point) > gap(best)))) {
+      best = point
+      bestGain = gain
+      bestSavings = sizeGain
+      bestCost = seconds
+      bestFinish = finish
+    }
+  }
+  return best ? { point: best.point, gainPerSecond: bestGain, ...(budget ? {
+    completionProbability: bestFinish, expectedProbeMs: bestCost * 1000,
+  } : {}) } : undefined
+}

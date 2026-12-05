@@ -7,6 +7,7 @@ import { buildStreamSelectionPlan } from './StreamSelectionPlan'
 import { APP_CONFIG } from '@main/config'
 import { normalizeAudioCodec, normalizeSubtitleFormat, normalizeVideoCodec } from '../MediaNormalizer'
 import { assertVideoCodecConversion } from './OptimizationCodecPolicy'
+import { assertDolbyVisionVideoEncodingAllowed } from './HdrTranscodingPolicy'
 
 // Main-tier bitrate limits in bits/s: ITU-T H.265 Annex A and AV1 Annex A.
 const MAIN_TIER_BITRATE_LIMITS: Record<string, Record<number, number>> = {
@@ -37,6 +38,7 @@ export function validateTargetTranscodeBitrate(plan: TargetTranscodePlan, analys
 
 export function buildTargetTranscodePlan(analysis: FileAnalysisResult, profile: PlaybackTargetProfile, options: TranscodeOptions): TargetTranscodePlan {
   const video = analysis.video!
+  assertDolbyVisionVideoEncodingAllowed(analysis)
   assertVideoCodecConversion(video?.codec, options.targetCodec)
   const definition = profile.definition
   const streams = buildStreamSelectionPlan(analysis, options)

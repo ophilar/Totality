@@ -16,6 +16,7 @@ import { selectBestAudioTrack } from '@main/providers/utils/ProviderUtils'
 import { reconcileAnalyzedAudioTracks, mapAudioTracksForOptimization } from '@main/services/utils/audioTrackUtils'
 import { buildStreamSelectionPlan, selectSubtitleStreamIndexes } from './transcoding/StreamSelectionPlan'
 import { normalizeVideoCodec } from '@main/services/MediaNormalizer'
+import { FFPROBE_METADATA_VERSION } from './utils/ffprobeParser'
 import { isSameVideoCodec, preservesVideoForSavings } from './transcoding/OptimizationCodecPolicy'
 import { getVideoResolutionTier } from './VideoResolutionTier'
 import { AudioCodecRanker } from './AudioCodecRanker'
@@ -24,6 +25,7 @@ import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
 import type { ShowTranscodeRequest, ShowTranscodePreflight } from './TranscodingService'
+import { getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
 export interface OptimizationAdvice {
   action: 'video_transcode' | 'stream_pruning' | 'already_optimized'
@@ -403,7 +405,7 @@ export class QualityAnalyzer {
         JSON.stringify(episode.sourceAnalysis.optimizationMeasurement) !== JSON.stringify(measurement)) return undefined
     if (episode.targetProfile && JSON.stringify(await db.playbackTargetProfiles.get(episode.targetProfile.id)) !== JSON.stringify(episode.targetProfile)) return undefined
     if (request.options.targetProfileId === undefined && (await db.getSetting(SETTING_KEYS.optimization_default_target_profile_id) || null) !== (episode.targetProfile?.id ?? null)) return undefined
-    if (!result.capabilityFingerprint || result.capabilityFingerprint !== await (await import('./TranscodingService')).getTranscodingService().getCurrentCapabilityFingerprint()) return undefined
+    if (!result.capabilityFingerprint || result.capabilityFingerprint !== await getEncoderCapabilityService().getCurrentCapabilityFingerprint()) return undefined
     const reviewedSelection = episode.options?.streamSelection
     const subtitleTracks = episode.sourceAnalysis.subtitleTracks
     const currentWhitelist = await this.getSubtitleLanguageWhitelist()
@@ -603,8 +605,11 @@ export class QualityAnalyzer {
     // matching only size and mtime can reuse a replaced source incorrectly.
     const identityMatches = cachedAnalysis !== null &&
       await validatePersistedFileAnalysis(cachedAnalysis, filePath, source) === null
+    const metadataNeedsRefresh = cachedAnalysis !== null &&
+      cachedAnalysis.metadataProbeVersion !== FFPROBE_METADATA_VERSION &&
+      normalizeVideoCodec(cachedAnalysis.video?.codec) === 'HEVC' && (cachedAnalysis.video?.bitDepth ?? 10) >= 10
     const analysisIsReusable = Boolean(
-      cachedAnalysis && identityMatches &&
+      cachedAnalysis && identityMatches && !metadataNeedsRefresh &&
       (cachedAnalysis.analysisOptions
         ? cachedAnalysis.analysisOptions.scanBitrate === requestedAnalysisOptions.scanBitrate &&
           cachedAnalysis.analysisOptions.detectVolume === requestedAnalysisOptions.detectVolume &&
@@ -626,7 +631,7 @@ export class QualityAnalyzer {
       }
       analysis = {
         ...analysis,
-        ...(identityMatches ? { optimizationMeasurement: cachedAnalysis?.optimizationMeasurement } : {}),
+        ...(identityMatches && !metadataNeedsRefresh ? { optimizationMeasurement: cachedAnalysis?.optimizationMeasurement } : {}),
         fileAnalysisFingerprint: fileIdentity(source),
         analysisOptions: requestedAnalysisOptions,
       }

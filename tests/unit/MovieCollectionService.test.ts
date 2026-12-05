@@ -1,3 +1,4 @@
+import { lookupCollectionCompleteness } from '../../src/main/services/MovieCollectionCompleteness'
 /**
  * MovieCollectionService Tests
  *
@@ -85,7 +86,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('123', ['1', '2']) // Own 2 of 3
+      const result = await lookupCollectionCompleteness('123', ['1', '2']) // Own 2 of 3
 
       expect(result).not.toBeNull()
       expect(result!.totalMovies).toBe(3)
@@ -104,7 +105,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('456', ['1'])
+      const result = await lookupCollectionCompleteness('456', ['1'])
       expect(result).toBeNull()
     })
 
@@ -119,7 +120,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('789', ['1'])
+      const result = await lookupCollectionCompleteness('789', ['1'])
 
       expect(result).not.toBeNull()
       expect(result!.totalMovies).toBe(2) // Only released movies count
@@ -135,7 +136,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('100', ['1', '2'])
+      const result = await lookupCollectionCompleteness('100', ['1', '2'])
 
       expect(result!.completenessPercentage).toBe(100)
       expect(result!.missingMovies).toHaveLength(0)
@@ -150,7 +151,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('200', [])
+      const result = await lookupCollectionCompleteness('200', [])
 
       expect(result!.completenessPercentage).toBe(0)
       expect(result!.missingMovies).toHaveLength(2)

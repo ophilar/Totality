@@ -65,6 +65,43 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     vi.mocked(getDatabase).mockReturnValue(mockDb)
   })
 
+
+  it('keeps reviewed constant QP distinct from the same number in a manual CQ plan', async () => {
+    const service = getTranscodingService()
+    const source = path.resolve('source.mkv')
+    const analysis = {
+      success: true, filePath: source, fileSizeBytes: 100_000, durationMs: 120_000, container: 'matroska',
+      video: { codec: 'h264', width: 1920, height: 1080, bitDepth: 8, frameRate: 24, hdrFormat: 'SDR' },
+      audioTracks: [], subtitleTracks: [],
+    }
+    const gpu = { id: 'gpu', vendor: 'NVIDIA',
+      encoderDeviceSelector: process.platform === 'win32' ? { kind: 'directx', index: 0 } : { kind: 'nvenc', index: 0 } }
+    const spies = [
+      vi.spyOn(service as any, 'getPlanningAnalysis').mockResolvedValue(analysis),
+      vi.spyOn(service, 'getCapabilities').mockResolvedValue({ gpus: [gpu], deviceEncoders: { gpu: ['nvenc_h265'] }, selectedGpuId: 'gpu' } as any),
+    ]
+    try {
+      const options = { optimizationMode: 'transcode', qualityProfile: 'balanced', encoderPolicy: 'hardware', targetCodec: 'hevc',
+        useGpu: true, gpuId: 'gpu', encoder: 'nvenc_h265', preset: 'p6', crf: 18 } as const
+      const ordinary = await service.getTranscodeParameters(source, options, analysis as any)
+      expect(ordinary.ffmpegArgs.slice(ordinary.ffmpegArgs.indexOf('-rc'), ordinary.ffmpegArgs.indexOf('-rc') + 4)).toEqual(['-rc', 'vbr', '-cq', '18'])
+      const mode = 'nvenc-hevc-constqp' as const
+      const native = { ...options, measuredRateControlMode: mode }
+      const evidence = { encoder: options.encoder, gpuId: 'gpu', preset: 'p6', quality: 18, measuredRateControlMode: mode,
+        vmafMean: 96, vmafP5: 95, cambiMean: 1, outputBytes: 1000, sampledDurationSeconds: 1 }
+      const planned = await service.getTranscodeParameters(source, native, analysis as any, evidence)
+      expect(planned.ffmpegArgs.slice(planned.ffmpegArgs.indexOf('-rc'), planned.ffmpegArgs.indexOf('-rc') + 4)).toEqual(['-rc', 'constqp', '-qp', '18'])
+      await expect(service.getTranscodeParameters(source, native, analysis as any)).rejects.toThrow('requires reviewed')
+      await expect(service.getTranscodeParameters(source, options, analysis as any, evidence)).rejects.toThrow('do not match')
+      const fractional = { ...options, preset: 'p4', crf: 18.5 }
+      const fractionalPlan = await service.getTranscodeParameters(source, fractional, analysis as any, { ...evidence, measuredRateControlMode: undefined, preset: 'p4', quality: 18.5 })
+      expect(fractionalPlan.ffmpegArgs[fractionalPlan.ffmpegArgs.indexOf('-cq') + 1]).toBe('18.5')
+      await expect(service.getTranscodeParameters(source, fractional, analysis as any)).rejects.toThrow('Invalid video quality')
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+  })
+
   it('awaits persisted background records and resumes only requests not already restored in the queue', async () => {
     const request = { sourceId: 'src1', libraryId: 'lib1', seriesTitle: 'Show', seriesIdentityKey: 'show', options: {} }
     const restored = { request, preflightId: 'preflight_existing', batchId: 'batch_existing' }
@@ -99,6 +136,17 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     expect(operation.beginCommit).toHaveBeenCalledOnce()
     expect(mockDb.setSetting).not.toHaveBeenCalled()
     await expect(getTranscodingService().preflightShowTranscode({ ...request, mediaItemId: 102 }, operation)).rejects.toThrow('does not match the recovering request')
+    expect(mockDb.setSetting).not.toHaveBeenCalled()
+  })
+
+  it('keeps an archived comparison review readable but refuses to queue it', async () => {
+    const service = getTranscodingService()
+    const request = { options: { encoderPolicy: 'compare' } }
+    const result = { preflightId: 'archived-comparison', episodes: [] }
+    mockDb.getSetting.mockResolvedValue(JSON.stringify({ request, result }))
+    await expect(service.getShowPreflight(result.preflightId)).resolves.toMatchObject({ request })
+    await expect(service.queueShowTranscode(result.preflightId)).rejects.toThrow('Run a new optimization review')
+    expect(mockAddTasks).not.toHaveBeenCalled()
     expect(mockDb.setSetting).not.toHaveBeenCalled()
   })
 
@@ -169,6 +217,21 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     )
     expect(mockAddTasks).not.toHaveBeenCalled()
   })
+
+  it('rejects a playback-compatible but non-queueable saved preflight at the queue boundary', async () => {
+    const service = getTranscodingService()
+    mockDb.getSetting.mockResolvedValue(JSON.stringify({
+      request: { sourceId: 'src1', libraryId: 'lib1', options: { optimizationMode: 'transcode' } },
+      result: {
+        preflightId: 'quality-review', batchId: 'batch-quality', compatible: true,
+        measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION,
+        episodes: [{ mediaItemId: 101, compatible: true, decisionStatus: 'quality_threshold_unmet', operations: [] }],
+      },
+    }))
+    await expect(service.queueShowTranscode('quality-review')).rejects.toThrow('No episodes have sufficient evidence')
+    expect(mockAddTasks).not.toHaveBeenCalled()
+  })
+
 
   it('requires new measurement before approving or queuing plans from an older measurement method', async () => {
     const service = getTranscodingService()
@@ -335,7 +398,65 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     })
     const fingerprint = createHash('sha256').update('[]').digest('hex')
     expect(result.calibrationFingerprint).toBe(fingerprint)
+    expect(result.measurementModel).toBeUndefined()
     expect(mockDb.setSetting).toHaveBeenCalledWith(expect.any(String), expect.stringContaining(`"calibrationFingerprint":"${fingerprint}"`))
+  })
+
+  it.each([
+    ['hardware', true, true],
+    ['automatic', true, true],
+    ['automatic', false, false],
+  ] as const)('bounds cohort continuation after a quality miss (%s, verified GPU: %s)', async (encoderPolicy, verifiedGpu, continueProbing) => {
+    const service = getTranscodingService() as any
+    const sourcePath = path.resolve('src/main/services/TranscodingService.ts')
+    const stat = await fs.stat(sourcePath)
+    const { fileIdentity } = await import('@main/services/utils/FileIdentity')
+    const { MeasuredQualityError } = await import('@main/services/MeasuredOptimizationPolicy')
+    const { getQualityAnalyzer } = await import('@main/services/QualityAnalyzer')
+    const episodes = [101, 102, 103].map((id, index) => ({
+      id, type: 'episode', title: String(id), season_number: 1, episode_number: index + 1,
+      source_id: 'src1', library_id: 'lib1', series_identity_key: 'show', file_path: sourcePath,
+    }))
+    mockDb.getMediaItems = vi.fn().mockReturnValue(episodes)
+    mockDb.media.updateDeepAnalysisByPath = vi.fn()
+    mockDb.media.upsertQualityScore = vi.fn()
+    const analyzer = getQualityAnalyzer()
+    const spies = [
+      vi.spyOn(service, 'assertAuthorizedItem').mockResolvedValue(undefined),
+      vi.spyOn(service, 'pruneMeasuredSamples').mockResolvedValue(undefined),
+      vi.spyOn(analyzer, 'analyzeMediaItem').mockResolvedValue({} as any),
+      vi.spyOn(service, 'loadOptimizationCalibration').mockResolvedValue([]),
+      vi.spyOn(service, 'getCapabilities').mockResolvedValue({ gpus: verifiedGpu ? [{ id: 'gpu', vendor: 'NVIDIA' }] : [], deviceEncoders: verifiedGpu ? { gpu: ['nvenc_h265'] } : {} }),
+      vi.spyOn(service, 'getCurrentCapabilityFingerprint').mockResolvedValue('gpu'),
+      vi.spyOn(service.capabilityService, 'getCapabilitySnapshotFingerprint').mockReturnValue('gpu'),
+      vi.spyOn(service.measuredOptimizationService, 'getMeasurementFingerprint').mockResolvedValue('mock'),
+      vi.spyOn(service, 'getCachedMeasurement').mockResolvedValue(undefined),
+      vi.spyOn(analyzer, 'getOptimizationAdvice').mockResolvedValue({ action: 'video_transcode' } as any),
+      vi.spyOn(analyzer, 'analyzeMediaItemFileEvidence').mockImplementation(async item => ({ analysis: {
+        success: true, filePath: item.file_path, fileSizeBytes: stat.size,
+        fileAnalysisFingerprint: fileIdentity(stat), container: 'matroska', durationMs: 120000,
+        video: { codec: 'h264', width: 1920, height: 1080, bitDepth: 8, frameRate: 24, hdrFormat: 'SDR', bitrateKbps: 4000 },
+        audioTracks: [], subtitleTracks: [],
+      } } as any)),
+    ]
+    const select = vi.spyOn(service, 'selectMeasuredParameters')
+      .mockRejectedValueOnce(new MeasuredQualityError('below quality', 'quality_threshold_unmet'))
+      .mockRejectedValueOnce(new MeasuredQualityError('no savings', 'no_positive_savings'))
+    try {
+      const result = await service.preflightShowTranscode({
+        sourceId: 'src1', libraryId: 'lib1', seriesTitle: 'Show', seriesIdentityKey: 'show',
+        representativeMediaItemId: 101,
+        options: { targetProfileId: null, optimizationMode: 'transcode', targetCodec: 'hevc', qualityProfile: 'balanced', encoderPolicy },
+      })
+      expect(result.episodes.map((plan: any) => [plan.mediaItemId, plan.decisionStatus])).toEqual([
+        [101, 'quality_threshold_unmet'], [102, continueProbing ? 'no_positive_savings' : 'insufficient_evidence'], [103, 'insufficient_evidence'],
+      ])
+      expect(select).toHaveBeenCalledTimes(continueProbing ? 2 : 1)
+      expect(mockAddTasks).not.toHaveBeenCalled()
+    } finally {
+      select.mockRestore()
+      for (const spy of spies) spy.mockRestore()
+    }
   })
 
   it('accepts an explicitly selected representative episode for a show preflight', () => {

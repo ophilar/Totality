@@ -1,8 +1,148 @@
+import type { OptimizationEncoderPolicy } from '../../../shared/optimizationEncoderPolicies'
 import type { APP_CONFIG } from '@main/config'
 import type { GpuInfo } from '../utils/GpuDetector'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { getHardwareEncoder } from '../TranscodingCapabilities'
 import { OPTIMIZATION_VIDEO_CODECS, getOptimizationVideoCodec, playbackProfileSupportsOptimizationCodec, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
+
+export const OPTIMSTREAM_ENCODER_CONTROLS = {
+  'lookahead-off': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-rc-lookahead', value: '0', conflictGroup: undefined },
+  'temporal-aq-off': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-temporal-aq', value: '0', conflictGroup: undefined },
+  'spatial-aq-on': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-spatial-aq', value: '1', conflictGroup: undefined },
+  'b-refs-off': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-b_ref_mode', value: 'disabled', conflictGroup: undefined },
+  'multipass-qres': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-multipass', value: 'qres', conflictGroup: 'multipass' },
+  'multipass-fullres': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-multipass', value: 'fullres', conflictGroup: 'multipass' },
+  'aq-4': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-aq-strength', value: '4', conflictGroup: undefined, probeOnDemand: true, paired: ['-spatial-aq', '1'] },
+  'aq-12': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-aq-strength', value: '12', conflictGroup: undefined, probeOnDemand: true, paired: ['-spatial-aq', '1'] },
+  'lookahead-16': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-rc-lookahead', value: '16', conflictGroup: undefined, probeOnDemand: true },
+  'lookahead-32': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-rc-lookahead', value: '32', conflictGroup: undefined, probeOnDemand: true },
+  'lookahead-level-0': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-lookahead_level', value: '0', conflictGroup: undefined, probeOnDemand: true, paired: ['-rc-lookahead', '32'] },
+  'lookahead-level-3': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-lookahead_level', value: '3', conflictGroup: undefined, probeOnDemand: true, paired: ['-rc-lookahead', '32'] },
+  'gop-120': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-g', value: '120', conflictGroup: undefined, probeOnDemand: true },
+  'gop-240': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-g', value: '240', conflictGroup: undefined, probeOnDemand: true },
+  'b-frames-0': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-bf', value: '0', conflictGroup: undefined, probeOnDemand: true, paired: ['-b_ref_mode', 'disabled'] },
+  'b-frames-3': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-bf', value: '3', conflictGroup: undefined, probeOnDemand: true },
+  'b-refs-middle': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-b_ref_mode', value: 'middle', conflictGroup: undefined, probeOnDemand: true, paired: ['-bf', '3'] },
+  'weighted-prediction-on': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-weighted_pred', value: '1', conflictGroup: undefined, probeOnDemand: true, paired: ['-bf', '0'] },
+  'temporal-filter-off': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-tf_level', value: '0', conflictGroup: undefined, probeOnDemand: true },
+  'temporal-filter-4': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-tf_level', value: '4', conflictGroup: undefined, probeOnDemand: true, paired: ['-bf', '4'] },
+  'svt-grain-8': { encoders: ['svt_av1'], flag: '-svtav1-params', value: 'tune=0:film-grain=8', conflictGroup: undefined },
+} as const
+export type SingleMeasuredEncoderControl = keyof typeof OPTIMSTREAM_ENCODER_CONTROLS
+export type MeasuredEncoderControl = SingleMeasuredEncoderControl | `${SingleMeasuredEncoderControl}+${string}`
+const MEASURED_CONTROL_ORDER = Object.keys(OPTIMSTREAM_ENCODER_CONTROLS) as SingleMeasuredEncoderControl[]
+const MEASURED_CONTROL_ORDER_INDEX = new Map(MEASURED_CONTROL_ORDER.map((control, index) => [control, index]))
+
+function measuredControlSpec(control: string): (typeof OPTIMSTREAM_ENCODER_CONTROLS)[SingleMeasuredEncoderControl] {
+  if (!Object.prototype.hasOwnProperty.call(OPTIMSTREAM_ENCODER_CONTROLS, control)) throw new Error(`Unsupported measured encoder control: ${control}`)
+  return OPTIMSTREAM_ENCODER_CONTROLS[control as SingleMeasuredEncoderControl]
+}
+
+function measuredControlArguments(spec: ReturnType<typeof measuredControlSpec>): readonly (readonly [string, string])[] {
+  const primary = [spec.flag, spec.value] as const
+  return 'paired' in spec ? [primary, spec.paired] : [primary]
+}
+
+export function measuredEncoderControlNeedsProbe(control: string): boolean {
+  return control.includes('+') || parseMeasuredEncoderControl(control).some(part => 'probeOnDemand' in measuredControlSpec(part))
+}
+
+export function parseMeasuredEncoderControl(control: string, encoder?: string): SingleMeasuredEncoderControl[] {
+  if (typeof control !== 'string' || control.length === 0) throw new Error('Measured encoder control is empty')
+  const parts = control.split('+')
+  if (parts.some(part => part.length === 0 || part.trim() !== part)) throw new Error(`Invalid measured encoder control: ${control}`)
+  const seen = new Set<string>()
+  for (const part of parts) {
+    measuredControlSpec(part)
+    if (seen.has(part)) throw new Error(`Duplicate measured encoder control: ${part}`)
+    seen.add(part)
+  }
+  const sorted = [...parts].sort((a, b) => MEASURED_CONTROL_ORDER_INDEX.get(a as SingleMeasuredEncoderControl)! - MEASURED_CONTROL_ORDER_INDEX.get(b as SingleMeasuredEncoderControl)!) as SingleMeasuredEncoderControl[]
+  if (parts.length > 1 && sorted.join('+') !== control) throw new Error(`Non-canonical measured encoder control: ${control}`)
+  const flags = new Map<string, string>()
+  const groups = new Map<string, string>()
+  for (const part of sorted) {
+    const spec = measuredControlSpec(part)
+    if (encoder && !(spec.encoders as readonly string[]).includes(encoder)) throw new Error('Measured encoder control is incompatible with the selected encoder')
+    for (const [flag, value] of measuredControlArguments(spec)) {
+      const previous = flags.get(flag)
+      if (previous !== undefined && previous !== value) throw new Error(`Conflicting measured encoder controls for ${flag}`)
+      if (previous === value) throw new Error(`Redundant measured encoder controls for ${flag}`)
+      flags.set(flag, value)
+    }
+    if (spec.conflictGroup) {
+      const previousGroup = groups.get(spec.conflictGroup)
+      if (previousGroup !== undefined && previousGroup !== spec.value) throw new Error(`Conflicting measured encoder controls in ${spec.conflictGroup}`)
+      groups.set(spec.conflictGroup, spec.value)
+    }
+  }
+  return sorted
+}
+
+export function canonicalMeasuredEncoderControl(controls: readonly string[], encoder?: string): MeasuredEncoderControl | undefined {
+  if (controls.length === 0) return undefined
+  const singles = controls.flatMap(control => parseMeasuredEncoderControl(control, encoder))
+  const ordered = [...new Set(singles)].sort((a, b) => MEASURED_CONTROL_ORDER_INDEX.get(a)! - MEASURED_CONTROL_ORDER_INDEX.get(b)!)
+  return parseMeasuredEncoderControl(ordered.join('+'), encoder).join('+') as MeasuredEncoderControl
+}
+
+export function enumerateMeasuredEncoderControlCombinations(encoder: string, verifiedControls: readonly string[], maxControls = 2): MeasuredEncoderControl[] {
+  if (!Number.isInteger(maxControls) || maxControls < 1) throw new Error('maxControls must be a positive integer')
+  const singles = verifiedControls.map(control => parseMeasuredEncoderControl(control, encoder)).flat()
+  const unique = [...new Set(singles)].sort((a, b) => MEASURED_CONTROL_ORDER_INDEX.get(a)! - MEASURED_CONTROL_ORDER_INDEX.get(b)!)
+  const result: MeasuredEncoderControl[] = []
+  const choose = (start: number, selected: SingleMeasuredEncoderControl[]): void => {
+    if (selected.length > 0) {
+      const candidate = selected.join('+') as MeasuredEncoderControl
+      try {
+        parseMeasuredEncoderControl(candidate, encoder)
+        result.push(candidate)
+      } catch {
+        // A conflicting subset is not a candidate, but its extensions may
+        // still be valid when a future catalogue adds another axis.
+      }
+    }
+    if (selected.length >= maxControls) return
+    for (let index = start; index < unique.length; index += 1) {
+      const next = [...selected, unique[index]]
+      // Extend the axes without multiplying the entire pre-existing cross-product.
+      if (next.length > 2 && next.some(part => 'probeOnDemand' in measuredControlSpec(part))) continue
+      choose(index + 1, next)
+    }
+  }
+  choose(0, [])
+  return result
+}
+
+export function applyMeasuredEncoderControl(args: string[], encoder: string | undefined, control?: MeasuredEncoderControl): void {
+  if (!control) return
+  if (!encoder) throw new Error('Measured encoder control requires a selected encoder')
+  for (const single of parseMeasuredEncoderControl(control, encoder)) {
+    for (const [flag, value] of measuredControlArguments(measuredControlSpec(single))) {
+      const old = args.indexOf(flag)
+      if (old >= 0) {
+        if (old + 1 >= args.length) throw new Error(`Missing value for ${flag}`)
+        args[old + 1] = value
+      } else args.splice(args.length - 1, 0, flag, value)
+    }
+  }
+}
+
+export type MeasuredRateControlMode = 'nvenc-hevc-constqp'
+
+// Only native positive QPs actually exercised by the Storos NVENC p6 controls.
+export const NVENC_HEVC_CONSTQP = { preset: 'p6', qualities: [14, 18, 20, 22] } as const
+
+/** Declared OptimStream resolution, not an encoder precision claim. The FFmpeg
+ * options for x265 CRF and NVENC VBR CQ accept fractions; the rest remain discrete. */
+export function optimStreamUsesNvenc(encoder: string): boolean {
+  return encoder === getHardwareEncoder('NVIDIA', 'hevc') || encoder === getHardwareEncoder('NVIDIA', 'av1')
+}
+
+export function optimStreamQualityStep(encoder: string, mode?: MeasuredRateControlMode): number {
+  if (mode) return 1
+  return encoder === getOptimizationVideoCodec('hevc').softwareEncoder || optimStreamUsesNvenc(encoder) ? 0.5 : 1
+}
 
 /** Only these hardware families have a validated measured-quality search domain.
  * Encoder names live exclusively in TranscodingCapabilities; software encoder
@@ -62,7 +202,7 @@ export interface OptimizationEncoderAvailability {
   gpus: readonly Pick<GpuInfo, 'id' | 'vendor'>[]
   deviceEncoders: Readonly<Record<string, readonly string[]>>
   selectedGpuId?: string | null
-  encoderPolicy?: 'automatic' | 'hardware' | 'software' | 'compare' | ''
+  encoderPolicy?: OptimizationEncoderPolicy | ''
   playbackCodecs?: readonly string[]
   playbackPolicy?: string
 }
@@ -99,7 +239,6 @@ export function supportedOptimizationCodecs(input: OptimizationEncoderAvailabili
     const encoders = availableOptimizationEncoders(codec, input)
     if (input.encoderPolicy === 'software') return encoders.software
     if (input.encoderPolicy === 'hardware') return encoders.selectedHardware
-    if (input.encoderPolicy === 'compare') return encoders.software && encoders.selectedHardware
     return encoders.software || encoders.hardware
   })
 }
@@ -119,7 +258,6 @@ export function unsupportedOptimizationCodecReason(
   if (!input.capabilitiesLoaded) return 'Checking encoder support.'
   const label = getOptimizationVideoCodec(codec).shortLabel
   if (input.encoderPolicy === 'software') return `Software encoding for ${label} is unavailable.`
-  if (input.encoderPolicy === 'compare') return `Comparison requires verified software encoding and a selected GPU supporting ${label}.`
   if (input.encoderPolicy === 'hardware') return input.selectedGpuName
     ? `${input.selectedGpuName} cannot encode ${label} with validated measured optimization.`
     : `Choose a GPU with validated ${label} encoding support.`

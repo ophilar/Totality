@@ -1,4 +1,5 @@
 
+import type { OptimizationEncoderPolicy } from '../../../shared/optimizationEncoderPolicies'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { GpuEncoderDeviceSelector } from '../utils/GpuDetector'
 
@@ -18,6 +19,9 @@ export interface TranscodeOptions {
   useGpu?: boolean
   encoder?: string
   crf?: number
+  measuredRateControlMode?: import('./OptimizationEncoderPolicy').MeasuredRateControlMode
+  measuredEncoderControl?: import('./OptimizationEncoderPolicy').MeasuredEncoderControl
+  measuredBitDepth?: 8 | 10
   preset?: string
   customArgs?: string
   gpuId?: string
@@ -27,7 +31,7 @@ export interface TranscodeOptions {
   maxOutputBytes?: number
   optimizationMode?: 'smart' | 'remux_only' | 'transcode'
   qualityProfile?: 'transparent' | 'balanced' | 'maximum_savings'
-  encoderPolicy?: 'automatic' | 'hardware' | 'software' | 'compare'
+  encoderPolicy?: OptimizationEncoderPolicy
   targetProfileId?: string | null
   targetContainer?: 'mkv' | 'mp4'
   targetContainerSelection?: 'automatic' | 'user-selected'

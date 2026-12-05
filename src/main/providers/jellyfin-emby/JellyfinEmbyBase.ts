@@ -14,6 +14,7 @@ import { fetchJSON, fetchResponse, fetchWithTimeout, buildUrl } from '../../serv
 import { getDatabase } from '../../database/getDatabase'
 import { getQualityAnalyzer } from '../../services/QualityAnalyzer'
 import { getTMDBService } from '../../services/TMDBService'
+import { lookupCollectionCompleteness } from '../../services/MovieCollectionCompleteness'
 import {
   normalizeVideoCodec,
   normalizeAudioCodec,
@@ -845,9 +846,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
             // If we have a TMDB collection ID (direct or derived), look up full membership
             if (resolvedTmdbCollectionId) {
               try {
-                const { getMovieCollectionService } = await import('../../services/MovieCollectionService')
-                const collectionService = getMovieCollectionService()
-                const result = await collectionService.lookupCollectionCompleteness(
+                const result = await lookupCollectionCompleteness(
                   resolvedTmdbCollectionId,
                   ownedTmdbIds,
                 )

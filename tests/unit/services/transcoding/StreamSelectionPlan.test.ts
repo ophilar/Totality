@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { appendStreamMappingArgs, buildStreamSelectionPlan, getPlannedAudioStreams } from '../../../../src/main/services/transcoding/StreamSelectionPlan'
+import { verifyPlannedStreams } from '../../../../src/main/services/transcoding/VerifyPlannedStreams'
 import type { FileAnalysisResult } from '../../../../src/main/services/MediaFileAnalyzer'
 
 const analysis = {
@@ -106,6 +107,27 @@ describe('buildStreamSelectionPlan', () => {
     }).defaultSubtitle).toBe(5)
   })
 
+  it('edits only the default subtitle disposition on retained streams', () => {
+    const args: string[] = []
+    appendStreamMappingArgs(args, analysis, {
+      streamSelection: { audio: 'all', subtitle: 'all', defaultSubtitle: { language: 'heb' } }
+    })
+    expect(args.slice(-8)).toEqual([
+      '-disposition:s:0', '-default', '-disposition:s:1', '+default',
+      '-disposition:s:2', '-default', '-disposition:s:3', '-default',
+    ])
+  })
+
+  it('preserves an explicitly absent source subtitle default instead of letting FFmpeg add one', () => {
+    const args: string[] = []
+    const noDefault = { ...analysis, subtitleTracks: analysis.subtitleTracks.map(track => ({ ...track, isDefault: false })) }
+    appendStreamMappingArgs(args, noDefault, {})
+    expect(args.slice(-8)).toEqual([
+      '-disposition:s:0', '-default', '-disposition:s:1', '-default',
+      '-disposition:s:2', '-default', '-disposition:s:3', '-default',
+    ])
+  })
+
   it('rejects a requested audio stream that does not exist in the analyzed inventory', () => {
     const noProtectedAnalysis: FileAnalysisResult = {
       ...analysis,
@@ -190,5 +212,20 @@ describe('buildStreamSelectionPlan', () => {
     })
 
     expect(plan.subtitleStreamIndexes).toEqual([])
+  })
+})
+
+describe('published subtitle default disposition', () => {
+  it.each(['preserve', 'none', 'jpn'] as const)('enforces the retained default against %s', choice => {
+    const options = { streamSelection: { audio: 'all' as const, subtitle: 'all' as const,
+      defaultSubtitle: choice === 'jpn' ? { language: choice } : choice } }
+    const expected = { ...analysis, subtitleTracks: analysis.subtitleTracks.map(track => ({
+      ...track, isDefault: choice === 'preserve' ? track.isDefault : choice === 'jpn' && track.language === choice,
+    })) }
+    expect(() => verifyPlannedStreams(analysis, expected, options, { encoder: 'copy' })).not.toThrow()
+    const wrong = { ...expected, subtitleTracks: expected.subtitleTracks.map((track, index) => ({
+      ...track, isDefault: index === 0 ? !track.isDefault : track.isDefault,
+    })) }
+    expect(() => verifyPlannedStreams(analysis, wrong, options, { encoder: 'copy' })).toThrow(/subtitle stream .*default disposition/i)
   })
 })
