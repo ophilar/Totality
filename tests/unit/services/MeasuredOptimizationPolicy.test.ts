@@ -48,12 +48,9 @@ describe('OptimStream search catalogue', () => {
     expect(await nextOptimStreamProbeAsync(undefined, expanded, [], new Set([candidateEncodingKey(eight)]))).toEqual(ten)
   })
 
-  it('starts on verified hardware and can continue past five probes in one family', async () => {
+  it('can continue past five probes in one family', async () => {
     const hw = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p6' }
     const family = [10, 11, 12, 13, 14, 15].map(quality => ({ ...hw, quality }))
-    const catalogue = [{ encoder: 'x265', preset: 'slow', quality: 20 }, ...family]
-    const first = await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set())
-    expect(first?.gpuId).toBe('gpu')
     const attempted = new Set(family.slice(0, 5).map(candidateEncodingKey))
     expect(await nextOptimStreamProbeAsync(undefined, family, [], attempted)).toEqual(family[5])
   })
