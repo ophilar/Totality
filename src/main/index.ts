@@ -5,6 +5,10 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as os from 'os'
 import * as fs from 'fs'
+import { configureDisposableAcceptance } from './services/transcoding/DisposableAcceptanceProfile'
+import { configureAcceptanceEncoderPolicy } from './services/transcoding/AppEncoderCapabilityService'
+
+configureAcceptanceEncoderPolicy(configureDisposableAcceptance(app))
 
 
 // Disable Chromium SUID sandbox on Linux. AppImage packages cannot set root

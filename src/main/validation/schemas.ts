@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod'
+import { OPTIMIZATION_ENCODER_POLICIES } from '../../shared/optimizationEncoderPolicies'
 import { PROVIDER_TYPES, WISHLIST_MEDIA_TYPES, WISHLIST_REASONS, WISHLIST_STATUSES } from '../types/database'
 import { MEDIA_ITEM_SORT_FIELDS, TV_SHOW_SORT_FIELDS } from '../../shared/librarySortFields'
 
@@ -535,7 +536,7 @@ export const TranscodeOptionsSchema = z.object({
   transcodingEngine: z.literal('ffmpeg').optional(),
   optimizationMode: z.enum(['smart', 'remux_only', 'transcode']).optional(),
   qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']).optional(),
-  encoderPolicy: z.enum(['automatic', 'hardware', 'software', 'compare']).optional(),
+  encoderPolicy: z.enum(OPTIMIZATION_ENCODER_POLICIES).optional(),
   targetProfileId: z.string().min(1).nullable().optional(),
   targetContainer: z.enum(['mkv', 'mp4']).optional(),
   targetContainerSelection: z.enum(['automatic', 'user-selected']).optional(),

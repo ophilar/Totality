@@ -3,6 +3,8 @@ import type { FileAnalysisResult } from '../../../../src/main/services/MediaFile
 import { AmdCommandBuilder } from '../../../../src/main/services/transcoding/AmdCommandBuilder'
 import { AppleCommandBuilder } from '../../../../src/main/services/transcoding/AppleCommandBuilder'
 import { IntelCommandBuilder } from '../../../../src/main/services/transcoding/IntelCommandBuilder'
+import { TranscodeCommandFactory } from '../../../../src/main/services/transcoding/TranscodeCommandFactory'
+import { buildMeasuredCandidateArgs } from '../../../../src/main/services/MeasuredOptimizationService'
 import { NvidiaCommandBuilder } from '../../../../src/main/services/transcoding/NvidiaCommandBuilder'
 import { SoftwareCommandBuilder } from '../../../../src/main/services/transcoding/SoftwareCommandBuilder'
 import type { TargetTranscodePlan } from '../../../../src/main/services/transcoding/TargetTranscodePlan'
@@ -46,6 +48,44 @@ const builders: Array<[string, ITranscodeCommandBuilder, string, TranscodeOption
   ...(process.platform === 'win32' ? [['AMD', new AmdCommandBuilder(), 'hevc_amf', { kind: 'directx', index: 0 }] as [string, ITranscodeCommandBuilder, string, NonNullable<TranscodeOptions['gpuDeviceSelector']>]] : []),
   ['software', new SoftwareCommandBuilder(), 'x265']
 ]
+
+it.runIf(process.platform === 'win32' || process.platform === 'linux')('keeps the selected NVENC constant QP in the generated command, not CQ', () => {
+  const options: TranscodeOptions = {
+    encoder: 'nvenc_h265', targetCodec: 'hevc', preset: 'p6', crf: 14, useGpu: true,
+    gpuDeviceSelector: process.platform === 'win32' ? { kind: 'directx', index: 0 } : { kind: 'nvenc', index: 0 },
+  }
+  const builder = new NvidiaCommandBuilder()
+  const cq = builder.buildFFmpegArgs('source.mkv', 'selected.mkv', options, analysis)
+  expect(cq.slice(cq.indexOf('-rc'), cq.indexOf('-rc') + 4)).toEqual(['-rc', 'vbr', '-cq', '14'])
+  const selected = { ...options, measuredRateControlMode: 'nvenc-hevc-constqp' as const }
+  const qp = TranscodeCommandFactory.buildCommandTemplate('NVIDIA', selected, analysis, '.mkv')
+  const argsForProbe = buildMeasuredCandidateArgs(qp, process.platform === 'win32' ? 'C:\source.mkv' : '/source.mkv', 'sample.mkv', { startSeconds: 1, durationSeconds: 1 })
+  expect(argsForProbe.slice(argsForProbe.indexOf('-rc'), argsForProbe.indexOf('-rc') + 4)).toEqual(['-rc', 'constqp', '-qp', '14'])
+  expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, selected, analysis, '.mkv')).toThrow('verified NVIDIA HEVC')
+  expect(qp.slice(qp.indexOf('-rc'), qp.indexOf('-rc') + 4)).toEqual(['-rc', 'constqp', '-qp', '14'])
+  expect(qp).not.toContain('-cq')
+  expect(() => builder.buildFFmpegArgs('source.mkv', 'selected.mkv', { ...selected, targetCodec: 'av1' }, analysis)).toThrow('verified HEVC')
+  expect(() => builder.buildFFmpegArgs('source.mkv', 'selected.mkv', { ...selected, crf: 12 }, analysis)).toThrow('verified HEVC')
+  expect(() => builder.buildFFmpegArgs('source.mkv', 'selected.mkv', { ...selected, targetConversion }, analysis)).toThrow('verified HEVC')
+})
+
+it.runIf(process.platform === 'win32' || process.platform === 'linux')('maps one verified NVENC control into the measured command without changing the baseline', () => {
+  const options: TranscodeOptions = { encoder: 'nvenc_h265', targetCodec: 'hevc', preset: 'p5', crf: 20, useGpu: true,
+    gpuDeviceSelector: process.platform === 'win32' ? { kind: 'directx', index: 0 } : { kind: 'nvenc', index: 0 } }
+  const template = (extra: TranscodeOptions) => TranscodeCommandFactory.buildCommandTemplate('NVIDIA', { ...options, ...extra }, analysis, '.mkv')
+  const flag = (args: string[], name: string) => args[args.indexOf(name) + 1]
+  expect(flag(template({}), '-rc-lookahead')).toBe('32')
+  expect(flag(template({ measuredEncoderControl: 'lookahead-off' }), '-rc-lookahead')).toBe('0')
+  expect(flag(template({ measuredEncoderControl: 'temporal-aq-off' }), '-temporal-aq')).toBe('0')
+  expect(flag(template({ measuredEncoderControl: 'spatial-aq-on' }), '-spatial-aq')).toBe('1')
+  expect(flag(template({ measuredEncoderControl: 'b-refs-off' }), '-b_ref_mode')).toBe('disabled')
+  expect(() => template({ measuredEncoderControl: 'svt-grain-8' })).toThrow('incompatible')
+  expect(() => template({ measuredBitDepth: 8, targetConversion })).toThrow('conflicts')
+  const svt = TranscodeCommandFactory.buildCommandTemplate(undefined, { encoder: 'svt_av1', targetCodec: 'av1',
+    measuredEncoderControl: 'svt-grain-8', measuredBitDepth: 8 }, analysis, '.mkv')
+  expect(flag(svt, '-svtav1-params')).toBe('tune=0:film-grain=8')
+  expect(flag(svt, '-pix_fmt')).toBe('yuv420p')
+})
 
 describe('target conversion command parity', () => {
   it.each(builders)('%s applies the measured target plan to its output command', (_vendor, builder, encoder, gpuDeviceSelector) => {

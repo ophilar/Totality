@@ -1,3 +1,4 @@
+import { TranscodeCommandFactory } from '../../../src/main/services/transcoding/TranscodeCommandFactory'
 import { describe, expect, it } from 'vitest'
 import { parseFFprobeOutput, type FFprobeOutput } from '../../../src/main/services/utils/ffprobeParser'
 
@@ -31,6 +32,22 @@ describe('shared FFprobe parser', () => {
     expect(result.audioTracks.map(track => track.hasObjectAudio)).toEqual([true, false])
     expect(result.embeddedArtwork).toEqual({ hasArtwork: true, mimeType: 'image/png', streamIndex: 3 })
   })
+
+  it('recognizes FFprobe DOVI and refuses an encode without an explicit conversion', () => {
+    const result = parseFFprobeOutput('episode.mp4', {
+      format,
+      streams: [
+        { index: 0, codec_type: 'video', codec_name: 'hevc', pix_fmt: 'yuv420p10le', width: 3840, height: 1920,
+          side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile: 5, dv_bl_signal_compatibility_id: 0 }] },
+      ],
+    })
+    expect(result.video).toMatchObject({ hdrFormat: 'Dolby Vision', dolbyVisionProfile: 5 })
+    const encoding = () => TranscodeCommandFactory.buildCommandTemplate(undefined, { targetCodec: 'av1', encoder: 'svt_av1' }, result, '.mkv')
+    expect(encoding).toThrow('Dolby Vision Profile 5 transcoding is not supported')
+    expect(TranscodeCommandFactory.buildCommandTemplate(undefined, { optimizationMode: 'remux_only' }, result, '.mp4'))
+      .toContain('dvh1')
+  })
+
 
   it('recognizes explicit DTS-X profiles and preserves stream bitrate and subtitle evidence', () => {
     const result = parseFFprobeOutput('episode.mkv', {

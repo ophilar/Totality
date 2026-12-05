@@ -7,13 +7,23 @@ export function hdrLabel(analysis: FileAnalysisResult): string {
   return format
 }
 
+/** Profile 5 may only be kept or stream-copied. Unknown profiles cannot encode. */
+export function assertDolbyVisionVideoEncodingAllowed(analysis: FileAnalysisResult): void {
+  if (analysis.video?.hdrFormat?.toLowerCase() !== 'dolby vision') return
+  const profile = analysis.video.dolbyVisionProfile
+  if (profile === 5) throw new Error('Dolby Vision Profile 5 transcoding is not supported; keep it or use verified stream copy.')
+  if (!Number.isInteger(profile) || !profile || profile < 0) {
+    throw new Error('Dolby Vision transcoding is not supported without a verified source profile.')
+  }
+}
+
 export function validateHdrTranscode(analysis: FileAnalysisResult, options: TranscodeOptions = {}): void {
+  if (options.optimizationMode === 'remux_only' || options.encoder === 'remux' || options.encoder === 'copy') return
+  assertDolbyVisionVideoEncodingAllowed(analysis)
   if (options.targetConversion) return
   const hdrFormat = analysis.video?.hdrFormat?.toLowerCase()
   if (hdrFormat === 'dolby vision' || hdrFormat === 'hdr10+') {
-    if (options.optimizationMode !== 'remux_only' && options.encoder !== 'remux' && options.encoder !== 'copy') {
-      throw new Error(`${analysis.video?.hdrFormat} transcoding is not supported because dynamic HDR metadata cannot be preserved unless converted or remuxed.`)
-    }
+    throw new Error(`${analysis.video?.hdrFormat} transcoding is not supported because dynamic HDR metadata cannot be preserved unless converted or remuxed.`)
   }
 }
 

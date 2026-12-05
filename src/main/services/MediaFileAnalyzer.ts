@@ -20,9 +20,10 @@ import * as https from 'https'
 import { app } from 'electron'
 import { createWriteStream, mkdirSync, readFileSync } from 'fs'
 import { pipeline } from 'stream/promises'
-import { StreamByteAccumulator } from './transcoding/StreamByteAccounting'
+import { scanFFprobePacketMetrics } from './utils/ffprobePacketScanner'
 import { PathUtils } from './utils/PathUtils'
 import { probeFileMetadata } from './utils/ffprobeMetadataRunner'
+import { probeGeneratedVideoPacketIdentity, type VideoPacketIdentity } from './utils/ffprobeVideoPacketIdentity'
 
 // Analyzed result types
 export interface AnalyzedVideoStream {
@@ -96,6 +97,7 @@ export interface EmbeddedMetadataTags {
 }
 
 export interface FileAnalysisResult {
+  metadataProbeVersion?: number
   optimizationMeasurement?: {
     preflightId: string
     cacheKey: string
@@ -806,47 +808,7 @@ export class MediaFileAnalyzer {
     if (!this.ffprobePath) await this.isAvailable()
     const ffprobeCommand = this.ffprobePath || 'ffprobe'
 
-    return new Promise((resolve, reject) => {
-      const args = [
-        '-v', 'error',
-        ...(videoStreamIndex === 'first' ? ['-select_streams', 'v:0'] : []),
-        '-show_entries', 'packet=stream_index,size,pts,duration,duration_time:packet_side_data=',
-        '-of', 'compact=p=1:nk=0',
-        sanitizedPath,
-      ]
-
-      const proc = spawn(ffprobeCommand, args, { stdio: ['ignore', 'pipe', 'pipe'], signal })
-      const packetAccumulator = new StreamByteAccumulator(videoStreamIndex)
-      let stderr = ''
-      let outputError: unknown
-
-      proc.stdout.on('data', (data) => {
-        if (outputError) return
-        try {
-          packetAccumulator.write(data.toString())
-        } catch (error) {
-          outputError = error
-          proc.kill()
-        }
-      })
-
-      proc.stderr.on('data', (data) => {
-        stderr += data.toString()
-      })
-
-      proc.on('close', (code, signal) => {
-        if (outputError) return reject(outputError)
-        if (code === 0) {
-          resolve(packetAccumulator.finishWithBitrate())
-        } else {
-          reject(new Error(stderr || `FFprobe packet analysis exited with code ${code ?? `signal ${signal}`}`))
-        }
-      })
-
-      proc.on('error', (err) => {
-        reject(new Error(`Failed to spawn FFprobe: ${err.message}`))
-      })
-    })
+    return scanFFprobePacketMetrics(ffprobeCommand, sanitizedPath, { videoStreamIndex, signal, suppressWarnings: true })
   }
 
   /**
@@ -972,6 +934,13 @@ export class MediaFileAnalyzer {
   /**
    * Get the current FFprobe path (for worker initialization)
    */
+  /** Optional exact packet identity for bounded, generated optimization samples. */
+  async getGeneratedSampleVideoPacketIdentity(samplePath: string, sampleDirectory: string, signal?: AbortSignal): Promise<VideoPacketIdentity | undefined> {
+    signal?.throwIfAborted()
+    if (!this.ffprobePath) return undefined
+    return probeGeneratedVideoPacketIdentity(this.ffprobePath, samplePath, sampleDirectory, signal)
+  }
+
   getFFprobePath(): string | null {
     return this.ffprobePath
   }

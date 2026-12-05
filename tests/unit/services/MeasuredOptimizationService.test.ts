@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { resolve } from 'node:path'
-import { buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 describe('findReusableMeasuredSample', () => {
   const candidate = { encoder: 'hevc_qsv', preset: 'medium', quality: 24 }
@@ -23,6 +23,32 @@ describe('findReusableMeasuredSample', () => {
     const screeningOnly = { ...sample, screeningOnly: true }
     expect(findReusableMeasuredSample([screeningOnly], candidate, 0)).toBeUndefined()
     expect(findReusableMeasuredSample([screeningOnly, sample], candidate, 0)).toBe(sample)
+  })
+
+  it('does not reuse ordinary CQ sample evidence for the same numeric constant QP', () => {
+    const cq = { ...candidate, encoder: 'nvenc_h265', preset: 'p6', gpuId: 'gpu', quality: 14 }
+    const qp = { ...cq, measuredRateControlMode: 'nvenc-hevc-constqp' as const }
+    const cqSample = { ...sample, ...cq }
+    const qpSample = { ...sample, ...qp }
+    expect(findReusableMeasuredSample([cqSample], qp, 0)).toBeUndefined()
+    expect(findReusableMeasuredSample([qpSample, cqSample], cq, 0)).toBe(cqSample)
+    expect(findReusableMeasuredSample([cqSample, qpSample], qp, 0)).toBe(qpSample)
+    expect(measuredSampleStem(cq, 0)).not.toEqual(measuredSampleStem(qp, 0))
+  })
+
+  it('does not reuse 8-bit evidence for an explicitly measured 10-bit candidate', () => {
+    const original = { ...sample, measuredBitDepth: 8 as const }
+    const ten = { ...candidate, measuredBitDepth: 10 as const }
+    expect(findReusableMeasuredSample([original], ten, 0)).toBeUndefined()
+    expect(measuredSampleStem(original, 0)).not.toBe(measuredSampleStem(ten, 0))
+  })
+
+  it('requires exact per-window counts and never reuses a screening prefix', () => {
+    const complete = { ...sample, vmafScores: [98, 96], cambiScores: [.1, .2] }
+    expect(findReusableMeasuredSample([complete], candidate, 0, 2)).toBe(complete)
+    expect(findReusableMeasuredSample([{ ...complete, vmafScores: [98] }], candidate, 0, 2)).toBeUndefined()
+    expect(findReusableMeasuredSample([{ ...complete, cambiScores: [.1, .2, .3] }], candidate, 0, 2)).toBeUndefined()
+    expect(findReusableMeasuredSample([{ ...complete, screeningOnly: true }], candidate, 0, 2)).toBeUndefined()
   })
 
   it('does not reuse evidence from a different candidate or sample position', () => {
@@ -114,6 +140,9 @@ describe('verifySampleFrameAlignment', () => {
   it('rejects changed dimensions, pixel format, and color metadata', () => {
     expect(() => verifySampleFrameAlignment(source, { ...source, width: 1280 })).toThrow('Encoded sample width differs from its transformed reference')
     expect(() => verifySampleFrameAlignment(source, { ...source, pixelFormat: 'yuv420p' })).toThrow('Encoded sample pixelFormat differs from its transformed reference')
+    expect(() => verifySampleFrameAlignment(source, { ...source, pixelFormat: 'yuv420p' }, true)).not.toThrow()
+    expect(() => verifySampleFrameAlignment(source, { ...source, pixelFormat: 'yuv422p', colorTransfer: source.colorTransfer }, true)).toThrow(/pixelFormat/)
+    expect(() => verifySampleFrameAlignment(source, { ...source, pixelFormat: 'yuv420p', colorTransfer: 'bt709' }, true)).toThrow(/colorTransfer/)
     expect(() => verifySampleFrameAlignment(source, { ...source, colorTransfer: 'bt709' })).toThrow('Encoded sample colorTransfer differs from its transformed reference')
   })
 })
@@ -124,4 +153,109 @@ it('generates stable portable and device-specific filenames for video samples an
   expect(measuredSampleStem(candidate, 0)).toBe(measuredSampleStem({ ...candidate }, 0))
   expect(measuredSampleStem(candidate, 0)).not.toBe(measuredSampleStem({ ...candidate, gpuId: 'other/device' }, 0))
   expect(measuredSampleStem(candidate, 0)).not.toBe(measuredSampleStem(candidate, 1))
+})
+
+describe('poolSourceControlMetrics', () => {
+  it('weights each control by its frame count for unequal windows', () => {
+    expect(poolSourceControlMetrics([
+      { frames: 2, sourceSelfVmaf: 100, sourceCambiMean: 0 },
+      { frames: 6, sourceSelfVmaf: 80, sourceCambiMean: 4 },
+    ])).toEqual({ sourceSelfVmaf: 85, sourceCambiMean: 3 })
+  })
+
+  it('preserves equal-window results and does not produce NaN on absent controls', () => {
+    expect(poolSourceControlMetrics([
+      { frames: 6, sourceSelfVmaf: 100, sourceCambiMean: 0 },
+      { frames: 6, sourceSelfVmaf: 80, sourceCambiMean: 4 },
+    ])).toEqual({ sourceSelfVmaf: 90, sourceCambiMean: 2 })
+    expect(poolSourceControlMetrics([])).toEqual({})
+  })
+})
+
+describe('runMeasuredSearchRounds', () => {
+  it('resumes from caller evidence and exhausts only after measured results reach the proposer', async () => {
+    const seen = [18]
+    const persisted: number[][] = []
+    await runMeasuredSearchRounds({
+      nextRound: () => seen.includes(24) ? [] : [24],
+      async measureRound(qualities) {
+        seen.push(...qualities)
+        persisted.push([...seen])
+      },
+      async onExhausted() { persisted.push([...seen, 0]) },
+    })
+    expect(persisted).toEqual([[18, 24], [18, 24, 0]])
+  })
+
+  it('does not mark cancelled measurement exhausted or schedule another round', async () => {
+    const controller = new AbortController()
+    const phases: string[] = []
+    await expect(runMeasuredSearchRounds({
+      signal: controller.signal,
+      nextRound() { phases.push('propose'); return [22] },
+      async measureRound() { phases.push('measure'); controller.abort(new Error('stop')) },
+      async onExhausted() { phases.push('exhaust') },
+    })).rejects.toThrow('stop')
+    expect(phases).toEqual(['propose', 'measure'])
+  })
+})
+
+describe('exact sampled-byte prefix bound', () => {
+  it('uses the same strict bytes-per-second comparison as final selection', () => {
+    const total = [0.5, 1.5, 2.001].reduce((a, b) => a + b, 0)
+    const equality = 8 / total
+    expect(isSampledSavingsImpossible(8, total, equality)).toBe(false)
+    expect(isSampledSavingsImpossible(9, total, equality)).toBe(true)
+    expect(isSampledSavingsImpossible(7, total, equality)).toBe(false)
+    expect(isSampledSavingsImpossible(8, total, equality + 0.001)).toBe(false)
+  })
+  it('cannot prove a savings rejection from absent, negative or incomplete economics', () => {
+    for (const bytes of [NaN, -1, -Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(isSampledSavingsImpossible(bytes, 4, 2)).toBe(false)
+    }
+    for (const duration of [NaN, Infinity, 0, -1]) {
+      expect(isSampledSavingsImpossible(8, duration, 2)).toBe(false)
+    }
+    for (const cap of [undefined, NaN, Infinity, 0, -1]) {
+      expect(isSampledSavingsImpossible(8, 4, cap)).toBe(false)
+    }
+  })
+})
+
+describe('legacy SDR quality basis', () => {
+  it.each(['smpte2084', 'arib-std-b67'])('refuses %s before the SDR gate', colorTransfer => {
+    const evidence = { frames: 1, timestamps: [0], timestampPrecisionSeconds: .001, colorTransfer }
+    expect(() => assertLegacySdrQualityBasis(evidence)).toThrow('separately calibrated HDR quality gates')
+  })
+
+  it('preserves BT.709 and previously supported untagged SDR evidence', () => {
+    const evidence = { frames: 1, timestamps: [0], timestampPrecisionSeconds: .001 }
+    expect(() => assertLegacySdrQualityBasis(evidence, { ...evidence, colorTransfer: 'bt709' })).not.toThrow()
+  })
+})
+describe('automatic decoded VMAF basis', () => {
+  const sdr = { width: 1440, height: 1080, pixelFormat: 'yuv420p', colorTransfer: 'bt709',
+    colorPrimaries: 'bt709', colorSpace: 'bt709', colorRange: 'tv' }
+  const hdr = { ...sdr, pixelFormat: 'yuv420p10le', colorTransfer: 'smpte2084',
+    colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' }
+
+  it('selects distinct SDR v1 and HDR models with explicit uncalibrated contracts', () => {
+    expect(resolveOptimizationMetricBasis(sdr)).toEqual({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'uncalibrated', vmafMaximum: 100 })
+    expect(resolveOptimizationMetricBasis({ ...sdr, pixelFormat: 'yuv420p10le' }).domain).toBe('sdr')
+    expect(resolveOptimizationMetricBasis(hdr)).toEqual({ model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', qualityContract: 'uncalibrated', vmafMaximum: 100 })
+  })
+
+  it('does not silently score unsupported/ambiguous material as SDR or HDR10', () => {
+    expect(() => resolveOptimizationMetricBasis({ ...sdr, height: 720 })).toThrow('1080-line')
+    expect(() => resolveOptimizationMetricBasis({ ...sdr, colorRange: undefined })).toThrow('verified geometry')
+    expect(() => resolveOptimizationMetricBasis({ ...hdr, pixelFormat: 'yuv420p' })).toThrow('10+ bit')
+    expect(() => resolveOptimizationMetricBasis({ ...hdr, colorTransfer: 'arib-std-b67' })).toThrow()
+    expect(() => resolveOptimizationMetricBasis({ ...hdr, unsupportedHdrMetadata: true })).toThrow('Dolby Vision')
+  })
+})
+it('refuses incomplete or non-finite timestamp evidence even when declared frame counts match', () => {
+  const source = { frames: 2, timestamps: [0, .25], timestampPrecisionSeconds: .001 }
+  expect(() => verifySampleFrameAlignment(source, { ...source, timestamps: [0] })).toThrow(/timestamp evidence/)
+  expect(() => verifySampleFrameAlignment(source, { ...source, timestamps: [0, Number.NaN] })).toThrow(/timestamp evidence/)
+  expect(() => verifySampleFrameAlignment(source, { ...source, timestampPrecisionSeconds: Number.NaN })).toThrow(/timestamp evidence/)
 })

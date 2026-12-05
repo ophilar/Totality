@@ -30,6 +30,8 @@ import { useOptimizationWorkflow } from './transcoding/useOptimizationWorkflow'
 import { createInitialOptimizationConfiguration, optimizationAudioLanguageIsKnown, optimizationConfigurationToOptions, optimizationStreamSelection, optimizationTrackSummary, useOptimizationConfiguration } from './transcoding/optimizationConfiguration'
 import { OptimizationSettingsLayout } from './transcoding/OptimizationSettingsLayout'
 import { OptimizationReviewItem } from './transcoding/OptimizationReviewItem'
+import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
+import { optimizationDecisionLabel } from './transcoding/optimizationStatus'
 import { SubtitleLanguageSelection } from './transcoding/SubtitleLanguageSelection'
 import { AudioTrackPolicySelection, type AudioLanguageOption, type AudioTrackPolicy } from './transcoding/AudioTrackPolicySelection'
 import { OptimizationDialogFooter } from './transcoding/OptimizationDialogFooter'
@@ -514,7 +516,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
         return
       }
       const item = preflight.episodes.find(entry => entry.mediaItemId === media.id)
-      if (!item?.compatible) throw new Error(item?.reason || 'This file has no safe optimization plan')
+      if (!item || !isOptimizationReviewQueueable(item)) throw new Error(item?.reason || 'This file has no safe optimization plan')
       if (item.decisionStatus === 'sample_required' && !samplesReviewed) throw new Error('Review the measured samples before queuing this transcode')
       if (item.decisionStatus === 'sample_required') await window.electronAPI.approveShow(preflight.preflightId)
       const queued = await window.electronAPI.queueShow(preflight.preflightId)
@@ -584,6 +586,12 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
 
   if (!media) return null
 
+  const reviewedItem = preflight?.episodes.find(item => item.mediaItemId === media.id)
+  const reviewBlocksQueue = preflightMatchesCurrentSettings && !isOptimizationReviewQueueable(reviewedItem)
+  const reviewBlockMessage = reviewBlocksQueue
+    ? reviewedItem?.decisionStatus ? optimizationDecisionLabel(reviewedItem.decisionStatus) : 'No actionable optimization plan'
+    : undefined
+
   return <OptimizationDialogShell
     key={scopeKey}
     scope={scope}
@@ -604,11 +612,11 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       secondaryAction={missingSettings.includes('original audio language')
         ? { label: 'Edit audio', onClick: () => setTrackSettingsOpen(true), variant: 'outline' }
         : analysisRequired ? { label: analyzingItem ? 'Analyzing…' : 'Analyze item', onClick: () => void analyzeRequiredEvidence(), disabled: analyzingItem, variant: 'outline' } : undefined}
-      status={missingSettings.length > 0 ? describeMissingOptimizationSettings(missingSettings) : activeTab === 'review' && preflight?.episodes.some(item => !item.compatible) ? 'Review is blocked because one or more items have no compatible plan.' : undefined}
+      status={missingSettings.length > 0 ? describeMissingOptimizationSettings(missingSettings) : reviewBlockMessage}
       primaryAction={{
         label: <><Play className="h-4 w-4 fill-current" />{status === 'generating' ? 'Preparing…' : preflightMatchesCurrentSettings ? 'Start optimization' : 'Prepare review'}</>,
         onClick: startTranscode,
-        disabled: !availability?.ffmpeg || status === 'generating' || missingSettings.length > 0 || (activeTab === 'review' && preflight?.episodes.some(item => !item.compatible)),
+        disabled: !availability?.ffmpeg || status === 'generating' || missingSettings.length > 0 || reviewBlocksQueue,
       }}
     /> : undefined}
   >

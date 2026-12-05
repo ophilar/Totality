@@ -84,12 +84,12 @@ async function waitForScans(page, taskIds) {
     return completed.length === taskIds.length && !state.currentTask && state.queue.length === 0
   }, { timeout: 90_000, polling: 1000, description: 'Real media scans did not finish: ' + JSON.stringify(taskIds) })
 }
-async function seedViaRealApplication(page, root) {
+async function seedViaRealApplication(page, root, tvOnly = false) {
   const libraries = [
     { name: 'Movies', path: path.join(root, 'Movies'), mediaType: 'movies', enabled: true },
     { name: 'TV Shows', path: path.join(root, 'TV Shows'), mediaType: 'tvshows', enabled: true },
     { name: 'Music', path: path.join(root, 'Music'), mediaType: 'music', enabled: true },
-  ]
+  ].filter(library => !tvOnly || library.mediaType === 'tvshows')
   const taskIds = await page.evaluate(async ({ folderPath, libraries }) => {
     const api = window.electronAPI
     const source = await api.localAddSourceWithLibraries({
@@ -116,6 +116,7 @@ async function seedViaRealApplication(page, root) {
   }, { folderPath: root, libraries })
   assert.equal(new Set(taskIds).size, libraries.length, 'Expected one distinct task per fixture library')
   await waitForScans(page, taskIds)
+  if (tvOnly) return // The acceptance caller verifies its exact two episode paths.
   const evidence = await page.evaluate(async () => ({
     items: await window.electronAPI.getMediaItems({ type: 'movie' }),
     search: await window.electronAPI.mediaSearch('Regression Atlas'),
@@ -123,15 +124,29 @@ async function seedViaRealApplication(page, root) {
   assert.ok(evidence.items.some(item => item.title?.includes('Regression Atlas')), 'Fixture movie was not indexed')
   assert.ok(evidence.search.movies.some(item => item.title?.includes('Regression Atlas')), 'Desktop IPC search did not find fixture movie')
 }
-async function startApplication(appRoot, profile) {
+async function startApplication(appRoot, profile, disposableRoot) {
   const appRequire = createRequire(path.join(appRoot, 'package.json'))
   const executablePath = appRequire('electron')
+  const env = { ...process.env }
+  // Never inherit the opt-in or look up user profile FFmpeg/cache paths in a run.
+  delete env.TOTALITY_R6_DISPOSABLE_ROOT
+  delete env.TOTALITY_USER_DATA_DIR
+  const electronProfile = disposableRoot ? path.join(profile, 'electron') : undefined
+  if (disposableRoot) {
+    const bundle = await readFile(path.join(appRoot, 'dist-electron', 'main', 'index.cjs'), 'utf8')
+    if (!bundle.includes('TOTALITY_R6_DISPOSABLE_ROOT')) throw new Error('Build the disposable-profile-aware main bundle before launching')
+    env.TOTALITY_R6_DISPOSABLE_ROOT = disposableRoot
+    env.APPDATA = path.join(profile, 'roaming')
+    env.LOCALAPPDATA = path.join(profile, 'local')
+    env.USERPROFILE = path.join(profile, 'home')
+    env.TMP = env.TEMP = path.join(profile, 'temp')
+  }
   const electronApp = await electron.launch({
     executablePath,
-    args: ['--no-sandbox', '--disable-gpu', '--enable-logging=stderr', appRoot],
+    args: ['--no-sandbox', '--disable-gpu', '--enable-logging=stderr', ...(electronProfile ? ['--user-data-dir=' + electronProfile] : []), appRoot],
     cwd: appRoot,
     env: {
-      ...process.env,
+      ...env,
       XDG_CONFIG_HOME: path.join(profile, 'xdg'),
       HOME: path.join(profile, 'home'),
       ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
@@ -331,10 +346,11 @@ async function shootApp(appRoot, mediaRoot, outputDir, version, seedDb) {
   }
 }
 
-async function startDisposableApplication(appRoot, profile) {
-  const instance = await startApplication(appRoot, profile)
+async function startDisposableApplication(appRoot, profile, disposableRoot) {
+  if (disposableRoot) await mkdir(path.join(profile, 'electron'), { recursive: true })
+  const instance = await startApplication(appRoot, profile, disposableRoot)
   const relative = path.relative(await realpath(profile), await realpath(instance.userData))
-  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+  if (disposableRoot ? relative !== 'electron' : (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))) {
     await instance.electronApp.close()
     throw new Error('Electron did not use the disposable profile: ' + instance.userData)
   }
@@ -349,7 +365,8 @@ async function hashFile(file) {
 
 /** Real production IPC and FFmpeg, with a fresh disposable Linux profile. */
 async function safeOperation(appRoot, outputDir) {
-  if (process.platform !== 'linux') throw new Error('Safe-operation harness currently requires Linux with isolated HOME/XDG_CONFIG_HOME')
+  if (!['linux', 'win32'].includes(process.platform)) throw new Error('Safe-operation harness requires Linux or Windows')
+  const cpuOnly = process.platform === 'win32'
   await mkdir(outputDir, { recursive: true })
   const root = await mkdtemp(path.join(outputDir, 'safe-operation-'))
   const profile = path.join(root, 'profile')
@@ -377,12 +394,13 @@ async function safeOperation(appRoot, outputDir) {
       throw error
     }
   }
-  const start = () => startDisposableApplication(appRoot, profile)
+  const start = () => startDisposableApplication(appRoot, profile, cpuOnly ? root : undefined)
   const call = (method, ...values) => instance.page.evaluate(({ method, values }) => window.electronAPI[method](...values), { method, values })
   const waitTask = taskId => waitForTask(instance.page, taskId, 30 * 60_000)
   const request = (item, options) => ({ requestId: randomUUID(), mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id, remeasure: true,
     options: { outputMode: 'copy', targetContainer: 'mkv', targetContainerSelection: 'user-selected', targetProfileId: null,
-      playbackPolicy: 'allow-transcoding', transcodingEngine: 'ffmpeg', streamSelection: { audio: 'all', subtitle: 'all' }, ...options } })
+      playbackPolicy: 'allow-transcoding', transcodingEngine: 'ffmpeg', streamSelection: { audio: 'all', subtitle: 'all' },
+      ...options } })
   const prepare = async (item, options) => {
     const started = await call('startPreflightShow', request(item, options))
     const task = await waitTask(started.taskId)
@@ -396,11 +414,12 @@ async function safeOperation(appRoot, outputDir) {
   try {
     await mkdir(path.join(profile, 'home'), { recursive: true })
     await mkdir(path.join(profile, 'xdg'), { recursive: true })
+    if (cpuOnly) await Promise.all(['roaming', 'local', 'temp'].map(name => mkdir(path.join(profile, name), { recursive: true })))
     await mkdir(evidence)
     report.revision = cli('git', ['-C', appRoot, 'rev-parse', 'HEAD']).trim()
     report.ffmpeg = cli('ffmpeg', ['-version'])
     report.ffprobe = cli('ffprobe', ['-version'])
-    await generateMedia(mediaRoot)
+    if (!cpuOnly) await generateMedia(mediaRoot)
     // Keep the real encode smoke fixtures short by using episodes, which the
     // provider accepts without the feature-length movie threshold. The visual
     // fixture above independently exercises the real movie inventory path.
@@ -421,7 +440,7 @@ async function safeOperation(appRoot, outputDir) {
     }
     const originals = { [h264]: await hash(h264), [hevc]: await hash(hevc) }
     instance = await start()
-    await seedViaRealApplication(instance.page, mediaRoot)
+    await seedViaRealApplication(instance.page, mediaRoot, cpuOnly)
     const items = await call('getMediaItems', { type: 'episode' })
     const source = items.find(item => item.file_path === h264)
     const matching = items.find(item => item.file_path === hevc)
@@ -430,6 +449,7 @@ async function safeOperation(appRoot, outputDir) {
     await record('authorization and verified capabilities', async () => {
       assert.equal((await call('checkAvailability')).ffmpeg, true)
       capabilities = await call('refreshCapabilities')
+      if (cpuOnly) assert.deepEqual(capabilities.gpus, [], 'CPU-only acceptance must not expose any GPU encoder')
       assert.ok(capabilities.deviceEncoders.software?.includes('x265'), 'Verified software HEVC encoding is required')
       await assert.rejects(call('getParameters', 2147483647, { optimizationMode: 'remux_only', outputMode: 'copy' }), /no local source path|not found/i)
       return capabilities
@@ -483,7 +503,7 @@ async function safeOperation(appRoot, outputDir) {
       }), name, 'hevc', 2, gpuId)
     }
     await record('software encode', () => encode(undefined, 'software'))
-    for (const gpu of capabilities.gpus) {
+    for (const gpu of cpuOnly ? [] : capabilities.gpus) {
       if (!capabilities.deviceEncoders[gpu.id]?.some(encoder => ['nvenc_h265', 'qsv_h265', 'hevc_amf'].includes(encoder))) {
         report.unavailable.push({ device: gpu.id, reason: 'No verified measured HEVC encoder' })
         continue

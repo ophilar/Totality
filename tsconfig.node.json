@@ -8,5 +8,5 @@
     "strict": true,
     "types": ["node"]
   },
-  "include": ["vite.config.mts", "vitest.config.mts", "vitest.upgrade.config.ts", "buildAliases.mts", "buildMinify.mts", "buildFFprobeWorker.mts"]
+  "include": ["vite.config.mts", "vitest.config.mts", "vitest.upgrade.config.mts", "buildAliases.mts", "buildMinify.mts", "buildFFprobeWorker.mts"]
 }
