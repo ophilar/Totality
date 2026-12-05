@@ -2,16 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { TranscodeCommandFactory } from '../../../../src/main/services/transcoding/TranscodeCommandFactory'
 
 describe('TranscodeCommandFactory output safety', () => {
-  it('honors explicit direct replacement for a lossy transcode', () => {
-    expect(TranscodeCommandFactory.resolveOutputMode('replace', 'hevc_nvenc')).toBe('replace')
-  })
-
-  it('permits direct replacement only for the verified stream-copy encoder', () => {
-    expect(TranscodeCommandFactory.resolveOutputMode('replace', 'copy')).toBe('replace')
-  })
-
-  it('honors explicit replacement for a custom-argument remux', () => {
-    expect(TranscodeCommandFactory.resolveOutputMode('replace', 'copy', true)).toBe('replace')
+  it('requires an explicit output mode and respects the chosen mode', () => {
+    expect(() => TranscodeCommandFactory.resolveOutputMode(undefined)).toThrow('Transcode output mode must be explicitly selected.')
+    expect(TranscodeCommandFactory.resolveOutputMode('replace')).toBe('replace')
+    expect(TranscodeCommandFactory.resolveOutputMode('copy')).toBe('copy')
   })
 })
 
@@ -29,11 +23,6 @@ describe('TranscodeCommandFactory builder resolution', () => {
   it('returns SoftwareCommandBuilder when GPU is not requested', () => {
     const builder = TranscodeCommandFactory.getBuilder(undefined, { useGpu: false })
     expect(builder.constructor.name).toBe('SoftwareCommandBuilder')
-  })
-
-  it('returns StreamRemuxCommandBuilder for remux_only mode', () => {
-    const builder = TranscodeCommandFactory.getBuilder('NVIDIA', { optimizationMode: 'remux_only' })
-    expect(builder.constructor.name).toBe('StreamRemuxCommandBuilder')
   })
 
   it('returns AmdCommandBuilder for AMD vendor', () => {
