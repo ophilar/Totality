@@ -842,3 +842,15 @@ The repository living plan remains canonical for technical remaining work; exist
 ### R1.2 checkpoint — remote music inventory integrity (2026-12-02)
 
 - Jellyfin/Emby artists, albums and tracks now reuse the existing strict video inventory reader, preserving endpoint and field parameters and rejecting overlapping, truncated or unstable pages. Plex child album and track inventories use its existing paginated reader; missing/repeated IDs, inconsistent counts and page sizes now fail explicitly. Individual track enrichment preserves observed membership when optional metadata is absent. Three regression cases added. Live provider acceptance and exact-head CI remain pending.
+
+### OptimStream runtime hardening (2026-12-05)
+
+Scope: address host responsiveness, desktop/CLI drift, candidate-local failures and lost observations. Windows measurement and encode hosts verify an inherited maximum of eight logical CPUs before media children start. FFmpeg thread and diagnostic bounds, serial desktop preflight and source protection remain in force.
+
+Both product callers use the shared cancellable objective and control verification. Selection yields during catalogue traversal, posterior fitting and scoring; cancellation never authorizes the last incomplete choice. Explicit desktop probe limits are total attempts; both default to a bounded search duration. Probe timing excludes shared source preparation. Model encode time is estimated from nearby observed wall times, not extrapolated by the quality surrogate. Hardware is preferred only at the start; no codec quota divides the budget. Mismatched encoded evidence and verified encoder-coordinate failures remain unscored; dependency, storage and scoring failures still stop the run.
+
+Verified bit depth and flags travel from the coordinate to sample and approved command replay. Sampled observations remain scoped to the exact source, window, command, metric and capability evidence. Transactional writes using the existing SQLite dependency preserve concurrent observations; previous JSON evidence is imported only when that identity has no current records. The cache never authorizes publication.
+
+Acceptance gates: compare synchronous and cancellable objective decisions on identical complete evidence; cancel a warm large search; retain two independent writers' observations; verify inherited Windows affinity and the actual command's rate control, depth and encoder flags; exercise the CPU-only file and folder CLI. Full-episode CPU/GPU validation, actual Electron UI usage and OS freeze causality are separate from these checks. Do not enable library replacement until v1 SDR/HDR publication floors are calibrated on independent evidence. No version branch, installer, or source media changes are part of this work.
+
+Review corrections: native-scope calibration anchors can warm-start the shared objective without becoming source evidence or overriding a hardware-first start. Deadline checkpoints remain resumable. If the cache cannot be read, measure fresh and report the cache failure; legacy imports cannot overwrite fresh observations. Sparse timings retain uncertainty for distant coordinates.

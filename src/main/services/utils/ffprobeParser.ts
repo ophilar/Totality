@@ -1,9 +1,9 @@
 import type { AnalyzedAudioStream, AnalyzedSubtitleStream, AnalyzedVideoStream, EmbeddedMetadataTags, FileAnalysisResult } from '../MediaFileAnalyzer'
 import { hasObjectAudio } from '../MediaNormalizer'
-import { detectHdrFormat, estimateAudioBitrate, extractBitDepth, findDolbyVisionSideData, parseFrameRate } from './ffprobeMetadata'
+import { detectHdrFormat, estimateAudioBitrate, extractBitDepth, findDolbyVisionSideData, parseFrameRate, type FFprobeMetadata } from './ffprobeMetadata'
 
 // FFprobe JSON output types
-interface FFprobeStream {
+interface FFprobeStream extends FFprobeMetadata {
   index: number
   codec_name?: string
   codec_long_name?: string
@@ -14,15 +14,8 @@ interface FFprobeStream {
   height?: number
   coded_width?: number
   coded_height?: number
-  pix_fmt?: string
-  color_space?: string
-  color_transfer?: string
-  color_primaries?: string
   field_order?: string
-  r_frame_rate?: string
-  avg_frame_rate?: string
   bit_rate?: string
-  bits_per_raw_sample?: string
   sample_rate?: string
   channels?: number
   channel_layout?: string
@@ -286,6 +279,7 @@ function parseVideoStream(stream: FFprobeStream, durationMs?: number, log?: (mes
     frameRate,
     bitDepth,
     pixelFormat: stream.pix_fmt,
+    colorRange: stream.color_range,
     colorSpace: stream.color_space,
     colorTransfer: stream.color_transfer,
     colorPrimaries: stream.color_primaries,

@@ -39,6 +39,7 @@ export interface AnalyzedVideoStream {
   frameRate?: number
   bitDepth?: number
   pixelFormat?: string
+  colorRange?: string
   colorSpace?: string
   colorTransfer?: string
   colorPrimaries?: string

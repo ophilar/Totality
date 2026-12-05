@@ -1,5 +1,5 @@
 import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, createFinalistAudit, createProbeDeadline, summarizeSoftwareDecodeChecks, independentValidationPlan } from './optimization-measure-synthetic.mjs'
+import { auditRankedFinalists, createFinalistAudit, summarizeSoftwareDecodeChecks, independentValidationPlan } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -348,7 +348,7 @@ test('public file CLI scans and samples its explicit input without writing media
     writeFileSync(skipFile, 'ignored')
     mkdirSync(nested)
     const timeout = 120_000
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))), TEMP: temp, TMP: temp, TMPDIR: temp }
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
     const file = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '30', '--trace-search'], { env, timeout })
     assert.equal(file.status, 0, file.stderr)
     const measured = JSON.parse(file.stdout)
@@ -396,11 +396,22 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.deepEqual(summary.results.map(row => [row.name, row.status]), [
       ['a sample.mkv', 'measured'], ['b clip.mkv', 'measured'], ['nested', 'skipped'], ['readme.txt', 'skipped'], ['z unreadable.mkv', 'failed'],
     ])
+    // A profile blocked by a regular file cannot open SQLite. Measurement must
+    // continue using fresh evidence and disclose that reuse was unavailable.
+    const withoutCache = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '3'],
+      { env: { ...env, TOTALITY_USER_DATA_DIR: bad }, timeout })
+    assert.equal(withoutCache.status, 0, withoutCache.stderr)
+    const fresh = JSON.parse(withoutCache.stdout)
+    assert.equal(fresh.measurementCache.status, 'read-failed')
+    assert.equal(fresh.qualityAcceptance.evaluated, false)
     assert.deepEqual(readFileSync(fixture), original)
     assert.deepEqual(readdirSync(temp).sort(), ['a sample.mkv', 'b clip.mkv', 'nested', 'readme.txt', 'z unreadable.mkv'])
   } finally {
     for (const file of [fixture, good2, bad, skipFile]) rmSync(file, { force: true })
-    if (existsSync(nested)) rmdirSync(nested)
+    if (existsSync(nested)) {
+      for (const name of readdirSync(nested)) rmSync(path.join(nested, name), { force: true })
+      rmdirSync(nested)
+    }
     rmdirSync(temp)
   }
 })
@@ -584,34 +595,6 @@ test('CLI exit status distinguishes complete keep-original, unfinished evidence,
   assert.equal(optimizationResultExitCode({ partial: false, finalistValidation: { status: 'insufficient-validation' } }), 2)
 })
 
-test('cold probe prep uses only global time and local timeout uses the remaining budget', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const global = new AbortController()
-  let remainingMs = 70
-  const cold = createProbeDeadline(global.signal, () => remainingMs / 2)
-  t.mock.timers.tick(60)
-  assert.equal(cold.signal.aborted, false)
-  assert.equal(cold.budgetMs, undefined)
-  remainingMs = 10
-  cold.arm()
-  assert.equal(cold.budgetMs, 5)
-  t.mock.timers.tick(4)
-  assert.equal(cold.signal.aborted, false)
-  t.mock.timers.tick(1)
-  assert.equal(cold.signal.reason.name, 'TimeoutError')
-  assert.equal(global.signal.aborted, false)
-  cold.dispose()
-
-  const warm = createProbeDeadline(global.signal, () => 20)
-  warm.arm()
-  warm.dispose()
-  t.mock.timers.tick(25)
-  assert.equal(warm.signal.aborted, false, 'a completed probe has no live local timer')
-  const preparing = createProbeDeadline(global.signal, () => assert.fail('local timer needed after global stop'))
-  global.abort(Error('global deadline'))
-  preparing.arm()
-  assert.equal(preparing.signal.reason.message, 'global deadline')
-})
 test('software decode time divides successful elapsed checks by successful planned duration only', () => {
   const good = [{ status: 'passed', wallMs: 125, plannedSampleSeconds: 0.5 },
     { status: 'passed', wallMs: 250, plannedSampleSeconds: 1.5 }]

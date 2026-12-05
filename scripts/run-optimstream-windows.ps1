@@ -1,31 +1,22 @@
-# Run the existing OptimStream CLI with a real, inherited Windows CPU affinity.
-# Use a separate PowerShell process: powershell -NoProfile -File scripts/run-optimstream-windows.ps1 <existing CLI arguments>
+# Existing CLI entry point. The actual CPU limit is owned by the shared engine.
 $ErrorActionPreference = 'Stop'
-$self = [Diagnostics.Process]::GetCurrentProcess()
-$original = $self.ProcessorAffinity
-$selected = [long]0
-$count = 0
-for ($i = 0; $i -lt 64 -and $count -lt 8; $i++) {
-    $bit = [long]1 -shl $i
-    if (($original.ToInt64() -band $bit) -ne 0) {
-        $selected = $selected -bor $bit
-        $count++
-    }
+if ($args.Count -eq 1 -and $args[0] -eq '--verify-affinity') {
+    $module = Join-Path $PSScriptRoot '../src/main/services/transcoding/FfmpegCpuBudget.ts'
+    $shell = (Get-Process -Id $PID).Path
+    $program = @'
+import { pathToFileURL } from 'node:url'
+import { execFileSync } from 'node:child_process'
+const { ensureOptimStreamWindowsAffinity } = await import(pathToFileURL(process.argv[1]).href)
+const count = await ensureOptimStreamWindowsAffinity()
+const mask = id => execFileSync(process.argv[2], ['-NoProfile', '-NonInteractive', '-Command',
+  '[Diagnostics.Process]::GetProcessById(' + id + ').ProcessorAffinity.ToInt64()'], { encoding: 'utf8', windowsHide: true }).trim()
+const child = execFileSync(process.argv[2], ['-NoProfile', '-NonInteractive', '-Command',
+  '[Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity.ToInt64()'], { encoding: 'utf8', windowsHide: true }).trim()
+if (child !== mask(process.pid)) throw new Error('Child did not inherit the Windows CPU limit')
+console.log('Verified inherited affinity: ' + count + ' logical CPUs')
+'@
+    & node --input-type=module -e $program $module $shell
+} else {
+    & node (Join-Path $PSScriptRoot 'optimization-replay.mjs') @args
 }
-if ($count -eq 0) { throw 'No available logical CPUs for OptimStream.' }
-try {
-    $self.ProcessorAffinity = [IntPtr]$selected
-    if ($self.ProcessorAffinity.ToInt64() -ne $selected) { throw 'Windows did not apply the OptimStream CPU affinity.' }
-    if ($args.Count -eq 1 -and $args[0] -eq '--verify-affinity') {
-        $shell = (Get-Process -Id $PID).Path
-        $inherited = & $shell -NoProfile -NonInteractive -Command '[Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity.ToInt64()'
-        if ($LASTEXITCODE -ne 0 -or [long]$inherited -ne $selected) { throw 'Child did not inherit the CPU limit.' }
-        Write-Output "Verified inherited affinity: $count logical CPUs"
-    } else {
-        & node (Join-Path $PSScriptRoot 'optimization-replay.mjs') @args
-        $code = $LASTEXITCODE
-    }
-} finally {
-    $self.ProcessorAffinity = $original
-}
-if ($null -ne $code) { exit $code }
+exit $LASTEXITCODE
