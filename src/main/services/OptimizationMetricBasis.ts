@@ -11,6 +11,16 @@ export type OptimizationMetricBasis =
 export const LEGACY_VMAF_AUDIT: OptimizationMetricBasis =
   { model: LEGACY_VMAF_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM, qualityContract: 'legacy-audit' }
 
+/** Validate the metric identity at persisted and replay evidence boundaries. */
+export function isOptimizationMetricBasis(value: unknown): value is OptimizationMetricBasis {
+  if (!value || typeof value !== 'object') return false
+  const m = value as Partial<OptimizationMetricBasis>
+  return m.vmafMaximum === VMAF_SCORE_MAXIMUM && (
+    (m.model === LEGACY_VMAF_MODEL && m.domain === 'sdr' && m.qualityContract === 'legacy-audit') ||
+    (m.model === SDR_VMAF_V1_MODEL && m.domain === 'sdr' && m.qualityContract === 'uncalibrated') ||
+    (m.model === HDR_VMAF_V1_MODEL && m.domain === 'hdr10' && m.qualityContract === 'uncalibrated'))
+}
+
 interface MetricFrameEvidence {
   width?: number
   height?: number

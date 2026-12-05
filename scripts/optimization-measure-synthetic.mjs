@@ -5,7 +5,6 @@ import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { setImmediate } from 'node:timers/promises'
 
 // Search order and other available candidates are not measurement inputs.
 export const optimStreamMeasurementKey = scope =>
@@ -42,7 +41,7 @@ export function headlessMeasurementBindings() {
 
 /** Replay two policies against the same measured points. No outcome is
  * invented for an unrecorded point, and an unavailable timer stays unknown. */
-export function compareOptimStreamReplay(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode' }) {
+export async function compareOptimStreamReplay(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode' }) {
   const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
   const observed = new Map(measurements.map(point => [policy.candidateEncodingKey(point), point]))
   if (!catalogue.length || byKey.size !== catalogue.length || observed.size !== measurements.length ||
@@ -51,16 +50,20 @@ export function compareOptimStreamReplay(policy, { catalogue, measurements, qual
     try { return policy.selectMeasuredCandidate(qualityProfile, rows, maximumOutputBytesPerSecond) }
     catch (error) { if (!(error instanceof policy.MeasuredQualityError)) throw error }
   }
-  const bestKnown = select(measurements)
+  const qualityAcceptanceEvaluated = !measurements.some(row => row.metricBasis?.qualityContract === 'uncalibrated')
+  const best = rows => qualityAcceptanceEvaluated ? select(rows) : policy.bestInBudgetOptimStreamObservation(rows, maximumOutputBytesPerSecond)
+  const bestKnown = best(measurements)
   const bestKey = bestKnown && policy.candidateEncodingKey(bestKnown)
-  const run = propose => {
+  const run = async propose => {
     const seen = new Set(), rows = [], trace = []
+    const probeWallMs = new Map()
     let encodeMs = 0
     let stop = 'probe-limit'
     let missing
     let firstBestProbe
     while (trace.length < probeLimit) {
-      const point = propose(rows, seen)
+      if (encodeMs >= encodeBudgetMs) { stop = costBasis === 'probe-wall' ? 'recorded-probe-wall-budget' : 'recorded-encode-budget'; break }
+      const point = await propose(rows, seen, probeWallMs, encodeBudgetMs - encodeMs)
       if (!point) { stop = 'policy-stopped'; break }
       const key = policy.candidateEncodingKey(point)
       if (!byKey.has(key) || seen.has(key)) { stop = 'out-of-catalogue-or-repeat'; missing = point; break }
@@ -72,21 +75,27 @@ export function compareOptimStreamReplay(policy, { catalogue, measurements, qual
       }
       if (encodeMs + work > encodeBudgetMs) { stop = costBasis === 'probe-wall' ? 'recorded-probe-wall-budget' : 'recorded-encode-budget'; break }
       seen.add(key)
+      if (Number.isFinite(measured.probeWallMs) && measured.probeWallMs > 0) probeWallMs.set(key, measured.probeWallMs)
       rows.push(measured)
       encodeMs += work
       if (key === bestKey) firstBestProbe = trace.length + 1
-      const best = select(rows)
+      const leader = best(rows)
       trace.push({ encoder: point.encoder, preset: point.preset, quality: point.quality, encodeMs,
-        feasible: best && policy.candidateEncodingKey(best) })
+        feasible: qualityAcceptanceEvaluated && leader ? policy.candidateEncodingKey(leader) : undefined })
     }
-    return { stop, missing, encodeMs, firstBestProbe, trace, best: select(rows) }
+    return { stop, missing, encodeMs, firstBestProbe, trace, best: best(rows) }
   }
   return {
     catalogueCount: catalogue.length, recordedCount: measurements.length,
     oracleScope: measurements.length === catalogue.length ? 'entire-pinned-catalogue' : 'recorded-points-only',
-    probeLimit, encodeBudgetMs, costBasis, bestKnown,
-    legacy: run(rows => policy.nextCandidateSearch(catalogue, rows, qualityProfile)[0]),
-    optimStream: run((rows, seen) => policy.nextOptimStreamProbe(catalogue, rows, seen, qualityProfile)),
+    probeLimit, encodeBudgetMs, costBasis, bestKnown, qualityAcceptanceEvaluated,
+    legacy: await run(rows => policy.nextCandidateSearch(catalogue, rows, qualityProfile)[0]),
+    optimStream: await run((rows, seen, probeWallMs, remainingMs) => policy.nextOptimStreamProbeAsync(
+      undefined, catalogue, rows, seen, qualityProfile, {
+        objectiveDriven: true, maximumOutputBytesPerSecond, probeWallMs,
+        ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}),
+      },
+    )),
   }
 }
 
@@ -635,8 +644,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         controlPreflight.push(row)
         trace?.('control-preflight', row)
       })
-      deadline = performance.now() + searchBudgetMs
-      signal = AbortSignal.timeout(searchBudgetMs)
     }
     const families = Map.groupBy(catalogue, policy.candidateFamilyKey)
     const commandFor = row => {
@@ -700,7 +707,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const measured = []
     const sampledSavingsRejections = []
     const measurementCache = { status: 'disabled', reused: 0, saved: 0, writeFailures: 0 }
-    let measurementKey, measurementScope
+    let measurementKey
     const searchWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
     // Cached metrics may inform diagnostics only, never approve an output.
     if (approvalUnavailable && !capture && !output && modules.observationStore) {
@@ -709,7 +716,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const hash = createHash('sha256')
         for await (const chunk of createReadStream(sourcePath, { signal: AbortSignal.timeout(45_000) })) hash.update(chunk)
         if (!await sourceUnchanged()) throw new Error('source changed while hashing')
-        measurementScope = [
+        const measurementScope = [
           hash.digest('hex'), policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint,
           metricBasis, searchWindows, outputExtension,
         ]
@@ -718,10 +725,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       } catch {
         measurementCache.status = 'identity-unavailable'
       }
-      deadline = performance.now() + searchBudgetMs
-      signal = AbortSignal.timeout(searchBudgetMs)
     }
-    const startedAt = performance.now()
     let searchTimedOut = false
     const probeWallMsByCandidate = new Map()
     const attempted = new Set()
@@ -736,30 +740,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return []
         }
       }
-      let observations = await readObservations(measurementKey)
-      if (observations.length === 0 && measurementCache.status === 'ready') {
-        // Existing files prove the exact old catalogue and command set, not merely candidate labels.
-        const previousScope = createHash('sha256').update(JSON.stringify(measurementScope))
-        let yieldAt = performance.now() + 8
-        for (const row of catalogue) {
-          if (signal.aborted || performance.now() >= deadline) break
-          previousScope.update(JSON.stringify([policy.candidateEncodingKey(row), commandFor(row)]))
-          if (performance.now() >= yieldAt) {
-            await setImmediate()
-            yieldAt = performance.now() + 8
-          }
-        }
-        const prior = signal.aborted || performance.now() >= deadline
-          ? [] : await readObservations(previousScope.digest('hex'))
-        observations = prior.flatMap(observation => {
-          const point = byKey.get(policy.candidateEncodingKey(observation.candidate))
-          return point ? [{ ...observation, commandFingerprint: optimStreamCommandFingerprint(commandFor(point)) }] : []
-        })
-        if (observations.length && await sourceUnchanged()) {
-          try { observations = await modules.observationStore.importMissing(measurementKey, observations) }
-          catch { measurementCache.writeFailures++ }
-        }
-      }
+      const observations = await readObservations(measurementKey)
+      // A miss must not build every FFmpeg command just to guess an older
+      // catalogue-wide key. Exact-key JSON evidence still imports in the store.
       for (const { candidate, probeWallMs, commandFingerprint } of observations) {
         const key = policy.candidateEncodingKey(candidate)
         const point = byKey.get(key)
@@ -772,6 +755,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       trace?.('measurement-cache', measurementCache)
     }
+    if (!capture) {
+      deadline = performance.now() + searchBudgetMs
+      signal = AbortSignal.timeout(searchBudgetMs)
+    }
+    const startedAt = performance.now()
     trace?.('search-start', { searchBudgetMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, catalogueCache, targetCodecs, windows: searchWindows,
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })

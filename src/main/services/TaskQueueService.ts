@@ -1313,13 +1313,14 @@ export class TaskQueueService {
     const profileStatus = entries.length > 0 ? incompleteCount ? 'partial' : 'validated' : 'unvalidated'
     signal.throwIfAborted()
     this.taskCommitStarted = true
-    await getTranscodingService().saveOptimizationCalibration(entries)
+    if (entries.length) await getTranscodingService().saveOptimizationCalibration(entries)
     task.result = { libraries, libraryCount: libraries.length, representatives: attemptedMediaIds.size, measurements, stageCoverage, stageExecution,
       coverage, elapsedMs: Math.round(performance.now() - startedAt), excludedSourceFormats: excludedFormats.size,
       calibrationEntries: entries.length, calibrationStatus: profileStatus, status: entries.length ? incompleteCount ? 'partial' : 'completed' : 'failed',
-      validation: entries.length ? 'holdout-measured' : 'unvalidated', failedCount: incompleteCount, sparseCount, uncoveredScopes, missingProfiles,
+      validation: entries.length ? 'holdout-measured' : 'unvalidated',
+      outputApprovalCalibrated: false, failedCount: incompleteCount, sparseCount, uncoveredScopes, missingProfiles,
       unvalidated: measurements.filter(measurement => measurement.status !== 'measured').length }
-    if (!entries.length) throw new Error('Calibration produced no validated quality-profile priors; inspect representative evidence')
+    if (!entries.length) throw new Error('Calibration produced no holdout-validated search priors; prior settings were preserved')
     getLoggingService().info('[OptimizationCalibration]', 'Calibration completed', {
       taskId: task.id,
       libraryCount: libraries.length,

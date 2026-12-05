@@ -218,21 +218,34 @@ export function replayOptimizationFixture() {
 export function replayOptimStreamBenchmark(input) {
   const qualityProfile = z.enum(['balanced', 'transparent', 'maximum_savings'])
   const point = candidate.pick({ encoder: true, gpuId: true, preset: true, quality: true }).extend({ quality: z.number() })
-  const row = point.extend({
+  const coordinate = point.extend({ measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(),
+    measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(), measuredEncoderControl: z.string().optional() })
+  const row = coordinate.extend({
     outputBytes: z.number().positive(), sampledDurationSeconds: z.number().positive(), encodingDurationMs: z.number().nonnegative().optional(),
     vmafMean: z.number(), vmafP5: z.number(), cambiMean: z.number().nonnegative(),
     incompleteMeasurement: z.boolean().optional(), qualityRejectedReason: z.string().optional(),
     playbackBlockers: z.array(z.string()).optional(), probeWallMs: z.number().nonnegative().optional(),
-    measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(), sampleResponseFingerprint: z.string().optional(),
+    metricBasis: z.unknown().optional(), sampleResponseFingerprint: z.string().optional(),
   })
-  const data = z.strictObject({ catalogue: z.array(point.extend({ measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional() })).min(1).max(2048),
+  const data = z.strictObject({ catalogue: z.array(coordinate).min(1).max(2048),
     measurements: z.array(row).max(2048), qualityProfile, maximumOutputBytesPerSecond: z.number().positive(),
     probeLimit: z.number().int().min(1).max(2048), encodeBudgetMs: z.number().positive(),
     costBasis: z.enum(['encode', 'probe-wall']).optional() }).parse(input)
-  if (new Set([...data.catalogue, ...data.measurements].map(row => row.measuredBitDepth)).size > 1) {
-    throw new Error('OptimStream replay requires one candidate-depth scoring scope; cross-depth evidence is not calibrated')
-  }
-  return withPolicy(policy => compareOptimStreamReplay(policy, data))
+  return withPolicy((policy, _, encoders) => {
+    const bases = data.measurements.map(row => row.metricBasis)
+    if (bases.some(basis => basis !== undefined && !policy.isOptimizationMetricBasis(basis)) ||
+        new Set(bases.map(basis => basis?.model ?? 'legacy')).size > 1) {
+      throw new Error('OptimStream replay requires a single verified scoring scope')
+    }
+    if (new Set([...data.catalogue, ...data.measurements].map(row => row.measuredBitDepth)).size > 1 &&
+        !(bases.length && bases.every(basis => basis?.domain === 'sdr' && basis.qualityContract === 'uncalibrated'))) {
+      throw new Error('OptimStream replay requires one candidate-depth scoring scope; cross-depth evidence is not calibrated')
+    }
+    for (const point of [...data.catalogue, ...data.measurements]) if (point.measuredEncoderControl) {
+      encoders.parseMeasuredEncoderControl(point.measuredEncoderControl, point.encoder)
+    }
+    return compareOptimStreamReplay(policy, data)
+  })
 }
 
 export function replaySingleFamilyBenchmark({ observations, mode = 'software', targetCodec = 'hevc', encoder, preset, qualityProfile, maximumOutputBytesPerSecond, dense = false }) {

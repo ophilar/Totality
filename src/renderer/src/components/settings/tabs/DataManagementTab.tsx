@@ -90,7 +90,7 @@ export function DataManagementTab() {
         return typeof format === 'string' && format ? format : 'SDR'
       }))]
       const unvalidated = typeof task.result?.unvalidated === 'number' ? task.result.unvalidated : 0
-      setCalibrationResult(`${calibrationEntries} validated calibration groups · ${unvalidated} unvalidated · formats: ${formats.join(', ') || 'none discovered'}`)
+      setCalibrationResult(`${calibrationEntries} holdout-validated search priors (not output approval) · ${unvalidated} unvalidated · formats: ${formats.join(', ') || 'none discovered'}`)
       setShowOptimizationCleanupConfirm(true)
     }
     if (task.status === 'failed' || task.status === 'cancelled') setCalibrationResult(task.error ?? `Calibration ${task.status}`)
