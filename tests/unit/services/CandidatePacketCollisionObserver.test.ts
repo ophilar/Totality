@@ -55,8 +55,9 @@ describe('fresh candidate sample packet collision telemetry', () => {
 const { logs } = vi.hoisted(() => ({ logs: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }))
 vi.mock('@main/services/LoggingService', () => ({ getLoggingService: () => logs }))
 
-it.each([{ complete: false, deadline: false }, { complete: true, deadline: false }, { complete: false, deadline: true }])(
-  'preserves packet evidence and resumability (complete windows: $complete, deadline: $deadline)', async ({ complete, deadline }) => {
+it.each([{ complete: false, deadline: false, noFit: false }, { complete: true, deadline: false, noFit: false },
+  { complete: false, deadline: true, noFit: false }, { complete: false, deadline: false, noFit: true }])(
+  'preserves packet evidence and resumability (complete windows: $complete, deadline: $deadline, no fit: $noFit)', async ({ complete, deadline, noFit }) => {
   logs.info.mockClear()
   const { TranscodingService } = await import('@main/services/TranscodingService')
   const { getMediaFileAnalyzer } = await import('@main/services/MediaFileAnalyzer')
@@ -73,8 +74,14 @@ it.each([{ complete: false, deadline: false }, { complete: true, deadline: false
   const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => deadline &&
     ms === searchPolicy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS ? timer.signal : originalTimeout(ms))
   // Select exact legal coordinates to exercise packet evidence, independently of optimizer preference.
-  const choose = vi.spyOn(searchPolicy, 'nextOptimStreamProbeAsync').mockImplementation(async (_, catalogue, _measured, attempted) =>
-    catalogue.find(point => point.preset === 'p6' && point.quality === (attempted.size === 0 ? 18 : 10) && !point.measuredRateControlMode))
+  const choose = vi.spyOn(searchPolicy, 'nextOptimStreamProbeAsync').mockImplementation(async (_, catalogue, measured, attempted, options) => {
+    if (noFit && attempted.size) {
+      options?.onDecision?.({ reason: 'objective-no-time-fit', pending: catalogue.length - attempted.size, observations: measured.length })
+      return undefined
+    }
+    return catalogue.find(point => point.preset === 'p6' && point.quality === (attempted.size === 0 ? 18 : 10) &&
+      point.measuredBitDepth === 8 && !point.measuredRateControlMode && !point.measuredEncoderControl)
+  })
   try {
     const source = path.join(directory, 'fixture-input.mkv')
     const output = path.join(directory, 'samples')
@@ -117,8 +124,8 @@ it.each([{ complete: false, deadline: false }, { complete: true, deadline: false
     }, output, undefined, undefined, checkpoint, [], false, [], persisted, undefined, undefined, {
       preflightId: 'preflight_fixture', batchId: 'batch_fixture', mediaItemId: 1, activeCalibration: [],
     }, createHash('sha256').update('synthetic metadata fixture; no video is opened').digest('hex'))).rejects.toMatchObject({ decisionStatus: 'quality_threshold_unmet' })
-    expect(measure).toHaveBeenCalledTimes(2)
-    if (deadline) {
+    expect(measure).toHaveBeenCalledTimes(noFit ? 1 : 2)
+    if (deadline || noFit) {
       expect(checkpoint).toHaveBeenCalledTimes(1)
       expect(checkpoint.mock.calls[0][0]).toHaveLength(1)
       expect(checkpoint.mock.calls[0][1]).toBe(false)

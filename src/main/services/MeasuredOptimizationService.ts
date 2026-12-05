@@ -8,9 +8,10 @@ import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQua
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters } from './transcoding/FfmpegFilterCapabilities'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
-import { MediaProcessExitError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
+import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
 export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
-export { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
+export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
+export { OptimStreamTerminationError }
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
@@ -476,6 +477,7 @@ export class MeasuredOptimizationService {
     // Native HDR model owns its PQ-aware CAMBI feature; do not add an SDR one.
     const cambiFeature = hdrModel ? '' : ':feature=name=cambi'
     const graph = `[0:v]${prefix}${normalize}${limit}settb=AVTB,setpts=N[d];[1:v]${prefix}${referenceFilter ? `${referenceFilter},` : ''}${normalize}${limit}settb=AVTB,setpts=N[r];[d][r]libvmaf=model=version=${metric.model}${threads}:shortest=1:repeatlast=0${cambiFeature}:log_fmt=json:log_path='${escapedPath}'`
+    let terminationUnconfirmed = false
     try {
       if (process.platform === 'win32' && metricLogPath.length >= 260) throw new Error('FFmpeg metric log requires a shorter Windows temporary directory')
       await this.processRunner.run(binary, [
@@ -488,13 +490,15 @@ export class MeasuredOptimizationService {
       ], signal, path.dirname(metricLogPath))
       if (metricDirectory) await fs.copyFile(metricLogPath, absoluteLogPath)
     } catch (error) {
+      terminationUnconfirmed = error instanceof OptimStreamTerminationError
+      if (terminationUnconfirmed) throw error
       signal?.throwIfAborted()
       if (hdrModel && /source colorimetry|model (?:could not|cannot|can.t) be loaded|could not load.*model|zimg.*(?:disabled|not enabled|not built)/i.test(getErrorMessage(error))) {
         throw new Error('HDR VMAF is unavailable in this FFmpeg/libvmaf build. It needs the native HDR model, zimg, and per-frame colorimetry forwarding; no SDR fallback was used.', { cause: error })
       }
       throw error
     } finally {
-      if (metricDirectory) {
+      if (metricDirectory && !terminationUnconfirmed) {
         await fs.rm(metricLogPath, { force: true })
         await fs.rmdir(metricDirectory)
       }
@@ -879,7 +883,7 @@ export class MeasuredOptimizationService {
     } catch (error) {
       failure = error
     } finally {
-      const cleanup = await Promise.allSettled([...ownedPaths].filter(filePath => !retainedPaths.has(filePath)).map(filePath => fs.rm(filePath, { force: true })))
+      const cleanup = failure instanceof OptimStreamTerminationError ? [] : await Promise.allSettled([...ownedPaths].filter(filePath => !retainedPaths.has(filePath)).map(filePath => fs.rm(filePath, { force: true })))
       const errors = cleanup.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason)
       if (errors.length) cleanupFailure = new Error(`Measured optimization artifact cleanup failed: ${errors.map(getErrorMessage).join('; ')}`)
     }

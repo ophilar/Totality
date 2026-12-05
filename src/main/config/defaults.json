@@ -167,6 +167,7 @@
     "encoderProbeWidth": 640,
     "encoderProbeHeight": 360,
     "sampleDurationSeconds": 30,
+    "encodeProgressWatchdogMs": 120000,
     "calibrationRepresentativesPerGroup": 4,
     "calibrationRepresentativeConcurrency": 2,
     "measuredSampleCache": {

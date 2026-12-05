@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { expect, it } from 'vitest'
-import { runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
+import { isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 
 const node = (script: string, args: string[] = [], signal?: AbortSignal) =>
   runOptimStreamMediaProcess(process.execPath, ['-e', script, ...args], signal)
@@ -53,4 +53,21 @@ it('honors cancellation, reaps an actual child that ignores SIGTERM, and does no
     await failed
     await rm(directory, { recursive: true })
   }
+})
+
+it('stops a real child emitting diagnostics when its progress does not advance', async () => {
+  await expect(runOptimStreamMediaProcess(process.execPath, [
+    '-e', 'setInterval(() => { console.error("still here"); console.log("progress=continue") }, 40)',
+  ], AbortSignal.timeout(3000), undefined, {
+    inactivityTimeoutMs: 450,
+    stderrTailBytes: 1024,
+    onStdout() {},
+  })).rejects.toThrow('stopped advancing')
+})
+
+it('only treats evidenced media corruption as a decode rejection', () => {
+  expect(isMediaDecodeFailure(new MediaProcessExitError(1, null, '', 'Error while decoding stream: Invalid data found'))).toBe(true)
+  expect(isMediaDecodeFailure(new MediaProcessExitError(1, null, '', 'Error while decoding stream: out of memory'))).toBe(false)
+  expect(isMediaDecodeFailure(new MediaProcessExitError(null, 'SIGKILL', '', 'Invalid data found'))).toBe(false)
+  expect(isMediaDecodeFailure(new OptimStreamTerminationError('invalid frame'))).toBe(false)
 })
