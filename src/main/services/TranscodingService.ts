@@ -1,6 +1,7 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { spawn } from 'child_process'
+import { withOptimStreamCpuBudget } from './transcoding/FfmpegCpuBudget'
 import * as fs from 'fs/promises'
 import { existsSync } from 'fs'
 import { app } from 'electron'
@@ -852,7 +853,9 @@ export class TranscodingService {
       }
     }
 
-    const CONCURRENCY = 4
+    // Each physical optimization pipeline has its own decoder, filter and codec pools.
+    // Run only one cohort at once instead of multiplying the workstation's CPU budget.
+    const CONCURRENCY = 1
     const preparedEpisodes: PreparedEpisode[] = []
     for (let offset = 0; offset < episodes.length; offset += CONCURRENCY) {
       const chunk = episodes.slice(offset, offset + CONCURRENCY)
@@ -3124,7 +3127,9 @@ export class TranscodingService {
       getLoggingService().info('[TranscodingService]', `Starting FFmpeg transcode: ${ffmpegPath} ${args.join(' ')}`)
 
       signal?.throwIfAborted()
-      const proc = spawn(actualPath, args)
+      const proc = spawn(actualPath, withOptimStreamCpuBudget(['-nostdin', ...args]), { windowsHide: true })
+      proc.stdout.resume()
+      proc.stdin.end()
       let stderrBuffer = ''
       let outputLimitExceeded = false
       let outputInspectionError: Error | undefined
@@ -3147,7 +3152,7 @@ export class TranscodingService {
       let lastReportedSecond = -1
       proc.stderr.on('data', (data) => {
         const line = data.toString()
-        stderrBuffer += line
+        stderrBuffer = (stderrBuffer + line).slice(-256 * 1024)
 
         // Extract duration first time
         if (durationSeconds === 0) {
