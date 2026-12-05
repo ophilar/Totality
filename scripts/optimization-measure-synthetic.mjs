@@ -618,8 +618,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       run(binary, args, requestSignal, cwd) {
         const singleThread = args.map((arg, index) => args[index - 1] === '-threads' ? '1' : arg)
         const scopedArgs = singleThread.flatMap(arg => arg === '-i' ? [...localInput, arg] : [arg])
-        if (scopedArgs.includes('libx265')) scopedArgs.splice(-1, 0, '-x265-params', 'pools=1:frame-threads=1:log-level=error')
-        return run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...scopedArgs], requestSignal, cwd)
+        return run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...measurement.withSingleThreadX265Pool(scopedArgs)], requestSignal, cwd)
       },
     }
     const service = new measurement.MeasuredOptimizationService(runner)
