@@ -2689,7 +2689,7 @@ export class TranscodingService {
           measuredEncoderControl: candidate.measuredEncoderControl,
         }
       }
-      const verifyControl = createOptimStreamControlVerification(smoke, previouslyMeasured, measurementDepth, outcome => {
+      const probeAdmission = createOptimStreamControlVerification(smoke, previouslyMeasured, measurementDepth, outcome => {
         getLoggingService().info('[TVOptimization]', 'Encoder combination verification', { event: 'candidate-search.combination-preflight', ...outcome })
       })
       const buildCandidates = (parameters: CandidateEncodingParameters[]) => parameters.map(candidate => {
@@ -2701,7 +2701,7 @@ export class TranscodingService {
         if (searchContext?.calibration) return ladder.filter(candidate => !attempted.has(candidateEncodingKey(candidate))).slice(0, 1)
         if (attempted.size >= maximumCandidates) return []
         const point = await nextOptimStreamProbeAsync(searchSignal, ladder, measuredCandidates, attempted,
-          { maximumOutputBytesPerSecond, firstProbe: candidateSearchRounds === 0, probeWallMs,
+          { maximumOutputBytesPerSecond, firstProbe: probeAdmission.firstProbe, probeWallMs,
             timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
             onDecision: decision => { noProbeFits = decision.reason === 'objective-no-time-fit' } })
         return point ? [point] : []
@@ -2740,14 +2740,14 @@ export class TranscodingService {
         nextRound: async () => buildCandidates(await nextCandidates()),
         measureRound: async round => {
           const candidates = [...round]
-          candidateSearchRounds += 1
           const roundStartedAt = performance.now()
           const coordinate = candidateEncodingKey(candidates[0])
           attempted.add(coordinate)
-          if (!await verifyControl(candidates[0], searchSignal)) {
+          if (!await probeAdmission.admit(candidates[0], searchSignal)) {
             failedProbes += 1
             return
           }
+          candidateSearchRounds += 1
           let probeStarted = roundStartedAt
           await onProgress?.(`Measuring candidate ${measuredCandidates.length + 1} of at most ${maximumCandidates}: ${candidates[0].encoder}/${candidates[0].preset} q${candidates[0].quality}`)
           const roundCandidates = candidates.map(({ encoder, gpuId, preset, quality }) => ({ encoder, gpuId, preset, quality }))
