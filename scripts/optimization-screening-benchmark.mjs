@@ -1,11 +1,7 @@
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFile, mkdtemp, readFile, readdir, rm, rmdir } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { promisify } from 'node:util'
-
-const execute = promisify(execFile)
 const sum = values => values.reduce((left, right) => left + right, 0)
 function median(values) {
   const ordered = values.toSorted((left, right) => left - right)
@@ -16,11 +12,9 @@ const spread = values => ({ median: median(values), min: Math.min(...values), ma
 export async function benchmarkPrefixScoring(policy, measurement) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'totality-screening-'))
   const signal = AbortSignal.timeout(60_000)
-  const run = async (binary, args, requestSignal = signal, cwd) => {
-    const { stdout, stderr } = await execute(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...args],
-      { maxBuffer: 4 * 1024 * 1024, signal: requestSignal, cwd, windowsHide: true })
-    return stdout + stderr
-  }
+  const worker = new measurement.ChildProcessMeasurementRunner()
+  const run = (binary, args, requestSignal = signal, cwd) =>
+    worker.run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...args], requestSignal, cwd)
   const hash = async file => createHash('sha256').update(await readFile(file)).digest('hex')
   try {
     const source = path.join(root, 'source.mkv')
@@ -73,9 +67,9 @@ export async function benchmarkPrefixScoring(policy, measurement) {
           return output
         },
       }
-      const service = new measurement.MeasuredOptimizationService(actual, { skipPreliminaryScoring: !prefix })
+      const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, actual, { skipPreliminaryScoring: !prefix })
       // Warm capability probes and source controls equally before measured trials.
-      await service.getMeasurementFingerprint()
+      await service.getMeasurementFingerprint(signal)
       const startedAt = performance.now()
       const { candidates: [candidate] } = await service.measure({
         metricMode: 'legacy-audit',

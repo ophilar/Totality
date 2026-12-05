@@ -236,7 +236,7 @@ test('response-adaptive scout tests one improving neighborhood without calling t
 
 function runStandalone(args, options = {}) {
   return spawnSync(process.execPath, [path.resolve(import.meta.dirname, 'optimization-replay.mjs'), ...args], {
-    cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', timeout: 45_000, ...options,
+    cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL', ...options,
   })
 }
 
@@ -296,7 +296,7 @@ test('standalone missing FFmpeg reports a dependency error and cleans up', () =>
     const result = runStandalone(['--measure-synthetic'], { env: { ...env, PATH: '', TEMP: temp, TMP: temp, TMPDIR: temp } })
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
-    assert.match(result.stderr, /FFmpeg executable not found on PATH/)
+    assert.match(result.stderr, /spawn ffmpeg ENOENT/i)
     assert.deepEqual(readdirSync(temp), [])
   } finally {
     rmdirSync(temp)
@@ -364,9 +364,9 @@ test('public file CLI scans and samples its explicit input without writing media
     writeFileSync(bad, 'not a movie')
     writeFileSync(skipFile, 'ignored')
     mkdirSync(nested)
-    const timeout = 120_000
+    const timeout = 35_000
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
-    const file = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '30', '--trace-search'], { env, timeout })
+    const file = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '10', '--trace-search'], { env, timeout })
     assert.equal(file.status, 0, file.stderr)
     const measured = JSON.parse(file.stdout)
     assert.equal(measured.evidenceKind, 'local-file-sample')
@@ -402,7 +402,7 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.equal(stop.attempted, measured.catalogueCoverage.attempted)
     assert.equal(trace.at(-1).decision, measured.decision)
     assert.ok(!file.stderr.includes(temp))
-    const folder = runStandalone(['--measure-folder', temp, '--software', '--codec', 'hevc', '--timeout-seconds', '30'], { env, timeout })
+    const folder = runStandalone(['--measure-folder', temp, '--software', '--codec', 'hevc', '--timeout-seconds', '8'], { env, timeout })
     assert.equal(folder.status, 2, folder.stderr)
     assert.ok(!folder.stderr.includes('{"trace":"optimstream"'))
     const summary = JSON.parse(folder.stdout)
@@ -413,8 +413,7 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.deepEqual(summary.results.map(row => [row.name, row.status]), [
       ['a sample.mkv', 'measured'], ['b clip.mkv', 'measured'], ['nested', 'skipped'], ['readme.txt', 'skipped'], ['z unreadable.mkv', 'failed'],
     ])
-    // A profile blocked by a regular file cannot open SQLite. Measurement must
-    // continue using fresh evidence and disclose that reuse was unavailable.
+    // A profile blocked by a regular file must fail without starting a new search.
     const withoutCache = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '3'],
       { env: { ...env, TOTALITY_USER_DATA_DIR: bad }, timeout })
     assert.equal(withoutCache.status, 1)
