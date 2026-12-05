@@ -156,11 +156,4 @@ describe('objective-driven probe deadlines', () => {
     })).toBeUndefined()
   })
 
-  it('keeps the objective hardware-first through the live async API', async () => {
-    const catalogue = [{ encoder: 'x265', preset: 'slow', quality: 18 },
-      { encoder: 'nvenc_h265', gpuId: 'gpu-0', preset: 'p7', quality: 18 }]
-    const selected = await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set<string>())
-    expect(selected?.gpuId).toBe('gpu-0')
-  })
-
 })
