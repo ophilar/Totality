@@ -12,8 +12,8 @@ import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../../src/main
 
 const configuredSettings = new Map<string, string>()
 const mockCapabilityFingerprint = vi.fn(async () => 'current-capability')
-vi.mock('../../src/main/services/TranscodingService', () => ({
-  getTranscodingService: () => ({ getCurrentCapabilityFingerprint: mockCapabilityFingerprint }),
+vi.mock('../../src/main/services/transcoding/AppEncoderCapabilityService', () => ({
+  getEncoderCapabilityService: () => ({ getCurrentCapabilityFingerprint: mockCapabilityFingerprint }),
 }))
 const mockGetSetting = vi.fn((key: string) => configuredSettings.get(key) ?? null)
 const mockGetSettingsByPrefix = vi.fn(() => ({} as Record<string, string>))

@@ -143,8 +143,14 @@ export class MediaPublicationService {
     const db = getDatabase()
     const exists = async (filePath: string) => Boolean(await readOrdinaryPublicationFile(filePath))
     const source = await fs.lstat(journal.inputPath)
-    if (!source.isFile() || source.size !== job.sourceSize || await this.digest(journal.inputPath) !== job.sourceSha256) {
-      throw new Error('Original source changed before sibling-copy publication')
+    const changed = 'Original source changed before sibling-copy publication'
+    if (!source.isFile() || source.size !== job.sourceSize) throw new Error(changed)
+    const verifyOriginal = async () => {
+      const before = await fs.lstat(journal.inputPath)
+      if (!before.isFile() || before.dev !== source.dev || !matchesFileIdentity(source, before) ||
+          await this.digest(journal.inputPath) !== job.sourceSha256) throw new Error(changed)
+      const after = await fs.lstat(journal.inputPath)
+      if (!after.isFile() || after.dev !== before.dev || !matchesFileIdentity(before, after)) throw new Error(changed)
     }
     const tempExists = await exists(journal.tempPath)
     let staged = await exists(journal.stagingPath)
@@ -164,9 +170,12 @@ export class MediaPublicationService {
     }
     if (journal.phase === 'copy_staged' && staged) {
       await this.verifyActivationOutput(journal.stagingPath, journal.outputStats)
+      // Move the one full source digest after potentially long staging work.
+      await verifyOriginal()
       await this.publishActivationOutput(journal.stagingPath, journal.targetPath)
-    } else if (!targetExists || staged) {
-      throw new Error('Sibling-copy publication has conflicting or missing files; preserve recovery evidence')
+    } else {
+      if (!targetExists || staged) throw new Error('Sibling-copy publication has conflicting or missing files; preserve recovery evidence')
+      await verifyOriginal()
     }
     await this.verifyActivationOutput(journal.targetPath, journal.outputStats)
     await this.writeActivationJournal({ ...journal, phase: 'output_activated' })

@@ -9,6 +9,7 @@ import { SoftwareCommandBuilder } from './SoftwareCommandBuilder'
 import { StreamRemuxCommandBuilder } from './StreamRemuxCommandBuilder'
 import { assertVideoCodecConversion, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
 import { ENCODER_PROBES } from '../TranscodingCapabilities'
+import { applyMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 
 export class TranscodeCommandFactory {
   private static readonly GPU_BUILDERS: Record<string, () => ITranscodeCommandBuilder> = {
@@ -39,10 +40,18 @@ export class TranscodeCommandFactory {
   /** Build the exact reviewed command using the actual container extension. */
   static buildCommandTemplate(vendor: string | undefined, options: TranscodeOptions, analysis: FileAnalysisResult, outputExtension: string): string[] {
     const remux = options.optimizationMode === 'remux_only' || options.encoder === 'remux' || options.encoder === 'copy'
+    if (options.measuredRateControlMode && (remux || vendor !== 'NVIDIA' || !(options.useGpu || options.gpuId) ||
+        options.encoder !== 'nvenc_h265' || options.targetCodec !== 'hevc')) {
+      throw new Error('Measured constant QP requires the verified NVIDIA HEVC encoder')
+    }
+    if (options.measuredEncoderControl && (remux || options.measuredRateControlMode || options.targetConversion)) {
+      throw new Error('Measured encoder controls require an unconverted VBR/CRF probe')
+    }
     if (!remux) assertVideoCodecConversion(analysis.video?.codec, options.targetCodec)
     const output = `<output>${outputExtension}`
     const args = this.getBuilder(vendor, options).buildFFmpegArgs('<input>', output, options, analysis)
     if (args[args.length - 1] !== output) throw new Error('Transcode command did not identify its output')
+    applyMeasuredEncoderControl(args, options.encoder, options.measuredEncoderControl)
     args[args.length - 1] = '<output>'
     const customArgs = options.customArgs?.trim()
     if (customArgs) {

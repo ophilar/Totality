@@ -6,6 +6,7 @@ import type { PlannedAudioStream } from '@main/services/transcoding/StreamSelect
 import { PlaybackCompatibilityFindings } from '../PlaybackCompatibilityPanel'
 import { EstimatedSavingsDisplay } from '../EstimatedSavingsDisplay'
 import { optimizationDecisionLabel } from './optimizationStatus'
+import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 
 export interface OptimizationReviewItemModel {
   label: string
@@ -31,12 +32,14 @@ export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ 
   onOpenSample?: (index: number) => void
   children?: ReactNode
 }) {
-  return <section className="space-y-2 rounded-lg border border-border/30 bg-background/50 p-3 text-sm" aria-label={`${item.label}: ${optimizationDecisionLabel(item.decisionStatus)}`}>
+  const outcome = optimizationDecisionLabel(item.decisionStatus ?? (item.compatible ? undefined : 'incompatible'))
+  const outcomeReason = !isOptimizationReviewQueueable(item) ? item.reason : null
+  return <section className="space-y-2 rounded-lg border border-border/30 bg-background/50 p-3 text-sm" aria-label={`${item.label}: ${outcome}`}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h4 className="font-semibold">{item.label}</h4>
-      <div className="flex flex-wrap items-center gap-1.5">{badges}<span className="text-xs text-muted-foreground">{item.compatible || item.decisionStatus === 'insufficient_evidence' || item.decisionStatus === 'measurement_failed' ? optimizationDecisionLabel(item.decisionStatus) : 'Not compatible'}</span></div>
+      <div className="flex flex-wrap items-center gap-1.5">{badges}<span className="text-xs text-muted-foreground">{outcome}</span></div>
     </div>
-    {!item.compatible && item.decisionStatus !== 'insufficient_evidence' && item.decisionStatus !== 'measurement_failed' && item.reason && <details className="text-xs"><summary className="cursor-pointer text-muted-foreground">Why it is blocked</summary><p className="pt-1 text-muted-foreground">{item.reason}</p></details>}
+    {outcomeReason && <details className="text-xs"><summary className="cursor-pointer text-muted-foreground">Why it is blocked</summary><p className="pt-1 text-muted-foreground">{outcomeReason}</p></details>}
     {!targetSelected && !item.targetCompatibility && <p className="text-xs text-muted-foreground">Playback compatibility not checked</p>}
     {item.params?.summary && <p className="text-xs text-muted-foreground">{item.params.summary}</p>}
     {item.params?.measuredCandidate?.searchSummary && <p className="text-xs text-muted-foreground" role="note">{item.params.measuredCandidate.searchSummary.measuredCount} candidate settings evaluated (limit {item.params.measuredCandidate.searchSummary.maximumCandidates}). {item.params.measuredCandidate.searchSummary.budgetReached ? 'Search budget reached; best tested setting, not a guaranteed global optimum.' : 'Search completed within the configured quality grid.'}</p>}

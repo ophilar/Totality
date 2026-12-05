@@ -162,12 +162,14 @@ export function appendStreamMappingArgs(args: string[], analysis: FileAnalysisRe
   }
   args.push('-map', '0:t?', '-map_chapters', '0', '-map_metadata', '0')
 
-  if (plan.defaultSubtitle !== 'preserve') {
-    for (let outputIndex = 0; outputIndex < plan.subtitleStreamIndexes.length; outputIndex++) {
-      args.push(`-disposition:s:${outputIndex}`, '0')
-    }
-    if (typeof plan.defaultSubtitle === 'number') {
-      args.push(`-disposition:s:${plan.subtitleStreamIndexes.indexOf(plan.defaultSubtitle)}`, 'default')
+  // FFmpeg may auto-mark the first subtitle if no source subtitle is default.
+  const noRetainedDefault = plan.defaultSubtitle === 'preserve' && !analysis.subtitleTracks.some(track =>
+    track.isDefault && plan.subtitleStreamIndexes.includes(track.index))
+  if (plan.defaultSubtitle !== 'preserve' || noRetainedDefault) {
+    // Change only the default bit. Forced, accessibility, and any other
+    // dispositions belong to the copied stream, not to the default policy.
+    for (const [outputIndex, sourceIndex] of plan.subtitleStreamIndexes.entries()) {
+      args.push(`-disposition:s:${outputIndex}`, sourceIndex === plan.defaultSubtitle ? '+default' : '-default')
     }
   }
   return plan

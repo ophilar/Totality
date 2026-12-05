@@ -5,6 +5,7 @@ import { buildHdrMetadataArgs } from './HdrTranscodingPolicy'
 import { appendStreamMappingArgs } from './StreamSelectionPlan'
 import { applyTargetTranscodePlan } from './TargetTranscodePlan'
 import { APP_CONFIG } from '@main/config'
+import { NVENC_HEVC_CONSTQP } from './OptimizationEncoderPolicy'
 import { getEncoderBitDepth } from './EncoderPixelFormat'
 
 export class NvidiaCommandBuilder implements ITranscodeCommandBuilder {
@@ -23,13 +24,17 @@ export class NvidiaCommandBuilder implements ITranscodeCommandBuilder {
     const codec = options.targetCodec === 'av1' ? 'av1_nvenc' : 'hevc_nvenc'
     const cq = (options.crf ?? APP_CONFIG.transcoding.defaultCrf).toString()
     const preset = options.preset || APP_CONFIG.transcoding.defaultPreset
+    const constQp = options.measuredRateControlMode === 'nvenc-hevc-constqp'
+    if (constQp && (options.targetCodec !== 'hevc' || options.targetConversion !== undefined ||
+        preset !== NVENC_HEVC_CONSTQP.preset || !NVENC_HEVC_CONSTQP.qualities.some(quality => quality === options.crf))) {
+      throw new Error('Constant QP is limited to the verified HEVC NVENC pilot settings')
+    }
 
     args.push(
       '-c:v', codec,
       ...(process.platform === 'linux' ? ['-gpu', String(options.gpuDeviceSelector?.kind === 'nvenc' ? options.gpuDeviceSelector.index : '')] : []),
       '-preset', preset,
-      '-rc', 'vbr',
-      '-cq', cq,
+      ...constQp ? ['-rc', 'constqp', '-qp', cq] : ['-rc', 'vbr', '-cq', cq],
       '-b:v', '0',
       '-b_ref_mode', 'middle',
       '-temporal-aq', '1',

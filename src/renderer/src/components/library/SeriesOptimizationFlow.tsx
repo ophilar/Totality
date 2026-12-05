@@ -43,6 +43,7 @@ import { OptimizationSettingsLayout } from './transcoding/OptimizationSettingsLa
 import type { OptimizationScope } from './transcoding/OptimizationScope'
 import { OptimizationEncodingProgress } from './transcoding/OptimizationEncodingProgress'
 import { optimizationDecisionLabel } from './transcoding/optimizationStatus'
+import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { OptimizationReviewItem } from './transcoding/OptimizationReviewItem'
 import { SubtitleLanguageSelection } from './transcoding/SubtitleLanguageSelection'
 import { AudioTrackPolicySelection, type AudioLanguageOption } from './transcoding/AudioTrackPolicySelection'
@@ -176,7 +177,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
   const { configuration, updateConfiguration, restoreConfiguration } = useOptimizationConfiguration(createInitialOptimizationConfiguration('smart', { audioTrackPolicy: 'original-and-protected' }))
   const { optimizationMode, targetProfileId, targetContainer, targetContainerSelection, outputMode, audioTrackPolicy, originalAudioLanguage: language, subtitleLanguages: subtitleWhitelist, audioTranscodeEnabled, removeUnnecessaryStreams, playbackPolicy } = configuration
   const qualityProfile = configuration.qualityProfile as OptimizationQualityProfile | ''
-  const encoderPolicy = configuration.encoderPolicy as 'automatic' | 'hardware' | 'software' | 'compare' | ''
+  const encoderPolicy = configuration.encoderPolicy
   const codec = configuration.targetCodec as OptimizationVideoCodec | ''
   const targetAudioCodec = configuration.targetAudioCodec as 'aac' | 'ac3' | 'eac3' | ''
   const targetHdrFormat = configuration.targetHdrFormat as 'SDR' | 'HDR10' | ''
@@ -933,9 +934,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
       })])
   ) as Partial<Record<OptimizationVideoCodec, string>>
   const missingSettings = getMissingSettings()
-  const queueableEpisodeCount = preflightData?.episodes.filter(episode =>
-    episode.compatible && (episode.decisionStatus === 'actionable' || episode.decisionStatus === 'sample_required'),
-  ).length ?? 0
+  const queueableEpisodeCount = preflightData?.episodes.filter(isOptimizationReviewQueueable).length ?? 0
   const unreviewedSampleGroup = sampleApprovalGroups.some(group => !reviewedSampleGroups.includes(group.id))
   const queueDisabledReason = !preflightData?.compatible
     ? 'No episodes are compatible with the selected optimization plan.'

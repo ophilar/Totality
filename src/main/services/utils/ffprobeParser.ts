@@ -1,6 +1,6 @@
 import type { AnalyzedAudioStream, AnalyzedSubtitleStream, AnalyzedVideoStream, EmbeddedMetadataTags, FileAnalysisResult } from '../MediaFileAnalyzer'
 import { hasObjectAudio } from '../MediaNormalizer'
-import { detectHdrFormat, estimateAudioBitrate, extractBitDepth, parseFrameRate } from './ffprobeMetadata'
+import { detectHdrFormat, estimateAudioBitrate, extractBitDepth, findDolbyVisionSideData, parseFrameRate } from './ffprobeMetadata'
 
 // FFprobe JSON output types
 interface FFprobeStream {
@@ -80,9 +80,12 @@ export interface FFprobeOutput {
   format: FFprobeFormat
 }
 
+export const FFPROBE_METADATA_VERSION = 1
+
 export function parseFFprobeOutput(filePath: string, output: FFprobeOutput, log?: (message: string) => void): FileAnalysisResult {
   const result: FileAnalysisResult = {
     success: true,
+    metadataProbeVersion: FFPROBE_METADATA_VERSION,
     filePath,
     audioTracks: [],
     subtitleTracks: [],
@@ -268,7 +271,7 @@ function parseVideoStream(stream: FFprobeStream, durationMs?: number, log?: (mes
   const frameRate = parseFrameRate(stream.avg_frame_rate || stream.r_frame_rate)
   const bitDepth = extractBitDepth(stream)
   const hdrFormat = detectHdrFormat(stream)
-  const dvProfile = stream.side_data_list?.find(sideData => sideData.side_data_type.toLowerCase().includes('dolby vision'))?.dv_profile
+  const dvProfile = findDolbyVisionSideData(stream.side_data_list)?.dv_profile
   const dolbyVisionProfile = typeof dvProfile === 'number' ? dvProfile : typeof dvProfile === 'string' && /^\d+$/.test(dvProfile) ? Number(dvProfile) : undefined
 
   return {
