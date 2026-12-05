@@ -150,15 +150,17 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   const readPrevious = async (identity: string): Promise<OptimStreamObservation[]> => {
     try {
-      return decode(JSON.parse(await readFile(identityPath(directory, identity), 'utf8')), identity) ?? []
+      const decoded = decode(JSON.parse(await readFile(identityPath(directory, identity), 'utf8')), identity)
+      if (!decoded) throw new Error('Invalid OptimStream observation content')
+      return decoded
     } catch (error) {
-      if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw error
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw new Error('Could not load existing OptimStream observations', { cause: error })
     }
   }
 
   const merge = (db: Database.Database, identity: string, initial: readonly OptimStreamObservation[],
-    updates: readonly OptimStreamObservation[], overwrite: boolean): OptimStreamObservation[] => db.transaction(() => {
+    updates: readonly OptimStreamObservation[]): OptimStreamObservation[] => db.transaction(() => {
     const existing = select(db, identity)
     const byKey = new Map((existing.length ? existing : initial).map(item => [candidateEncodingKey(item.candidate), item]))
     const updatedKeys = new Set<string>()
@@ -167,7 +169,6 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       if (!validateObservation(item) || !trimToBounds(identity, [item], 1, maxBytes).length) {
         throw new Error('Invalid or oversized OptimStream observation')
       }
-      if (!overwrite && byKey.has(key)) continue
       byKey.delete(key)
       byKey.set(key, item)
       updatedKeys.add(key)
@@ -191,18 +192,14 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     if (current.length) return trimToBounds(identity, current, maxEntries, maxBytes)
     // Preserve measurement evidence already gathered in the JSON store.
     const previous = await readPrevious(identity)
-    return previous.length ? withDatabase(db => merge(db, identity, previous, [], false)) : current
+    return previous.length ? withDatabase(db => merge(db, identity, previous, [])) : current
   }
 
-  const write = async (identity: string, updates: readonly OptimStreamObservation[], overwrite: boolean): Promise<OptimStreamObservation[]> => {
+  const upsert = async (identity: string, observation: OptimStreamObservation): Promise<OptimStreamObservation[]> => {
     assertIdentity(identity)
     const previous = await readPrevious(identity)
-    return withDatabase(db => merge(db, identity, previous, updates, overwrite))
+    return withDatabase(db => merge(db, identity, previous, [observation]))
   }
 
-  return {
-    read,
-    importMissing: (identity: string, observations: readonly OptimStreamObservation[]) => write(identity, observations, false),
-    upsert: (identity: string, observation: OptimStreamObservation) => write(identity, [observation], true),
-  }
+  return { read, upsert }
 }

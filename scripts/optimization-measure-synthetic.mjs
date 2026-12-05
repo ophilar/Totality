@@ -91,8 +91,8 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
     probeLimit, encodeBudgetMs, costBasis, bestKnown, qualityAcceptanceEvaluated,
     legacy: await run(rows => policy.nextCandidateSearch(catalogue, rows, qualityProfile)[0]),
     optimStream: await run((rows, seen, probeWallMs, remainingMs) => policy.nextOptimStreamProbeAsync(
-      undefined, catalogue, rows, seen, qualityProfile, {
-        objectiveDriven: true, maximumOutputBytesPerSecond, probeWallMs,
+      undefined, catalogue, rows, seen, {
+        maximumOutputBytesPerSecond, probeWallMs,
         ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}),
       },
     )),
@@ -389,6 +389,10 @@ export function independentValidationPlan(measurement, durationMs, positions, wi
   return { positions, windows, overlaps, independent: overlaps.length === 0 }
 }
 
+function isAbortFrom(error, signal) {
+  return signal.aborted && (error === signal.reason || error?.name === 'AbortError' || error?.name === 'TimeoutError')
+}
+
 /** Fixed audit panel, canonical order; insufficient evidence never promotes a lower rank. */
 export async function auditRankedFinalists(ranked, signal, measureOne) {
   const observations = []
@@ -397,8 +401,9 @@ export async function auditRankedFinalists(ranked, signal, measureOne) {
     let result
     try {
       result = await measureOne(candidate)
-    } catch {
-      return { status: 'insufficient-validation', reason: signal.aborted ? 'search-deadline' : 'audit-measurement-unavailable', observations }
+    } catch (error) {
+      if (!isAbortFrom(error, signal)) throw error
+      return { status: 'insufficient-validation', reason: 'search-deadline', observations }
     }
     if (signal.aborted) return { status: 'insufficient-validation', reason: 'search-deadline', observations }
     observations.push({ candidate: { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality,
@@ -420,13 +425,7 @@ export function createFinalistAudit({ signal, keyOf, measureOne, pickWinner }) {
       latest = await auditRankedFinalists(ranked, signal, async candidate => {
         const key = keyOf(candidate)
         if (evidence.has(key)) return evidence.get(key).result
-        let result
-        try {
-          result = await measureOne(candidate)
-        } catch {
-          signal.throwIfAborted()
-          result = { status: 'insufficient', reason: 'audit-measurement-unavailable' }
-        }
+        const result = await measureOne(candidate)
         signal.throwIfAborted()
         evidence.set(key, { candidate: { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality,
           gpuId: candidate.gpuId, measuredRateControlMode: candidate.measuredRateControlMode, measuredBitDepth: candidate.measuredBitDepth }, result })
@@ -497,7 +496,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     } catch (error) {
       const label = binary === 'ffprobe' ? 'FFprobe' : 'FFmpeg'
       if (error.code === 'ENOENT') throw new Error(label + ' executable not found on PATH', { cause: error })
-      if (requestSignal.aborted) throw new Error('Standalone measurement reached its deadline', { cause: error })
+      if (isAbortFrom(error, requestSignal)) requestSignal.throwIfAborted()
       if (binary === 'ffmpeg') throw error
       throw new Error(label + ' could not read or process the supported source/sample (exit ' + error.code + ')', { cause: error })
     }
@@ -551,17 +550,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   trace?.('preflight', { stage: 'encoder-capabilities', targetCodecs })
   const { snapshot, fingerprint } = await modules.capabilities()
   const encoderPolicy = modules.options.software ? 'software' : 'automatic'
-  const catalogueCache = {}
-  let catalogue = (await Promise.all(targetCodecs.map(async codec => {
+  // The catalogue is a pure expansion of the verified device snapshot and the
+  // current policy. Only those durable inputs and actual probes need persistence.
+  let catalogue = targetCodecs.flatMap(codec => {
     const devices = modules.eligibility.verifiedOptimizationDevices(codec, snapshot)
     const eligible = policy.buildJointComparisonLadder(codec, modules.options.software ? devices.filter(row => !row.gpuId) : devices, true)
-    const configured = eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth }))
-    if (!configured.length) return configured
-    const key = JSON.stringify([fingerprint, policy.OPTIMIZATION_SEARCH_VERSION, 'optimstream-v1', configured])
-    const result = await modules.catalogueCache.getOrBuild(codec, key, () => policy.buildMeasuredSearchCatalogue(configured))
-    catalogueCache[codec] = result.cache
-    return result.points
-  }))).flat()
+    return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
+  })
   if (capture) {
     const legal = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
     const requested = capture.points.map(point => policy.candidateEncodingKey({ measuredBitDepth: nativeBitDepth, ...point }))
@@ -592,10 +587,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         retainedBytesPerSecond = bytes.reduce((sum, value) => sum + value, 0) * 1000 / analysis.durationMs
         retainedRateEvidence = 'measured-packet-bytes'
       }
-    } catch {
-      // Missing, failed or timed-out evidence cannot authorize a write.
-      retainedRateEvidence = 'packet-scan-failed-or-timed-out'
+    } catch (error) {
+      throw new Error('Could not measure retained audio/subtitle bytes: ' + error.message, { cause: error })
     }
+    if (retainedBytesPerSecond === undefined) throw new Error('Retained stream byte evidence is incomplete')
   }
   const maximumOutputBytesPerSecond = sourceOnlyVideo || retainedBytesPerSecond !== undefined
     ? Number(input.size) * 1000 / analysis.durationMs - (retainedBytesPerSecond ?? 0) : undefined
@@ -651,8 +646,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
       return modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, analysis, outputExtension)
     }
+    const observableCandidate = candidate => {
+      const evidence = { ...candidate }
+      delete evidence.samplePaths
+      return evidence
+    }
     const traceScores = (phase, point, result, wallMs) => trace?.('probe-result', { phase, point, probeWallMs: wallMs,
-      scores: result.candidates.map(({ samplePaths, ...scores }) => scores), savingsRejections: result.sampledSavingsRejections ?? [] })
+      scores: result.candidates.map(observableCandidate), savingsRejections: result.sampledSavingsRejections ?? [] })
     const softwareDecodeByProbe = []
     const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning' }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
@@ -706,7 +706,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const measured = []
     const sampledSavingsRejections = []
-    const measurementCache = { status: 'disabled', reused: 0, saved: 0, writeFailures: 0 }
+    const measurementCache = { status: 'disabled', reused: 0, saved: 0 }
     let measurementKey
     const searchWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
     // Cached metrics may inform diagnostics only, never approve an output.
@@ -722,8 +722,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         ]
         measurementKey = optimStreamMeasurementKey(measurementScope)
         measurementCache.status = 'ready'
-      } catch {
-        measurementCache.status = 'identity-unavailable'
+      } catch (error) {
+        throw new Error('Could not establish OptimStream measurement identity: ' + error.message, { cause: error })
       }
     }
     let searchTimedOut = false
@@ -733,14 +733,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
     if (measurementKey) {
       const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
-      const readObservations = async key => {
-        try { return await modules.observationStore.read(key) }
-        catch {
-          measurementCache.status = 'read-failed'
-          return []
-        }
-      }
-      const observations = await readObservations(measurementKey)
+      const observations = await modules.observationStore.read(measurementKey).catch(error => {
+        throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
+      })
       // A miss must not build every FFmpeg command just to guess an older
       // catalogue-wide key. Exact-key JSON evidence still imports in the store.
       for (const { candidate, probeWallMs, commandFingerprint } of observations) {
@@ -761,7 +756,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const startedAt = performance.now()
     trace?.('search-start', { searchBudgetMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
-      qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, catalogueCache, targetCodecs, windows: searchWindows,
+      qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     const requiresIndependentValidation = !capture && !approvalUnavailable
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
@@ -813,8 +808,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return point ? [point] : []
         }
         const remainingMs = Math.max(0, deadline - performance.now())
-        const point = await policy.nextOptimStreamProbeAsync(signal, catalogue, measured, attempted, qualityProfile, {
-          maximumOutputBytesPerSecond, probeWallMs: probeWallMsByCandidate, objectiveDriven: true,
+        const point = await policy.nextOptimStreamProbeAsync(signal, catalogue, measured, attempted, {
+          maximumOutputBytesPerSecond, probeWallMs: probeWallMsByCandidate,
           timeBudget: { remainingMs },
           onDecision: choice => {
             stoppedForProbeBudget = choice.reason === 'objective-no-time-fit'
@@ -841,15 +836,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
           traceScores('tuning', point, result, probeWallMs)
-          if (measurementKey && await sourceUnchanged()) for (const candidate of result.candidates) {
+          if (measurementKey && result.candidates.length && !await sourceUnchanged()) {
+            throw new Error('The input changed before OptimStream could store measurements')
+          }
+          if (measurementKey) for (const candidate of result.candidates) {
             if (candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length) continue
             try {
-              const { samplePaths, ...observation } = candidate
-              await modules.observationStore.upsert(measurementKey, { candidate: observation, probeWallMs,
+              await modules.observationStore.upsert(measurementKey, { candidate: observableCandidate(candidate), probeWallMs,
                 commandFingerprint: optimStreamCommandFingerprint(commandFor(candidate)) })
               measurementCache.saved++
-            } catch {
-              measurementCache.writeFailures++
+            } catch (error) {
+              throw new Error('Could not persist OptimStream observations: ' + error.message, { cause: error })
             }
           }
         } catch (error) {
@@ -861,7 +858,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (audit) await audit.visit(currentFrontier())
       },
     }).catch(error => {
-      if (!signal.aborted) throw error
+      if (!isAbortFrom(error, signal)) throw error
       searchTimedOut = true
     })
     const resolved = new Set(measured.filter(row => !row.incompleteMeasurement || row.qualityRejectedReason || row.playbackBlockers.length)
@@ -1005,7 +1002,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           stop: tested.size + provenOversized.length === qualities.length ? 'configured-family-exhausted' : 'unscored-coordinates',
         }
       }),
-      algorithm: 'OptimStream', algorithmRevision: capture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs, probeFailures, catalogueCache, measurementCache,
+      algorithm: 'OptimStream', algorithmRevision: capture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs, probeFailures, measurementCache,
+      toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
       sampledSavingsPruning: !capture && !approvalUnavailable && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {
         total: catalogue.length, attempted: attempted.size, resolved: resolved.size,
