@@ -577,11 +577,18 @@ export function createOptimStreamControlVerification(
   report: (result: { point: CandidateEncodingParameters; status: 'verified-encode' | 'unverified'; reason?: string }) => void,
 ) {
   const checked = new Set(observed.filter(isComparableOptimStreamObservation).map(candidateFamilyKey))
-  return async (point: CandidateEncodingParameters, signal: AbortSignal | undefined): Promise<boolean> => {
+  let firstProbe = true
+  async function admit(point: CandidateEncodingParameters, signal: AbortSignal | undefined): Promise<boolean> {
     if (!point.measuredEncoderControl &&
-        (nativeBitDepth === undefined || point.measuredBitDepth === undefined || point.measuredBitDepth === nativeBitDepth)) return true
+        (nativeBitDepth === undefined || point.measuredBitDepth === undefined || point.measuredBitDepth === nativeBitDepth)) {
+      firstProbe = false
+      return true
+    }
     const family = candidateFamilyKey(point)
-    if (checked.has(family)) return true
+    if (checked.has(family)) {
+      firstProbe = false
+      return true
+    }
     const timeout = AbortSignal.timeout(12_000)
     try {
       await verify(point, signal ? AbortSignal.any([signal, timeout]) : timeout)
@@ -594,8 +601,10 @@ export function createOptimStreamControlVerification(
     }
     checked.add(family)
     report({ point, status: 'verified-encode' })
+    firstProbe = false
     return true
   }
+  return { admit, get firstProbe() { return firstProbe } }
 }
 
 type OptimStreamProbeDecision = {

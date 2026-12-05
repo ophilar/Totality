@@ -21,19 +21,27 @@ describe('OptimStream search catalogue', () => {
     const probed: CandidateEncodingParameters[] = []
     const report = (row: { reason?: string }) => { reasons.push(row.reason) }
     const verify = createOptimStreamControlVerification(async command => { probed.push(command) }, [], 8, report)
-    expect(await verify(point, undefined)).toBe(true)
-    expect(await verify({ ...point, quality: 19 }, undefined)).toBe(true)
-    expect(await verify({ ...point, preset: 'p7' }, undefined)).toBe(true)
+    expect(verify.firstProbe).toBe(true)
+    expect(await verify.admit(point, undefined)).toBe(true)
+    expect(verify.firstProbe).toBe(false)
+    expect(await verify.admit({ ...point, quality: 19 }, undefined)).toBe(true)
+    expect(await verify.admit({ ...point, preset: 'p7' }, undefined)).toBe(true)
     expect(probed).toEqual([point, { ...point, preset: 'p7' }])
 
     const unsupported = new CandidateMeasurementError('encoder rejected the control')
     const broken = new ReferenceError('measurement binding is missing')
     reasons.length = 0
     const rejectControl = createOptimStreamControlVerification(async () => { throw unsupported }, [], 8, report)
-    expect(await rejectControl(point, undefined)).toBe(false)
+    expect(await rejectControl.admit(point, undefined)).toBe(false)
+    const software = { encoder: 'x265', preset: 'medium', quality: 22 }
+    const gpu = { encoder: point.encoder, gpuId: point.gpuId, preset: point.preset, quality: 19 }
+    expect(await nextOptimStreamProbeAsync(undefined, [software, gpu, point], [], new Set([candidateEncodingKey(point)]),
+      { firstProbe: rejectControl.firstProbe })).toEqual(gpu)
+    expect(await rejectControl.admit(gpu, undefined)).toBe(true)
+    expect(rejectControl.firstProbe).toBe(false)
     expect(reasons).toEqual([unsupported.message])
     const brokenProbe = createOptimStreamControlVerification(async () => { throw broken }, [], 8, report)
-    await expect(brokenProbe(point, undefined)).rejects.toBe(broken)
+    await expect(brokenProbe.admit(point, undefined)).rejects.toBe(broken)
     expect(reasons).toEqual([unsupported.message])
   })
 

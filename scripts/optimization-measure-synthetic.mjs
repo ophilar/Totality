@@ -198,6 +198,7 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
   const mixed = fixture === 'mixed'
   const directory = await mkdtemp(path.join(os.tmpdir(), 'totality-synthetic-'))
   const signal = AbortSignal.timeout(30_000)
+  let phase = 'fixture generation'
   const worker = new measurement.ChildProcessMeasurementRunner()
   const run = (binary, args, abortSignal = signal, cwd) => worker.run(binary, args, abortSignal, cwd)
   try {
@@ -258,14 +259,17 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
         }
       },
     })
-    const result = await measure(catalogue, windows)
+    // Reuse immutable source evidence, not encoded candidates or their scores.
+    const sourcePreparation = { samples: [] }
+    phase = 'dense catalogue'
+    const result = await measure(catalogue, windows, sourcePreparation)
     const catalogueElapsedMs = Math.round(performance.now() - denseStartedAt)
     const arms = compareSameFamilyCatalogue(policy, { catalogue, measurements: result.candidates, qualityProfile, maximumOutputBytesPerSecond })
 
     let online
     if (!mixed) {
       const measured = [], onlineWindows = []
-      const sourcePreparation = { samples: [] }
+      phase = 'online search'
       const onlineStartedAt = performance.now()
       await measurement.runMeasuredSearchRounds({
         signal,
@@ -288,6 +292,7 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
       }
     }
 
+    phase = 'result fingerprint'
     return {
       evidenceKind: 'measured-synthetic-cpu', syntheticCase: fixture, runtimeMeasured: true, hardwareMeasured: false,
       playbackScope: 'ffmpeg software decode only; no device compatibility measured',
@@ -300,6 +305,9 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
       measurements: result.candidates, windows, ...arms, online,
       sameSelectedCandidate: arms.comparison?.adaptiveMatchesDense ?? null,
     }
+  } catch (error) {
+    if (isAbortFrom(error, signal)) throw new Error('Synthetic FFmpeg smoke timed out during ' + phase, { cause: error })
+    throw error
   } finally {
     await cleanMeasurementDirectory(directory)
   }
@@ -751,13 +759,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       },
     }) : undefined
-    const verifyControl = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
+    const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
       const row = { ...point, ...outcome }
       controlPreflight.push(row)
       trace?.('control-preflight', row)
     })
     let stoppedForProbeBudget = false
-    let probesStarted = 0
     await measurement.runMeasuredSearchRounds({
       signal,
       nextRound: async () => {
@@ -768,7 +775,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
         const remainingMs = Math.max(0, deadline - performance.now())
         const point = await policy.nextOptimStreamProbeAsync(signal, catalogue, measured, attempted, {
-          maximumOutputBytesPerSecond, firstProbe: probesStarted === 0, probeWallMs: probeWallMsByCandidate,
+          maximumOutputBytesPerSecond, firstProbe: probeAdmission.firstProbe, probeWallMs: probeWallMsByCandidate,
           timeBudget: { remainingMs },
           onDecision: choice => {
             stoppedForProbeBudget = choice.reason === 'objective-no-time-fit'
@@ -779,12 +786,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       async measureRound(rows) {
         const [point] = rows
-        probesStarted++
         attempted.add(policy.candidateEncodingKey(point))
         trace?.('probe-start', { point, attempt: attempted.size,
           remainingBudgetMs: Math.max(0, Math.floor(deadline - performance.now())) })
         try {
-          if (!await verifyControl(point, signal)) return
+          if (!await probeAdmission.admit(point, signal)) return
           let probeStarted = performance.now()
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: signal,
