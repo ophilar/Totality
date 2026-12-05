@@ -1,5 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
-import type { OptimizationVideoCodec } from './OptimizationCodecPolicy'
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -42,40 +41,6 @@ function createAtomicProfileFile(directory: string, key: string) {
       } finally {
         await rm(temp, { force: true })
       }
-    },
-  }
-}
-
-// Derived settings only: no per-title measurements or scores. Bump the file
-// schema when serialization changes; callers supply the capability/policy key.
-export function createEncoderSearchCatalogueStore(directory: string) {
-  const checksum = (payload: string) => createHash('sha256').update(payload).digest('hex')
-  return {
-    async getOrBuild<T>(codec: OptimizationVideoCodec, key: string, build: () => T[]) {
-      const store = createAtomicProfileFile(directory, 'transcoding.search-catalogue.v1.' + codec)
-      const identity = checksum(key)
-      let readFailed = false
-      try {
-        const input = await store.read()
-        if (input !== undefined) {
-          const saved = JSON.parse(input)
-          if (saved.identity === identity && typeof saved.payload === 'string' && saved.digest === checksum(saved.payload)) {
-            const points = JSON.parse(saved.payload)
-            if (Array.isArray(points)) return { points: points as T[], cache: 'hit' as const }
-          }
-        }
-      } catch {
-        readFailed = true
-      }
-
-      const points = build()
-      const payload = JSON.stringify(points)
-      try {
-        await store.write(JSON.stringify({ identity, payload, digest: checksum(payload) }))
-      } catch {
-        return { points, cache: 'write-failed' as const }
-      }
-      return { points, cache: readFailed ? 'recovered' as const : 'built' as const }
     },
   }
 }

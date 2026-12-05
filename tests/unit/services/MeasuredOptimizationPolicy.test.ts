@@ -1,9 +1,8 @@
-import { verifiedOptimizationDevices } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { describe, expect, it } from 'vitest'
-import { bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbe, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
-  it('keeps explicit 8-bit and 10-bit evidence distinct from each other and from unspecified depth', () => {
+  it('keeps explicit 8-bit and 10-bit evidence distinct from each other and from unspecified depth', async () => {
     const point = { encoder: 'x265', preset: 'medium', quality: 22 }
     const eight = { ...point, measuredBitDepth: 8 as const }
     const ten = { ...point, measuredBitDepth: 10 as const }
@@ -11,25 +10,17 @@ describe('OptimStream search catalogue', () => {
     expect(new Set([point, eight, ten].map(candidateFamilyKey)).size).toBe(3)
     const expanded = buildMeasuredSearchCatalogue([eight, ten])
     expect(expanded.map(candidate => candidate.measuredBitDepth)).toEqual([8, 10])
-    expect(nextOptimStreamProbe(expanded, [], new Set([candidateEncodingKey(eight)]), 'balanced')).toEqual(ten)
+    expect(await nextOptimStreamProbeAsync(undefined, expanded, [], new Set([candidateEncodingKey(eight)]))).toEqual(ten)
   })
 
-  it('uses the same codec-first seed and resume order for the same snapshot and attempt evidence', () => {
-    const gpus = [{ id: 'gpu', vendor: 'NVIDIA' as const }]
-    const snapshot = { gpus, deviceEncoders: { gpu: ['nvenc_h265', 'nvenc_av1'], software: ['x265', 'svt_av1'] } }
-    const desktopCodec = (codec: 'hevc' | 'av1') => buildMeasuredSearchCatalogue(buildJointComparisonLadder(codec, verifiedOptimizationDevices(codec, snapshot), true))
-    const app = desktopCodec('hevc')
-    const cli = (['hevc', 'av1'] as const).flatMap(desktopCodec)
-    const first = nextOptimStreamProbe(cli, [], new Set(), 'balanced')!
-    expect(first.encoder).toBe('nvenc_h265')
-    expect(first).toEqual(nextOptimStreamProbe(app, [], new Set(), 'balanced'))
-    const attempted = new Set([candidateEncodingKey(first)])
-    const second = nextOptimStreamProbe(cli, [], attempted, 'balanced')!
-    expect(second.encoder).toBe('nvenc_av1') // A timed-out HEVC still consumes the first codec seed.
-    expect(nextOptimStreamProbe(cli, [], attempted, 'balanced', { maxPerFamily: 1 })).toEqual(second)
-    const bounded = app.filter(p => candidateFamilyKey(p) === candidateFamilyKey(first))
-    expect(nextOptimStreamProbe(bounded, [], attempted, 'balanced', { maxPerFamily: 1 })).toBeUndefined()
-    expect(nextOptimStreamProbe(bounded, [], attempted, 'balanced')).toBeDefined()
+  it('starts on verified hardware and can continue past five probes in one family', async () => {
+    const hw = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p6' }
+    const family = [10, 11, 12, 13, 14, 15].map(quality => ({ ...hw, quality }))
+    const catalogue = [{ encoder: 'x265', preset: 'slow', quality: 20 }, ...family]
+    const first = await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set())
+    expect(first?.gpuId).toBe('gpu')
+    const attempted = new Set(family.slice(0, 5).map(candidateEncodingKey))
+    expect(await nextOptimStreamProbeAsync(undefined, family, [], attempted)).toEqual(family[5])
   })
 
   it('adds a real NVENC preset without widening the historical comparison mode', () => {
@@ -39,7 +30,7 @@ describe('OptimStream search catalogue', () => {
     expect(p4.length).toBeGreaterThan(0)
     expect(p4.every(point => point.encoder === 'nvenc_h265' && point.gpuId === 'gpu' && !point.measuredRateControlMode)).toBe(true)
   })
-  it('resolves every declared point even when the initial observations plateau', () => {
+  it('resolves every declared point even when the initial observations plateau', async () => {
     const hevc = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p6' }
     const av1 = { encoder: 'libsvtav1', preset: '6' }
     const qp = { ...hevc, measuredRateControlMode: 'nvenc-hevc-constqp' as const }
@@ -55,7 +46,7 @@ describe('OptimStream search catalogue', () => {
     const attempted = new Set<string>()
     const evidence: MeasuredCandidate[] = []
     for (let i = 0; i < catalogue.length; i++) {
-      const point = nextOptimStreamProbe(catalogue, evidence, attempted, 'balanced')!
+      const point = (await nextOptimStreamProbeAsync(undefined, catalogue, evidence, attempted))!
       const key = candidateEncodingKey(point)
       expect(attempted.has(key)).toBe(false)
       attempted.add(key)
@@ -64,7 +55,7 @@ describe('OptimStream search catalogue', () => {
         sampleResponseFingerprint: hiddenWinner ? 'distinct' : 'plateau',
         vmafMean: hiddenWinner ? 97 : 90, vmafP5: hiddenWinner ? 96 : 87, cambiMean: 0 })
     }
-    expect(nextOptimStreamProbe(catalogue, evidence, attempted, 'balanced')).toBeUndefined()
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, evidence, attempted)).toBeUndefined()
     expect(selectMeasuredCandidate('balanced', evidence).quality).toBe(16.5)
   })
 })
@@ -640,49 +631,13 @@ describe('VMAF v1 model-qualified evidence', () => {
     expect(buildValidatedCalibrationEntries([...collect(sdr).slice(0, 2), collect(hdr)[2]], '2026-12-05')).toEqual([])
   })
 
-  it('follows valid same-model observations before opening every preset and keeps coverage', () => {
-    const hevc = [10, 20, 30].map(quality => ({ ...sdr, encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p5', quality }))
-    const av1 = [24, 30, 36, 42, 48].map(quality => ({ ...sdr, encoder: 'nvenc_av1', gpuId: 'gpu', preset: 'p5', quality }))
-    const cpu = { ...sdr, encoder: 'x265', preset: 'slower' }
-    const catalogue = [cpu, ...hevc, ...av1]
-    const key = candidateEncodingKey
-    expect(nextOptimStreamProbe(catalogue, [], new Set(), 'balanced')).toEqual(hevc[1])
-    expect(nextOptimStreamProbe(catalogue, [], new Set([key(hevc[1])]), 'balanced')).toEqual(av1[2])
-    const h = { ...hevc[1], outputBytes: 90, vmafP5: 82, vmafMean: 89 }
-    const a = { ...av1[2], outputBytes: 15, vmafP5: 72, vmafMean: 82 }
-    const tried = new Set([key(h), key(a)])
-    const picked = nextOptimStreamProbe(catalogue, [h, a], tried, 'balanced', { maximumOutputBytesPerSecond: 100 })
-    expect(picked).toEqual(av1[1])
-    expect(nextOptimStreamProbe(catalogue, [{ ...h, outputBytes: 101 }, a], tried, 'balanced',
-      { maximumOutputBytesPerSecond: 100 })).toEqual(av1[1])
-    expect(nextOptimStreamProbe(catalogue, [h, { ...a, incompleteMeasurement: true }], tried, 'balanced',
-      { maximumOutputBytesPerSecond: 100 })).toEqual(hevc[0])
-    expect(nextOptimStreamProbe(catalogue, [h, a], tried, 'balanced', {
-      maximumOutputBytesPerSecond: 100, probeWallMs: new Map([[key(a), 60_000], [key(h), 20]]),
-    })).toEqual(hevc[0])
-    tried.add(key(picked!))
-    expect(nextOptimStreamProbe(catalogue, [h, a], tried, 'balanced',
-      { maximumOutputBytesPerSecond: 100 })).toEqual(cpu)
-  })
-
-  it('opens verified hardware depth lanes before software and pairs controls with measured coordinates', () => {
-    const hw = { encoder: 'nvenc_av1', gpuId: 'gpu' }
-    const native = { ...hw, preset: 'p5', quality: 31, measuredBitDepth: 8 as const }
-    const high = { ...hw, preset: 'p7', quality: 22, measuredBitDepth: 10 as const }
-    const adjusted = { ...high, quality: 20 }
-    const spatial = { ...high, measuredEncoderControl: 'spatial-aq-on' as const }
-    const other = { ...high, measuredEncoderControl: 'b-refs-off' as const }
-    const flagAtOtherQuality = { ...spatial, quality: 21 }
-    const cpu = { encoder: 'svt_av1', preset: '6', quality: 24 }
-    const points = [native, cpu, high, adjusted, other, spatial, flagAtOtherQuality]
-    const key = candidateEncodingKey
-    const tried = new Set([key(native)])
-    expect(nextOptimStreamProbe(points, [], tried, 'balanced')).toEqual(high)
-    tried.add(key(high))
-    const measured = { ...sdr, ...high, vmafP5: 95, outputBytes: 80 }
-    expect(nextOptimStreamProbe(points, [measured], tried, 'balanced', { maximumOutputBytesPerSecond: 100 })).toEqual(spatial)
-    tried.add(key(spatial))
-    expect(nextOptimStreamProbe(points, [measured], tried, 'balanced', { maximumOutputBytesPerSecond: 100 })).toEqual(adjusted)
+  it('does not hide conflicting model or duplicate evidence for attempted settings', async () => {
+    const next = { ...sdr, quality: 24 }
+    const catalogue = [sdr, hdr, next].map((row, i) => ({ ...row, quality: [22, 20, 24][i] }))
+    const [sdrPoint, hdrPoint] = catalogue
+    const attempted = new Set([sdrPoint, hdrPoint].map(candidateEncodingKey))
+    await expect(nextOptimStreamProbeAsync(undefined, catalogue, [sdrPoint, hdrPoint], attempted)).rejects.toThrow('mixed scoring models')
+    await expect(nextOptimStreamProbeAsync(undefined, catalogue, [sdrPoint, sdrPoint], attempted)).rejects.toThrow('duplicate evidence')
   })
 
   it('includes both endpoints and the verified high-quality AV1 settings', () => {
@@ -698,31 +653,13 @@ describe('VMAF v1 model-qualified evidence', () => {
     ]))
   })
 
-  it('can move toward higher CQ to recover space after a measured over-budget probe', () => {
-    const points = [18, 20, 22, 24, 26].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
-    const seen = new Set([candidateEncodingKey(sdr)])
-    expect(nextOptimStreamProbe(points, [sdr], seen, 'transparent', { maximumOutputBytesPerSecond: 50 })?.quality).toBe(24)
-  })
-
-  it('continues probing unseen points without using old thresholds for v1', () => {
+  it('ignores evidence outside the current catalogue rather than training on it', async () => {
     const points = [18, 20, 22, 24, 26].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
     const attempted = new Set([candidateEncodingKey(sdr)])
-    const high = nextOptimStreamProbe(points, [sdr], attempted, 'balanced')
-    const low = nextOptimStreamProbe(points, [{ ...sdr, vmafMean: 1, vmafP5: 1 }], attempted, 'balanced')
-    expect(high?.quality).toBe(24) // Perfect quality: look for fewer bytes.
-    expect(low?.quality).toBe(20) // Quality can improve: look for more fidelity.
-    expect(attempted.has(candidateEncodingKey(high!))).toBe(false)
+    const options = { maximumOutputBytesPerSecond: 50, probeWallMs: new Map([[candidateEncodingKey(sdr), 30]]) }
+    const baseline = await nextOptimStreamProbeAsync(undefined, points, [sdr], attempted, options)
+    expect(await nextOptimStreamProbeAsync(undefined, points, [sdr, { ...hdr, quality: 99 }], attempted, options)).toEqual(baseline)
+    expect(baseline).toBeDefined()
+    expect(attempted.has(candidateEncodingKey(baseline!))).toBe(false)
   })
-})
-it('uses only applicable v1 work to allocate probes, never v0 gates', () => {
-  const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated' } as const
-  const points = ['medium', 'slow'].flatMap(preset => [18, 22, 26].map(quality => ({ encoder: 'x265', preset, quality })))
-  const row = (preset: string, quality: number, time: number, bytes = 10): MeasuredCandidate => ({
-    encoder: 'x265', preset, quality, metricBasis: basis, encodingDurationMs: time,
-    outputBytes: bytes, sampledDurationSeconds: 1, vmafMean: 1, vmafP5: 1, cambiMean: 200,
-  })
-  const seedKeys = new Set([candidateEncodingKey(row('medium', 22, 20)), candidateEncodingKey(row('slow', 22, 2))])
-  expect(nextOptimStreamProbe(points, [], seedKeys, 'transparent')?.preset).toBe('medium')
-  const timed = [row('medium', 22, 20), row('slow', 22, 2), row('slow', 99, 1e9)]
-  expect(nextOptimStreamProbe(points, timed, seedKeys, 'transparent')?.preset).toBe('slow')
 })

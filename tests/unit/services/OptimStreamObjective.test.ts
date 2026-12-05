@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nextOptimStreamProbe, nextOptimStreamProbeAsync, candidateEncodingKey } from '@main/services/MeasuredOptimizationPolicy'
+import { nextOptimStreamProbeAsync, candidateEncodingKey } from '@main/services/MeasuredOptimizationPolicy'
 import { solveOptimStreamProbe } from '@main/services/OptimStreamObjective'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -122,8 +122,8 @@ describe('objective-driven probe deadlines', () => {
     const measuredKeys = measured.map(candidateEncodingKey)
     const attempted = new Set(measuredKeys)
     const controller = new AbortController()
-    const pending = nextOptimStreamProbeAsync(controller.signal, catalogue, measured, attempted, 'balanced', {
-      maximumOutputBytesPerSecond: 100, objectiveDriven: true,
+    const pending = nextOptimStreamProbeAsync(controller.signal, catalogue, measured, attempted, {
+      maximumOutputBytesPerSecond: 100,
       probeWallMs: new Map(measuredKeys.map(key => [key, 50])),
     })
     const firstTurn = setTimeout(() => controller.abort(new DOMException('stop', 'AbortError')), 0)
@@ -146,18 +146,16 @@ describe('objective-driven probe deadlines', () => {
     const alternate = { ...first, quality: 26 }
     const catalogue = [software, first, alternate]
     const select = (calibrationSeeds: typeof catalogue, attempted = new Set<string>()) =>
-      nextOptimStreamProbeAsync(undefined, catalogue, [], attempted, 'balanced', { objectiveDriven: true, calibrationSeeds })
+      nextOptimStreamProbeAsync(undefined, catalogue, [], attempted, { calibrationSeeds })
     expect(await select([software, alternate])).toEqual(alternate)
     expect((await select([software]))?.gpuId).toBe('gpu-0')
     expect(await select([software], new Set([candidateEncodingKey(first)]))).toEqual(software)
   })
 
-  it('keeps the same measured objective and hardware-first start when yielding', async () => {
+  it('keeps the objective hardware-first through the live async API', async () => {
     const catalogue = [{ encoder: 'x265', preset: 'slow', quality: 18 },
       { encoder: 'nvenc_h265', gpuId: 'gpu-0', preset: 'p7', quality: 18 }]
-    const args = [catalogue, [], new Set<string>(), 'balanced', { objectiveDriven: true }] as const
-    const selected = await nextOptimStreamProbeAsync(undefined, ...args)
-    expect(selected).toEqual(nextOptimStreamProbe(...args))
+    const selected = await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set<string>())
     expect(selected?.gpuId).toBe('gpu-0')
   })
 

@@ -9,7 +9,6 @@ import { getOptimizationVideoCodec, isSameVideoCodec, type OptimizationVideoCode
 import type { MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
-import { ENCODER_PROBES } from './TranscodingCapabilities'
 
 export { isOptimizationMetricBasis } from './OptimizationMetricBasis'
 
@@ -625,226 +624,95 @@ export function createOptimStreamControlVerification(
   }
 }
 
-type OptimStreamProbeArgs = Parameters<typeof optimStreamProbeSteps>
-
-/** Offline deterministic replay; production callers must use the cancellable planner. */
-export function nextOptimStreamProbe(...args: OptimStreamProbeArgs): CandidateEncodingParameters | undefined {
-  const steps = optimStreamProbeSteps(...args)
-  for (let step = steps.next(); ; step = steps.next()) if (step.done) return step.value
+type OptimStreamProbeDecision = {
+  reason: 'validated-calibration' | 'objective-coverage' | 'objective-improvement' |
+    'objective-no-time-fit' | 'no-eligible-coordinate'
+  point?: CandidateEncodingParameters
+  pending: number
+  observations: number
+  priority?: number
+  completionProbability?: number
+  expectedProbeMs?: number
 }
 
-export async function nextOptimStreamProbeAsync(signal: AbortSignal | undefined, ...args: OptimStreamProbeArgs): Promise<CandidateEncodingParameters | undefined> {
+type OptimStreamProbeOptions = {
+  calibrationSeeds?: readonly CandidateEncodingParameters[]
+  maximumOutputBytesPerSecond?: number
+  probeWallMs?: ReadonlyMap<string, number>
+  timeBudget?: OptimStreamTimeBudget
+  onDecision?: (decision: OptimStreamProbeDecision) => void
+}
+
+export async function nextOptimStreamProbeAsync(
+  signal: AbortSignal | undefined,
+  catalogue: readonly CandidateEncodingParameters[],
+  measurements: readonly MeasuredCandidate[],
+  attempted: ReadonlySet<string>,
+  options: OptimStreamProbeOptions = {},
+): Promise<CandidateEncodingParameters | undefined> {
   signal?.throwIfAborted()
-  const steps = optimStreamProbeSteps(...args)
-  const deadline = args[4]?.timeBudget === undefined ? Infinity : performance.now() + args[4].timeBudget.remainingMs
-  // Yield to timers and IPC without changing the mathematical probe ordering.
+  const deadline = options.timeBudget === undefined ? Infinity : performance.now() + options.timeBudget.remainingMs
+  const measureByKey = new Map<string, MeasuredCandidate | null>()
+  for (const measurement of measurements) {
+    const key = candidateEncodingKey(measurement)
+    measureByKey.set(key, measureByKey.has(key) ? null : measurement)
+  }
+  const explored: CandidateEncodingParameters[] = []
+  const pending: CandidateEncodingParameters[] = []
+  const observations: MeasuredCandidate[] = []
   const sliceMs = 8
   let yieldAt = performance.now() + sliceMs
+  const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
+    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number }) => {
+    options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
+      priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs })
+    return point
+  }
+
+  for (const point of catalogue) {
+    const now = performance.now()
+    if (now >= deadline) return choose('objective-no-time-fit')
+    if (now >= yieldAt) {
+      await setImmediate(undefined, { signal })
+      signal?.throwIfAborted()
+      yieldAt = performance.now() + sliceMs
+    }
+    const key = candidateEncodingKey(point)
+    if (!attempted.has(key)) { pending.push(point); continue }
+    explored.push(point)
+    const measurement = measureByKey.get(key)
+    if (measurement === null) throw new Error('OptimStream encountered duplicate evidence for an attempted coordinate')
+    if (measurement) observations.push(measurement)
+  }
+  if (new Set(observations.map(point => point.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size > 1) {
+    throw new Error('OptimStream cannot search using mixed scoring models')
+  }
+  if (!pending.length) return choose('no-eligible-coordinate')
+  const evidence = observations.filter(isComparableOptimStreamObservation)
+    .map(point => ({ point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)) }))
+  if (options.calibrationSeeds?.length && !evidence.some(({ point, probeMs }) =>
+    Number.isFinite(probeMs) && probeMs! > 0 && Number.isFinite(point.encodingDurationMs) && point.encodingDurationMs! > 0)) {
+    // Scoped cross-title priors warm-start coverage; they are not observations on this title.
+    const hardwareFirst = !explored.length && pending.some(point => point.gpuId !== undefined)
+    const priorKeys = new Set(options.calibrationSeeds.map(candidateEncodingKey))
+    const prior = pending.find(point => (!hardwareFirst || point.gpuId !== undefined) && priorKeys.has(candidateEncodingKey(point)))
+    if (prior && performance.now() < deadline) return choose('validated-calibration', prior)
+  }
+  const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
+  const steps = optimStreamObjectiveSteps(catalogue, pending, explored, evidence, options.maximumOutputBytesPerSecond, budget)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
-    if (now >= deadline) return undefined
-    if (step.done) return step.value
+    if (now >= deadline) return choose('objective-no-time-fit')
+    if (step.done) {
+      const model = step.value
+      if (!model && budget) return choose('objective-no-time-fit')
+      return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
+    }
     if (now < yieldAt) continue
     await setImmediate(undefined, { signal })
     signal?.throwIfAborted()
     yieldAt = performance.now() + sliceMs
   }
-}
-
-type OptimStreamProbeReason = 'validated-calibration' | 'objective-coverage' | 'objective-improvement' | 'objective-no-time-fit' | 'codec-seed' | 'hardware-depth' | 'paired-control' | 'family-seed' | 'observed-frontier' | 'frontier-neighbor' | 'measured-response' | 'coverage-gap' | 'no-eligible-coordinate'
-
-/** Adaptive proposal order cannot remove an unresolved legal point from the catalogue. */
-function* optimStreamProbeSteps(
-  catalogue: CandidateEncodingParameters[],
-  measurements: MeasuredCandidate[],
-  attempted: ReadonlySet<string>,
-  profile: OptimizationQualityProfile,
-  budget: { maxPerFamily?: number; calibrationSeeds?: readonly CandidateEncodingParameters[]; maximumOutputBytesPerSecond?: number
-    probeWallMs?: ReadonlyMap<string, number>
-    objectiveDriven?: boolean
-    timeBudget?: OptimStreamTimeBudget
-    onDecision?: (decision: { reason: OptimStreamProbeReason; point?: CandidateEncodingParameters
-      pending: number; observations: number; legacyGatesApply: boolean; familyWork?: number
-      workUnit?: 'encode-ms' | 'probe-wall-ms' | 'probe-count'; priority?: number
-      completionProbability?: number; expectedProbeMs?: number }) => void } = {},
-): Generator<void, CandidateEncodingParameters | undefined> {
-  const attemptedCounts = new Map<string, number>()
-  const attemptedCoordinates = new Set<string>()
-  const explored: CandidateEncodingParameters[] = []
-  const pending: CandidateEncodingParameters[] = []
-  for (const point of catalogue) {
-    yield
-    const key = candidateEncodingKey(point)
-    if (attempted.has(key)) {
-      attemptedCoordinates.add(key)
-      explored.push(point)
-      const family = candidateFamilyKey(point)
-      attemptedCounts.set(family, (attemptedCounts.get(family) ?? 0) + 1)
-    } else pending.push(point)
-  }
-  if (budget.maxPerFamily !== undefined) {
-    let next = 0
-    for (const point of pending) {
-      yield
-      if ((attemptedCounts.get(candidateFamilyKey(point)) ?? 0) < budget.maxPerFamily) pending[next++] = point
-    }
-    pending.length = next
-  }
-  const applicable = measurements.filter(point => attemptedCoordinates.has(candidateEncodingKey(point)))
-  const models = new Set(applicable.map(point => point.metricBasis?.model ?? LEGACY_VMAF_MODEL))
-  const legacyGatesApply = models.size === 0 || (models.size === 1 && models.has(LEGACY_VMAF_MODEL))
-  // Ambiguous duplicates and mixed-model batches provide coverage only.
-  const counts = new Map<string, number>()
-  for (const point of applicable) {
-    const key = candidateEncodingKey(point)
-    counts.set(key, (counts.get(key) ?? 0) + 1)
-  }
-  const observations = models.size > 1 ? [] : applicable.filter(point => counts.get(candidateEncodingKey(point)) === 1)
-  const choose = (reason: OptimStreamProbeReason, point?: CandidateEncodingParameters, familyWork?: number,
-    workUnit?: 'encode-ms' | 'probe-wall-ms' | 'probe-count', priority?: number,
-    completion?: { completionProbability?: number; expectedProbeMs?: number }) => {
-    budget.onDecision?.({ reason, point, pending: pending.length, observations: observations.length, legacyGatesApply, familyWork, workUnit, priority,
-      completionProbability: completion?.completionProbability, expectedProbeMs: completion?.expectedProbeMs })
-    return point
-  }
-  if (!pending.length) return choose('no-eligible-coordinate')
-  if (budget.objectiveDriven) {
-    if (budget.timeBudget && !(budget.timeBudget.remainingMs > 0)) return choose('objective-no-time-fit')
-    const evidence = observations.filter(isComparableOptimStreamObservation)
-      .map(point => ({ point, probeMs: budget.probeWallMs?.get(candidateEncodingKey(point)) }))
-    if (budget.calibrationSeeds?.length && !evidence.some(({ point, probeMs }) =>
-      Number.isFinite(probeMs) && probeMs! > 0 && Number.isFinite(point.encodingDurationMs) && point.encodingDurationMs! > 0)) {
-      // Holdout-validated scope can warm-start coverage. It never passes for a
-      // measurement on this source or overrides scored evidence.
-      const hardwareFirst = !explored.length && pending.some(point => point.gpuId !== undefined)
-      const priorKeys = new Set(budget.calibrationSeeds.map(candidateEncodingKey))
-      const prior = pending.find(point => (!hardwareFirst || point.gpuId !== undefined) && priorKeys.has(candidateEncodingKey(point)))
-      if (prior) return choose('validated-calibration', prior)
-    }
-    const model = yield* optimStreamObjectiveSteps(catalogue, pending,
-      explored, evidence, budget.maximumOutputBytesPerSecond, budget.timeBudget)
-    if (!model && budget.timeBudget) return choose('objective-no-time-fit')
-    return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement',
-      model?.point, undefined, undefined, model?.gainPerSecond, model)
-  }
-  const families = [...groupMeasurementsBy(catalogue, candidateFamilyKey).values()]
-  const pendingByFamily = groupMeasurementsBy(pending, candidateFamilyKey)
-  const state = families.flatMap(points => {
-    const family = candidateFamilyKey(points[0])
-    const untested = pendingByFamily.get(family)
-    if (!untested) return []
-    const visited = points.filter(point => attempted.has(candidateEncodingKey(point)))
-    const results = observations.filter(point => candidateFamilyKey(point) === family)
-    return [{ points, untested, visited, results }]
-  })
-  const seed = (points: CandidateEncodingParameters[]) => {
-    const prior = budget.calibrationSeeds?.find(candidate => points.some(point => candidateEncodingKey(point) === candidateEncodingKey(candidate)))
-    return prior ?? points[Math.floor((points.length - 1) / 2)]
-  }
-  const codec = (point: CandidateEncodingParameters) => ENCODER_PROBES[point.encoder]?.codec
-  const seededCodecs = new Set(catalogue.filter(point => attempted.has(candidateEncodingKey(point))).map(codec))
-  const unseededCodecs = state.filter(row => !seededCodecs.has(codec(row.points[0])))
-  const codecSeed = unseededCodecs.find(row => row.points[0].gpuId !== undefined && !row.points[0].measuredRateControlMode && !row.points[0].measuredEncoderControl)
-    ?? unseededCodecs.find(row => row.points[0].gpuId !== undefined) ?? unseededCodecs[0]
-  if (codecSeed) return choose('codec-seed', seed(codecSeed.points))
-  const hardwareDepthKey = (point: CandidateEncodingParameters) => JSON.stringify([candidateDeviceKey(point), point.measuredBitDepth])
-  const testedHardwareDepths = new Set(catalogue.filter(point => point.gpuId &&
-    point.measuredBitDepth !== undefined && attemptedCoordinates.has(candidateEncodingKey(point))).map(hardwareDepthKey))
-  const nextHardwareDepth = state.find(({ points: [point] }) => point.gpuId && point.measuredBitDepth !== undefined &&
-    !point.measuredEncoderControl && !point.measuredRateControlMode && !testedHardwareDepths.has(hardwareDepthKey(point)))
-  if (nextHardwareDepth) return choose('hardware-depth', seed(nextHardwareDepth.points))
-  const fresh = state.find(row => !row.visited.length)
-  const uncalibrated = models.size === 1 && !legacyGatesApply
-  if (uncalibrated) {
-    const observed = observations.filter(isComparableOptimStreamObservation)
-    const rate = measuredBytesPerSecond
-    const documentedLimit = budget.maximumOutputBytesPerSecond
-    const rateLimit = documentedLimit !== undefined && Number.isFinite(documentedLimit) && documentedLimit > 0
-      ? documentedLimit : Math.max(...observed.map(rate))
-
-    // The observed skyline guides sampling only; uncalibrated quality cannot approve a result.
-    const skyline = measuredTradeoffFrontier(observed)
-    // Interleave a score-guided step with coverage; neither can remove a legal coordinate.
-    const preferMeasured = !fresh || (attemptedCoordinates.size - seededCodecs.size) % 2 === 0
-    if (!preferMeasured) {
-      // A paired observation isolates one control at a real, promising quality coordinate.
-      // Limit early pairing to one control per device/depth so it cannot starve other encoders.
-      const paired = new Set(catalogue.filter(point => point.measuredEncoderControl &&
-        attemptedCoordinates.has(candidateEncodingKey(point))).map(hardwareDepthKey))
-      const anchor = skyline.filter(row => row.gpuId && !row.measuredEncoderControl && !row.measuredRateControlMode &&
-        rate(row) <= rateLimit && !paired.has(hardwareDepthKey(row))).sort(compareMeasuredCandidateQualityThenSize)
-      const next = anchor.map(row => pending.filter(point => point.measuredEncoderControl &&
-        hardwareDepthKey(point) === hardwareDepthKey(row) && point.preset === row.preset && point.quality === row.quality)
-        .sort((a, b) => Number(b.measuredEncoderControl === 'spatial-aq-on') - Number(a.measuredEncoderControl === 'spatial-aq-on'))[0]).find(Boolean)
-      if (next) return choose('paired-control', next)
-    }
-    if (preferMeasured) {
-      const options = skyline.flatMap(anchor => {
-        const family = state.find(row => candidateFamilyKey(row.points[0]) === candidateFamilyKey(anchor))
-        if (!family) return []
-        const observedRate = rate(anchor)
-        const qualityAtMaximum = anchor.vmafP5 === 100 && anchor.vmafMean === 100
-        const direction = observedRate <= rateLimit && !qualityAtMaximum ? -1 : 1
-        const inDirection = (point: CandidateEncodingParameters) => (point.quality - anchor.quality) * direction > 0
-        const inOrder = (a: CandidateEncodingParameters, b: CandidateEncodingParameters) => direction * (a.quality - b.quality)
-        const nextVisited = family.visited.filter(inDirection).sort(inOrder)[0]
-        const untested = family.untested.filter(point => inDirection(point) && (!nextVisited || inOrder(point, nextVisited) < 0)).sort(inOrder)
-        if (!untested.length) return []
-        const point = untested[Math.floor((untested.length - 1) / 2)]
-        const wallMs = budget.probeWallMs?.get(candidateEncodingKey(anchor))
-        const cost = wallMs ?? anchor.encodingDurationMs
-        if (cost === undefined || !Number.isFinite(cost) || cost <= 0) return []
-        // Prioritize opportunity per measured search second within each size-feasibility class.
-        // This orders experiments; it does not predict or prune unmeasured settings.
-        const score = direction < 0 ? (1 - observedRate / rateLimit) * (100 - anchor.vmafP5) : anchor.vmafP5
-        return [{ point, priority: score / (cost / 1000), cost, unit: wallMs === undefined ? 'encode-ms' as const : 'probe-wall-ms' as const, anchor }]
-      }).sort((a, b) => Number(rate(b.anchor) <= rateLimit) - Number(rate(a.anchor) <= rateLimit) ||
-        b.priority - a.priority || compareMeasuredCandidateQualityThenSize(a.anchor, b.anchor))
-      if (options.length) {
-        const { point, cost, unit, priority } = options[0]
-        return choose('observed-frontier', point, cost, unit, priority)
-      }
-    }
-  }
-  if (fresh) return choose('family-seed', seed(fresh.points))
-
-  // Poll a numeric neighborhood of the observed feasible frontier, and keep
-  // surveying under-sampled families. This ranks probes; it is not a bound.
-  const frontier = legacyGatesApply ? getNonDominatedMeasuredCandidates(profile, observations) : []
-  // Allocate additional exploration by measured work, not by equal probe
-  // counts: a slow encoder already consumed more of the shared budget.
-  const costs = observations.map(point => point.encodingDurationMs)
-    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0)
-    .sort((a, b) => a - b)
-  const typicalCost = costs[Math.floor(costs.length / 2)]
-  const spent = (row: typeof state[number]) => typicalCost === undefined ? row.visited.length :
-    row.results.reduce((time, point) => time + (point.encodingDurationMs !== undefined && Number.isFinite(point.encodingDurationMs) && point.encodingDurationMs > 0 ? point.encodingDurationMs : typicalCost), 0) +
-    Math.max(0, row.visited.length - row.results.length) * typicalCost
-  const leastVisited = [...state].sort((a, b) => spent(a) - spent(b) || a.visited.length - b.visited.length)[0]
-  const champion = frontier[0]
-  const owner = champion && state.find(row => candidateFamilyKey(row.points[0]) === candidateFamilyKey(champion))
-  const neighbors = owner && owner.untested.filter(point =>
-    Math.abs(point.quality - champion.quality) === optimStreamQualityStep(point.encoder, point.measuredRateControlMode))
-    .sort((a, b) => b.quality - a.quality)
-  // Probe the less expensive-quality direction first after an actual pass.
-  // Both directions remain eligible; no monotonicity assumption prunes either.
-  const workUnit = typicalCost === undefined ? 'probe-count' : 'encode-ms'
-  if (owner && neighbors?.length && spent(owner) <= spent(leastVisited)) {
-    return choose('frontier-neighbor', neighbors[0], spent(owner), workUnit)
-  }
-
-  const { untested, visited, results } = leastVisited
-  const coarse = untested.filter(point => Number.isInteger(point.quality))
-  const coverage = coarse.length ? coarse : untested
-  const nearest = (point: CandidateEncodingParameters) => Math.min(...visited.map(seen => Math.abs(point.quality - seen.quality)))
-  if (legacyGatesApply && !hasRepeatedMeasuredResponse(results)) {
-    const [proposal] = nextCandidateSearch(leastVisited.points.filter(point => Number.isInteger(point.quality)),
-      results.filter(point => Number.isInteger(point.quality)), profile, Infinity)
-    if (proposal && untested.some(point => candidateEncodingKey(point) === candidateEncodingKey(proposal))) {
-      return choose('measured-response', proposal, spent(leastVisited), workUnit)
-    }
-  }
-  return choose('coverage-gap', [...coverage].sort((a, b) => nearest(b) - nearest(a))[0], spent(leastVisited), workUnit)
 }
 
 /** All configured presets for all independently verified devices. */

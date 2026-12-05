@@ -61,10 +61,21 @@ async function withPolicy(run, measure = false, localFile = null) {
     const suffix = process.platform === 'win32' ? '.exe' : ''
     const bundledFFmpeg = profileDirectory ? path.join(profileDirectory, 'ffprobe', 'ffmpeg' + suffix) : null
     const bundledFFprobe = profileDirectory ? path.join(profileDirectory, 'ffprobe', 'ffprobe' + suffix) : null
-    const useBundled = bundledFFmpeg && bundledFFprobe && existsSync(bundledFFmpeg) && existsSync(bundledFFprobe)
+    const hasBundledFfmpeg = Boolean(bundledFFmpeg && existsSync(bundledFFmpeg))
+    const hasBundledFfprobe = Boolean(bundledFFprobe && existsSync(bundledFFprobe))
+    if (hasBundledFfmpeg !== hasBundledFfprobe) throw new Error('Incomplete bundled media tools: FFmpeg and FFprobe must be installed together')
+    const useBundled = hasBundledFfmpeg && hasBundledFfprobe
+    const capabilityDiagnostics = []
     const ffmpeg = useBundled ? bundledFFmpeg : 'ffmpeg', ffprobe = useBundled ? bundledFFprobe : 'ffprobe'
     const probe = capability ? new capability.EncoderCapabilityService({
       getFFmpegPath: () => ffmpeg, isFFmpegAvailable: async () => true, softwareOnly: localFile.software,
+      log: (level, category, message) => {
+        if (level !== 'warn' && level !== 'error') return
+        const diagnostic = { level, category, message }
+        capabilityDiagnostics.push(diagnostic)
+        if (localFile.trace) localFile.trace({ event: 'capability-diagnostic', ...diagnostic })
+        else process.stderr.write('OptimStream capability ' + level + ': ' + message + '\n')
+      },
       storage: snapshots ? {
         get: key => key === store.ENCODER_CAPABILITY_SNAPSHOT_KEY ? snapshots.read() : Promise.resolve(undefined),
         set: async (key, value) => { if (key === store.ENCODER_CAPABILITY_SNAPSHOT_KEY) await snapshots.write(value) },
@@ -87,7 +98,7 @@ async function withPolicy(run, measure = false, localFile = null) {
         registry: await vite.ssrLoadModule('/src/main/services/TranscodingCapabilities.ts'),
         config: (await vite.ssrLoadModule('/src/main/config/index.ts')).APP_CONFIG,
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
-        catalogueCache: store.createEncoderSearchCatalogueStore(profileDirectory),
+        toolSource: useBundled ? 'bundled' : 'path', capabilityDiagnostics,
         observationStore: evidence.createOptimStreamObservationStore(profileDirectory),
         recheckCapabilities: async () => {
           capabilityRechecks++
