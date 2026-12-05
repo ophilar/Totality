@@ -1,6 +1,6 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
-import { spawn } from 'child_process'
+import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget } from './transcoding/FfmpegCpuBudget'
 import * as fs from 'fs/promises'
@@ -32,7 +32,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, verifyOptimStreamControlLanes, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, nextOptimStreamProbeAsync, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, nextOptimStreamProbeAsync, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample } from './MeasuredOptimizationPolicy'
@@ -2128,6 +2128,7 @@ export class TranscodingService {
 
     let tempPath: string | undefined
     let activated = false
+    let preserveUnconfirmedOutput = false
     let optimizationJobId: number | null = null
     let activation: ActivationJournal | undefined
     let copyJournal: SiblingCopyJournal | undefined
@@ -2272,7 +2273,7 @@ export class TranscodingService {
             eta: p.eta,
             status: 'encoding'
           })
-        }, controller.signal)
+        }, controller.signal, timingAnalysis.durationMs)
 
       if (!success) {
         if (controller.signal.aborted) {
@@ -2434,6 +2435,7 @@ export class TranscodingService {
       return true
 
     } catch (error) {
+      preserveUnconfirmedOutput = error instanceof OptimStreamTerminationError
       if (activation && !activated) {
         try {
           if (existsSync(activation.quarantinePath)) {
@@ -2468,11 +2470,11 @@ export class TranscodingService {
       if (optimizationJobId !== null && !activated && !activation && !copyJournal) await db.mediaRemuxJobs.update(optimizationJobId, { status: 'failed', error: msg })
 
       onProgress?.({ percent: 0, status: 'failed', error: msg })
-      if (controller.signal.aborted) return false
+      if (controller.signal.aborted && !preserveUnconfirmedOutput) return false
       throw error
     } finally {
       try {
-        if (tempPath && !activated && !await db.getSetting(publicationJournalKey(mediaItemId))) await fs.rm(tempPath, { force: true })
+        if (tempPath && !activated && !preserveUnconfirmedOutput && !await db.getSetting(publicationJournalKey(mediaItemId))) await fs.rm(tempPath, { force: true })
       } finally {
         this.activeJobs.delete(mediaItemId)
       }
@@ -2620,9 +2622,7 @@ export class TranscodingService {
       const metricEligibility = assessOptimizationMetricBasis(analysis.video)
       const ladder = searchContext?.calibration || !measurementDepth || options.targetConversion || !baseLadder.length || metricEligibility.status !== 'supported'
         ? baseLadder
-        : await verifyOptimStreamControlLanes(baseLadder, measurementDepth, metricEligibility.metricBasis.domain === 'sdr', smoke, outcome => {
-          getLoggingService().info('[TVOptimization]', 'Encoder control verification', { event: 'candidate-search.control-preflight', ...outcome })
-        }, signal)
+        : buildOptimStreamControlCatalogue(baseLadder, measurementDepth, metricEligibility.metricBasis.domain === 'sdr')
       const calibrationSeeds = eligibleCalibrationSeeds(ladder, calibrationPrior.entries, options.qualityProfile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, measurementDepth, metricEligibility.status === 'supported' ? metricEligibility.metricBasis : undefined)
       if (!ladder.length) throw new Error('No verified optimization candidates are available')
       if (!searchContext?.calibration && searchContext?.onCalibrationApplicability) {
@@ -2641,7 +2641,8 @@ export class TranscodingService {
       const deadline = performance.now() + OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS
       const timeout = searchContext?.calibration ? undefined : AbortSignal.timeout(OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS)
       const searchSignal = signal && timeout ? AbortSignal.any([signal, timeout]) : timeout ?? signal
-      const budgetReached = () => !searchContext?.calibration && (Boolean(timeout?.aborted) ||
+      let noProbeFits = false
+      const budgetReached = () => !searchContext?.calibration && (noProbeFits || Boolean(timeout?.aborted) ||
         performance.now() >= deadline || attempted.size >= maximumCandidates && attempted.size < ladder.length)
       const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
         const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
@@ -2688,7 +2689,7 @@ export class TranscodingService {
           measuredEncoderControl: candidate.measuredEncoderControl,
         }
       }
-      const verifyControl = createOptimStreamControlVerification(smoke, previouslyMeasured, outcome => {
+      const verifyControl = createOptimStreamControlVerification(smoke, previouslyMeasured, measurementDepth, outcome => {
         getLoggingService().info('[TVOptimization]', 'Encoder combination verification', { event: 'candidate-search.combination-preflight', ...outcome })
       })
       const buildCandidates = (parameters: CandidateEncodingParameters[]) => parameters.map(candidate => {
@@ -2701,7 +2702,8 @@ export class TranscodingService {
         if (attempted.size >= maximumCandidates) return []
         const point = await nextOptimStreamProbeAsync(searchSignal, ladder, measuredCandidates, attempted,
           { maximumOutputBytesPerSecond, firstProbe: candidateSearchRounds === 0, probeWallMs,
-            timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) } })
+            timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
+            onDecision: decision => { noProbeFits = decision.reason === 'objective-no-time-fit' } })
         return point ? [point] : []
       }
       const validateSample = async (samplePath: string): Promise<string[]> => {
@@ -2871,7 +2873,7 @@ export class TranscodingService {
             measuredCandidateCount: measuredCandidates.length,
           })
         },
-        onExhausted: () => finishMeasurement(!timeout?.aborted && (!timeout || performance.now() < deadline)),
+        onExhausted: () => finishMeasurement(!noProbeFits && !timeout?.aborted && (!timeout || performance.now() < deadline) && failedProbes === 0),
       }).catch(async error => {
         if (signal?.aborted || !timeout?.aborted || !(error instanceof Error) || !['AbortError', 'TimeoutError'].includes(error.name)) throw error
         getLoggingService().info('[TVOptimization]', 'Measured candidate search deadline reached', { event: 'candidate-search.deadline', measured: measuredCandidates.length })
@@ -3185,127 +3187,85 @@ export class TranscodingService {
     params: TranscodingParams,
     options: TranscodeOptions,
     onProgress: (p: TranscodeProgress) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    durationMs?: number,
   ): Promise<boolean> {
     signal?.throwIfAborted()
     await ensureOptimStreamWindowsAffinity()
     signal?.throwIfAborted()
-    return new Promise((resolve, reject) => {
-      const analyzer = getMediaFileAnalyzer()
-      const ffmpegPath = analyzer.getFFmpegPath()
-      if (!ffmpegPath) {
-        reject(new TranscodeError('FFmpeg path is unavailable'))
-        return
+    const binary = PathUtils.resolveExecutablePath(getMediaFileAnalyzer().getFFmpegPath())
+    if (!params.ffmpegArgs?.length) throw new TranscodeError('Execution requires the planned FFmpeg command')
+    const args = params.ffmpegArgs.map(arg => arg === '<input>' ? inputPath : arg === '<output>' ? outputPath : arg)
+    const outputLimit = options.maxOutputBytes
+    const fileGuard = new AbortController()
+    const lifetime = signal ? AbortSignal.any([signal, fileGuard.signal]) : fileGuard.signal
+    let poll: ReturnType<typeof setTimeout> | undefined
+    let encoding = true
+    const checkOutput = async () => {
+      try {
+        const size = (await fs.stat(outputPath)).size
+        if (!encoding || lifetime.aborted) return
+        if (outputLimit !== undefined && size > outputLimit) {
+          fileGuard.abort(new TranscodeError(`FFmpeg output exceeded the configured maximum of ${outputLimit} bytes`))
+        } else poll = setTimeout(checkOutput, 1000)
+      } catch (error) {
+        if (encoding) fileGuard.abort(error)
       }
-      const actualPath = PathUtils.resolveExecutablePath(ffmpegPath)
+    }
+    if (outputLimit !== undefined) poll = setTimeout(checkOutput, 1000)
 
-      if (!params.ffmpegArgs?.length) throw new TranscodeError('Execution requires the planned FFmpeg command')
-      const args = params.ffmpegArgs.map(arg => {
-          if (arg === '<input>') return inputPath
-          if (arg === '<output>') return outputPath
-          return arg
-        })
-
-      getLoggingService().info('[TranscodingService]', `Starting FFmpeg transcode: ${ffmpegPath} ${args.join(' ')}`)
-
-      signal?.throwIfAborted()
-      const proc = spawn(actualPath, withOptimStreamCpuBudget(['-nostdin', ...args]), { windowsHide: true })
-      proc.stdout.resume()
-      proc.stdin.end()
-      let stderrBuffer = ''
-      let outputLimitExceeded = false
-      let outputInspectionError: Error | undefined
-      const outputLimitMonitor = options.maxOutputBytes === undefined ? undefined : setInterval(() => {
-        if (!existsSync(outputPath)) return
-        void fs.stat(outputPath).then(stats => {
-          if (stats.size > options.maxOutputBytes! && !outputLimitExceeded) {
-            outputLimitExceeded = true
-            proc.kill('SIGKILL')
+    let pending = ''
+    let outputTimeUs = -Infinity
+    let frame = -1
+    let fps: number | undefined
+    let speed: string | undefined
+    try {
+      await runOptimStreamMediaProcess(binary, withOptimStreamCpuBudget([
+        '-nostdin', '-nostats', '-progress', 'pipe:1', ...args,
+      ]), lifetime, undefined, {
+        inactivityTimeoutMs: APP_CONFIG.transcoding.encodeProgressWatchdogMs,
+        stderrTailBytes: 256 * 1024,
+        onStdout(chunk, heartbeat) {
+          const lines = (pending + chunk.toString()).split(/\r?\n/)
+          pending = lines.pop()!
+          if (pending.length > 8192) throw new TranscodeError('Malformed FFmpeg progress stream')
+          for (const line of lines) {
+            const [key, value] = line.split('=', 2)
+            if (key === 'out_time_us' && value?.trim() && Number.isFinite(Number(value)) && Number(value) > outputTimeUs) {
+              outputTimeUs = Number(value)
+              heartbeat()
+            }
+            if (key === 'frame' && value?.trim() && Number.isFinite(Number(value)) && Number(value) > frame) {
+              frame = Number(value)
+              heartbeat()
+            }
+            if (key === 'fps' && Number.isFinite(Number(value))) fps = Number(value)
+            if (key === 'speed' && value?.endsWith('x')) speed = value.trim()
+            if (key === 'progress') {
+              const elapsedSeconds = Math.max(0, outputTimeUs / 1_000_000)
+              const durationSeconds = durationMs === undefined ? 0 : durationMs / 1000
+              const rate = Number.parseFloat(speed ?? '')
+              const secondsLeft = rate > 0 && durationSeconds > elapsedSeconds ? (durationSeconds - elapsedSeconds) / rate : undefined
+              const eta = secondsLeft === undefined ? undefined : `${Math.floor(secondsLeft / 60)}m ${Math.floor(secondsLeft % 60)}s`
+              onProgress({ percent: durationSeconds ? Math.min(99.9, elapsedSeconds * 100 / durationSeconds) : 0,
+                fps, speed, eta, status: 'encoding' })
+            }
           }
-        }).catch(error => { outputInspectionError = error; proc.kill('SIGKILL') })
-      }, 1000)
-
-      const abort = () => { proc.kill('SIGKILL') }
-      signal?.addEventListener('abort', abort, { once: true })
-      if (signal?.aborted) abort()
-
-      // Parse FFmpeg progress
-      let durationSeconds = 0
-      let lastReportedSecond = -1
-      proc.stderr.on('data', (data) => {
-        const line = data.toString()
-        stderrBuffer = (stderrBuffer + line).slice(-256 * 1024)
-
-        // Extract duration first time
-        if (durationSeconds === 0) {
-          const durMatch = line.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/)
-          if (durMatch) {
-            durationSeconds = parseInt(durMatch[1], 10) * 3600 + parseInt(durMatch[2], 10) * 60 + parseFloat(durMatch[3])
-          }
-        }
-
-        // Parse time, fps, and speed
-        const timeMatch = line.match(/time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)/)
-        const fpsMatch = line.match(/fps=\s*(\d+(?:\.\d+)?)/)
-        const speedMatch = line.match(/speed=\s*(\d+(?:\.\d+)?)x/)
-
-        if (timeMatch && durationSeconds > 0) {
-          const currentTime = parseInt(timeMatch[1], 10) * 3600 + parseInt(timeMatch[2], 10) * 60 + parseFloat(timeMatch[3])
-          const currentSecond = Math.floor(currentTime)
-
-          // Handle stream synchronization jump backwards when video encoding begins after audio stream pre-copy
-          if (lastReportedSecond !== -1 && currentSecond < lastReportedSecond - 5) {
-            lastReportedSecond = currentSecond
-          } else if (currentSecond === lastReportedSecond) {
-            return
-          }
-          lastReportedSecond = currentSecond
-
-          const percent = Math.min(99.9, Math.max(0, (currentTime / durationSeconds) * 100))
-          const fps = fpsMatch ? parseFloat(fpsMatch[1]) : 0
-          const speed = speedMatch ? parseFloat(speedMatch[1]) : 0
-          const speedStr = speed > 0 ? `${speed.toFixed(1)}x` : undefined
-
-          let eta = 'calculating...'
-          const effectiveSpeed = speed
-          if (effectiveSpeed > 0 && durationSeconds > currentTime) {
-            const remainingSec = (durationSeconds - currentTime) / effectiveSpeed
-            const etaMin = Math.floor(remainingSec / 60)
-            const etaSec = Math.floor(remainingSec % 60)
-            eta = etaMin > 0 ? `${etaMin}m ${etaSec}s` : `${etaSec}s`
-          }
-
-          onProgress({ percent, fps, eta, speed: speedStr, status: 'encoding' })
-        }
+        },
       })
-
-      proc.on('close', (code) => {
-        if (outputLimitMonitor) clearInterval(outputLimitMonitor)
-        signal?.removeEventListener('abort', abort)
-        if (outputInspectionError) { reject(outputInspectionError); return }
-        if (code === 0) {
-          resolve(true)
-        } else {
-          if (signal?.aborted) {
-            resolve(false)
-          } else if (outputLimitExceeded) {
-            reject(new TranscodeError(`FFmpeg output exceeded the configured maximum of ${options.maxOutputBytes} bytes`, code ?? undefined, stderrBuffer.trim()))
-          } else {
-            const stderrSnippet = stderrBuffer.trim()
-            reject(new TranscodeError(`FFmpeg process failed with exit code ${code}`, code ?? undefined, stderrSnippet))
-          }
-        }
-      })
-
-      proc.on('error', (err) => {
-        if (outputLimitMonitor) clearInterval(outputLimitMonitor)
-        signal?.removeEventListener('abort', abort)
-        if (signal?.aborted) return resolve(false)
-        getLoggingService().error('[FFmpeg]', 'Process error:', err)
-        reject(new TranscodeError(`FFmpeg process execution error: ${err.message}`, undefined, stderrBuffer.trim()))
-      })
-    })
+      return true
+    } catch (error) {
+      if (signal?.aborted && error === signal.reason) return false
+      if (error instanceof MediaProcessExitError) throw new TranscodeError(
+        `FFmpeg process failed with ${error.signal ?? `exit code ${error.code}`}`, error.code ?? undefined, error.stderr,
+      )
+      throw error
+    } finally {
+      encoding = false
+      clearTimeout(poll)
+    }
   }
+
 }
 
 let transcodingInstance: TranscodingService | null = null

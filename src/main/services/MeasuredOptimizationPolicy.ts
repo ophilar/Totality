@@ -16,7 +16,7 @@ export { isOptimizationMetricBasis } from './OptimizationMetricBasis'
 export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
 
 export const MEASUREMENT_VERSION = 22
-export const OPTIMIZATION_SEARCH_VERSION = 31
+export const OPTIMIZATION_SEARCH_VERSION = 32
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 15 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -541,65 +541,30 @@ export function isOptimStreamCatalogueCoordinate(
   return !point.measuredEncoderControl || candidateControlApplies(point.encoder, point.measuredEncoderControl)
 }
 
-/** Admission proves a representative depth/control command, not its quality or safety to publish. */
-export async function verifyOptimStreamControlLanes(
-  catalogue: CandidateEncodingParameters[],
+/** Expand registry-defined axes for every preset. Only an attempted lane runs admission. */
+export function buildOptimStreamControlCatalogue(
+  catalogue: readonly CandidateEncodingParameters[],
   nativeBitDepth: 8 | 10,
   allowSdrDepthChange: boolean,
-  verify: (point: CandidateEncodingParameters, signal: AbortSignal) => Promise<void>,
-  report: (outcome: { point: CandidateEncodingParameters; status: 'verified-encode' | 'unverified'; reason?: string }) => void,
-  signal?: AbortSignal,
-): Promise<CandidateEncodingParameters[]> {
-  const result = [...catalogue]
-  const deadline = performance.now() + 45_000
-  const devices = groupMeasurementsBy(catalogue.filter(point => !point.measuredRateControlMode), candidateDeviceKey)
-  // Apply the same hardware-first rule to capability verification without ordering codecs.
-  const groups = [...devices.values()]
-  const hardware = groups.filter(rows => rows[0].gpuId !== undefined)
-  const software = groups.filter(rows => rows[0].gpuId === undefined)
-  for (const rows of [...hardware, ...software]) {
-    // Preserve the existing experimentally evaluated control lane. The base catalogue retains every configured preset.
-    const preset = rows.find(point => point.gpuId && point.preset === 'p7')?.preset ?? rows[0].preset
-    const baseline = rows.filter(point => point.preset === preset)
-    const midpoint = baseline[Math.floor((baseline.length - 1) / 2)]
-    const alternateDepth = nativeBitDepth === 8 ? 10 : 8
-    const crossDepth = allowSdrDepthChange && ['nvenc_h265', 'nvenc_av1', 'x265', 'svt_av1'].includes(midpoint.encoder)
-    const controls = candidateControlApplies(midpoint.encoder)
-    const depths: (8 | 10)[] = crossDepth ? [alternateDepth, nativeBitDepth] : [nativeBitDepth]
-    for (const measuredBitDepth of depths) {
-      const verified: MeasuredEncoderControl[] = []
-      let verifiedBase = measuredBitDepth === nativeBitDepth
-      const singleControls = controls.filter(control => !measuredEncoderControlNeedsProbe(control))
-      const variants = [...(verifiedBase ? [] : [undefined]), ...singleControls]
-      for (const measuredEncoderControl of variants) {
-        signal?.throwIfAborted()
-        const point = { ...midpoint, measuredBitDepth, measuredEncoderControl }
-        const remaining = deadline - performance.now()
-        if (remaining <= 0) {
-          report({ point, status: 'unverified', reason: 'control-preflight-budget' })
-          continue
-        }
-        const localSignal = AbortSignal.timeout(Math.ceil(Math.min(remaining, 12_000)))
-        try {
-          await verify(point, signal ? AbortSignal.any([signal, localSignal]) : localSignal)
-        } catch (error) {
-          if (signal?.aborted && error === signal.reason) throw error
-          if (localSignal.aborted && error === localSignal.reason) report({ point, status: 'unverified', reason: 'control-preflight-timeout' })
-          else if (error instanceof CandidateMeasurementError) report({ point, status: 'unverified', reason: error.message })
-          else throw error
-          continue
-        }
-        result.push(...baseline.map(row => ({ ...row, measuredBitDepth, measuredEncoderControl })))
-        if (measuredEncoderControl) verified.push(measuredEncoderControl)
-        else verifiedBase = true
-        report({ point, status: 'verified-encode' })
-      }
-      const eligible = [...verified, ...(verifiedBase ? controls.filter(measuredEncoderControlNeedsProbe) : [])]
-      for (const measuredEncoderControl of enumerateMeasuredEncoderControlCombinations(midpoint.encoder, eligible, Math.max(2, verified.length))) {
-        if (measuredEncoderControlNeedsProbe(measuredEncoderControl)) {
-          result.push(...baseline.map(row => ({ ...row, measuredBitDepth, measuredEncoderControl })))
-        }
-      }
+): CandidateEncodingParameters[] {
+  const controlsByEncoder = new Map<string, MeasuredEncoderControl[]>()
+  const result: CandidateEncodingParameters[] = []
+  for (const point of catalogue) {
+    result.push(point)
+    if (point.measuredRateControlMode) continue
+    const encoder = point.encoder
+    let controls = controlsByEncoder.get(encoder)
+    if (!controls) {
+      const singles = candidateControlApplies(encoder)
+      const multiAxisLimit = Math.max(2, singles.filter(control => !measuredEncoderControlNeedsProbe(control)).length)
+      controls = enumerateMeasuredEncoderControlCombinations(encoder, singles, multiAxisLimit)
+      controlsByEncoder.set(encoder, controls)
+    }
+    for (const measuredEncoderControl of controls) result.push({ ...point, measuredBitDepth: nativeBitDepth, measuredEncoderControl })
+    if (allowSdrDepthChange && ['nvenc_h265', 'nvenc_av1', 'x265', 'svt_av1'].includes(encoder)) {
+      const measuredBitDepth = nativeBitDepth === 8 ? 10 : 8
+      result.push({ ...point, measuredBitDepth })
+      for (const measuredEncoderControl of controls) result.push({ ...point, measuredBitDepth, measuredEncoderControl })
     }
   }
   return result
@@ -608,11 +573,13 @@ export async function verifyOptimStreamControlLanes(
 export function createOptimStreamControlVerification(
   verify: (point: CandidateEncodingParameters, signal: AbortSignal) => Promise<void>,
   observed: readonly MeasuredCandidate[],
+  nativeBitDepth: 8 | 10 | undefined,
   report: (result: { point: CandidateEncodingParameters; status: 'verified-encode' | 'unverified'; reason?: string }) => void,
 ) {
   const checked = new Set(observed.filter(isComparableOptimStreamObservation).map(candidateFamilyKey))
   return async (point: CandidateEncodingParameters, signal: AbortSignal | undefined): Promise<boolean> => {
-    if (!point.measuredEncoderControl || !measuredEncoderControlNeedsProbe(point.measuredEncoderControl)) return true
+    if (!point.measuredEncoderControl &&
+        (nativeBitDepth === undefined || point.measuredBitDepth === undefined || point.measuredBitDepth === nativeBitDepth)) return true
     const family = candidateFamilyKey(point)
     if (checked.has(family)) return true
     const timeout = AbortSignal.timeout(12_000)

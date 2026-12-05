@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { TranscodingService, type TranscodeProgress } from '@main/services/TranscodingService'
 import { buildMeasuredCandidateArgs, ChildProcessMeasurementRunner } from '@main/services/MeasuredOptimizationService'
 
 const toolsAvailable = ['ffmpeg', 'ffprobe'].every(binary => spawnSync(binary, ['-version'], { stdio: 'ignore', timeout: 5000, killSignal: 'SIGKILL' }).status === 0)
@@ -28,6 +29,23 @@ describe.skipIf(!toolsAvailable)('direct-source measured video sampling (real FF
       '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc2=size=96x72:rate=12', '-f', 'null', '-',
     ], signal)).rejects.toMatchObject({ name: 'TimeoutError' })
     await expect(runner.run('ffmpeg', ['-version'], AbortSignal.timeout(5_000))).resolves.toMatch(/^ffmpeg version/)
+  })
+
+  it('drives desktop encode progress from real FFmpeg and observes cancellation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'totality-desktop-process-'))
+    try {
+      const service = new TranscodingService()
+      const progress: TranscodeProgress[] = []
+      const encode = (duration: string, signal: AbortSignal) => service['runFFmpeg']('-', join(dir, 'output.mkv'),
+        { summary: 'generated clip', ffmpegArgs: ['-y', '-v', 'error', '-re', '-f', 'lavfi',
+          '-i', 'testsrc2=size=96x72:rate=12', '-t', duration, '-c:v', 'ffv1', '<output>'] },
+        {}, entry => progress.push(entry), signal, Number(duration) * 1000)
+      await expect(encode('1', AbortSignal.timeout(6_000))).resolves.toBe(true)
+      expect(progress.some(entry => entry.status === 'encoding' && entry.percent > 0)).toBe(true)
+      await expect(encode('60', AbortSignal.timeout(800))).resolves.toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('preserves the final frame of a 30-second 23.976 fps window', () => {
