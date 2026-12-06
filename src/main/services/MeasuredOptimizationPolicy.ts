@@ -12,6 +12,7 @@ import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
 
 export { isOptimizationMetricBasis } from './OptimizationMetricBasis'
+export { decideOptimizationStopping } from './OptimizationStoppingDecision'
 
 export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
 

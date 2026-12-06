@@ -32,3 +32,15 @@ proved the global optimum. A cost-aware replay can report the first point at
 which the recorded best was found, total recorded encode/probe-wall cost, and
 whether the pinned catalogue was fully covered. It must retain the distinction
 between `near-optimal-certified` and operational termination.
+
+Paris read-only replay of the recorded observation sequence: operator stop,
+225 attempts, 212 resolved out of 282,052 coordinates (281,840 unscored).
+The best recorded feasible p5 (94.83, HEVC CQ22) first appeared at resolved
+observation 196. That hindsight cannot certify a decision at observation 196.
+
+CLI coverage output and the desktop search terminal event now use the same
+classifier for terminal evidence. Neither feeds a predictive bound. Probe-wall
+history can support operational budget admission but does not establish the
+cost of giving up unmeasured quality improvement. A future global bound must
+cover the entire unresolved feasible catalogue, including unseen families:
+50 independent 1% marginal improvement risks combine to about 39.5%, not 1%.
