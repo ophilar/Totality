@@ -197,6 +197,13 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   const upsert = async (identity: string, observation: OptimStreamObservation): Promise<OptimStreamObservation[]> => {
     assertIdentity(identity)
+    // SQLite is authoritative once this identity has migrated. The historical
+    // file is migration input only and cannot block subsequent writes.
+    const current = await withDatabase(db => {
+      const migrated = db.prepare('SELECT 1 FROM observations WHERE identity = ? LIMIT 1').get(identity)
+      return migrated ? merge(db, identity, [], [observation]) : undefined
+    })
+    if (current !== undefined) return current
     const previous = await readPrevious(identity)
     return withDatabase(db => merge(db, identity, previous, [observation]))
   }
