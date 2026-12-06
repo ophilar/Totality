@@ -771,7 +771,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         probeWallMsByCandidate.set(key, probeWallMs)
         measurementCache.reused++
       }
-      if (!measured.length && warmSource) warmStarts = await modules.observationStore.readWarmStarts(warmSource)
+      if (!measured.some(candidate => candidate.gpuId !== undefined) && warmSource) {
+        warmStarts = await modules.observationStore.readWarmStarts(warmSource)
+      }
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length })
     }
     if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
