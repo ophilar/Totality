@@ -595,12 +595,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         encoderPolicy: device ? 'hardware' : 'software',
       }
     }
+    const controlWindow = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)[0]
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
       const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
-      return measurement.verifyOptimStreamEncoderFrameProduction(ffmpegRunner, modules.ffmpeg,
+      return measurement.verifyOptimStreamEncoderFrameProduction(runner, modules.ffmpeg,
         modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv'),
-        requestSignal)
+        sourcePath, controlWindow, requestSignal)
     }
     if (!capture) {
       catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr')
