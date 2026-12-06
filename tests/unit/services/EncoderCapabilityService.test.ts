@@ -35,14 +35,18 @@ describe('persisted OptimStream GPU probing', () => {
           'resolveGpuEncoderDevices').mockResolvedValue([gpu])
         return service
       }
-      const first = await withMappedGpu().getCapabilities()
+      const service = withMappedGpu()
+      const [first, concurrent] = await Promise.all([service.getCapabilities(), service.getCapabilities()])
+      expect(first).toBe(concurrent)
+      expect(run.mock.calls.filter(([, args]) => args.includes('-encoders'))).toHaveLength(1)
       expect(first.deviceEncoders.gpu).toEqual(['nvenc_h264'])
       expect(storage.has(ENCODER_CAPABILITY_SNAPSHOT_KEY)).toBe(false)
       storage.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({
         fingerprint: first.snapshotFingerprint, detectedAt: first.detectedAt, deviceEncoders: first.deviceEncoders,
       }))
       available = true
-      const recovered = await withMappedGpu().getCapabilities()
+      // A desktop retries even when the earlier failed promise is still recent.
+      const recovered = await service.getCapabilities()
       expect(recovered.deviceEncoders.gpu).toEqual(['nvenc_av1', 'nvenc_h264'])
       expect(JSON.parse(storage.get(ENCODER_CAPABILITY_SNAPSHOT_KEY)!).deviceEncoders.gpu).toEqual(['nvenc_av1', 'nvenc_h264'])
       run.mockClear()

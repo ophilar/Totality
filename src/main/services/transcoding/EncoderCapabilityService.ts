@@ -45,6 +45,7 @@ export class EncoderCapabilityService {
     const cacheFresh = Date.now() - this.capabilitiesCachedAt < 10 * 60 * 1000
     if (this.capabilitiesPromise && !options.refresh && !options.verifyEnvironment && cacheFresh) return this.capabilitiesPromise
     this.capabilitiesCachedAt = Date.now()
+    let reusable = false
     const promise = (async () => {
       const [availability, detectedGpus] = await Promise.all([
         this.checkAvailability(),
@@ -54,7 +55,7 @@ export class EncoderCapabilityService {
       const mappedGpus = gpus.filter(gpu => gpu.encoderDeviceSelector !== undefined)
       // H.264 alone does not give OptimStream a verified target encoder.
       const hasDurableEncoderEvidence = (encoders: Record<string, string[]>) =>
-        !mappedGpus.length || mappedGpus.some(gpu => encoders[gpu.id]?.some(encoder =>
+        !gpus.length || mappedGpus.some(gpu => encoders[gpu.id]?.some(encoder =>
           OPTIMIZATION_VIDEO_CODECS.some(codec => codec.value === ENCODER_PROBES[encoder]?.codec)))
       const persistedSelection = await this.environment.storage?.get(SETTING_KEYS.selected_transcoding_gpu_id)
       const selectedGpuId = resolveSelectedGpuId(gpus, persistedSelection)
@@ -69,6 +70,7 @@ export class EncoderCapabilityService {
           const cached = JSON.parse(cachedSnapshot) as TranscodingCapabilitiesCacheRecord
           if (cached.fingerprint === fingerprint && hasDurableEncoderEvidence(cached.deviceEncoders)) {
             this.environment.log?.('info', '[TranscodingService]', `Reusing verified encoder capabilities captured at ${cached.detectedAt}`)
+            reusable = true
             const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, cached.deviceEncoders)
             return { ...capabilities, detectedAt: cached.detectedAt, snapshotFingerprint: fingerprint }
           }
@@ -82,14 +84,19 @@ export class EncoderCapabilityService {
         this.environment.log?.('warn', '[TranscodingService]', `FFmpeg capability detection: ${encoderProbe.failures.join('; ')}`)
       }
       const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, encoderProbe.deviceEncoders)
-      if (hasDurableEncoderEvidence(capabilities.deviceEncoders)) {
+      const durable = hasDurableEncoderEvidence(capabilities.deviceEncoders)
+      if (durable) {
         await this.environment.storage?.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({ fingerprint, detectedAt: capabilities.detectedAt, deviceEncoders: capabilities.deviceEncoders } satisfies TranscodingCapabilitiesCacheRecord))
       }
+      reusable = durable
       this.environment.log?.('info', '[TranscodingService]', `Hardware snapshot captured at ${capabilities.detectedAt}: ${gpus.length} GPU(s), device encoders=${JSON.stringify(capabilities.deviceEncoders)}`)
       return { ...capabilities, snapshotFingerprint: fingerprint }
     })().catch(error => {
-      if (this.capabilitiesPromise === promise) this.capabilitiesPromise = null
+      reusable = false
       throw error
+    }).finally(() => {
+      // Coalesce in-flight callers but never reuse an inconclusive result or a rejection.
+      if (!reusable && this.capabilitiesPromise === promise) this.invalidate()
     })
     this.capabilitiesPromise = promise
     return promise
