@@ -6,6 +6,7 @@ import { APP_CONFIG } from '@main/config'
 import { PathUtils } from '../utils/PathUtils'
 import { GpuDetector, type GpuInfo } from '../utils/GpuDetector'
 import { getErrorMessage } from '../utils/errorUtils'
+import { OPTIMIZATION_VIDEO_CODECS } from './OptimizationCodecPolicy'
 import { ENCODER_CAPABILITY_SNAPSHOT_KEY } from './EncoderCapabilitySnapshotStore'
 import { buildTranscodingCapabilities, ENCODER_PROBES, resolveSelectedGpuId, type TranscodingCapabilities } from '../TranscodingCapabilities'
 
@@ -51,9 +52,10 @@ export class EncoderCapabilityService {
       ])
       const gpus = await this.resolveGpuEncoderDevices(detectedGpus)
       const mappedGpus = gpus.filter(gpu => gpu.encoderDeviceSelector !== undefined)
-      // A transient device failure must not permanently reuse software-only results.
+      // H.264 alone does not give OptimStream a verified target encoder.
       const hasDurableEncoderEvidence = (encoders: Record<string, string[]>) =>
-        !mappedGpus.length || mappedGpus.some(gpu => (encoders[gpu.id]?.length ?? 0) > 0)
+        !mappedGpus.length || mappedGpus.some(gpu => encoders[gpu.id]?.some(encoder =>
+          OPTIMIZATION_VIDEO_CODECS.some(codec => codec.value === ENCODER_PROBES[encoder]?.codec)))
       const persistedSelection = await this.environment.storage?.get(SETTING_KEYS.selected_transcoding_gpu_id)
       const selectedGpuId = resolveSelectedGpuId(gpus, persistedSelection)
       const fingerprint = await this.getCapabilitiesFingerprint(availability.ffmpeg, gpus)
@@ -70,7 +72,7 @@ export class EncoderCapabilityService {
             const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, cached.deviceEncoders)
             return { ...capabilities, detectedAt: cached.detectedAt, snapshotFingerprint: fingerprint }
           }
-          this.environment.log?.('info', '[TranscodingService]', 'Encoder capability environment changed or prior hardware probe found no encoders; probing again')
+          this.environment.log?.('info', '[TranscodingService]', 'Encoder capability environment changed or prior hardware probe found no target encoders; probing again')
         }
       } else {
         this.environment.log?.('info', '[TranscodingService]', 'Refreshing encoder capability snapshot by request')
@@ -248,7 +250,7 @@ export class EncoderCapabilityService {
           ...(device.arguments ?? []), '-f', 'null', '-'
         ], 30000)
         if (result.code === 0) encoders.push(encoder)
-        else failures.push(`Encoder ${encoder} on ${gpu.name}: ${result.output || `FFmpeg exited with code ${result.code}`}`)
+        else failures.push(`Encoder ${encoder} on ${gpu.name} [${JSON.stringify(gpu.encoderDeviceSelector)}]: ${result.output || `FFmpeg exited with code ${result.code}`}`)
       }
       deviceEncoders[gpu.id] = encoders
     }
