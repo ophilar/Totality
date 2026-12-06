@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EncoderCapabilityService } from '@main/services/transcoding/EncoderCapabilityService'
 import { GpuDetector } from '@main/services/utils/GpuDetector'
-import { MediaProcessExitError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
+import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { ENCODER_CAPABILITY_SNAPSHOT_KEY } from '@main/services/transcoding/EncoderCapabilitySnapshotStore'
 
 vi.mock('@main/services/transcoding/OptimStreamMediaProcess', async importOriginal => ({
@@ -10,6 +10,38 @@ vi.mock('@main/services/transcoding/OptimStreamMediaProcess', async importOrigin
 }))
 
 describe('persisted OptimStream GPU probing', () => {
+  it('retains verified hardware after a sibling timeout without caching the partial result', async () => {
+    const gpu = { id: 'gpu', name: 'Test GPU', vendor: 'NVIDIA', encoderDeviceSelector: { kind: 'directx', index: 1 } } as const
+    const detect = vi.spyOn(GpuDetector, 'detectGpus').mockResolvedValue([gpu])
+    const run = vi.mocked(runOptimStreamMediaProcess)
+    const stored = new Map<string, string>()
+    let failure: Error | undefined = new DOMException('deadline', 'TimeoutError')
+    run.mockImplementation(async (_binary, args) => {
+      if (args.includes('-version')) return { stdout: 'fixture-ffmpeg', stderr: '' }
+      if (args.includes('-encoders')) return { stdout: ' V..... hevc_nvenc\n V..... av1_nvenc\n', stderr: '' }
+      if (args.includes('av1_nvenc') && failure) throw failure
+      return { stdout: '', stderr: '' }
+    })
+    const service = new EncoderCapabilityService({
+      getFFmpegPath: () => 'ffmpeg', isFFmpegAvailable: async () => true,
+      storage: { get: async key => stored.get(key), set: async (key, value) => { stored.set(key, value) } },
+    })
+    vi.spyOn(service as unknown as { resolveGpuEncoderDevices: () => Promise<typeof gpu[]> },
+      'resolveGpuEncoderDevices').mockResolvedValue([gpu])
+    try {
+      expect((await service.getCapabilities()).deviceEncoders.gpu).toEqual(['nvenc_h265'])
+      expect(stored.has(ENCODER_CAPABILITY_SNAPSHOT_KEY)).toBe(false)
+      failure = new OptimStreamTerminationError('unconfirmed')
+      await expect(service.getCapabilities()).rejects.toBe(failure)
+      failure = undefined
+      expect((await service.getCapabilities()).deviceEncoders.gpu).toEqual(['nvenc_h265', 'nvenc_av1'])
+      expect(stored.has(ENCODER_CAPABILITY_SNAPSHOT_KEY)).toBe(true)
+    } finally {
+      detect.mockRestore()
+      run.mockReset()
+    }
+  })
+
   it('reprobes a matching snapshot with no target GPU encoder when a mapped GPU is present', async () => {
     const gpu = { id: 'gpu', name: 'Test GPU', vendor: 'NVIDIA', encoderDeviceSelector: { kind: 'directx', index: 1 } } as const
     const detect = vi.spyOn(GpuDetector, 'detectGpus').mockResolvedValue([gpu])
