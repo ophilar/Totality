@@ -36,6 +36,8 @@ export interface OptimizationCalibrationEntry {
   targetCodec: OptimizationVideoCodec
   encoder: string
   gpuId?: string
+  /** Per-device runtime identity. Unlike the old whole-machine scope, adding another GPU does not invalidate this device's evidence. */
+  deviceFingerprint?: string
   preset: string
   quality: number
   outputBytesPerSecond: number
@@ -72,6 +74,7 @@ export function isValidOptimizationCalibrationEntry(value: unknown): value is Op
     typeof entry.vmafP5 === 'number' && Number.isFinite(entry.vmafP5) &&
     typeof entry.cambiMean === 'number' && Number.isFinite(entry.cambiMean) &&
     (entry.encodingMsPerSecond === undefined || Number.isFinite(entry.encodingMsPerSecond) && entry.encodingMsPerSecond >= 0) &&
+    (entry.deviceFingerprint === undefined || typeof entry.deviceFingerprint === 'string' && entry.deviceFingerprint.length > 0) &&
     Number.isInteger(entry.trainingCount) && entry.trainingCount! >= 2 && Number.isInteger(entry.holdoutCount) && entry.holdoutCount! >= 1 &&
     typeof entry.measuredAt === 'string' && entry.measuredAt.length > 0
 }
@@ -85,11 +88,34 @@ export function calibrationEntrySupportsProfile(entry: OptimizationCalibrationEn
 
 export type EncoderRateLimits = Readonly<Partial<Record<string, number>>>
 
-export function scopedCalibrationEntries(entries: OptimizationCalibrationEntry[], scopeKey: string | undefined, rateLimits: EncoderRateLimits = {}): OptimizationCalibrationEntry[] {
-  return scopeKey === undefined ? [] : entries.filter(entry => {
+export function scopedCalibrationEntries(entries: OptimizationCalibrationEntry[], scopeKey: string | undefined, rateLimits: EncoderRateLimits = {},
+  deviceFingerprints: Readonly<Record<string, string>> = {}, capabilityFingerprint?: string): OptimizationCalibrationEntry[] {
+  if (scopeKey === undefined) return []
+  const parseScope = (serialized: string): Record<string, unknown> | undefined => {
+    try {
+      const value: unknown = JSON.parse(serialized)
+      return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const contextKey = (serialized: string) => {
+    const value = parseScope(serialized)
+    if (!value) return serialized
+    const { capabilityFingerprint: _legacyInventory, ...context } = value
+    return JSON.stringify(context)
+  }
+  const requestedScope = contextKey(scopeKey)
+  return entries.filter(entry => {
     const rateLimit = rateLimits[entry.encoder]
-    return entry.scopeKey === scopeKey && (rateLimit === undefined ? entry.rateLimitMin === undefined && entry.rateLimitMax === undefined :
-      entry.rateLimitMin !== undefined && entry.rateLimitMax !== undefined && rateLimit >= entry.rateLimitMin && rateLimit <= entry.rateLimitMax)
+    if (contextKey(entry.scopeKey) !== requestedScope || !(rateLimit === undefined ? entry.rateLimitMin === undefined && entry.rateLimitMax === undefined :
+      entry.rateLimitMin !== undefined && entry.rateLimitMax !== undefined && rateLimit >= entry.rateLimitMin && rateLimit <= entry.rateLimitMax)) return false
+    if (entry.deviceFingerprint) return deviceFingerprints[candidateDeviceKey(entry)] === entry.deviceFingerprint
+    // Legacy records are still usable in the exact environment that produced
+    // them. Their aggregate hash cannot prove device-level compatibility after
+    // the machine's inventory or driver changes, so retain but do not replay.
+    const recordedFingerprint = parseScope(entry.scopeKey)?.capabilityFingerprint
+    return entry.scopeKey === scopeKey || typeof recordedFingerprint === 'string' && recordedFingerprint === capabilityFingerprint
   })
 }
 
@@ -108,6 +134,7 @@ export interface CalibrationCandidateEvidence {
   role: 'calibration' | 'holdout'
   mediaItemId?: number
   measuredCandidate: MeasuredCandidate
+  deviceFingerprint?: string
   preflightValidated: boolean
   maximumOutputBytesPerSecond: number
   rateLimit?: number
@@ -140,7 +167,7 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
     if (training.size < 2 || !holdouts.size || training.has(undefined) || holdouts.has(undefined) || [...training].some(id => holdouts.has(id))) continue
     const expected = training.size + holdouts.size
     const candidates = groupMeasurementsBy(observations, ({ measuredCandidate: candidate }) => candidateEncodingKey(candidate))
-    const aggregated: Array<{ candidate: MeasuredCandidate; rateLimitMin?: number; rateLimitMax?: number }> = []
+    const aggregated: Array<{ candidate: MeasuredCandidate; deviceFingerprint?: string; rateLimitMin?: number; rateLimitMax?: number }> = []
     for (const group of candidates.values()) {
       if (group.length !== expected || new Set(group.map(entry => entry.mediaItemId)).size !== expected ||
         group.some(entry => !entry.preflightValidated || !Number.isFinite(entry.maximumOutputBytesPerSecond) ||
@@ -155,7 +182,9 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
       const rateLimitMax = bounded ? Math.min(Math.max(...trainingRates), Math.max(...holdoutRates)) : undefined
       if (rateLimitMin !== undefined && rateLimitMax! < rateLimitMin) continue
       const samples = group.map(entry => entry.measuredCandidate)
-      aggregated.push({ rateLimitMin, rateLimitMax, candidate: {
+      const deviceFingerprints = new Set(group.map(entry => entry.deviceFingerprint))
+      if (deviceFingerprints.size > 1) continue
+      aggregated.push({ rateLimitMin, rateLimitMax, deviceFingerprint: [...deviceFingerprints][0], candidate: {
         metricBasis: samples[0].metricBasis, measuredBitDepth: samples[0].measuredBitDepth,
         encoder: samples[0].encoder, gpuId: samples[0].gpuId, preset: samples[0].preset, quality: samples[0].quality,
         outputBytes: Math.max(...samples.map(sample => sample.outputBytes / sample.sampledDurationSeconds)),
@@ -177,8 +206,9 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
         : getNonDominatedMeasuredCandidates('maximum_savings', candidates)
       for (const candidate of frontier) {
         const { encoder, gpuId, preset, quality, outputBytes, vmafMean, vmafP5, cambiMean, encodingDurationMs } = candidate
+        const deviceFingerprint = family.find(entry => candidateEncodingKey(entry.candidate) === candidateEncodingKey(candidate))?.deviceFingerprint
         result.push({ scopeKey, rateLimitMin, rateLimitMax, sourceCodec: observations[0].sourceCodec, targetCodec: observations[0].targetCodec,
-          metricBasis: candidate.metricBasis, encoder, gpuId, preset, quality, outputBytesPerSecond: outputBytes, vmafMean, vmafP5, cambiMean,
+          metricBasis: candidate.metricBasis, encoder, gpuId, deviceFingerprint, preset, quality, outputBytesPerSecond: outputBytes, vmafMean, vmafP5, cambiMean,
           encodingMsPerSecond: encodingDurationMs, trainingCount: training.size, holdoutCount: holdouts.size, measuredAt })
       }
     }

@@ -33,7 +33,7 @@ import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEn
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
 import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, nextOptimStreamProbeAsync, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
-import { readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
+import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample } from './MeasuredOptimizationPolicy'
 import { runMeasuredSearchRounds, CandidateMeasurementError, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
@@ -717,7 +717,7 @@ export class TranscodingService {
     ]
     const artifactSettings = Object.keys(settings).filter(key => artifactSettingPrefixes.some(prefix => key.startsWith(prefix)))
     for (const key of artifactSettings) await db.deleteSetting(key)
-    await this.saveOptimizationCalibration([])
+    await writeOptimizationCalibrationProfile(path.join(app.getPath('userData'), 'optimization-profile.json'), [])
     this.sampleCacheUsers.clear()
     this.sampleCacheLastPrunedAt = 0
     getLoggingService().info('[TVOptimization]', 'Optimization artifacts cleaned', {
@@ -731,8 +731,8 @@ export class TranscodingService {
     }
   }
 
-  async saveOptimizationCalibration(entries: OptimizationCalibrationEntry[]): Promise<void> {
-    await writeOptimizationCalibrationProfile(path.join(app.getPath('userData'), 'optimization-profile.json'), entries)
+  async mergeOptimizationCalibration(entries: OptimizationCalibrationEntry[]): Promise<void> {
+    await mergeOptimizationCalibrationProfile(path.join(app.getPath('userData'), 'optimization-profile.json'), entries)
   }
 
   private async loadOptimizationCalibration(): Promise<OptimizationCalibrationEntry[]> {
@@ -750,7 +750,8 @@ export class TranscodingService {
     saveEpisodeCheckpoint?: (mediaItemId: number, checkpoint: ShowTranscodeEpisodeCheckpoint) => Promise<void>
     calibration?: boolean
     parameterPreview?: boolean
-    onMeasuredCandidates?: (candidates: MeasuredCandidate[], complete: boolean, calibrationScopeKey?: string, maximumRate?: number, rateLimits?: EncoderRateLimits) => Promise<void>
+    onMeasuredCandidates?: (candidates: MeasuredCandidate[], complete: boolean, calibrationScopeKey?: string, maximumRate?: number, rateLimits?: EncoderRateLimits,
+      deviceFingerprints?: Readonly<Record<string, string>>) => Promise<void>
   }): Promise<ShowTranscodePreflight> {
     assertOptimizationArtifactsAvailable()
     assertLiveOptimizationEncoderPolicy(request.options.encoderPolicy)
@@ -1228,8 +1229,8 @@ export class TranscodingService {
                     publishPreflightProgress(episode, phase)
                     await operation?.waitUntilRunning()
                   },
-                  async (candidates, complete, calibrationScopeKey, maximumRate, rateLimits) => {
-                    await operation?.onMeasuredCandidates?.(candidates, complete, calibrationScopeKey, maximumRate, rateLimits)
+                  async (candidates, complete, calibrationScopeKey, maximumRate, rateLimits, deviceFingerprints) => {
+                    await operation?.onMeasuredCandidates?.(candidates, complete, calibrationScopeKey, maximumRate, rateLimits, deviceFingerprints)
                     await persistMeasurement(candidates, complete, partialSamples)
                     if (!operation?.calibration) getLoggingService().info('[TVOptimization]', `Measured candidates cached: mediaItem=${episode.id}, cacheKey=${measurementCacheKey}, candidates=${candidates.length}`)
                   },
@@ -2503,7 +2504,8 @@ export class TranscodingService {
     sampleDirectory?: string,
     signal?: AbortSignal,
     onProgress?: (phase: string) => Promise<void> | void,
-    onMeasuredCandidates?: (candidates: MeasuredCandidate[], complete: boolean, calibrationScopeKey?: string, maximumRate?: number, rateLimits?: EncoderRateLimits) => Promise<void>,
+    onMeasuredCandidates?: (candidates: MeasuredCandidate[], complete: boolean, calibrationScopeKey?: string, maximumRate?: number, rateLimits?: EncoderRateLimits,
+      deviceFingerprints?: Readonly<Record<string, string>>) => Promise<void>,
     previouslyMeasured: MeasuredCandidate[] = [],
     measurementComplete = false,
     previouslyMeasuredSamples: MeasuredCandidateSample[] = [],
@@ -2557,6 +2559,18 @@ export class TranscodingService {
       const sourceSoftwareRate = getSoftwareSourceRateLimitKbps(analysis)
       const rateLimits: EncoderRateLimits = Object.fromEntries(devices.map(device => [device.encoder,
         plannedBitrate ?? (device.gpuId === undefined && sourceSoftwareRate !== undefined ? sourceSoftwareRate * 1000 : undefined)]))
+      const measurementFingerprint = await this.measuredOptimizationService.getMeasurementFingerprint(signal)
+      const legacyCapabilityFingerprint = this.capabilityService.getCapabilitySnapshotFingerprint(capabilities)
+      const deviceFingerprints = Object.fromEntries(devices.map(device => {
+        const gpu = device.gpuId === undefined ? undefined : capabilities.gpus.find(entry => entry.id === device.gpuId)
+        if (device.gpuId !== undefined && !gpu) throw new Error(`Verified encoder device ${device.gpuId} disappeared while building calibration identity`)
+        const runtime = gpu ? {
+          id: gpu.id, name: gpu.name, vendor: gpu.vendor, driverVersion: gpu.driverVersion,
+          encoderDeviceSelector: gpu.encoderDeviceSelector, renderDevicePath: gpu.renderDevicePath,
+          encoders: capabilities.deviceEncoders[gpu.id] ?? [],
+        } : { software: true, platform: process.platform, architecture: process.arch }
+        return [candidateDeviceKey(device), createHash('sha256').update(JSON.stringify({ encoder: device.encoder, runtime, measurementFingerprint })).digest('hex')]
+      }))
       const outputExtension = resolveOutputExtension(filePath, options)
       const targetProfile = options.targetProfileId ? await getDatabase().playbackTargetProfiles.get(options.targetProfileId) : undefined
       const calibrationScopeKey = sourceId && libraryId && mediaType ? JSON.stringify({
@@ -2571,7 +2585,6 @@ export class TranscodingService {
         playbackPolicy: options.playbackPolicy ?? 'allow-transcoding',
         targetProfileMode: options.targetProfileMode,
         targetProfile,
-        capabilityFingerprint: capabilities ? this.capabilityService.getCapabilitySnapshotFingerprint(capabilities) : 'software',
         sourceWidth: analysis.video.width,
         sourceHeight: analysis.video.height,
         sourceFrameRate: analysis.video.frameRate,
@@ -2581,7 +2594,7 @@ export class TranscodingService {
         sourcePixelFormat: analysis.video.pixelFormat,
         measurementVersion: MEASUREMENT_VERSION,
         searchVersion: OPTIMIZATION_SEARCH_VERSION,
-        measurementFingerprint: await this.measuredOptimizationService.getMeasurementFingerprint(signal),
+        measurementFingerprint,
         sampleDurationSeconds,
         samplePositions,
         qualityGates: APP_CONFIG.transcoding.qualityGates,
@@ -2599,7 +2612,7 @@ export class TranscodingService {
         targetVideoLevel: options.targetConversion?.level,
         targetConversionHdr: options.targetConversion?.hdrFormat,
       }) : undefined
-      const calibration = scopedCalibrationEntries(activeCalibration, calibrationScopeKey, rateLimits)
+      const calibration = scopedCalibrationEntries(activeCalibration, calibrationScopeKey, rateLimits, deviceFingerprints, legacyCapabilityFingerprint)
       const calibrationPrior = { entries: calibration, targetCodec: options.targetCodec, maximumOutputBytesPerSecond }
       const scopedDevices = options.encoderPolicy === 'automatic' ? devices : devices.filter(device =>
         options.encoderPolicy !== 'hardware' && device.gpuId === undefined ||
@@ -2733,7 +2746,7 @@ export class TranscodingService {
         for (const candidate of measuredCandidates) {
           candidate.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: budgetReached() }
         }
-        await onMeasuredCandidates?.(measuredCandidates, complete, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits)
+        await onMeasuredCandidates?.(measuredCandidates, complete, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
       }
       if (!measurementComplete) await runMeasuredSearchRounds({
         signal: searchSignal,
@@ -2791,7 +2804,7 @@ export class TranscodingService {
                 ...collision, scope: 'sample-window-only', fullPlanIdentity: 'unknown',
               })
             },
-            onCandidateMeasured: async roundCandidates => onMeasuredCandidates?.([...measuredCandidates.slice(0, roundStart), ...roundCandidates], false, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits),
+            onCandidateMeasured: async roundCandidates => onMeasuredCandidates?.([...measuredCandidates.slice(0, roundStart), ...roundCandidates], false, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints),
             sampleDurationSeconds,
             samplePositions,
           }).catch(error => {
@@ -2879,7 +2892,7 @@ export class TranscodingService {
         if (!measurementComplete) await finishMeasurement(false)
       })
       signal?.throwIfAborted()
-      if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits)
+      if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
       const selected = selectMeasuredCandidate(options.qualityProfile, measuredCandidates, maximumOutputBytesPerSecond)
       const reachedBudget = budgetReached()
       selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: reachedBudget }

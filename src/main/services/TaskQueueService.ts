@@ -32,7 +32,7 @@ import { getWishlistCompletionService } from './WishlistCompletionService'
 import { getTMDBService } from './TMDBService'
 import { getTranscodingService } from './TranscodingService'
 import { getLoggingService } from './LoggingService'
-import { buildValidatedCalibrationEntries, isCompleteCalibrationObservation, candidateEncodingKey, calibrationInventoryKey, selectCalibrationRepresentatives, summarizeCalibrationCoverage, type CalibrationCandidateEvidence, type EncoderRateLimits, type MeasuredCandidate } from './MeasuredOptimizationPolicy'
+import { buildValidatedCalibrationEntries, isCompleteCalibrationObservation, candidateDeviceKey, candidateEncodingKey, calibrationInventoryKey, selectCalibrationRepresentatives, summarizeCalibrationCoverage, type CalibrationCandidateEvidence, type EncoderRateLimits, type MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import type { OptimizationCandidateScanSummary, ShowTranscodeRequest, ShowTranscodePreflight, ShowTranscodeEpisodeCheckpoint } from './TranscodingService'
 import { getQualityAnalyzer } from './QualityAnalyzer'
 import { normalizeVideoCodec } from './MediaNormalizer'
@@ -1088,8 +1088,6 @@ export class TaskQueueService {
     onProgress: (progress: { current?: number; total?: number; percentage?: number; phase?: string; currentItem?: string }) => void,
   ): Promise<void> {
     const signal = this.currentTaskAbortController!.signal
-    // Starting a recalibration invalidates the previous active evidence, even if inventory or measurement fails.
-    await getTranscodingService().saveOptimizationCalibration([])
     signal.throwIfAborted()
     const sources = await getSourceManager().getEnabledSources()
     const libraries: Array<{ sourceId: string; libraryId: string; name: string; type: string; itemCount?: number }> = []
@@ -1189,6 +1187,7 @@ export class TaskQueueService {
           onProgress({ phase: stage, current: completedRepresentatives, total: jobs.length, currentItem: item.title })
           let measuredCandidates: MeasuredCandidate[] = []
           let calibrationScopeKey: string | undefined
+          let deviceFingerprints: Readonly<Record<string, string>> | undefined
           let preflightValidated = false
           let maximumOutputBytesPerSecond: number | undefined
           let rateLimits: EncoderRateLimits | undefined
@@ -1218,9 +1217,10 @@ export class TaskQueueService {
               preflightId: `calibration_${task.id}_${stage}_${index}`,
               batchId: `calibration_${task.id}`,
               calibration: true,
-              onMeasuredCandidates: async (candidates, complete, scopeKey, maximumRate, encoderRateLimits) => {
+              onMeasuredCandidates: async (candidates, complete, scopeKey, maximumRate, encoderRateLimits, runtimeFingerprints) => {
                 measuredCandidates = candidates
                 calibrationScopeKey = scopeKey
+                deviceFingerprints = runtimeFingerprints
                 maximumOutputBytesPerSecond = maximumRate
                 rateLimits = encoderRateLimits
                 preflightValidated = complete
@@ -1245,7 +1245,7 @@ export class TaskQueueService {
           }
           if (calibrationScopeKey && maximumOutputBytesPerSecond !== undefined && Number.isFinite(maximumOutputBytesPerSecond)) {
             for (const measuredCandidate of measuredCandidates) {
-              measurements.push({ key: `${measurementKeyPrefix}:${candidateEncodingKey(measuredCandidate)}`, stage, role, groupKey, contextKey, scopeKey: calibrationScopeKey, mediaItemId: item.id, sourceCodec: item.video_codec, hdrFormat: item.hdr_format ?? 'SDR', targetCodec, status: 'measured', preflightValidated, maximumOutputBytesPerSecond, rateLimit: rateLimits?.[measuredCandidate.encoder], reason: failureReason, measuredCandidate, encoder: measuredCandidate.encoder, gpuId: measuredCandidate.gpuId, preset: measuredCandidate.preset, crf: measuredCandidate.quality })
+              measurements.push({ key: `${measurementKeyPrefix}:${candidateEncodingKey(measuredCandidate)}`, stage, role, groupKey, contextKey, scopeKey: calibrationScopeKey, mediaItemId: item.id, sourceCodec: item.video_codec, hdrFormat: item.hdr_format ?? 'SDR', targetCodec, status: 'measured', preflightValidated, maximumOutputBytesPerSecond, rateLimit: rateLimits?.[measuredCandidate.encoder], reason: failureReason, measuredCandidate, deviceFingerprint: deviceFingerprints?.[candidateDeviceKey(measuredCandidate)], encoder: measuredCandidate.encoder, gpuId: measuredCandidate.gpuId, preset: measuredCandidate.preset, crf: measuredCandidate.quality })
             }
           }
           if (failureReason !== undefined) {
@@ -1313,7 +1313,7 @@ export class TaskQueueService {
     const profileStatus = entries.length > 0 ? incompleteCount ? 'partial' : 'validated' : 'unvalidated'
     signal.throwIfAborted()
     this.taskCommitStarted = true
-    if (entries.length) await getTranscodingService().saveOptimizationCalibration(entries)
+    if (entries.length) await getTranscodingService().mergeOptimizationCalibration(entries)
     task.result = { libraries, libraryCount: libraries.length, representatives: attemptedMediaIds.size, measurements, stageCoverage, stageExecution,
       coverage, elapsedMs: Math.round(performance.now() - startedAt), excludedSourceFormats: excludedFormats.size,
       calibrationEntries: entries.length, calibrationStatus: profileStatus, status: entries.length ? incompleteCount ? 'partial' : 'completed' : 'failed',

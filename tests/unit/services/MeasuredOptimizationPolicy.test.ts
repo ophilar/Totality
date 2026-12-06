@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
+import { applyMeasuredEncoderControl } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
@@ -12,6 +13,18 @@ describe('OptimStream search catalogue', () => {
     }
     expect(new Set(expanded.map(candidateEncodingKey)).size).toBe(expanded.length)
     expect(buildOptimStreamControlCatalogue(base, 8, false).every(point => point.measuredBitDepth === 8)).toBe(true)
+  })
+
+  it('offers only declared QSV controls to QSV candidates and builds their exact FFmpeg options', () => {
+    const hevc = { encoder: 'qsv_h265', gpuId: 'intel-uhd770', preset: 'slow', quality: 24 }
+    const av1 = { ...hevc, encoder: 'qsv_av1' }
+    const expanded = buildOptimStreamControlCatalogue([hevc, av1], 10, false)
+    expect(expanded).toContainEqual({ ...hevc, measuredBitDepth: 10, measuredEncoderControl: 'qsv-lookahead-16' })
+    expect(expanded).toContainEqual({ ...av1, measuredBitDepth: 10, measuredEncoderControl: 'qsv-adaptive-b-on' })
+    expect(expanded).not.toContainEqual(expect.objectContaining({ encoder: 'qsv_av1', measuredEncoderControl: 'qsv-rdo-on' }))
+    const args = ['-i', 'input.mkv', '-c:v', 'hevc_qsv', '-f', 'null', '-']
+    applyMeasuredEncoderControl(args, 'qsv_h265', 'qsv-lookahead-16')
+    expect(args).toEqual(['-i', 'input.mkv', '-c:v', 'hevc_qsv', '-f', 'null', '-look_ahead_depth', '16', '-extbrc', '1', '-'])
   })
 
   it('admits the selected control lane and preserves infrastructure errors', async () => {
@@ -390,6 +403,40 @@ describe('selectMeasuredCandidate', () => {
       .toEqual(buildCandidateLadder('hevc', 'hardware', 'nvenc_h265'))
   })
 
+  it('replays per-device calibration across inventory changes but quarantines unverifiable legacy runtime scopes', () => {
+    const context = { sourceId: 'source-a', libraryId: 'library-a', mediaType: 'tv', sourceCodec: 'h264', targetCodec: 'hevc' }
+    const currentScope = JSON.stringify(context)
+    const legacyScope = JSON.stringify({ ...context, capabilityFingerprint: 'old-whole-machine-runtime' })
+    const prior = (encoder: string, gpuId: string, preset: string): OptimizationCalibrationEntry => ({
+      scopeKey: legacyScope, sourceCodec: 'H.264', targetCodec: 'hevc', encoder, gpuId, preset, quality: 24,
+      outputBytesPerSecond: 20, vmafMean: 95, vmafP5: 92, cambiMean: 0,
+      trainingCount: 2, holdoutCount: 1, measuredAt: '2026-12-05',
+    })
+    const nvidiaPoint = { encoder: 'nvenc_h265', gpuId: 'nvidia-5070ti', preset: 'p7', quality: 24 }
+    const qsvPoint = { encoder: 'qsv_h265', gpuId: 'intel-uhd770', preset: 'veryslow', quality: 24 }
+    const currentInventory = [nvidiaPoint, qsvPoint]
+    const nvidia = { ...prior('nvenc_h265', 'nvidia-5070ti', 'p7'), scopeKey: currentScope, deviceFingerprint: 'nvidia-driver-a' }
+    const intel = { ...prior('qsv_h265', 'intel-uhd770', 'veryslow'), scopeKey: currentScope, deviceFingerprint: 'intel-driver-a' }
+    const currentDeviceFingerprints = {
+      [candidateDeviceKey(nvidiaPoint)]: 'nvidia-driver-a',
+      [candidateDeviceKey(qsvPoint)]: 'intel-driver-a',
+    }
+    const restored = scopedCalibrationEntries([nvidia, intel], currentScope, {}, currentDeviceFingerprints, 'new-whole-machine-runtime')
+    expect(restored).toEqual([nvidia, intel])
+    expect(scopedCalibrationEntries([prior('nvenc_h265', 'nvidia-5070ti', 'p7')], currentScope, {}, currentDeviceFingerprints, 'new-whole-machine-runtime')).toEqual([])
+    expect(scopedCalibrationEntries([prior('nvenc_h265', 'nvidia-5070ti', 'p7')], currentScope, {}, currentDeviceFingerprints, 'old-whole-machine-runtime'))
+      .toEqual([prior('nvenc_h265', 'nvidia-5070ti', 'p7')])
+    expect(eligibleCalibrationSeeds(currentInventory, restored, 'balanced', 'hevc', 100))
+      .toEqual([nvidiaPoint, qsvPoint])
+    // A newly detected device gets its own live probes; it does not erase the
+    // unchanged NVIDIA prior. A removed device cannot seed the current search.
+    const deviceAdded = scopedCalibrationEntries([nvidia, intel], currentScope, {}, {
+      [candidateDeviceKey(nvidiaPoint)]: 'nvidia-driver-a', [candidateDeviceKey(qsvPoint)]: 'intel-driver-b',
+    }, 'another-whole-machine-runtime')
+    expect(eligibleCalibrationSeeds(currentInventory, deviceAdded, 'balanced', 'hevc', 100)).toEqual([nvidiaPoint])
+    expect(eligibleCalibrationSeeds([nvidiaPoint], restored, 'balanced', 'hevc', 100)).toEqual([nvidiaPoint])
+  })
+
   it('plans verified hardware by default and honors explicit device/software overrides', () => {
     const devices = [{ encoder: 'x265' }, { encoder: 'nvenc_h265', gpuId: 'nvidia' }, { encoder: 'qsv_h265', gpuId: 'intel' }]
     const set = (rows: CandidateEncodingParameters[]) => [...new Set(rows.map(row => row.encoder))]
@@ -657,7 +704,7 @@ describe('VMAF v1 model-qualified evidence', () => {
   it('uses native holdout evidence as a model-scoped search prior without authorizing output', () => {
     const collect = (row: MeasuredCandidate): CalibrationCandidateEvidence[] => [1, 2, 3].map(mediaItemId => ({
       scopeKey: 'scope', sourceCodec: 'h264', targetCodec: 'hevc', role: mediaItemId === 3 ? 'holdout' : 'calibration',
-      mediaItemId, measuredCandidate: { ...row, incompleteMeasurement: false, measuredBitDepth: 10 },
+      mediaItemId, deviceFingerprint: 'software-runtime-a', measuredCandidate: { ...row, incompleteMeasurement: false, measuredBitDepth: 10 },
       preflightValidated: true, maximumOutputBytesPerSecond: 200,
     }))
     for (const source of [sdr, hdr]) {
@@ -665,6 +712,7 @@ describe('VMAF v1 model-qualified evidence', () => {
       const priors = buildValidatedCalibrationEntries(observations, '2026-12-05')
       expect(priors).toHaveLength(1)
       expect(priors[0].metricBasis).toEqual(source.metricBasis)
+      expect(priors[0].deviceFingerprint).toBe('software-runtime-a')
       expect(priors[0].holdoutCount).toBe(1)
       const point = { encoder: source.encoder, preset: source.preset, quality: source.quality, measuredBitDepth: 10 as const }
       expect(eligibleCalibrationSeeds([point], priors, 'transparent', 'hevc', 200, 10, source.metricBasis)).toEqual([point])
