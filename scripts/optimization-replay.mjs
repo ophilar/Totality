@@ -42,7 +42,7 @@ const inputSchema = z.strictObject({
 })
 
 async function withPolicy(run, measure = false, localFile = null) {
-  if (measure && process.platform === 'win32') {
+  if ((measure || localFile) && process.platform === 'win32') {
     const { ensureOptimStreamWindowsAffinity } = await import('../src/main/services/transcoding/FfmpegCpuBudget.ts')
     await ensureOptimStreamWindowsAffinity()
   }

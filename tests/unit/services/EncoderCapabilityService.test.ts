@@ -10,7 +10,7 @@ vi.mock('@main/services/transcoding/OptimStreamMediaProcess', async importOrigin
 }))
 
 describe('persisted OptimStream GPU probing', () => {
-  it('reprobes a matching software-only snapshot when a mapped GPU is present', async () => {
+  it('reprobes a matching snapshot with no target GPU encoder when a mapped GPU is present', async () => {
     const gpu = { id: 'gpu', name: 'Test GPU', vendor: 'NVIDIA', encoderDeviceSelector: { kind: 'directx', index: 1 } } as const
     const detect = vi.spyOn(GpuDetector, 'detectGpus').mockResolvedValue([gpu])
     const run = vi.mocked(runOptimStreamMediaProcess)
@@ -19,7 +19,7 @@ describe('persisted OptimStream GPU probing', () => {
     let available = false
     run.mockImplementation(async (_binary, args) => {
       if (args.includes('-version')) return version()
-      if (args.includes('-encoders')) return { stdout: ' V..... av1_nvenc\n V..... libx264\n', stderr: '' }
+      if (args.includes('-encoders')) return { stdout: ' V..... av1_nvenc\n V..... h264_nvenc\n V..... libx264\n', stderr: '' }
       if (args.includes('av1_nvenc') && !available) throw new MediaProcessExitError(1, null, '', 'Device unavailable')
       return { stdout: '', stderr: 'Using device 10de:0001 (Test GPU).' }
     })
@@ -36,17 +36,17 @@ describe('persisted OptimStream GPU probing', () => {
         return service
       }
       const first = await withMappedGpu().getCapabilities()
-      expect(first.deviceEncoders.gpu).toEqual([])
+      expect(first.deviceEncoders.gpu).toEqual(['nvenc_h264'])
       expect(storage.has(ENCODER_CAPABILITY_SNAPSHOT_KEY)).toBe(false)
       storage.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({
         fingerprint: first.snapshotFingerprint, detectedAt: first.detectedAt, deviceEncoders: first.deviceEncoders,
       }))
       available = true
       const recovered = await withMappedGpu().getCapabilities()
-      expect(recovered.deviceEncoders.gpu).toEqual(['nvenc_av1'])
-      expect(JSON.parse(storage.get(ENCODER_CAPABILITY_SNAPSHOT_KEY)!).deviceEncoders.gpu).toEqual(['nvenc_av1'])
+      expect(recovered.deviceEncoders.gpu).toEqual(['nvenc_av1', 'nvenc_h264'])
+      expect(JSON.parse(storage.get(ENCODER_CAPABILITY_SNAPSHOT_KEY)!).deviceEncoders.gpu).toEqual(['nvenc_av1', 'nvenc_h264'])
       run.mockClear()
-      expect((await withMappedGpu().getCapabilities()).deviceEncoders.gpu).toEqual(['nvenc_av1'])
+      expect((await withMappedGpu().getCapabilities()).deviceEncoders.gpu).toEqual(['nvenc_av1', 'nvenc_h264'])
       expect(run.mock.calls.some(([, args]) => args.includes('-encoders'))).toBe(false)
     } finally {
       detect.mockRestore()
