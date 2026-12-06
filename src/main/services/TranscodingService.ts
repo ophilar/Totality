@@ -36,6 +36,7 @@ import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCa
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample } from './MeasuredOptimizationPolicy'
+import { decideOptimizationStopping } from './OptimizationStoppingDecision'
 import { runMeasuredSearchRounds, CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
@@ -2917,6 +2918,18 @@ export class TranscodingService {
       })
       signal?.throwIfAborted()
       if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
+      const resolvedCoordinates = new Set(measuredCandidates.filter(candidate =>
+        !candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length)
+        .map(candidateEncodingKey))
+      const stopping = decideOptimizationStopping({
+        catalogueSize: ladder.length,
+        resolvedCount: ladder.filter(candidate => resolvedCoordinates.has(candidateEncodingKey(candidate))).length,
+        searchTimedOut: budgetReached() && !noProbeFits,
+        noProbeFitsRemainingBudget: noProbeFits,
+      })
+      getLoggingService().info('[TVOptimization]', 'Measured candidate search stopping evidence', {
+        event: 'candidate-search.stop', ...stopping,
+      })
       const selected = selectMeasuredCandidate(options.qualityProfile, measuredCandidates, maximumOutputBytesPerSecond)
       const reachedBudget = budgetReached()
       selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: reachedBudget }

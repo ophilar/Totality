@@ -839,10 +839,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     for (const rejection of sampledSavingsRejections) resolved.add(policy.candidateEncodingKey(rejection))
     searchTimedOut ||= resolved.size < catalogue.length && performance.now() >= deadline
     const partialSearch = searchTimedOut || resolved.size !== catalogue.length
-    const searchStop = searchTimedOut ? 'measurement-deadline' : stoppedForProbeBudget ? 'no-probe-fits-remaining-budget' : partialSearch ? 'unresolved-measurements' : 'configured-catalogue-exhausted'
+    const stopping = policy.decideOptimizationStopping({
+      catalogueSize: catalogue.length, resolvedCount: resolved.size,
+      searchTimedOut, noProbeFitsRemainingBudget: stoppedForProbeBudget,
+    })
+    const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
+      : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     const elapsedMs = Math.round(performance.now() - startedAt)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: elapsedMs, attempted: attempted.size, resolved: resolved.size,
-      measured: measured.length, probeFailures, catalogueSize: catalogue.length })
+      measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping })
     const after = await lstat(sourcePath, { bigint: true })
     if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => after[key] !== input[key])) {
       throw new Error('The input changed during measurement; the result was discarded')
@@ -983,6 +988,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         unscoredCount: catalogue.length - resolved.size,
         unavailableCodecs: targetCodecs.filter(codec => !catalogue.some(point => codecOf(point) === codec)),
         stop: searchStop,
+        stopping,
       },
       searchScope: approvalUnavailable ? 'read-only score observations; model-specific quality acceptance is not calibrated'
         : 'observed feasible sample frontier only; not an exhaustive or full-file optimum',
