@@ -623,7 +623,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       delete evidence.samplePaths
       return evidence
     }
-    const traceScores = (phase, point, result, wallMs) => trace?.('probe-result', { phase, point, probeWallMs: wallMs,
+    const traceScores = (phase, point, result, wallMs, dispatchWallMs) => trace?.('probe-result', { phase, point, probeWallMs: wallMs, dispatchWallMs,
       scores: result.candidates.map(observableCandidate), savingsRejections: result.sampledSavingsRejections ?? [] })
     const softwareDecodeByProbe = []
     const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning' }) => {
@@ -778,9 +778,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('control-preflight', row)
     })
     let stoppedForProbeBudget = false
+    let dispatchEstimateMs
     await measurement.runMeasuredSearchRounds({
       signal,
       nextRound: async () => {
+        if (stoppedForProbeBudget) return []
         if (capture) {
           const point = catalogue.find(row => !attempted.has(policy.candidateEncodingKey(row)))
           trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size })
@@ -792,6 +794,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           timeBudget: { remainingMs }, warmStarts,
           onDecision: choice => {
             stoppedForProbeBudget = choice.reason === 'objective-no-time-fit'
+            dispatchEstimateMs = choice.prediction?.probeWallMs
             trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs })
           },
         })
@@ -799,6 +802,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       async measureRound(rows) {
         const [point] = rows
+        const dispatchStartedAt = performance.now()
+        const remainingMs = deadline - dispatchStartedAt
+        const dispatchBlock = policy.optimStreamDispatchBudgetBlock(remainingMs, dispatchEstimateMs)
+        if (dispatchBlock) {
+          stoppedForProbeBudget = true
+          trace?.('probe-dispatch-blocked', { reason: dispatchBlock, point, remainingMs, dispatchEstimateMs })
+          return
+        }
         attempted.add(policy.candidateEncodingKey(point))
         trace?.('probe-start', { point, attempt: attempted.size,
           remainingBudgetMs: Math.max(0, Math.floor(deadline - performance.now())) })
@@ -811,10 +822,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             onSourcePrepared: async () => { probeStarted = performance.now() },
           })
           const probeWallMs = performance.now() - probeStarted
-          probeWallMsByCandidate.set(policy.candidateEncodingKey(point), probeWallMs)
+          const dispatchWallMs = performance.now() - dispatchStartedAt
+          probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
-          traceScores('tuning', point, result, probeWallMs)
+          traceScores('tuning', point, result, probeWallMs, dispatchWallMs)
           if (measurementKey && result.candidates.length && !await sourceUnchanged()) {
             throw new Error('The input changed before OptimStream could store measurements')
           }

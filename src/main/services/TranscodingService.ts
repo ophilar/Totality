@@ -36,7 +36,7 @@ import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCa
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample } from './MeasuredOptimizationPolicy'
-import { decideOptimizationStopping } from './OptimizationStoppingDecision'
+import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import { runMeasuredSearchRounds, CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
@@ -2668,6 +2668,7 @@ export class TranscodingService {
       const timeout = searchContext?.calibration ? undefined : AbortSignal.timeout(OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS)
       const searchSignal = signal && timeout ? AbortSignal.any([signal, timeout]) : timeout ?? signal
       let noProbeFits = false
+      let dispatchEstimateMs: number | undefined
       const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
         const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
         return {
@@ -2725,12 +2726,14 @@ export class TranscodingService {
       })
       const nextCandidates = async () => {
         if (searchContext?.calibration) return ladder.filter(candidate => !attempted.has(candidateEncodingKey(candidate))).slice(0, 1)
+        if (noProbeFits) return []
         if (!admission.hasMeasurementSlot(maximumCandidates)) return []
         const point = await nextOptimStreamProbeAsync(searchSignal, ladder, measuredCandidates, attempted,
           { maximumOutputBytesPerSecond, firstProbe: admission.firstProbe, probeWallMs, warmStarts,
             timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
             onDecision: decision => {
               noProbeFits = decision.reason === 'objective-no-time-fit'
+              dispatchEstimateMs = decision.prediction?.probeWallMs
               if (decision.prediction) getLoggingService().info('[TVOptimization]',
                 'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
               if (decision.reason === 'objective-warm-start') getLoggingService().info('[TVOptimization]',
@@ -2773,6 +2776,15 @@ export class TranscodingService {
         measureRound: async round => {
           const candidates = [...round]
           const roundStartedAt = performance.now()
+          const remainingMs = deadline - roundStartedAt
+          const dispatchBlock = !searchContext?.calibration && optimStreamDispatchBudgetBlock(remainingMs, dispatchEstimateMs)
+          if (dispatchBlock) {
+            noProbeFits = true
+            getLoggingService().info('[TVOptimization]', 'Candidate dispatch blocked by measurement budget', {
+              event: 'candidate-search.dispatch-blocked', reason: dispatchBlock, remainingMs, dispatchEstimateMs,
+            })
+            return
+          }
           const coordinate = candidateEncodingKey(candidates[0])
           attempted.add(coordinate)
           if (!await admission.admit(candidates[0], searchSignal)) {
@@ -2836,7 +2848,7 @@ export class TranscodingService {
           })
           if (!measured) return
           const probeDuration = performance.now() - probeStarted
-          probeWallMs.set(coordinate, probeDuration)
+          probeWallMs.set(coordinate, performance.now() - roundStartedAt)
           if (warmStore && warmIdentity && matchesFileIdentity(stat, await fs.stat(filePath))) {
             for (const { samplePaths: _samplePaths, ...candidate } of measured.candidates) {
               if (!candidate.gpuId || candidate.incompleteMeasurement || candidate.qualityRejectedReason ||

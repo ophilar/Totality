@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { decideOptimizationStopping } from '@main/services/OptimizationStoppingDecision'
+import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from '@main/services/OptimizationStoppingDecision'
 
 describe('decideOptimizationStopping', () => {
+  it('rechecks dispatch budget using fresh wall time and preserves unknown-cost exploration', () => {
+    expect(optimStreamDispatchBudgetBlock(579, 53173)).toBe('predicted-no-fit')
+    expect(optimStreamDispatchBudgetBlock(579, 579)).toBeUndefined()
+    expect(optimStreamDispatchBudgetBlock(579)).toBeUndefined()
+    expect(optimStreamDispatchBudgetBlock(0)).toBe('deadline')
+  })
   it('does not claim convergence from an unresolved catalogue', () => {
     expect(decideOptimizationStopping({ catalogueSize: 10, resolvedCount: 4, searchTimedOut: false, noProbeFitsRemainingBudget: false }))
       .toEqual({ shouldStop: false, reason: 'unresolved-measurements', optimalityCertified: false, certification: 'not-available' })
