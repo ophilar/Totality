@@ -10,11 +10,13 @@ import { getOptimizationVideoCodec, isSameVideoCodec, type OptimizationVideoCode
 import type { MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
+import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
+import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
 
 export { isOptimizationMetricBasis } from './OptimizationMetricBasis'
 export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 
-export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
+export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 22
 export const OPTIMIZATION_SEARCH_VERSION = 33
@@ -25,7 +27,6 @@ export const VMAF_LOW_PERCENTILE = 0.05
 export const SHOW_PREFLIGHT_SETTING_PREFIX = 'transcoding.preflight.'
 export const MEASUREMENT_SETTING_PREFIX = 'transcoding.measurement.'
 export const OPTIMIZATION_CALIBRATION_VERSION = 4
-export const OPTIMIZATION_QUALITY_PROFILES = ['transparent', 'balanced', 'maximum_savings'] as const
 export interface OptimizationCalibrationEntry {
   /** Serialized measurement context; exact equality is required before using this search prior. */
   scopeKey: string
@@ -992,6 +993,66 @@ export function getNonDominatedMeasuredCandidates(
     .map(evaluation => evaluation.candidate)
     .filter(candidate => maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds <= maximumOutputBytesPerSecond)
   return measuredTradeoffFrontier(eligible, true).sort(compareMeasuredCandidateQualityThenSize)
+}
+
+function qualityChoiceCandidate(candidate: MeasuredCandidate) {
+  const { encoder, gpuId, preset, quality, measuredBitDepth, measuredEncoderControl, measuredRateControlMode,
+    outputBytes, sampledDurationSeconds, vmafMean, vmafP5, cambiMean, encodingDurationMs,
+    sourceSelfVmaf, sourceCambiMean, searchSummary } = candidate
+  return { encoder, gpuId, preset, quality, measuredBitDepth, measuredEncoderControl, measuredRateControlMode,
+    outputBytes, sampledDurationSeconds, vmafMean, vmafP5, cambiMean, encodingDurationMs,
+    sourceSelfVmaf, sourceCambiMean, searchSummary }
+}
+
+export interface OptimizationQualityChoice {
+  profile: OptimizationQualityProfile
+  label: string
+  status: 'available' | 'quality_threshold_unmet' | 'no_positive_savings' | 'incompatible' | 'measurement_incomplete'
+  reason?: string
+  estimatedSavingsBytes?: number
+  candidate?: ReturnType<typeof qualityChoiceCandidate>
+  alternatives?: Array<ReturnType<typeof qualityChoiceCandidate>>
+}
+
+/** Three existing TTL choices are views over the same measured evidence, never extra encodes. */
+export function summarizeMeasuredOptimizationQualityChoices(options: {
+  candidates: MeasuredCandidate[]
+  complete: boolean
+  sourceSize?: number
+  sourceDurationSeconds?: number
+  nonVideoBytesPerSecond?: number
+  searchedProfile?: OptimizationQualityProfile
+  unavailableReason?: string
+}): OptimizationQualityChoice[] {
+  const { candidates, complete, sourceSize, sourceDurationSeconds, nonVideoBytesPerSecond, searchedProfile } = options
+  return OPTIMIZATION_QUALITY_PROFILES.map(profile => {
+    const result = { profile, label: OPTIMIZATION_QUALITY_PROFILE_LABELS[profile] }
+    if (options.unavailableReason || candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) {
+      return { ...result, status: 'measurement_incomplete', reason: options.unavailableReason ?? 'uncalibrated-model-quality-contract' }
+    }
+    if (!complete || !candidates.length || searchedProfile && searchedProfile !== profile) {
+      return { ...result, status: 'measurement_incomplete', reason: 'insufficient-profile-measurements' }
+    }
+    if (sourceSize === undefined || !Number.isFinite(sourceSize) || sourceSize <= 0 ||
+        sourceDurationSeconds === undefined || !Number.isFinite(sourceDurationSeconds) || sourceDurationSeconds <= 0 ||
+        nonVideoBytesPerSecond === undefined || !Number.isFinite(nonVideoBytesPerSecond) || nonVideoBytesPerSecond < 0) {
+      return { ...result, status: 'measurement_incomplete', reason: 'unknown-source-size-ceiling' }
+    }
+    const maximumOutputBytesPerSecond = sourceSize / sourceDurationSeconds - nonVideoBytesPerSecond
+    try {
+      const candidate = selectMeasuredCandidate(profile, candidates, maximumOutputBytesPerSecond)
+      return {
+        ...result, status: 'available',
+        estimatedSavingsBytes: projectMeasuredSavingsBytes(sourceSize, sourceDurationSeconds,
+          candidate.outputBytes + nonVideoBytesPerSecond * candidate.sampledDurationSeconds, candidate.sampledDurationSeconds),
+        candidate: qualityChoiceCandidate(candidate),
+        alternatives: getNonDominatedMeasuredCandidates(profile, candidates, maximumOutputBytesPerSecond).map(qualityChoiceCandidate),
+      }
+    } catch (error) {
+      if (!(error instanceof MeasuredQualityError)) throw error
+      return { ...result, status: error.decisionStatus }
+    }
+  })
 }
 
 function evaluateMeasuredCandidates(profile: OptimizationQualityProfile, candidates: MeasuredCandidate[]): MeasuredCandidateEvaluation[] {

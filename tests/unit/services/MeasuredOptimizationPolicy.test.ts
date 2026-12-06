@@ -1,9 +1,31 @@
 import { describe, expect, it } from 'vitest'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
 import { applyMeasuredEncoderControl } from '@main/services/transcoding/OptimizationEncoderPolicy'
+import { summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
 import { buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
+  it('reports TTL’s three canonical choices without treating a v1 score as calibrated', () => {
+    const candidate: MeasuredCandidate = {
+      encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20,
+      outputBytes: 75, sampledDurationSeconds: 1, vmafMean: 94, vmafP5: 89,
+      cambiMean: 9, incompleteMeasurement: false,
+    }
+    const source = { complete: true, sourceSize: 1000, sourceDurationSeconds: 10, nonVideoBytesPerSecond: 10 }
+    const choices = summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [candidate] })
+    expect(choices.map(({ profile, label, status }) => [profile, label, status])).toEqual([
+      ['transparent', 'Higher fidelity', 'quality_threshold_unmet'],
+      ['balanced', 'Balanced', 'quality_threshold_unmet'],
+      ['maximum_savings', 'Smaller file', 'available'],
+    ])
+    expect(choices[2]).toMatchObject({ estimatedSavingsBytes: 150, candidate: { gpuId: 'gpu', quality: 20 } })
+    const oversized = summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [{ ...candidate, outputBytes: 91 }] })
+    expect(oversized[2].status).toBe('no_positive_savings')
+    const v1 = { ...candidate, vmafMean: 99, vmafP5: 99, cambiMean: 0,
+      metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated' } as const }
+    expect(summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [v1] }).every(choice =>
+      choice.status === 'measurement_incomplete' && !choice.candidate && choice.reason === 'uncalibrated-model-quality-contract')).toBe(true)
+  })
   it('offers registered control and depth lanes for every preset, without probing during catalogue construction', () => {
     const base = ['p4', 'p6', 'p7'].map(preset => ({ encoder: 'nvenc_h265', gpuId: 'gpu', preset, quality: 18, measuredBitDepth: 8 as const }))
     const expanded = buildOptimStreamControlCatalogue(base, 8, true)

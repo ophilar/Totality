@@ -32,10 +32,10 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, nextOptimStreamProbeAsync, getNonDominatedMeasuredCandidates, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, nextOptimStreamProbeAsync, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
-import type { MeasuredCandidate, MeasuredCandidateSample } from './MeasuredOptimizationPolicy'
+import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
 import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import { runMeasuredSearchRounds, CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
@@ -267,13 +267,7 @@ function estimateAudioConversionSavings(analysis: FileAnalysisResult, conversion
 
 export type PlannedOptimizationOperation = 'video_transcode' | 'audio_transcode' | 'stream_pruning' | 'subtitle_pruning' | 'container_change'
 
-export interface OptimizationQualityChoice {
-  profile: OptimizationQualityProfile
-  status: 'available' | 'quality_threshold_unmet' | 'no_positive_savings' | 'incompatible' | 'measurement_incomplete'
-  estimatedSavingsBytes?: number
-  candidate?: Pick<MeasuredCandidate, 'encoder' | 'preset' | 'quality' | 'outputBytes' | 'sampledDurationSeconds' | 'vmafMean' | 'vmafP5' | 'cambiMean' | 'encodingDurationMs' | 'sourceSelfVmaf' | 'sourceCambiMean' | 'searchSummary'>
-  alternatives?: Array<Pick<MeasuredCandidate, 'encoder' | 'preset' | 'quality' | 'outputBytes' | 'sampledDurationSeconds' | 'vmafMean' | 'vmafP5' | 'cambiMean' | 'encodingDurationMs' | 'sourceSelfVmaf' | 'sourceCambiMean'>>
-}
+export type { OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
 
 function getVideoTransformation(options: TranscodeOptions) {
   const plan = options.targetConversion
@@ -313,48 +307,10 @@ export function getOptimizationQualityChoices(
   searchedProfile?: OptimizationQualityProfile,
 ): OptimizationQualityChoice[] {
   if (!cachedMeasurement) return []
-  return (['transparent', 'balanced', 'maximum_savings'] as const).map(profile => {
-    if (!cachedMeasurement.complete || profile !== searchedProfile) return { profile, status: 'measurement_incomplete' }
-    try {
-      const maximumOutputBytesPerSecond = sourceSize / sourceDurationSeconds - nonVideoBytesPerSecond
-      const candidate = selectMeasuredCandidate(profile, cachedMeasurement.candidates, maximumOutputBytesPerSecond)
-      const alternatives = getNonDominatedMeasuredCandidates(profile, cachedMeasurement.candidates, maximumOutputBytesPerSecond)
-      return {
-        profile,
-        status: 'available',
-        estimatedSavingsBytes: projectMeasuredSavingsBytes(sourceSize, sourceDurationSeconds, candidate.outputBytes + nonVideoBytesPerSecond * candidate.sampledDurationSeconds, candidate.sampledDurationSeconds),
-        candidate: {
-          encoder: candidate.encoder,
-          preset: candidate.preset,
-          quality: candidate.quality,
-          outputBytes: candidate.outputBytes,
-          sampledDurationSeconds: candidate.sampledDurationSeconds,
-          vmafMean: candidate.vmafMean,
-          vmafP5: candidate.vmafP5,
-          cambiMean: candidate.cambiMean,
-          encodingDurationMs: candidate.encodingDurationMs,
-          sourceSelfVmaf: candidate.sourceSelfVmaf,
-          sourceCambiMean: candidate.sourceCambiMean,
-          searchSummary: candidate.searchSummary,
-        },
-        alternatives: alternatives.map(alternative => ({
-          encoder: alternative.encoder,
-          preset: alternative.preset,
-          quality: alternative.quality,
-          outputBytes: alternative.outputBytes,
-          sampledDurationSeconds: alternative.sampledDurationSeconds,
-          vmafMean: alternative.vmafMean,
-          vmafP5: alternative.vmafP5,
-          cambiMean: alternative.cambiMean,
-          encodingDurationMs: alternative.encodingDurationMs,
-          sourceSelfVmaf: alternative.sourceSelfVmaf,
-          sourceCambiMean: alternative.sourceCambiMean,
-        })),
-      }
-    } catch (error) {
-      if (!(error instanceof MeasuredQualityError)) throw error
-      return { profile, status: error.decisionStatus }
-    }
+  return summarizeMeasuredOptimizationQualityChoices({
+    candidates: cachedMeasurement.candidates,
+    complete: cachedMeasurement.complete && searchedProfile !== undefined,
+    sourceSize, sourceDurationSeconds, nonVideoBytesPerSecond, searchedProfile,
   })
 }
 

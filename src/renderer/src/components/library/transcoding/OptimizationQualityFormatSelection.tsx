@@ -2,14 +2,15 @@ import type { TranscodeOptions } from './types'
 import { OPTIMIZATION_VIDEO_CODECS } from '@main/services/transcoding/OptimizationCodecPolicy'
 import { OPTIMIZATION_CHOICE_ACCENTS } from './optimizationChoiceAccents'
 import { HardDrive, Eye, Scale, Layers } from 'lucide-react'
+import { OPTIMIZATION_QUALITY_PROFILE_LABELS } from '@shared/optimizationQualityProfiles'
 
 type QualityProfile = NonNullable<TranscodeOptions['qualityProfile']>
 type VideoCodec = NonNullable<TranscodeOptions['targetCodec']>
 
 const QUALITY_PROFILES: ReadonlyArray<{ value: QualityProfile; label: string; description: string }> = [
-  { value: 'transparent', label: 'Higher fidelity', description: 'Keep more detail; use more space.' },
-  { value: 'balanced', label: 'Balanced', description: 'Balance picture detail and file size.' },
-  { value: 'maximum_savings', label: 'Smaller file', description: 'Save more space; lose some detail.' },
+  { value: 'transparent', label: OPTIMIZATION_QUALITY_PROFILE_LABELS.transparent, description: 'Keep more detail; use more space.' },
+  { value: 'balanced', label: OPTIMIZATION_QUALITY_PROFILE_LABELS.balanced, description: 'Balance picture detail and file size.' },
+  { value: 'maximum_savings', label: OPTIMIZATION_QUALITY_PROFILE_LABELS.maximum_savings, description: 'Save more space; lose some detail.' },
 ]
 
 export function OptimizationQualityFormatSelection({
