@@ -57,3 +57,37 @@ settings had unseen categorical combinations. MAE: 1.264 VMAF p5 points,
 64,094 bytes/s and 832 ms probe wall time. This is same-title temporal
 validation, not held-out title or scene calibration; adaptive stopping remains
 disabled. The point estimates do not authorize output or change proposal order.
+
+Reproduce the Paris diagnostic without FFmpeg:
+`node scripts/optimstream-forecast-replay.mjs <result.json> <trace.jsonl>`.
+
+## Next calibration capture (not authorized by a readiness marker)
+
+* Pin two non-overlapping three-second windows per title (B5, Lower Decks,
+  Kiki), near 25% and 75% of runtime. Inspect the actual frames before freezing
+  the starts: avoid credits, black frames and cuts within windows; use distinct
+  visual complexity. Store exact starts, frame rate and source fingerprint; run
+  each scene separately so p5 and byte rates are scene-level, not averaged.
+* Freeze the same small coordinate subset for both scenes before inspecting any
+  outcomes. Take two separated legal quality coordinates per available hardware
+  encoder from runtime capabilities, so capture work is proportional to verified
+  hardware and does not assume a codec is present. Keep depth, metric basis,
+  sample duration and measuring host fixed within a comparison. Record exclusions.
+* Run all six captures serially, measurement-only, with an explicit timeout and
+  stdout/stderr persisted independently. Treat deadline survivors as censored
+  wall costs, not completed rows. No output option, and never replace a source.
+* Rotate held-out title across the three titles. Train on both scenes from the
+  other two titles only, leave both held-out scenes untouched, and report errors
+  and feasibility misses by title, scene and hardware/control support. Separate
+  outcome prediction from bound calibration; three titles cannot substantiate a
+  long-tail joint error guarantee.
+
+Current canonical CLI can pin positions and points through
+`--measure-file <absolute> --benchmark-capture <plan.json> --timeout-seconds N`,
+but that path forces legacy VMAF, only accepts native 8-bit SDR, and cannot
+express encoder-control combinations. The ordinary VMAF v1 search supports
+the broader space but cannot pin scene/point panels. Thus existing launchers
+cannot yet collect the required comparable v1 calibration evidence: extend
+this canonical capture path first, keeping metric selection automatic and
+rejecting mixed bases. Do not use the old scratch no-deadline launcher or
+calibrate v1 on legacy measurements.
