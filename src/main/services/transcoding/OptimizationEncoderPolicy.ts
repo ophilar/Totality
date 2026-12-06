@@ -26,6 +26,10 @@ export const OPTIMSTREAM_ENCODER_CONTROLS = {
   'weighted-prediction-on': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-weighted_pred', value: '1', conflictGroup: undefined, probeOnDemand: true, paired: ['-bf', '0'] },
   'temporal-filter-off': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-tf_level', value: '0', conflictGroup: undefined, probeOnDemand: true },
   'temporal-filter-4': { encoders: ['nvenc_h265', 'nvenc_av1'], flag: '-tf_level', value: '4', conflictGroup: undefined, probeOnDemand: true, paired: ['-bf', '4'] },
+  'qsv-lookahead-16': { encoders: ['qsv_h265', 'qsv_av1'], flag: '-look_ahead_depth', value: '16', conflictGroup: 'qsv-lookahead', probeOnDemand: true, paired: ['-extbrc', '1'] },
+  'qsv-lookahead-32': { encoders: ['qsv_h265', 'qsv_av1'], flag: '-look_ahead_depth', value: '32', conflictGroup: 'qsv-lookahead', probeOnDemand: true, paired: ['-extbrc', '1'] },
+  'qsv-adaptive-b-on': { encoders: ['qsv_h265', 'qsv_av1'], flag: '-adaptive_b', value: '1', conflictGroup: undefined, probeOnDemand: true },
+  'qsv-rdo-on': { encoders: ['qsv_h265'], flag: '-rdo', value: '1', conflictGroup: undefined, probeOnDemand: true },
   'svt-grain-8': { encoders: ['svt_av1'], flag: '-svtav1-params', value: 'tune=0:film-grain=8', conflictGroup: undefined },
 } as const
 export type SingleMeasuredEncoderControl = keyof typeof OPTIMSTREAM_ENCODER_CONTROLS

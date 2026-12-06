@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from '@main/services/OptimizationCalibrationProfile'
+import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from '@main/services/OptimizationCalibrationProfile'
 import { OPTIMIZATION_CALIBRATION_VERSION, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('optimization calibration profile persistence', () => {
@@ -18,6 +18,13 @@ describe('optimization calibration profile persistence', () => {
       expect(await readOptimizationCalibrationProfile(profilePath)).toEqual([])
       await writeOptimizationCalibrationProfile(profilePath, [entry])
       expect(await readOptimizationCalibrationProfile(profilePath)).toEqual([entry])
+      const runtimeA = { ...entry, gpuId: 'stable-gpu', deviceFingerprint: 'driver-a' }
+      const runtimeB = { ...runtimeA, deviceFingerprint: 'driver-b' }
+      await mergeOptimizationCalibrationProfile(profilePath, [runtimeA])
+      await mergeOptimizationCalibrationProfile(profilePath, [runtimeB])
+      const replacement = { ...runtimeA, vmafMean: 96 }
+      await mergeOptimizationCalibrationProfile(profilePath, [replacement])
+      expect(await readOptimizationCalibrationProfile(profilePath)).toEqual([entry, replacement, runtimeB])
       await writeOptimizationCalibrationProfile(profilePath, [])
       expect(await readOptimizationCalibrationProfile(profilePath)).toEqual([])
       await fs.writeFile(profilePath + '.interrupted.tmp', JSON.stringify({ version: OPTIMIZATION_CALIBRATION_VERSION, entries: [entry] }))
