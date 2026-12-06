@@ -714,7 +714,7 @@ export async function nextOptimStreamProbeAsync(
   const evidence = observations.filter(isComparableOptimStreamObservation)
     .map(point => ({ point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)) }))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
-  if ((options.firstProbe ?? explored.length === 0) && evidence.length === 0 && options.warmStarts?.length) {
+  if ((options.firstProbe ?? explored.length === 0) && !evidence.some(({ point }) => point.gpuId !== undefined) && options.warmStarts?.length) {
     const legalHardware = new Map(pending.filter(point => point.gpuId !== undefined)
       .map(point => [candidateEncodingKey(point), point]))
     for (const seed of options.warmStarts) {

@@ -161,6 +161,12 @@ describe('objective-driven probe deadlines', () => {
     expect(onDecision).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'objective-warm-start', observations: 0 }))
     expect(await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set([candidateEncodingKey(warm)]),
       { warmStarts, firstProbe: true })).toEqual(cold)
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [measured(software)], new Set([candidateEncodingKey(software)]),
+      { warmStarts, firstProbe: true, onDecision })).toEqual(warm)
+    expect(onDecision).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'objective-warm-start', observations: 1 }))
+    await nextOptimStreamProbeAsync(undefined, catalogue, [measured(cold)], new Set([candidateEncodingKey(cold)]),
+      { warmStarts, firstProbe: true, onDecision })
+    expect(onDecision).not.toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'objective-warm-start' }))
   })
 
   it('starts live probes on GPU even when cached software evidence warms the model', async () => {

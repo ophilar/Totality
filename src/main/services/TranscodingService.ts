@@ -2659,7 +2659,7 @@ export class TranscodingService {
       const warmIdentity = warmSource && createHash('sha256').update(JSON.stringify([
         'desktop-warm-source', warmSource, sampleDurationSeconds, samplePositions,
       ])).digest('hex')
-      const warmStarts = !measuredCandidates.length && !measurementComplete && warmSource && warmStore
+      const warmStarts = !measuredCandidates.some(candidate => candidate.gpuId !== undefined) && !measurementComplete && warmSource && warmStore
         ? await warmStore.readWarmStarts(warmSource) : []
       const attemptLimit = options.measurementCandidateBudget
       if (attemptLimit !== undefined && (!Number.isInteger(attemptLimit) || attemptLimit <= 0)) throw new Error('Measured candidate budget must be a positive integer')
