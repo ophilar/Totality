@@ -35,10 +35,12 @@ export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
 }
 
 export async function verifyOptimStreamEncoderFrameProduction(
-  runner: MeasurementProcessRunner, binary: string, template: string[], signal: AbortSignal,
+  runner: MeasurementProcessRunner, binary: string, template: string[], inputPath: string, window: SampleWindow,
+  signal: AbortSignal,
 ): Promise<void> {
-  const args = template.slice(0, -1).flatMap((arg, i) => template[i + 1] === '<input>'
-    ? ['-f', 'lavfi', '-i'] : arg === '<input>' ? ['testsrc2=size=320x180:rate=24'] : [arg])
+  // A synthetic input does not produce hardware surfaces for real-input
+  // QSV/D3D11 paths. Probe exactly the requested sample path, without an artifact.
+  const args = buildMeasuredCandidateArgs(template, inputPath, '-', window).slice(0, -1)
   let progress: string
   try {
     progress = await runner.run(binary, ['-v', 'warning', '-xerror', ...args,
@@ -47,7 +49,7 @@ export async function verifyOptimStreamEncoderFrameProduction(
     if (!(error instanceof MediaProcessExitError) || error.code === null || /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr)) throw error
     throw new CandidateMeasurementError(error)
   }
-  if (!/^frame=\s*36\s*$/m.test(progress)) throw new CandidateMeasurementError('Encoder preflight did not produce every test frame')
+  if (!/^frame=[ \t]*[1-9]\d*[ \t]*\r?$/m.test(progress)) throw new CandidateMeasurementError('Encoder preflight did not produce a frame')
 }
 
 export interface MeasuredSampleRequest {

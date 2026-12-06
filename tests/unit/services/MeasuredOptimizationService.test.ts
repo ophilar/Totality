@@ -1,6 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import { resolve } from 'node:path'
-import { assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+
+describe('control preflight real input', () => {
+  it('keeps hardware input and filter options on the bounded measured sample', async () => {
+    const calls: string[][] = []
+    const runner = { run: async (_binary: string, args: string[]) => { calls.push(args); return 'frame=3\r\nprogress=end\n' } }
+    const input = resolve('fixture.mkv')
+    const template = ['-hwaccel', 'd3d11va', '-i', '<input>', '-map', '0:v:0', '-vf', 'hwmap=derive_device=qsv', '-c:v', 'hevc_qsv', '<output>']
+    const signal = new AbortController().signal
+    await verifyOptimStreamEncoderFrameProduction(runner, 'ffmpeg', template, input, { startSeconds: 0.1, durationSeconds: 1 }, signal)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toEqual(expect.arrayContaining(['-hwaccel', 'd3d11va', '-ss', '0.1', '-i', input,
+      'trim=duration=1,setpts=PTS-STARTPTS,hwmap=derive_device=qsv', '-frames:v', '36', 'null']))
+    expect(calls[0]).not.toContain('lavfi')
+    await expect(verifyOptimStreamEncoderFrameProduction({ run: async () => 'frame=0\nprogress=end' }, 'ffmpeg',
+      template, input, { startSeconds: 0.1, durationSeconds: 1 }, signal)).rejects.toThrow('did not produce a frame')
+  })
+})
 
 describe('findReusableMeasuredSample', () => {
   const candidate = { encoder: 'hevc_qsv', preset: 'medium', quality: 24 }
