@@ -1,6 +1,6 @@
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { setImmediate } from 'node:timers/promises'
-import { optimStreamObjectiveSteps, type OptimStreamTimeBudget } from './OptimStreamObjective'
+import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
@@ -653,6 +653,7 @@ type OptimStreamProbeDecision = {
   priority?: number
   completionProbability?: number
   expectedProbeMs?: number
+  prediction?: OptimStreamProbePrediction
 }
 
 type OptimStreamProbeOptions = {
@@ -684,9 +685,10 @@ export async function nextOptimStreamProbeAsync(
   const sliceMs = 8
   let yieldAt = performance.now() + sliceMs
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
-    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number }) => {
+    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }) => {
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
-      priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs })
+      priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
+      prediction: model?.prediction })
     return point
   }
 

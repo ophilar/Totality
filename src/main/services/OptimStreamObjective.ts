@@ -7,6 +7,13 @@ export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObje
 
 type Coordinate = { point: CandidateEncodingParameters; numeric: number; categorical: readonly unknown[]; controls: ReadonlySet<string> }
 type Observation = { point: MeasuredCandidate; probeMs?: number }
+export type OptimStreamProbePrediction = {
+  p5: number
+  outputBytesPerSecond: number
+  probeWallMs: number
+  support: 'observed-categories' | 'unobserved-categories'
+  calibration: 'unvalidated'
+}
 type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
 export type OptimStreamTimeBudget = {
   remainingMs: number
@@ -102,7 +109,7 @@ export function* optimStreamObjectiveSteps(
   byteRateCap?: number,
   budget?: OptimStreamTimeBudget,
   firstProbe = attempted.length === 0,
-): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number } | undefined> {
+): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction } | undefined> {
   if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
   // Cached evidence may inform scoring, not waive the first live hardware probe.
   const gpuFirst = firstProbe && pending.some(point => point.gpuId !== undefined)
@@ -156,10 +163,14 @@ export function* optimStreamObjectiveSteps(
   const savings = timed.map(({ point }) =>
     1 - point.outputBytes / point.sampledDurationSeconds / byteRateCap)
   const incumbent = quality.reduce((best, score, i) => savings[i] >= 0 ? Math.max(best, score) : best, 0)
-  const predict = yield* fitPosterior(timed.map(row => coordinate(row.point)), [
+  const trainingCoordinates = timed.map(row => coordinate(row.point))
+  const categoryKey = (row: Coordinate) => JSON.stringify([...row.categorical, [...row.controls].sort()])
+  const observedCategories = new Set(trainingCoordinates.map(categoryKey))
+  const predict = yield* fitPosterior(trainingCoordinates, [
     quality, savings,
   ], timed.map(row => Math.log(row.probeMs! / 1000)))
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
+  let prediction: OptimStreamProbePrediction | undefined
   for (const candidate of candidates) {
     yield
     const point = coordinate(candidate)
@@ -183,9 +194,16 @@ export function* optimStreamObjectiveSteps(
       bestSavings = sizeGain
       bestCost = seconds
       bestFinish = finish
+      prediction = Number.isFinite(q.mean) && Number.isFinite(size.mean) && Number.isFinite(seconds) ? {
+        p5: Math.max(0, Math.min(100, q.mean * 100)),
+        outputBytesPerSecond: Math.max(0, (1 - size.mean) * byteRateCap),
+        probeWallMs: seconds * 1000,
+        support: observedCategories.has(categoryKey(point)) ? 'observed-categories' : 'unobserved-categories',
+        calibration: 'unvalidated',
+      } : undefined
     }
   }
-  return best ? { point: best.point, gainPerSecond: bestGain, ...(budget ? {
+  return best ? { point: best.point, gainPerSecond: bestGain, prediction, ...(budget ? {
     completionProbability: bestFinish, expectedProbeMs: bestCost * 1000,
   } : {}) } : undefined
 }
