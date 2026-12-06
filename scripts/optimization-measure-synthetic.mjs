@@ -563,7 +563,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('source-not-scored', { reason: error.reason })
       return {
         evidenceKind: 'local-file-samples', decision: 'unsupported-scoring-domain', scoringEligibility: error.reason,
-        sourceIdentity, qualityAcceptance: { evaluated: false }, measurements: [], ...(output ? { encoding: { status: 'not-qualified' } } : {}),
+        sourceIdentity, qualityAcceptance: { evaluated: false }, measurements: [],
+        qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
+          candidates: [], complete: false, unavailableReason: 'unsupported-scoring-domain',
+        }),
+        ...(output ? { encoding: { status: 'not-qualified' } } : {}),
       }
     }
   }
@@ -1034,6 +1038,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
       encoderPolicy, hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
+      qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
+        candidates: measured, complete: !partialSearch, sourceSize: Number(input.size),
+        sourceDurationSeconds: analysis.durationMs / 1000, nonVideoBytesPerSecond: retainedBytesPerSecond,
+        unavailableReason: approvalUnavailable ? 'uncalibrated-model-quality-contract' : undefined,
+      }),
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
         startsSeconds: searchWindows.map(window => window.startSeconds) },
