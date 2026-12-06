@@ -2689,7 +2689,7 @@ export class TranscodingService {
             timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
             onDecision: decision => {
               noProbeFits = decision.reason === 'objective-no-time-fit'
-              dispatchEstimateMs = decision.prediction?.probeWallMs
+              dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
               if (decision.prediction) getLoggingService().info('[TVOptimization]',
                 'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
               if (decision.reason === 'objective-warm-start') getLoggingService().info('[TVOptimization]',

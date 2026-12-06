@@ -50,8 +50,14 @@ const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 export function resolveBenchmarkCapturePoints(policy, catalogue, points, nativeBitDepth) {
   const legal = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
   const requested = points.map(point => policy.candidateEncodingKey({ measuredBitDepth: nativeBitDepth, ...point }))
-  if (new Set(requested).size !== requested.length || requested.some(key => !legal.has(key))) {
+  if (new Set(requested).size !== requested.length) {
     throw new Error('Benchmark capture requires unique settings in the verified encoder catalogue')
+  }
+  const unverified = points.filter((_point, index) => !legal.has(requested[index]))
+  if (unverified.length) {
+    const summary = unverified.slice(0, 4).map(point =>
+      [point.encoder, point.preset, 'q' + point.quality, point.measuredEncoderControl].filter(Boolean).join('/'))
+    throw new Error('Benchmark capture settings are not in the verified encoder catalogue: ' + summary.join(', '))
   }
   const selected = requested.map(key => legal.get(key))
   const firstGpu = selected.findIndex(point => point.gpuId !== undefined)
@@ -590,6 +596,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
   })
   if (!catalogue.length) throw new Error('No verified encoder supports a legal target codec for this source')
+  if (!legacyCapture) {
+    catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr')
+  }
+  if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
+  const explicitFirstProbe = chooseOptimStreamFirstProbe(policy, catalogue, modules.options.firstProbe, nativeBitDepth)
   const controlPreflight = []
   const sourceOnlyVideo = metadata.streams.length === 1
   const retainedStreams = metadata.streams.filter(stream => stream.codec_type !== 'video')
@@ -657,11 +668,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv'),
         sourcePath, controlWindow, requestSignal)
     }
-    if (!legacyCapture) {
-      catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr')
-    }
-    if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
-    const explicitFirstProbe = chooseOptimStreamFirstProbe(policy, catalogue, modules.options.firstProbe, nativeBitDepth)
     if (explicitFirstProbe && !(Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0)) {
       throw new Error('--first-probe requires a verified positive sampled size ceiling')
     }
@@ -850,7 +856,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           timeBudget: { remainingMs }, warmStarts,
           onDecision: choice => {
             stoppedForProbeBudget = choice.reason === 'objective-no-time-fit'
-            dispatchEstimateMs = choice.prediction?.probeWallMs
+            dispatchEstimateMs = choice.prediction?.probeWallMs ?? choice.expectedProbeMs
             trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs })
           },
         }))
