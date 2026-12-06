@@ -2541,7 +2541,7 @@ export class TranscodingService {
     if (options.encoderPolicy === 'software' && !software) throw new Error(`Verified software encoding for ${options.targetCodec.toUpperCase()} is unavailable`)
     const measuredCandidates = [...previouslyMeasured]
     let measuredSamples = [...previouslyMeasuredSamples]
-    let candidateSearchRounds = 0
+    let probeAdmission: ReturnType<typeof createOptimStreamControlVerification> | undefined
     const outputDirectory = sampleDirectory ?? path.join(app.getPath('userData'), 'transcoding-samples', randomUUID())
     const observeCandidatePackets = searchContext?.calibration ? undefined : createCandidatePacketCollisionObserver(
       samplePath => getMediaFileAnalyzer().getGeneratedSampleVideoPacketIdentity(samplePath, outputDirectory, signal),
@@ -2642,8 +2642,6 @@ export class TranscodingService {
       const timeout = searchContext?.calibration ? undefined : AbortSignal.timeout(OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS)
       const searchSignal = signal && timeout ? AbortSignal.any([signal, timeout]) : timeout ?? signal
       let noProbeFits = false
-      const budgetReached = () => !searchContext?.calibration && (noProbeFits || Boolean(timeout?.aborted) ||
-        performance.now() >= deadline || attempted.size >= maximumCandidates && attempted.size < ladder.length)
       const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
         const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
         return {
@@ -2689,9 +2687,11 @@ export class TranscodingService {
           measuredEncoderControl: candidate.measuredEncoderControl,
         }
       }
-      const probeAdmission = createOptimStreamControlVerification(smoke, previouslyMeasured, measurementDepth, outcome => {
+      const admission = probeAdmission = createOptimStreamControlVerification(smoke, previouslyMeasured, measurementDepth, outcome => {
         getLoggingService().info('[TVOptimization]', 'Encoder combination verification', { event: 'candidate-search.combination-preflight', ...outcome })
       })
+      const budgetReached = () => !searchContext?.calibration && (noProbeFits || Boolean(timeout?.aborted) ||
+        performance.now() >= deadline || !admission.hasMeasurementSlot(maximumCandidates) && attempted.size < ladder.length)
       const buildCandidates = (parameters: CandidateEncodingParameters[]) => parameters.map(candidate => {
         const candidateOptions = optionsForCandidate(candidate)
         const gpu = capabilities.gpus.find(entry => entry.id === candidate.gpuId)
@@ -2699,9 +2699,9 @@ export class TranscodingService {
       })
       const nextCandidates = async () => {
         if (searchContext?.calibration) return ladder.filter(candidate => !attempted.has(candidateEncodingKey(candidate))).slice(0, 1)
-        if (attempted.size >= maximumCandidates) return []
+        if (!admission.hasMeasurementSlot(maximumCandidates)) return []
         const point = await nextOptimStreamProbeAsync(searchSignal, ladder, measuredCandidates, attempted,
-          { maximumOutputBytesPerSecond, firstProbe: probeAdmission.firstProbe, probeWallMs,
+          { maximumOutputBytesPerSecond, firstProbe: admission.firstProbe, probeWallMs,
             timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
             onDecision: decision => { noProbeFits = decision.reason === 'objective-no-time-fit' } })
         return point ? [point] : []
@@ -2743,11 +2743,10 @@ export class TranscodingService {
           const roundStartedAt = performance.now()
           const coordinate = candidateEncodingKey(candidates[0])
           attempted.add(coordinate)
-          if (!await probeAdmission.admit(candidates[0], searchSignal)) {
+          if (!await admission.admit(candidates[0], searchSignal)) {
             failedProbes += 1
             return
           }
-          candidateSearchRounds += 1
           let probeStarted = roundStartedAt
           await onProgress?.(`Measuring candidate ${measuredCandidates.length + 1} of at most ${maximumCandidates}: ${candidates[0].encoder}/${candidates[0].preset} q${candidates[0].quality}`)
           const roundCandidates = candidates.map(({ encoder, gpuId, preset, quality }) => ({ encoder, gpuId, preset, quality }))
@@ -2861,7 +2860,7 @@ export class TranscodingService {
           })
           getLoggingService().info('[TVOptimization]', 'Measured candidate search round completed', {
             event: 'candidate-search.round-completed',
-            round: candidateSearchRounds,
+            round: admission.liveProbeCount,
             selectedCandidates: roundCandidates,
             outcome: 'measured',
             durationMs: Math.round(performance.now() - roundStartedAt),
@@ -2873,7 +2872,7 @@ export class TranscodingService {
             measuredCandidateCount: measuredCandidates.length,
           })
         },
-        onExhausted: () => finishMeasurement(!noProbeFits && !timeout?.aborted && (!timeout || performance.now() < deadline) && failedProbes === 0),
+        onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0),
       }).catch(async error => {
         if (signal?.aborted || !timeout?.aborted || !(error instanceof Error) || !['AbortError', 'TimeoutError'].includes(error.name)) throw error
         getLoggingService().info('[TVOptimization]', 'Measured candidate search deadline reached', { event: 'candidate-search.deadline', measured: measuredCandidates.length })
@@ -2897,7 +2896,7 @@ export class TranscodingService {
         batchId: searchContext?.batchId,
         mediaItemId: searchContext?.mediaItemId,
         groupKey: searchContext?.groupKey,
-        rounds: candidateSearchRounds,
+        rounds: probeAdmission?.liveProbeCount ?? 0,
         measuredCandidateCount: measuredCandidates.length,
         failedProbes,
         budgetReached: reachedBudget,
@@ -2921,7 +2920,7 @@ export class TranscodingService {
         qualityProfile: options.qualityProfile,
         encoderPolicy: options.encoderPolicy,
         targetCodec: options.targetCodec,
-        rounds: candidateSearchRounds,
+        rounds: probeAdmission?.liveProbeCount ?? 0,
         measuredCandidateCount: measuredCandidates.length,
         outcome: signal?.aborted || error instanceof Error && error.name === 'AbortError'
           ? 'cancelled'

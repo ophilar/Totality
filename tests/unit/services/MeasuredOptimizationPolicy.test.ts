@@ -33,12 +33,16 @@ describe('OptimStream search catalogue', () => {
     reasons.length = 0
     const rejectControl = createOptimStreamControlVerification(async () => { throw unsupported }, [], 8, report)
     expect(await rejectControl.admit(point, undefined)).toBe(false)
+    expect(rejectControl.hasMeasurementSlot(1)).toBe(true)
+    expect(rejectControl.liveProbeCount).toBe(0)
     const software = { encoder: 'x265', preset: 'medium', quality: 22 }
     const gpu = { encoder: point.encoder, gpuId: point.gpuId, preset: point.preset, quality: 19 }
     expect(await nextOptimStreamProbeAsync(undefined, [software, gpu, point], [], new Set([candidateEncodingKey(point)]),
       { firstProbe: rejectControl.firstProbe })).toEqual(gpu)
     expect(await rejectControl.admit(gpu, undefined)).toBe(true)
     expect(rejectControl.firstProbe).toBe(false)
+    expect(rejectControl.hasMeasurementSlot(1)).toBe(false)
+    expect(rejectControl.liveProbeCount).toBe(1)
     expect(reasons).toEqual([unsupported.message])
     const brokenProbe = createOptimStreamControlVerification(async () => { throw broken }, [], 8, report)
     await expect(brokenProbe.admit(point, undefined)).rejects.toBe(broken)
