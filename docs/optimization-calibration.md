@@ -908,3 +908,18 @@ measurement host, Babylon 5 S02E01, first 6.298 seconds (2,075,825 bytes), H.264
 On the identical B5 S02E01 H.264 6.298-second excerpt, same 3 windows, same two cached observations and 44-second measurement budget, the initial warm run produced no new scores: 61 QSV control probes rejected with an unsupported hardware-frame pixel format after synthetic input was substituted into the real-input command. The shared application/CLI verifier now uses the same bounded real sample, input options and frame path as measurement, writing to the null muxer.
 
 After the change all five attempted control preflights passed (3 QSV, 2 NVENC), four new measurements completed, and the deadline cut off one remaining probe. In-budget nondominated points were NVENC HEVC P6 CQ 30 10-bit with lookahead off, temporal AQ off, spatial AQ on, B references off and full-resolution multipass (VMAF v1 p5 92.23, mean 95.59, 453,500 sample bytes) and QSV HEVC slow quality 26 8-bit with 16-frame lookahead and RDO on (p5 80.71, 429,707 sample bytes). Source allowance 329,601 bytes/s; sampled duration 2.879 seconds. The NVENC result has about 52% projected sample-rate savings, not full-episode verified savings. No export or automatic quality approval.
+
+
+### 2026-12-06: compatible-source warm start
+
+When no exact-source measurements are available, the first live hardware probe
+can use the best in-budget measurement from the closest compatible observed
+source. Compatibility binds the source codec, video dimensions, frame rate,
+bit-depth and color metadata, metric and measurement toolchain, verified
+inventory, and output container. Within that set, closeness uses the ratio of
+available video rates; ties favor VMAF p5, then mean, then measured rate/time.
+This first pass does not estimate visual texture, grain, or motion.
+Only successful path-free observations with known source hashes can inform
+the warm start. Legacy rows without those descriptors remain exact-source
+evidence only. Warm starts neither count as current-source measurements nor
+alter the objective, size, quality, or approval rules after a live result.

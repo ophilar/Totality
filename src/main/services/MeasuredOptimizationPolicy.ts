@@ -645,7 +645,7 @@ export function createOptimStreamControlVerification(
 
 type OptimStreamProbeDecision = {
   reason: 'objective-coverage' | 'objective-improvement' |
-    'objective-no-time-fit' | 'no-eligible-coordinate'
+    'objective-no-time-fit' | 'objective-warm-start' | 'no-eligible-coordinate'
   point?: CandidateEncodingParameters
   pending: number
   observations: number
@@ -658,6 +658,7 @@ type OptimStreamProbeOptions = {
   firstProbe?: boolean
   maximumOutputBytesPerSecond?: number
   probeWallMs?: ReadonlyMap<string, number>
+  warmStarts?: readonly { candidateKey: string; probeWallMs: number }[]
   timeBudget?: OptimStreamTimeBudget
   onDecision?: (decision: OptimStreamProbeDecision) => void
 }
@@ -710,6 +711,17 @@ export async function nextOptimStreamProbeAsync(
   const evidence = observations.filter(isComparableOptimStreamObservation)
     .map(point => ({ point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)) }))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
+  if ((options.firstProbe ?? explored.length === 0) && evidence.length === 0 && options.warmStarts?.length) {
+    const legalHardware = new Map(pending.filter(point => point.gpuId !== undefined)
+      .map(point => [candidateEncodingKey(point), point]))
+    for (const seed of options.warmStarts) {
+      const point = legalHardware.get(seed.candidateKey)
+      if (point && seed.probeWallMs <= Math.min(budget?.remainingMs ?? Infinity,
+        budget?.candidateMs?.(point) ?? Infinity)) {
+        return choose('objective-warm-start', point, { expectedProbeMs: seed.probeWallMs })
+      }
+    }
+  }
   const steps = optimStreamObjectiveSteps(catalogue, pending, explored, evidence, options.maximumOutputBytesPerSecond, budget, options.firstProbe)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()

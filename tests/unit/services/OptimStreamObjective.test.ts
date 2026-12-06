@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey } from '@main/services/MeasuredOptimizationPolicy'
 import { solveOptimStreamProbe } from '@main/services/OptimStreamObjective'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
@@ -138,6 +138,19 @@ describe('objective-driven probe deadlines', () => {
       encodingDurationMs: 400, vmafMean: 94, vmafP5: 90, cambiMean: 0 }, probeMs: i ? 5000 : 500 }))
     const result = solveOptimStreamProbe([a, b, candidate, make(30)], [candidate], [a, b], measured, 100, { remainingMs: 60_000 })
     expect(result?.expectedProbeMs).toBeGreaterThanOrEqual(500)
+  })
+
+  it('tries the best eligible cross-source setting first without counting it as evidence', async () => {
+    const software = { encoder: 'x265', preset: 'slow', quality: 22 }
+    const cold = { encoder: 'nvenc_av1', gpuId: 'gpu-0', preset: 'p7', quality: 22 }
+    const warm = { ...cold, quality: 32 }
+    const catalogue = [cold, software, warm]
+    const warmStarts = [software, warm].map(point => ({ candidateKey: candidateEncodingKey(point), probeWallMs: 40 }))
+    const onDecision = vi.fn()
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set(), { warmStarts, onDecision })).toEqual(warm)
+    expect(onDecision).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'objective-warm-start', observations: 0 }))
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set([candidateEncodingKey(warm)]),
+      { warmStarts, firstProbe: true })).toEqual(cold)
   })
 
   it('starts live probes on GPU even when cached software evidence warms the model', async () => {

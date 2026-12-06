@@ -673,7 +673,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const measured = []
     const sampledSavingsRejections = []
     const measurementCache = { status: 'disabled', reused: 0, saved: 0 }
-    let measurementKey
+    let measurementKey, warmSource
+    let warmStarts = []
     const searchWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
     // Cached metrics may inform diagnostics only, never approve an output.
     if (approvalUnavailable && !capture && !output && modules.observationStore) {
@@ -682,8 +683,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const hash = createHash('sha256')
         for await (const chunk of createReadStream(sourcePath, { signal: AbortSignal.timeout(45_000) })) hash.update(chunk)
         if (!await sourceUnchanged()) throw new Error('source changed while hashing')
+        const sourceSha256 = hash.digest('hex')
+        warmSource = modules.optimStreamWarmSource(sourceSha256, analysis.video,
+          [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension],
+          maximumOutputBytesPerSecond)
         const measurementScope = [
-          hash.digest('hex'), policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint,
+          sourceSha256, policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint,
           metricBasis, searchWindows, outputExtension,
         ]
         measurementKey = optimStreamMeasurementKey(measurementScope)
@@ -714,7 +719,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         probeWallMsByCandidate.set(key, probeWallMs)
         measurementCache.reused++
       }
-      trace?.('measurement-cache', measurementCache)
+      if (!measured.length && warmSource) warmStarts = await modules.observationStore.readWarmStarts(warmSource)
+      trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length })
     }
     if (!capture) {
       deadline = performance.now() + searchBudgetMs
@@ -777,7 +783,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const remainingMs = Math.max(0, deadline - performance.now())
         const point = await policy.nextOptimStreamProbeAsync(signal, catalogue, measured, attempted, {
           maximumOutputBytesPerSecond, firstProbe: probeAdmission.firstProbe, probeWallMs: probeWallMsByCandidate,
-          timeBudget: { remainingMs },
+          timeBudget: { remainingMs }, warmStarts,
           onDecision: choice => {
             stoppedForProbeBudget = choice.reason === 'objective-no-time-fit'
             trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs })
@@ -810,7 +816,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if (candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length) continue
             try {
               await modules.observationStore.upsert(measurementKey, { candidate: observableCandidate(candidate), probeWallMs,
-                commandFingerprint: optimStreamCommandFingerprint(commandFor(candidate)) })
+                commandFingerprint: optimStreamCommandFingerprint(commandFor(candidate)), warmSource })
               measurementCache.saved++
             } catch (error) {
               throw new Error('Could not persist OptimStream observations: ' + error.message, { cause: error })

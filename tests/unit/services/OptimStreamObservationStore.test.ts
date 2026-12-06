@@ -30,6 +30,28 @@ describe('OptimStreamObservationStore', () => {
     expect(await store.read(identity)).toEqual(result)
   })
 
+  it('ranks the best under-cap hardware measurement from the closest compatible source', async () => {
+    const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-warm-')))
+    const context = 'f'.repeat(64)
+    const source = (id: string, rate: number) => ({
+      sourceSha256: id.repeat(64), compatibility: context, maximumVideoRate: rate,
+    })
+    const put = (identity: string, warmSource: ReturnType<typeof source>, quality: number, vmafP5: number,
+      outputBytes = 1200) => store.upsert(identity.repeat(64), {
+      ...observation, warmSource, candidate: { ...candidate, quality, vmafP5, outputBytes },
+    })
+    await put('1', source('a', 500), 18, 90)
+    await put('1', source('a', 500), 17, 95)
+    await put('1', source('a', 500), 16, 100, 2000)
+    await put('2', source('b', 900), 19, 98)
+    await put('3', source('c', 510), 20, 99)
+    await put('4', { ...source('d', 510), compatibility: 'e'.repeat(64) }, 21, 100)
+    const result = await store.readWarmStarts(source('c', 510))
+    const { candidateEncodingKey } = await import('@main/services/MeasuredOptimizationPolicy')
+    expect(result.map(row => row.candidateKey)).toEqual([17, 18, 19].map(quality =>
+      candidateEncodingKey({ ...candidate, quality })))
+  })
+
   it('rejects paths and invalid numeric or enum evidence', async () => {
     const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-')))
     await expect(store.upsert(identity, { ...observation, candidate: { ...candidate, samplePaths: ['secret.mkv'] } } as never)).rejects.toThrow()
