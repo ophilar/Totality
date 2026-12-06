@@ -100,3 +100,10 @@ The run verifies the coordinate against the live hardware catalogue and
 measures it fresh on the current source and normal search windows. Prior
 observations are not loaded into this run. It requires positive sampled size
 ceiling evidence, and cannot be combined with capture, software, or export.
+
+Every file measurement binds its report to full source SHA-256 and byte
+count. The measurement scope additionally captures windows, metric, tool and
+hardware evidence; adding source reporting does not change existing cache
+keys. A copied original can have the same byte digest without having the same
+path. Historical reports without a digest stay unbound; a matching title,
+byte count, timestamp or score is not proof of source identity.
