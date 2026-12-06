@@ -50,6 +50,10 @@ export class EncoderCapabilityService {
         this.environment.softwareOnly ? [] : GpuDetector.detectGpus({ refresh: options.refresh || options.verifyEnvironment || !cacheFresh })
       ])
       const gpus = await this.resolveGpuEncoderDevices(detectedGpus)
+      const mappedGpus = gpus.filter(gpu => gpu.encoderDeviceSelector !== undefined)
+      // A transient device failure must not permanently reuse software-only results.
+      const hasDurableEncoderEvidence = (encoders: Record<string, string[]>) =>
+        !mappedGpus.length || mappedGpus.some(gpu => (encoders[gpu.id]?.length ?? 0) > 0)
       const persistedSelection = await this.environment.storage?.get(SETTING_KEYS.selected_transcoding_gpu_id)
       const selectedGpuId = resolveSelectedGpuId(gpus, persistedSelection)
       const fingerprint = await this.getCapabilitiesFingerprint(availability.ffmpeg, gpus)
@@ -61,12 +65,12 @@ export class EncoderCapabilityService {
         const cachedSnapshot = await this.environment.storage?.get(ENCODER_CAPABILITY_SNAPSHOT_KEY)
         if (cachedSnapshot) {
           const cached = JSON.parse(cachedSnapshot) as TranscodingCapabilitiesCacheRecord
-          if (cached.fingerprint === fingerprint) {
+          if (cached.fingerprint === fingerprint && hasDurableEncoderEvidence(cached.deviceEncoders)) {
             this.environment.log?.('info', '[TranscodingService]', `Reusing verified encoder capabilities captured at ${cached.detectedAt}`)
             const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, cached.deviceEncoders)
             return { ...capabilities, detectedAt: cached.detectedAt, snapshotFingerprint: fingerprint }
           }
-          this.environment.log?.('info', '[TranscodingService]', 'Encoder capability environment changed; probing encoders again')
+          this.environment.log?.('info', '[TranscodingService]', 'Encoder capability environment changed or prior hardware probe found no encoders; probing again')
         }
       } else {
         this.environment.log?.('info', '[TranscodingService]', 'Refreshing encoder capability snapshot by request')
@@ -76,7 +80,9 @@ export class EncoderCapabilityService {
         this.environment.log?.('warn', '[TranscodingService]', `FFmpeg capability detection: ${encoderProbe.failures.join('; ')}`)
       }
       const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, encoderProbe.deviceEncoders)
-      await this.environment.storage?.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({ fingerprint, detectedAt: capabilities.detectedAt, deviceEncoders: capabilities.deviceEncoders } satisfies TranscodingCapabilitiesCacheRecord))
+      if (hasDurableEncoderEvidence(capabilities.deviceEncoders)) {
+        await this.environment.storage?.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({ fingerprint, detectedAt: capabilities.detectedAt, deviceEncoders: capabilities.deviceEncoders } satisfies TranscodingCapabilitiesCacheRecord))
+      }
       this.environment.log?.('info', '[TranscodingService]', `Hardware snapshot captured at ${capabilities.detectedAt}: ${gpus.length} GPU(s), device encoders=${JSON.stringify(capabilities.deviceEncoders)}`)
       return { ...capabilities, snapshotFingerprint: fingerprint }
     })().catch(error => {
