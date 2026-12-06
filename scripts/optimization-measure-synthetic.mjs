@@ -27,6 +27,19 @@ export function resolveBenchmarkCapturePoints(policy, catalogue, points, nativeB
   return selected
 }
 
+/** The explicit coordinate changes only the first dispatch, not scoring or later proposals. */
+export function chooseOptimStreamFirstProbe(policy, catalogue, requested, nativeBitDepth) {
+  if (!requested) return undefined
+  const [point] = resolveBenchmarkCapturePoints(policy, catalogue, [requested], nativeBitDepth)
+  if (!point.gpuId) throw new Error('--first-probe requires a verified hardware encoder')
+  return point
+}
+
+export async function chooseOptimStreamAdaptiveRound(firstProbe, attempted, adaptive) {
+  const point = firstProbe && !attempted.size ? firstProbe : await adaptive()
+  return point ? [point] : []
+}
+
 async function readProbeMetadata(measurement, binary, args, signal) {
   const { stdout, stderr } = await measurement.runOptimStreamMediaProcess(binary, args, signal)
   if (stderr.trim()) throw new Error(stderr.trim())
@@ -612,6 +625,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr')
     }
     if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
+    const explicitFirstProbe = chooseOptimStreamFirstProbe(policy, catalogue, modules.options.firstProbe, nativeBitDepth)
+    if (explicitFirstProbe && !(Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0)) {
+      throw new Error('--first-probe requires a verified positive sampled size ceiling')
+    }
     const families = Map.groupBy(catalogue, policy.candidateFamilyKey)
     const commandFor = row => {
       const options = optionsFor(row)
@@ -708,7 +725,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const attempted = new Set()
     const probeFailures = []
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
-    if (measurementKey) {
+    if (measurementKey && !explicitFirstProbe) {
       const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
       const observations = await modules.observationStore.read(measurementKey).catch(error => {
         throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
@@ -728,6 +745,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (!measured.length && warmSource) warmStarts = await modules.observationStore.readWarmStarts(warmSource)
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length })
     }
+    if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
     if (!capture) {
       deadline = performance.now() + searchBudgetMs
       signal = AbortSignal.timeout(searchBudgetMs)
@@ -789,7 +807,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return point ? [point] : []
         }
         const remainingMs = Math.max(0, deadline - performance.now())
-        const point = await policy.nextOptimStreamProbeAsync(signal, catalogue, measured, attempted, {
+        if (explicitFirstProbe && !attempted.size) trace?.('search-choice', {
+          reason: 'explicit-first-probe', point: explicitFirstProbe, attempted: 0, remainingMs,
+        })
+        return chooseOptimStreamAdaptiveRound(explicitFirstProbe, attempted, () => policy.nextOptimStreamProbeAsync(signal, catalogue, measured, attempted, {
           maximumOutputBytesPerSecond, firstProbe: probeAdmission.firstProbe, probeWallMs: probeWallMsByCandidate,
           timeBudget: { remainingMs }, warmStarts,
           onDecision: choice => {
@@ -797,8 +818,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             dispatchEstimateMs = choice.prediction?.probeWallMs
             trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs })
           },
-        })
-        return point ? [point] : []
+        }))
       },
       async measureRound(rows) {
         const [point] = rows
@@ -814,7 +834,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         trace?.('probe-start', { point, attempt: attempted.size,
           remainingBudgetMs: Math.max(0, Math.floor(deadline - performance.now())) })
         try {
-          if (!await probeAdmission.admit(point, signal)) return
+          if (!await probeAdmission.admit(point, signal)) {
+            if (point === explicitFirstProbe) throw new Error('Explicit first probe failed live encoder admission')
+            return
+          }
           let probeStarted = performance.now()
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: signal,
@@ -827,6 +850,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
           traceScores('tuning', point, result, probeWallMs, dispatchWallMs)
+          if (point === explicitFirstProbe && !result.candidates.some(row =>
+            !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)) {
+            throw new Error('Explicit first probe produced no complete comparable measurement')
+          }
           if (measurementKey && result.candidates.length && !await sourceUnchanged()) {
             throw new Error('The input changed before OptimStream could store measurements')
           }
@@ -842,6 +869,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
         } catch (error) {
           if (signal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
+          if (point === explicitFirstProbe) throw error
           const failure = { point, reason: error.message }
           probeFailures.push(failure)
           trace?.('probe-end', { ...failure, outcome: 'candidate-unscored' })

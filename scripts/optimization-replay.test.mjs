@@ -1,4 +1,4 @@
-import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, resolveBenchmarkCapturePoints } from './optimization-measure-synthetic.mjs'
+import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe, chooseOptimStreamAdaptiveRound } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, createFinalistAudit, summarizeSoftwareDecodeChecks, independentValidationPlan } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
@@ -9,6 +9,22 @@ import assert from 'node:assert/strict'
 import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark } from './optimization-replay.mjs'
 
 const fixtureResult = await replayOptimizationFixture()
+
+test('explicit hardware coordinate is measured first, then adaptive selection receives its new observation', async () => {
+  const policy = { candidateEncodingKey: p => JSON.stringify([p.encoder, p.gpuId, p.preset, p.quality, p.measuredBitDepth, p.measuredEncoderControl]) }
+  const hw = { encoder: 'nvenc_av1', gpuId: 'fixture', preset: 'p7', quality: 20, measuredBitDepth: 10, measuredEncoderControl: 'spatial-aq-on' }
+  const next = { ...hw, quality: 21 }
+  const sw = { encoder: 'x265', preset: 'medium', quality: 20, measuredBitDepth: 8 }
+  const attempted = new Set(), measured = []
+  const seed = chooseOptimStreamFirstProbe(policy, [hw, next, sw], hw, 8)
+  assert.throws(() => chooseOptimStreamFirstProbe(policy, [hw, sw], sw, 8), /verified hardware/)
+  assert.throws(() => chooseOptimStreamFirstProbe(policy, [hw, sw], { ...hw, quality: 99 }, 8), /verified encoder catalogue/)
+  const adaptive = () => { assert.deepEqual(measured, [{ point: hw, p5: 98 }]); return next }
+  assert.deepEqual(await chooseOptimStreamAdaptiveRound(seed, attempted, adaptive), [hw])
+  attempted.add(policy.candidateEncodingKey(seed))
+  measured.push({ point: seed, p5: 98 })
+  assert.deepEqual(await chooseOptimStreamAdaptiveRound(seed, attempted, adaptive), [next])
+})
 
 test('pinned capture matches depth and control against the live catalogue and starts on GPU', () => {
   const policy = { candidateEncodingKey: p => JSON.stringify([p.encoder, p.gpuId, p.preset, p.quality, p.measuredBitDepth, p.measuredEncoderControl]) }
