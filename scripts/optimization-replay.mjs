@@ -330,10 +330,15 @@ async function main() {
       }
       else if (args[0] === '--measure-file' && args[index] === '--benchmark-capture' && !options.capture && args[index + 1]) {
         const point = z.strictObject({ encoder: z.string().min(1), preset: z.string().min(1), quality: z.number().finite(),
-          gpuId: z.string().min(1).optional(), measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional() })
-        options.capture = z.strictObject({ points: z.array(point).min(1).max(64),
+          gpuId: z.string().min(1).optional(), measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(),
+          measuredEncoderControl: z.string().min(1).optional() })
+        options.capture = z.discriminatedUnion('metric', [
+          z.strictObject({ metric: z.literal('legacy-audit'), points: z.array(point.omit({ measuredEncoderControl: true })).min(1).max(64),
+            positions: z.array(z.number().min(0).max(1)).min(1).max(10), durationSeconds: z.number().min(1).max(30) }),
+          z.strictObject({ metric: z.literal('v1'), points: z.array(point).min(1).max(64),
           positions: z.array(z.number().min(0).max(1)).min(1).max(10),
-          durationSeconds: z.number().min(1).max(30) }).parse(await readEvidence(args[++index]))
+          durationSeconds: z.number().min(1).max(30) }),
+        ]).parse(await readEvidence(args[++index]))
       }
       else if (args[index] === '--refresh-capabilities' && !options.refreshCapabilities) options.refreshCapabilities = true
       else if (args[0] === '--measure-file' && args[index] === '--encode-to' && !options.encodeTo && args[index + 1]) options.encodeTo = args[++index]
