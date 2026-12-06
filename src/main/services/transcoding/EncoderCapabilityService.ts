@@ -84,7 +84,7 @@ export class EncoderCapabilityService {
         this.environment.log?.('warn', '[TranscodingService]', `FFmpeg capability detection: ${encoderProbe.failures.join('; ')}`)
       }
       const capabilities = buildTranscodingCapabilities(availability, gpus, selectedGpuId, encoderProbe.deviceEncoders)
-      const durable = hasDurableEncoderEvidence(capabilities.deviceEncoders)
+      const durable = !encoderProbe.hardwareTimedOut && hasDurableEncoderEvidence(capabilities.deviceEncoders)
       if (durable) {
         await this.environment.storage?.set(ENCODER_CAPABILITY_SNAPSHOT_KEY, JSON.stringify({ fingerprint, detectedAt: capabilities.detectedAt, deviceEncoders: capabilities.deviceEncoders } satisfies TranscodingCapabilitiesCacheRecord))
       }
@@ -223,7 +223,7 @@ export class EncoderCapabilityService {
     }
   }
 
-  private async probeFfmpegEncoders(gpus: GpuInfo[]): Promise<{ deviceEncoders: Record<string, string[]>; failures: string[] }> {
+  private async probeFfmpegEncoders(gpus: GpuInfo[]): Promise<{ deviceEncoders: Record<string, string[]>; failures: string[]; hardwareTimedOut: boolean }> {
     const ffmpegPath = this.environment.getFFmpegPath()
     if (!ffmpegPath) throw new Error('FFmpeg path is unavailable')
     const encoderListing = await this.runCapabilityProcess(ffmpegPath, ['-hide_banner', '-encoders'])
@@ -237,6 +237,7 @@ export class EncoderCapabilityService {
     this.environment.log?.('debug', '[TranscodingService]', `FFmpeg encoder verification completed: ${ffmpegNames.length} encoders found`)
     const deviceEncoders: Record<string, string[]> = {}
     const failures: string[] = []
+    let hardwareTimedOut = false
 
     for (const gpu of gpus) {
       const encoders: string[] = []
@@ -255,7 +256,12 @@ export class EncoderCapabilityService {
           '-frames:v', '1', '-c:v', device.ffmpegName,
           ...(process.platform === 'linux' && gpu.vendor === 'NVIDIA' ? ['-gpu', String(gpu.encoderDeviceSelector?.kind === 'nvenc' ? gpu.encoderDeviceSelector.index : ''), '-vf', 'format=nv12'] : ['-vf', 'format=nv12,hwupload']),
           ...(device.arguments ?? []), '-f', 'null', '-'
-        ], 30000)
+        ], 30000).catch(error => {
+          // Only a confirmed timeout is candidate-local. Unconfirmed termination is fatal.
+          if (!(error instanceof DOMException && error.name === 'TimeoutError')) throw error
+          hardwareTimedOut = true
+          return { code: null, output: 'FFmpeg hardware probe timed out' }
+        })
         if (result.code === 0) encoders.push(encoder)
         else failures.push(`Encoder ${encoder} on ${gpu.name} [${JSON.stringify(gpu.encoderDeviceSelector)}]: ${result.output || `FFmpeg exited with code ${result.code}`}`)
       }
@@ -271,7 +277,7 @@ export class EncoderCapabilityService {
     }
     deviceEncoders.software = softwareEncoders
 
-    return { deviceEncoders, failures }
+    return { deviceEncoders, failures, hardwareTimedOut }
   }
 
   private getEncoderDeviceInitializationArgs(gpu: GpuInfo): string[] | undefined {
