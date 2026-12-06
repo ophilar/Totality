@@ -107,3 +107,11 @@ hardware evidence; adding source reporting does not change existing cache
 keys. A copied original can have the same byte digest without having the same
 path. Historical reports without a digest stay unbound; a matching title,
 byte count, timestamp or score is not proof of source identity.
+
+## Windows device availability recovery (2026-12-06)
+
+On measurement host the first pinned B5 capture found no verified hardware. A direct synthetic A/B confirmed that DirectX adapter 0 is Intel and cannot frame-produce NVENC, while adapter 1 is NVIDIA and produced AV1. A fresh capability-service run in the same Windows desktop session found NVENC AV1/H.264/HEVC; QSV still failed its live probe. The old service persisted a matching software-only snapshot and could then skip the re-probe after a transient all-device failure.
+
+When mapped GPUs exist, the app and CLI now neither persist nor reuse a snapshot with zero verified hardware encoders. Nonempty verified snapshots still reuse the same environment fingerprint; hardware changes do not rewrite previous scored observations. The in-process lifetime and explicit refresh controls are unchanged. This handles recovery from all-device unavailability; it does not reinterpret a failed QSV admission as success.
+
+Offline regression covers an all-device failure, a matching old software-only record, subsequent NVENC recovery, and reuse of the repaired snapshot. This is separate from calibrated stopping: no capture profile is activated and no cutoff or readiness marker is inferred.
