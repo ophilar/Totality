@@ -56,3 +56,11 @@ export function decideOptimizationStopping(input: OptimizationStoppingInput): Op
   }
   return { shouldStop: false, reason: 'unresolved-measurements', optimalityCertified: false, certification: 'not-available' }
 }
+/** An operational check, never a guarantee of runtime or search optimality. */
+export function optimStreamDispatchBudgetBlock(remainingMs: number, expectedProbeMs?: number):
+  'deadline' | 'predicted-no-fit' | undefined {
+  if (remainingMs <= 0) return 'deadline'
+  if (expectedProbeMs !== undefined && Number.isFinite(expectedProbeMs) && expectedProbeMs > remainingMs) {
+    return 'predicted-no-fit'
+  }
+}
