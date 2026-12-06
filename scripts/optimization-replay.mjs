@@ -100,6 +100,7 @@ async function withPolicy(run, measure = false, localFile = null) {
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
         toolSource: useBundled ? 'bundled' : 'path', capabilityDiagnostics,
         observationStore: evidence.createOptimStreamObservationStore(profileDirectory),
+        optimStreamWarmSource: evidence.optimStreamWarmSource,
         recheckCapabilities: async () => {
           capabilityRechecks++
           return probe.getCapabilitySnapshotFingerprint(await probe.getCapabilities({ verifyEnvironment: true }))

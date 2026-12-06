@@ -44,6 +44,7 @@ import { getSourceManager } from './SourceManager'
 import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredOutputBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
+import { createOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
@@ -2649,6 +2650,16 @@ export class TranscodingService {
           eligibleSeeds: calibrationSeeds,
         })
       }
+      const warmSource = !searchContext?.calibration && !options.targetConversion && !options.customArgs?.length &&
+        metricEligibility.status === 'supported' ? optimStreamWarmSource(sourceSha256, analysis.video,
+          [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension],
+          maximumOutputBytesPerSecond) : undefined
+      const warmStore = warmSource ? createOptimStreamObservationStore(app.getPath('userData')) : undefined
+      const warmIdentity = warmSource && createHash('sha256').update(JSON.stringify([
+        'desktop-warm-source', warmSource, sampleDurationSeconds, samplePositions,
+      ])).digest('hex')
+      const warmStarts = !measuredCandidates.length && !measurementComplete && warmSource && warmStore
+        ? await warmStore.readWarmStarts(warmSource) : []
       const attemptLimit = options.measurementCandidateBudget
       if (attemptLimit !== undefined && (!Number.isInteger(attemptLimit) || attemptLimit <= 0)) throw new Error('Measured candidate budget must be a positive integer')
       const maximumCandidates = searchContext?.calibration ? ladder.length : Math.min(ladder.length, attemptLimit ?? ladder.length)
@@ -2715,9 +2726,13 @@ export class TranscodingService {
         if (searchContext?.calibration) return ladder.filter(candidate => !attempted.has(candidateEncodingKey(candidate))).slice(0, 1)
         if (!admission.hasMeasurementSlot(maximumCandidates)) return []
         const point = await nextOptimStreamProbeAsync(searchSignal, ladder, measuredCandidates, attempted,
-          { maximumOutputBytesPerSecond, firstProbe: admission.firstProbe, probeWallMs,
+          { maximumOutputBytesPerSecond, firstProbe: admission.firstProbe, probeWallMs, warmStarts,
             timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
-            onDecision: decision => { noProbeFits = decision.reason === 'objective-no-time-fit' } })
+            onDecision: decision => {
+              noProbeFits = decision.reason === 'objective-no-time-fit'
+              if (decision.reason === 'objective-warm-start') getLoggingService().info('[TVOptimization]',
+                'Probing a prior winner from compatible media', { event: 'candidate-search.warm-start', point: decision.point })
+            } })
         return point ? [point] : []
       }
       const validateSample = async (samplePath: string): Promise<string[]> => {
@@ -2817,7 +2832,15 @@ export class TranscodingService {
             return undefined
           })
           if (!measured) return
-          probeWallMs.set(coordinate, performance.now() - probeStarted)
+          const probeDuration = performance.now() - probeStarted
+          probeWallMs.set(coordinate, probeDuration)
+          if (warmStore && warmIdentity && matchesFileIdentity(stat, await fs.stat(filePath))) {
+            for (const { samplePaths: _samplePaths, ...candidate } of measured.candidates) {
+              if (!candidate.gpuId || candidate.incompleteMeasurement || candidate.qualityRejectedReason ||
+                candidate.playbackBlockers?.length || !candidate.metricBasis) continue
+              await warmStore.upsert(warmIdentity, { candidate, warmSource, probeWallMs: probeDuration })
+            }
+          }
           measuredCandidates.push(...measured.candidates)
           signal?.throwIfAborted()
           if (observeCandidatePackets && sourceSha256 && /^[a-f0-9]{64}$/.test(sourceSha256) &&

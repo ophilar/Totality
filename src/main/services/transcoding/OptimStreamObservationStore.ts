@@ -1,13 +1,31 @@
+import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import Database from 'better-sqlite3'
 import path from 'node:path'
 
 import { candidateEncodingKey, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
  * run-local implementation details and must never become a cache identity. */
 export type CachedOptimStreamCandidate = Omit<MeasuredCandidate, 'samplePaths'>
+
+export interface OptimStreamWarmSource {
+  sourceSha256: string
+  compatibility: string
+  // The source's available video bytes per second, after retaining other streams.
+  maximumVideoRate: number
+}
+
+export function optimStreamWarmSource(sourceSha256: string | undefined, video: NonNullable<FileAnalysisResult['video']>,
+  context: readonly unknown[], maximumVideoRate: number | undefined): OptimStreamWarmSource | undefined {
+  if (!sourceSha256 || !SHA256.test(sourceSha256) || !isFinitePositive(maximumVideoRate)) return undefined
+  const { codec, bitDepth, width, height, frameRate, colorSpace, colorTransfer, colorPrimaries, colorRange } = video
+  return { sourceSha256, compatibility: createHash('sha256')
+    .update(JSON.stringify([context, codec, bitDepth, width, height, frameRate, colorSpace, colorTransfer, colorPrimaries, colorRange]))
+    .digest('hex'), maximumVideoRate }
+}
 
 export interface OptimStreamObservation {
   candidate: CachedOptimStreamCandidate
@@ -15,6 +33,7 @@ export interface OptimStreamObservation {
   probeWallMs: number
   /** Measurement identity of the actual FFmpeg command, independent of the search catalogue. */
   commandFingerprint?: string
+  warmSource?: OptimStreamWarmSource
 }
 
 export interface OptimStreamObservationStoreOptions {
@@ -92,6 +111,9 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
 function validateObservation(value: unknown): value is OptimStreamObservation {
   if (!value || typeof value !== 'object') return false
   const observation = value as Record<string, unknown>
+  const source = observation.warmSource as Partial<OptimStreamWarmSource> | undefined
+  if (source !== undefined && (!source || !isString(source.sourceSha256) || !SHA256.test(source.sourceSha256) ||
+      !isString(source.compatibility) || !SHA256.test(source.compatibility) || !isFinitePositive(source.maximumVideoRate))) return false
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
     (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
 }
@@ -130,7 +152,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         payload TEXT NOT NULL,
         UNIQUE (identity, candidate_key)
       );
-      CREATE INDEX IF NOT EXISTS observations_by_identity ON observations (identity, seq);`)
+      CREATE INDEX IF NOT EXISTS observations_by_identity ON observations (identity, seq);
+      CREATE INDEX IF NOT EXISTS observations_warm_compatibility ON observations
+        (json_extract(payload, '$.warmSource.compatibility'), seq);`)
       return run(db)
     } finally {
       db.close()
@@ -208,5 +232,39 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     return withDatabase(db => merge(db, identity, previous, [observation]))
   }
 
-  return { read, upsert }
+  const readWarmStarts = (source: OptimStreamWarmSource) => withDatabase(db => {
+    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number },
+      { payload: string }>(`
+      WITH compatible AS (
+        SELECT seq, payload,
+          json_extract(payload, '$.warmSource.maximumVideoRate') AS prior_rate,
+          json_extract(payload, '$.candidate.outputBytes') * 1.0 /
+            json_extract(payload, '$.candidate.sampledDurationSeconds') AS measured_rate
+        FROM observations
+        WHERE json_extract(payload, '$.warmSource.compatibility') = @compatibility
+          AND json_extract(payload, '$.warmSource.sourceSha256') <> @sourceSha256
+          AND json_extract(payload, '$.candidate.gpuId') IS NOT NULL
+      )
+      SELECT payload FROM compatible WHERE measured_rate <= prior_rate
+      ORDER BY max(prior_rate / @rate, @rate / prior_rate),
+        json_extract(payload, '$.candidate.vmafP5') DESC,
+        json_extract(payload, '$.candidate.vmafMean') DESC,
+        measured_rate, json_extract(payload, '$.probeWallMs'), seq DESC LIMIT @limit`)
+      .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
+        rate: source.maximumVideoRate, limit: maxEntries })
+    const ranked = rows.map(({ payload }) => {
+      const value: unknown = JSON.parse(payload)
+      if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream warm-start evidence')
+      return value
+    })
+    const seen = new Set<string>()
+    return ranked.flatMap(observation => {
+      const candidateKey = candidateEncodingKey(observation.candidate)
+      if (seen.has(candidateKey)) return []
+      seen.add(candidateKey)
+      return [{ candidateKey, probeWallMs: observation.probeWallMs }]
+    })
+  })
+
+  return { read, upsert, readWarmStarts }
 }
