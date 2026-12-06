@@ -1,5 +1,6 @@
 import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe, chooseOptimStreamAdaptiveRound } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, createFinalistAudit, summarizeSoftwareDecodeChecks, independentValidationPlan } from './optimization-measure-synthetic.mjs'
+import { hashOptimStreamSourceIdentity, optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -9,6 +10,24 @@ import assert from 'node:assert/strict'
 import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark } from './optimization-replay.mjs'
 
 const fixtureResult = await replayOptimizationFixture()
+
+test('file identity binds full bytes, not pathname, byte count, or historical metadata', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-source-bytes-'))
+  try {
+    const a = path.join(directory, 'one.bin'), b = path.join(directory, 'different.bin'), c = path.join(directory, 'copy.bin')
+    writeFileSync(a, 'abc123'); writeFileSync(b, 'abc124'); writeFileSync(c, 'abc123')
+    const [first, different, copied] = await Promise.all([a, b, c].map(file => hashOptimStreamSourceIdentity(file)))
+    assert.equal(first.bytes, different.bytes)
+    assert.notEqual(first.sha256, different.sha256)
+    assert.deepEqual(first, copied)
+    const report = { sourceIdentity: first, measurementScope: optimStreamMeasurementKey([first.sha256, 'scope']) }
+    assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: copied }), 'exact')
+    assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: different }), 'mismatch')
+    assert.equal(optimStreamReportBinding(report, { sourcePath: a, sourceSize: 6, measurementScope: report.measurementScope }), 'unbound')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
 
 test('explicit hardware coordinate is measured first, then adaptive selection receives its new observation', async () => {
   const policy = { candidateEncodingKey: p => JSON.stringify([p.encoder, p.gpuId, p.preset, p.quality, p.measuredBitDepth, p.measuredEncoderControl]) }

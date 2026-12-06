@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
+import { link, lstat, mkdtemp, open, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -13,6 +12,39 @@ export const optimStreamCommandFingerprint = command =>
 
 export const optimStreamObservationMatches = (fingerprint, command) =>
   typeof fingerprint === 'string' && fingerprint === optimStreamCommandFingerprint(command)
+
+const sameSourceStat = (a, b) => ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => a[key] === b[key])
+
+export function optimStreamReportBinding(report, trace) {
+  const complete = record => /^[a-f0-9]{64}$/.test(record?.sourceIdentity?.sha256 ?? '') &&
+    /^[1-9]\d*$/.test(record?.sourceIdentity?.bytes ?? '') &&
+    /^[a-f0-9]{64}$/.test(record?.measurementScope ?? '')
+  if (!complete(report) || !complete(trace)) return 'unbound'
+  if (report.sourceIdentity.sha256 !== trace.sourceIdentity.sha256 ||
+      report.sourceIdentity.bytes !== trace.sourceIdentity.bytes ||
+      report.measurementScope !== trace.measurementScope) return 'mismatch'
+  return 'exact'
+}
+
+export async function hashOptimStreamSourceIdentity(sourcePath, expected, signal) {
+  const before = expected ?? await lstat(sourcePath, { bigint: true })
+  if (!before.isFile()) throw new Error('OptimStream source identity requires a regular file')
+  const handle = await open(sourcePath, 'r')
+  try {
+    if (!sameSourceStat(before, await handle.stat({ bigint: true }))) throw new Error('Source changed before hashing')
+    const hash = createHash('sha256')
+    let bytes = 0n
+    for await (const chunk of handle.createReadStream({ autoClose: false, signal })) {
+      hash.update(chunk)
+      bytes += BigInt(chunk.length)
+    }
+    if (bytes !== before.size || !sameSourceStat(before, await handle.stat({ bigint: true })) ||
+        !sameSourceStat(before, await lstat(sourcePath, { bigint: true }))) throw new Error('Source changed during hashing')
+    return { sha256: hash.digest('hex'), bytes: bytes.toString() }
+  } finally {
+    await handle.close()
+  }
+}
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
 export function resolveBenchmarkCapturePoints(policy, catalogue, points, nativeBitDepth) {
@@ -476,10 +508,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     throw error
   })
   if (!input.isFile()) throw new Error('The input must be an existing regular file, not a link or directory')
-  const sourceUnchanged = async () => {
-    const current = await lstat(sourcePath, { bigint: true })
-    return ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => current[key] === input[key])
-  }
+  const sourceUnchanged = async () => sameSourceStat(input, await lstat(sourcePath, { bigint: true }))
+  trace?.('preflight', { stage: 'source-identity' })
+  const sourceIdentity = await hashOptimStreamSourceIdentity(sourcePath, input, AbortSignal.timeout(45_000))
   const output = modules.options.encodeTo
   const outputExtension = output ? path.extname(output).toLowerCase() : '.mkv'
   if (output) {
@@ -528,10 +559,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       })
     } catch (error) {
       if (error?.name !== 'OptimizationMetricEligibilityError' || !error.reason?.code) throw error
+      if (!await sourceUnchanged()) throw new Error('The input changed during source analysis')
       trace?.('source-not-scored', { reason: error.reason })
       return {
         evidenceKind: 'local-file-samples', decision: 'unsupported-scoring-domain', scoringEligibility: error.reason,
-        qualityAcceptance: { evaluated: false }, measurements: [], ...(output ? { encoding: { status: 'not-qualified' } } : {}),
+        sourceIdentity, qualityAcceptance: { evaluated: false }, measurements: [], ...(output ? { encoding: { status: 'not-qualified' } } : {}),
       }
     }
   }
@@ -699,22 +731,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let measurementKey, warmSource
     let warmStarts = []
     const searchWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
+    const measurementScope = optimStreamMeasurementKey([
+      sourceIdentity.sha256, policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint,
+      metricBasis, searchWindows, outputExtension,
+    ])
     // Cached metrics may inform diagnostics only, never approve an output.
     if (approvalUnavailable && !capture && !output && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
-        const hash = createHash('sha256')
-        for await (const chunk of createReadStream(sourcePath, { signal: AbortSignal.timeout(45_000) })) hash.update(chunk)
-        if (!await sourceUnchanged()) throw new Error('source changed while hashing')
-        const sourceSha256 = hash.digest('hex')
-        warmSource = modules.optimStreamWarmSource(sourceSha256, analysis.video,
+        if (!await sourceUnchanged()) throw new Error('source changed after hashing')
+        warmSource = modules.optimStreamWarmSource(sourceIdentity.sha256, analysis.video,
           [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension],
           maximumOutputBytesPerSecond)
-        const measurementScope = [
-          sourceSha256, policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint,
-          metricBasis, searchWindows, outputExtension,
-        ]
-        measurementKey = optimStreamMeasurementKey(measurementScope)
+        measurementKey = measurementScope
         measurementCache.status = 'ready'
       } catch (error) {
         throw new Error('Could not establish OptimStream measurement identity: ' + error.message, { cause: error })
@@ -752,7 +781,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const startedAt = performance.now()
     trace?.('search-start', { searchBudgetMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
-      qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
+      sourceIdentity, measurementScope, qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     const requiresIndependentValidation = !capture && !approvalUnavailable
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
@@ -997,6 +1026,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
+      sourceIdentity, measurementScope,
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint,
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
