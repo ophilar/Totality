@@ -1,4 +1,4 @@
-import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches } from './optimization-measure-synthetic.mjs'
+import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, resolveBenchmarkCapturePoints } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, createFinalistAudit, summarizeSoftwareDecodeChecks, independentValidationPlan } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
@@ -9,6 +9,16 @@ import assert from 'node:assert/strict'
 import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark } from './optimization-replay.mjs'
 
 const fixtureResult = await replayOptimizationFixture()
+
+test('pinned capture matches depth and control against the live catalogue and starts on GPU', () => {
+  const policy = { candidateEncodingKey: p => JSON.stringify([p.encoder, p.gpuId, p.preset, p.quality, p.measuredBitDepth, p.measuredEncoderControl]) }
+  const sw = { encoder: 'x265', preset: 'medium', quality: 20, measuredBitDepth: 8 }
+  const hw = { encoder: 'nvenc_h265', gpuId: 'fixture', preset: 'p7', quality: 20, measuredBitDepth: 10, measuredEncoderControl: 'spatial-aq-on' }
+  assert.deepEqual(resolveBenchmarkCapturePoints(policy, [sw, hw], [sw, hw], 8), [hw, sw])
+  assert.throws(() => resolveBenchmarkCapturePoints(policy, [sw, hw], [{ ...hw, measuredEncoderControl: 'unknown' }], 8), /verified encoder catalogue/)
+  assert.throws(() => resolveBenchmarkCapturePoints(policy, [sw, hw], [{ ...hw, measuredBitDepth: 8 }], 8), /verified encoder catalogue/)
+  assert.throws(() => resolveBenchmarkCapturePoints(policy, [sw, hw], [hw, hw], 8), /unique settings/)
+})
 
 test('OptimStream replay separates missing observations from quality failures under a common budget', async () => {
   const p = quality => ({ encoder: 'x265', preset: 'medium', quality })

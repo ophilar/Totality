@@ -82,12 +82,13 @@ Reproduce the Paris diagnostic without FFmpeg:
   outcome prediction from bound calibration; three titles cannot substantiate a
   long-tail joint error guarantee.
 
-Current canonical CLI can pin positions and points through
-`--measure-file <absolute> --benchmark-capture <plan.json> --timeout-seconds N`,
-but that path forces legacy VMAF, only accepts native 8-bit SDR, and cannot
-express encoder-control combinations. The ordinary VMAF v1 search supports
-the broader space but cannot pin scene/point panels. Thus existing launchers
-cannot yet collect the required comparable v1 calibration evidence: extend
-this canonical capture path first, keeping metric selection automatic and
-rejecting mixed bases. Do not use the old scratch no-deadline launcher or
-calibrate v1 on legacy measurements.
+Canonical CLI pins positions and points through
+`--measure-file <absolute> --benchmark-capture <plan.json> --timeout-seconds N`.
+Use `{"metric":"v1","positions":[0.25],"durationSeconds":3,"points":[...]}`,
+with one position per capture. To specify an exact unclamped scene start
+`s`, set its position to `(s + 1.5) / sourceDurationSeconds`.
+V1 capture uses the ordinary automatic SDR/HDR metric route and the runtime
+catalogue, including legal explicit bit depth and encoder control keys.
+`"metric":"legacy-audit"` is separate and remains native 8-bit SDR only:
+legacy plans must now name it explicitly. Do not use the old scratch
+no-deadline launcher, mix metric bases, or calibrate v1 on legacy measurements.

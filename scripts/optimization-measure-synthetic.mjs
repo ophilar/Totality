@@ -15,6 +15,18 @@ export const optimStreamObservationMatches = (fingerprint, command) =>
   typeof fingerprint === 'string' && fingerprint === optimStreamCommandFingerprint(command)
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
+export function resolveBenchmarkCapturePoints(policy, catalogue, points, nativeBitDepth) {
+  const legal = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
+  const requested = points.map(point => policy.candidateEncodingKey({ measuredBitDepth: nativeBitDepth, ...point }))
+  if (new Set(requested).size !== requested.length || requested.some(key => !legal.has(key))) {
+    throw new Error('Benchmark capture requires unique settings in the verified encoder catalogue')
+  }
+  const selected = requested.map(key => legal.get(key))
+  const firstGpu = selected.findIndex(point => point.gpuId !== undefined)
+  if (firstGpu > 0) selected.unshift(...selected.splice(firstGpu, 1))
+  return selected
+}
+
 async function readProbeMetadata(measurement, binary, args, signal) {
   const { stdout, stderr } = await measurement.runOptimStreamMediaProcess(binary, args, signal)
   if (stderr.trim()) throw new Error(stderr.trim())
@@ -480,7 +492,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
   const qualityProfile = 'balanced'
   const capture = modules.options.capture
-  const metricMode = capture ? 'legacy-audit' : 'automatic'
+  const legacyCapture = capture?.metric === 'legacy-audit'
+  const metricMode = legacyCapture ? 'legacy-audit' : 'automatic'
   const nativeBitDepth = video.pix_fmt === 'yuv420p' ? 8 : 10
   if (!Number.isFinite(analysis.durationMs) || analysis.durationMs < 2000 || !analysis.video?.frameRate ||
       analysis.video.bitDepth !== nativeBitDepth) {
@@ -490,11 +503,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       (analysis.video.hdrFormat && !['SDR', 'HDR10', 'PQ'].includes(analysis.video.hdrFormat))) {
     throw new Error('Standalone measurement does not encode Dolby Vision, HDR10+, HLG, or unrecognized HDR formats')
   }
-  if (capture && (nativeBitDepth !== 8 || ['smpte2084', 'arib-std-b67'].includes(video.color_transfer))) {
+  if (legacyCapture && (nativeBitDepth !== 8 || ['smpte2084', 'arib-std-b67'].includes(video.color_transfer))) {
     throw new Error('Legacy benchmark capture is limited to 8-bit SDR evidence')
   }
   let metricBasis
-  if (!capture) {
+  if (!legacyCapture) {
     try {
       metricBasis = measurement.resolveOptimizationMetricBasis({
         width: video.width, height: video.height, pixelFormat: video.pix_fmt, colorTransfer: video.color_transfer,
@@ -527,14 +540,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const eligible = policy.buildJointComparisonLadder(codec, modules.options.software ? devices.filter(row => !row.gpuId) : devices, true)
     return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
   })
-  if (capture) {
-    const legal = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
-    const requested = capture.points.map(point => policy.candidateEncodingKey({ measuredBitDepth: nativeBitDepth, ...point }))
-    if (new Set(requested).size !== requested.length || requested.some(key => !legal.has(key))) {
-      throw new Error('Benchmark capture requires unique settings in the verified encoder catalogue')
-    }
-    catalogue = requested.map(key => legal.get(key))
-  }
   if (!catalogue.length) throw new Error('No verified encoder supports a legal target codec for this source')
   const controlPreflight = []
   const sourceOnlyVideo = metadata.streams.length === 1
@@ -584,7 +589,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     trace?.('preflight', { stage: 'measurement-fingerprint' })
     const measurementFingerprint = await service.getMeasurementFingerprint(signal)
     const optionsFor = row => {
-      if (capture && row.measuredBitDepth !== nativeBitDepth) throw new Error('The candidate depth is outside the verified native-depth lane')
+      if (legacyCapture && row.measuredBitDepth !== nativeBitDepth) throw new Error('The candidate depth is outside the verified native-depth lane')
       const device = snapshot.gpus.find(gpu => gpu.id === row.gpuId)
       if (row.gpuId && !device?.encoderDeviceSelector) throw new Error('Verified encoder is missing its physical-device selector')
       return {
@@ -603,9 +608,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv'),
         sourcePath, controlWindow, requestSignal)
     }
-    if (!capture) {
+    if (!legacyCapture) {
       catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr')
     }
+    if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
     const families = Map.groupBy(catalogue, policy.candidateFamilyKey)
     const commandFor = row => {
       const options = optionsFor(row)
@@ -956,7 +962,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
       encoderPolicy, hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
-      ...(capture ? { benchmarkCapture: catalogue } : {}),
+      ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
         startsSeconds: searchWindows.map(window => window.startSeconds) },
       retainedRateEvidence,
@@ -980,7 +986,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           stop: tested.size + provenOversized.length === qualities.length ? 'configured-family-exhausted' : 'unscored-coordinates',
         }
       }),
-      algorithm: 'OptimStream', algorithmRevision: capture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs, probeFailures, measurementCache,
+      algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs, probeFailures, measurementCache,
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
       sampledSavingsPruning: !capture && !approvalUnavailable && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {
