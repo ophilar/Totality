@@ -44,10 +44,14 @@ describe('OptimStreamObservationStore', () => {
     const file = path.join(directory, `observations-${identity}.json`)
     await writeFile(file, '{not-json')
     await expect(store.read(identity)).rejects.toThrow('Could not load existing OptimStream observations')
+    await expect(store.upsert(identity, observation)).rejects.toThrow('Could not load existing OptimStream observations')
     await writeFile(file, JSON.stringify({ version: 1, identity, observations: [observation] }))
     expect(await store.read(identity)).toEqual([observation])
     await writeFile(file, '{not-json')
     expect(await store.read(identity)).toEqual([observation])
+    const updated = { ...observation, probeWallMs: 55 }
+    expect(await store.upsert(identity, updated)).toEqual([updated])
+    expect(await store.read(identity)).toEqual([updated])
   })
 
   it('writes atomically and bounds the number of observations', async () => {
