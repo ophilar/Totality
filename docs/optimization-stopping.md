@@ -92,3 +92,11 @@ catalogue, including legal explicit bit depth and encoder control keys.
 `"metric":"legacy-audit"` is separate and remains native 8-bit SDR only:
 legacy plans must now name it explicitly. Do not use the old scratch
 no-deadline launcher, mix metric bases, or calibrate v1 on legacy measurements.
+
+For one explicit starting setting followed by normal adaptive measurement,
+use `--measure-file <source> --first-probe <point.json> --timeout-seconds N`.
+The JSON is a single coordinate in the same schema as one v1 capture point.
+The run verifies the coordinate against the live hardware catalogue and
+measures it fresh on the current source and normal search windows. Prior
+observations are not loaded into this run. It requires positive sampled size
+ceiling evidence, and cannot be combined with capture, software, or export.
