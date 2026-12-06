@@ -2731,6 +2731,8 @@ export class TranscodingService {
             timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
             onDecision: decision => {
               noProbeFits = decision.reason === 'objective-no-time-fit'
+              if (decision.prediction) getLoggingService().info('[TVOptimization]',
+                'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
               if (decision.reason === 'objective-warm-start') getLoggingService().info('[TVOptimization]',
                 'Probing a prior winner from compatible media', { event: 'candidate-search.warm-start', point: decision.point })
             } })

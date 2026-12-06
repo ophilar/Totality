@@ -44,3 +44,16 @@ history can support operational budget admission but does not establish the
 cost of giving up unmeasured quality improvement. A future global bound must
 cover the entire unresolved feasible catalogue, including unseen families:
 50 independent 1% marginal improvement risks combine to about 39.5%, not 1%.
+
+The existing GP acquisition model now reports its selected probe's estimated
+VMAF p5, sampled video bytes per second, and wall-clock measurement cost. It
+marks whether the full categorical combination was observed and always marks
+these outputs unvalidated. These are marginal estimates, not a joint bound.
+Untimed/coverage-only selections and warm-start replays do not supply forecasts.
+
+Static Paris replay fit on the first 104 complete scored observations and
+evaluated on the next 104 using the recorded coordinate range. All 104 held-out
+settings had unseen categorical combinations. MAE: 1.264 VMAF p5 points,
+64,094 bytes/s and 832 ms probe wall time. This is same-title temporal
+validation, not held-out title or scene calibration; adaptive stopping remains
+disabled. The point estimates do not authorize output or change proposal order.

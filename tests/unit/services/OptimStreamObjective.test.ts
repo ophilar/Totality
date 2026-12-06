@@ -12,6 +12,16 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('exposes uncalibrated forecasts and distinguishes unseen category combinations', () => {
+    const trained = point('known', 20), same = point('known', 21), unseen = point('unseen', 21)
+    const catalogue = [trained, same, unseen]
+    const estimate = (candidate: CandidateEncodingParameters) =>
+      solveOptimStreamProbe(catalogue, [candidate], [trained], [{ point: measured(trained), probeMs: 1000 }], 100)?.prediction
+    expect(estimate(same)).toMatchObject({ p5: 90, outputBytesPerSecond: 80, support: 'observed-categories', calibration: 'unvalidated' })
+    expect(estimate(unseen)).toMatchObject({ support: 'unobserved-categories', calibration: 'unvalidated' })
+    expect(estimate(unseen)?.probeWallMs).toBeGreaterThan(0)
+    expect(solveOptimStreamProbe(catalogue, [unseen], [], [], 100)?.prediction).toBeUndefined()
+  })
   it('explores an unresolved dimension without a preset-specific rule when no timings exist', () => {
     const a = point('a', 20), b = point('b', 20), close = point('a', 21)
     expect(solveOptimStreamProbe([a, b, close], [a, b, close], [], [])?.point).toBe(a)
