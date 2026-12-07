@@ -1,5 +1,5 @@
 
-interface FFprobeMetadata {
+export interface FFprobeMetadata {
   avg_frame_rate?: string
   r_frame_rate?: string
   bits_per_raw_sample?: string
@@ -7,6 +7,7 @@ interface FFprobeMetadata {
   color_transfer?: string
   color_primaries?: string
   color_space?: string
+  color_range?: string
   side_data_list?: Array<{ side_data_type: string }>
 }
 
@@ -97,15 +98,20 @@ export function extractBitDepth(stream: FFprobeMetadata): number | undefined {
   return undefined
 }
 
+export function findDolbyVisionSideData<T extends { side_data_type: string }>(items?: T[]): T | undefined {
+  return items?.find(({ side_data_type }) => {
+    const type = side_data_type?.trim().toLowerCase()
+    return type?.includes('dolby vision') || type === 'dovi configuration record'
+  })
+}
+
 export function detectHdrFormat(stream: FFprobeMetadata): string | undefined {
   const colorTransfer = stream.color_transfer?.toLowerCase() || ''
   const colorPrimaries = stream.color_primaries?.toLowerCase() || ''
   const colorSpace = stream.color_space?.toLowerCase() || ''
 
   const sideData = stream.side_data_list || []
-  const hasDolbyVision = sideData.some(sd =>
-    sd.side_data_type?.toLowerCase().includes('dolby vision')
-  )
+  const hasDolbyVision = findDolbyVisionSideData(sideData) !== undefined
   const hasHdr10Plus = sideData.some(sd =>
     sd.side_data_type?.toLowerCase().includes('hdr10+') ||
     sd.side_data_type?.toLowerCase().includes('dynamic hdr')

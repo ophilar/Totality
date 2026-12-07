@@ -842,3 +842,84 @@ The repository living plan remains canonical for technical remaining work; exist
 ### R1.2 checkpoint — remote music inventory integrity (2026-12-02)
 
 - Jellyfin/Emby artists, albums and tracks now reuse the existing strict video inventory reader, preserving endpoint and field parameters and rejecting overlapping, truncated or unstable pages. Plex child album and track inventories use its existing paginated reader; missing/repeated IDs, inconsistent counts and page sizes now fail explicitly. Individual track enrichment preserves observed membership when optional metadata is absent. Three regression cases added. Live provider acceptance and exact-head CI remain pending.
+
+### OptimStream runtime hardening (2026-12-05)
+
+Scope: address host responsiveness, desktop/CLI drift, candidate-local failures and lost observations. Windows measurement and encode hosts verify an inherited maximum of eight logical CPUs before media children start. FFmpeg thread and diagnostic bounds, serial desktop preflight and source protection remain in force.
+
+Both product callers use the shared cancellable objective and control verification. Selection yields during catalogue traversal, posterior fitting and scoring; cancellation never authorizes the last incomplete choice. Explicit desktop probe limits are total attempts; both default to a bounded search duration. Probe timing excludes shared source preparation. Model encode time is estimated from nearby observed wall times, not extrapolated by the quality surrogate. Hardware is preferred only at the start; no codec quota divides the budget. Mismatched encoded evidence and verified encoder-coordinate failures remain unscored; dependency, storage and scoring failures still stop the run.
+
+Verified bit depth and flags travel from the coordinate to sample and approved command replay. Sampled observations remain scoped to the exact source, window, command, metric and capability evidence. Transactional writes using the existing SQLite dependency preserve concurrent observations; previous JSON evidence is imported only when that identity has no current records. The cache never authorizes publication.
+
+Acceptance gates: compare synchronous and cancellable objective decisions on identical complete evidence; cancel a warm large search; retain two independent writers' observations; verify inherited Windows affinity and the actual command's rate control, depth and encoder flags; exercise the CPU-only file and folder CLI. Full-episode CPU/GPU validation, actual Electron UI usage and OS freeze causality are separate from these checks. Do not enable library replacement until v1 SDR/HDR publication floors are calibrated on independent evidence. No version branch, installer, or source media changes are part of this work.
+
+Review corrections: native-scope calibration anchors can warm-start the shared objective without becoming source evidence or overriding a hardware-first start. Deadline checkpoints remain resumable. If the cache cannot be read, measure fresh and report the cache failure; legacy imports cannot overwrite fresh observations. Sparse timings retain uncertainty for distant coordinates.
+
+### Audit closure: production replay, search budgets, and calibration evidence (2026-12-05)
+
+The OS replay benchmark calls the same objective-driven proposal function as live measurement. It uses recorded probe-wall timings for time-aware replay; an encode-time-only budget is an accounting comparison, not an estimate of wall time. Desktop exploration no longer stops at a fixed count per encoder/preset family. Both interfaces retain the global deadline, and desktop retains an explicitly requested total probe limit. A cache miss does not regenerate every FFmpeg command to reconstruct an old catalogue key; exact-key persisted observations remain readable, and existing historical files are not deleted.
+
+Holdout calibration can learn search priors from complete VMAF v1 SDR or native HDR observations, segregated by model and exact scope. It uses measured size, quality, banding, and work, not legacy qualification floors. These priors never qualify an output. A failed run does not erase the prior profile. The output-quality gate remains closed until independent SDR/HDR publication calibration and end-to-end verification exist.
+
+### Consolidation: one production planner and explicit failures (2026-12-05)
+
+Desktop, CLI and replay now use the same cancellable proposal API. The unused parallel OptimStream scheduler and its per-family cap are removed. The explicitly labeled historical replay comparator remains separate from production. Mixed scoring models or duplicate observations for an attempted coordinate are input errors, not an implicit switch to coverage-only sampling. Pending coordinates are normalized as they are visited, rather than allocating a second whole-catalogue structure. The CLI expands the verified device snapshot directly, as the app does; persisted hardware evidence and measured observations remain.
+
+The CLI stops on unreadable or unwritable measurement evidence, inconsistent source identity, incomplete retained-stream accounting, and unexpected audit errors. Missing cache evidence still means there is no prior to reuse; it is not an error or permission to skip checks. Legacy evidence is imported only at its exact key; malformed data is reported rather than discarded. Capability warnings are surfaced, and an incomplete bundled tool pair does not switch to PATH. Source/quality and output approval checks remain unchanged.
+
+A counterbalanced CPU microbenchmark on a 60,000-coordinate synthetic catalogue selected the same next point in both versions. Median cold objective selection was 38.6 to 19.5 ms and warm selection with 20 observations was 207.2 to 191.9 ms (seven pairs). This isolates the objective and is not an end-to-end encode or GPU benchmark.
+
+### Process lifetime and bounded test coverage (2026-12-05)
+
+- Reproduced a CLI bug with a real child that ignores SIGTERM: the old promisified executor reported cancellation while the PID was still live. Metadata, encoder and packet probes now share the same bounded child execution as measurement. Cancellation uses SIGKILL and waits for close; unconfirmed termination stops further probes in that host. This does not establish why Windows froze and is not a GPU-driver recovery mechanism.
+- Capability checks no longer turn timeout or infrastructure failure into a successful empty hardware snapshot. Expected encoder rejection remains an explicit diagnostic. Windows adapter initialization probes run serially. Packet accounting still streams; FFprobe diagnostics at error level cannot silently approve a scan.
+- The CLI now uses the actual selected FFmpeg path without replacing desktop imports with no-op test modules. Scoring, ranking and publication gates are unchanged. Test fixtures exercise real process cancellation and real FFmpeg, use a portable NVIDIA selector and VFR time base, and no longer need a 30-second budget for every folder smoke probe.
+- Verification scope: generated CPU fixtures, existing portable checks, and native SQLite. Next gate: controlled single-file Windows GPU run and packaged-app verification, with evidence that child processes exit and the host stays responsive before using library files or enabling replacement.
+
+### GPU-first live search (2026-12-05)
+
+Search revision 31 supersedes the cross-title calibration start override described above. The first new automatic probe is selected from verified GPU settings when any remain, even after loading cached software observations. There is no preferred GPU codec, preset, or calibration seed. After that start, the same objective compares all eligible settings using evidence; software-only runs and GPU-free catalogues are unchanged. If no first GPU probe fits the budget, that search reports insufficient time rather than silently starting with software. Capability verification also checks GPU encoders before CPU encoders. Matching same-source observations still inform search and never authorize publication on their own.
+
+### Audit follow-through: desktop process and catalogue (2026-12-05)
+
+- Desktop final encoding uses the same reap-confirmed process runner as measurement. A watchdog resets only when FFmpeg's structured output time or frame count advances. The file-size guard does one asynchronous check at a time. Unconfirmed termination is fatal, with no unsafe cleanup or follow-on probe.
+- Desktop distinguishes no-fit and failed probes from completed search checkpoints. Interrupted work stays resumable. CLI decode checks only classify actual media decode errors as candidate failures; process, resource and storage failures propagate.
+- Revision 32 expands the registry-defined depth and control settings across presets, rather than preselecting a p7 lane. Admission runs on demand for the lane chosen by the common objective. First live probe remains GPU-first; software is not substituted when no pending GPU point fits. Publication gates and physical-device acceptance requirements are unchanged.
+
+### Solver experiments and validation limits (2026-12-05)
+
+- Historical matched CPU replay (five paired seeds, up to 20 distinct candidates, recorded probe times): at 120 seconds the median feasible VMAF p5 on two development clips was **88.20 / 97.90** for the GP baseline, **87.38 / 97.88** for mutation-only evolution, and **88.45 / 98.52** for a Student-t surrogate. Mixed-variable trust regions did not beat the best 180-second replay baseline on either clip. These replay results cannot evaluate unmeasured settings and do not justify a new default.
+- Retain the production solver. For future comparisons freeze identical search windows, scoring model, capability profile and source-size cap across arms. Report qualified coverage, quality, bytes and wall time separately. Use disjoint holdout windows on finalists; a candidate that qualified in search failed a holdout quality gate in the historical CPU pilot. Timeouts leave unknown points, not failed quality measurements.
+- In one paired CPU pilot on the public Tears of Steel and Big Buck Bunny inputs, an exact cumulative byte bound lowered probe work from 38.515 s to 33.088 s (14.1%; shared preparation excluded) without changing the five sampled qualifiers. Both live-action finalists subsequently failed the size gate on disjoint scenes; all three animation finalists passed. This is one timed run, not a general speedup or evidence for pruning unmeasured candidates.
+- Full-file diagnostic on the low-resolution public animation: SVT-AV1 preset 8 CRF 24 reduced 64,657,027 bytes to 32,085,160 bytes, preserved the copied AAC bitstream, and decoded the same 14,315 frames at 24 fps. Timestamp pairing across containers substantially understated quality; verified ordinal pairing gave VMAF mean/p5 96.82/94.25. Ordinal alignment is not valid without proving equivalent CFR frame sequences. No playback qualification or general release claim follows.
+
+
+### 2026-12-06: hardware-inventory change and bounded B5 smoke
+
+Calibration priors bind source and playback conditions separately from the encoder runtime. Per-device runtime records can still guide the same encoder/device after an unrelated GPU is added or removed. An old aggregate-only record is retained, but it cannot be attributed to a device after an unverifiable runtime change. Recalibration keeps prior records and merges new measurements; it no longer clears the profile on startup or failure. A complete search-cache hit still depends on the candidate space; a changed inventory requires evaluating newly available candidates.
+
+The dynamic catalogue offers QSV look-ahead, adaptive B-frame placement and HEVC RDO only on registered QSV lanes; individual controls still require a runtime encode probe. See [FFmpeg QSV encoders](https://ffmpeg.org/ffmpeg-codecs.html#QSV-Encoders). These controls were unit-tested, but the short B5 run measured QSV using its base settings, not the new QSV control combinations.
+
+measurement host, Babylon 5 S02E01, first 6.298 seconds (2,075,825 bytes), H.264 1440x1080 tagged BT.709, HEVC search, isolated profile, 22-second search budget / 26.2 seconds wall and eight logical CPUs. QSV medium quality 16: VMAF v1 p5 86.17 / mean 92.68, 1,856,520 sample bytes. NVENC P5 CQ 10 10-bit, spatial AQ on, temporal AQ off, look-ahead off, B references off, quarter-resolution multipass: p5 98.22 / mean 99.37, 3,305,362 sample bytes. Both byte figures cover 2.879 sampled seconds and exceed the source bitrate cap; the third probe stopped at the deadline. No output exported and no quality floor qualified. This is a bounded functional result, not an encoder ranking or release qualification.
+
+
+### 2026-12-06: B5 warm replay and real-input control probe
+
+On the identical B5 S02E01 H.264 6.298-second excerpt, same 3 windows, same two cached observations and 44-second measurement budget, the initial warm run produced no new scores: 61 QSV control probes rejected with an unsupported hardware-frame pixel format after synthetic input was substituted into the real-input command. The shared application/CLI verifier now uses the same bounded real sample, input options and frame path as measurement, writing to the null muxer.
+
+After the change all five attempted control preflights passed (3 QSV, 2 NVENC), four new measurements completed, and the deadline cut off one remaining probe. In-budget nondominated points were NVENC HEVC P6 CQ 30 10-bit with lookahead off, temporal AQ off, spatial AQ on, B references off and full-resolution multipass (VMAF v1 p5 92.23, mean 95.59, 453,500 sample bytes) and QSV HEVC slow quality 26 8-bit with 16-frame lookahead and RDO on (p5 80.71, 429,707 sample bytes). Source allowance 329,601 bytes/s; sampled duration 2.879 seconds. The NVENC result has about 52% projected sample-rate savings, not full-episode verified savings. No export or automatic quality approval.
+
+
+### 2026-12-06: compatible-source warm start
+
+When no exact-source measurements are available, the first live hardware probe
+can use the best in-budget measurement from the closest compatible observed
+source. Compatibility binds the source codec, video dimensions, frame rate,
+bit-depth and color metadata, metric and measurement toolchain, verified
+inventory, and output container. Within that set, closeness uses the ratio of
+available video rates; ties favor VMAF p5, then mean, then measured rate/time.
+This first pass does not estimate visual texture, grain, or motion.
+Only successful path-free observations with known source hashes can inform
+the warm start. Legacy rows without those descriptors remain exact-source
+evidence only. Warm starts neither count as current-source measurements nor
+alter the objective, size, quality, or approval rules after a live result.

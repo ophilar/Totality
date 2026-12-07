@@ -1,0 +1,188 @@
+import { describe, expect, it, vi } from 'vitest'
+import { nextOptimStreamProbeAsync, candidateEncodingKey } from '@main/services/MeasuredOptimizationPolicy'
+import { solveOptimStreamProbe } from '@main/services/OptimStreamObjective'
+import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
+
+const point = (preset: string, quality: number): CandidateEncodingParameters => ({
+  encoder: 'encoder', gpuId: 'device', preset, quality, measuredBitDepth: 10,
+})
+const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCandidate> = {}): MeasuredCandidate => ({
+  ...p, sampledDurationSeconds: 1, outputBytes: 80, encodingDurationMs: 3000,
+  vmafP5: 90, vmafMean: 96, cambiMean: 0, ...overrides,
+})
+
+describe('objective-driven OptimStream proposals', () => {
+  it('exposes uncalibrated forecasts and distinguishes unseen category combinations', () => {
+    const trained = point('known', 20), same = point('known', 21), unseen = point('unseen', 21)
+    const catalogue = [trained, same, unseen]
+    const estimate = (candidate: CandidateEncodingParameters) =>
+      solveOptimStreamProbe(catalogue, [candidate], [trained], [{ point: measured(trained), probeMs: 1000 }], 100)?.prediction
+    expect(estimate(same)).toMatchObject({ p5: 90, outputBytesPerSecond: 80, support: 'observed-categories', calibration: 'unvalidated' })
+    expect(estimate(unseen)).toMatchObject({ support: 'unobserved-categories', calibration: 'unvalidated' })
+    expect(estimate(unseen)?.probeWallMs).toBeGreaterThan(0)
+    expect(solveOptimStreamProbe(catalogue, [unseen], [], [], 100)?.prediction).toBeUndefined()
+  })
+  it('explores an unresolved dimension without a preset-specific rule when no timings exist', () => {
+    const a = point('a', 20), b = point('b', 20), close = point('a', 21)
+    expect(solveOptimStreamProbe([a, b, close], [a, b, close], [], [])?.point).toBe(a)
+    expect(solveOptimStreamProbe([a, b, close], [b, close], [a], [])?.point).toBe(b)
+  })
+
+  it('starts with verified hardware when available, but allows software after the first probe', () => {
+    const a = { ...point('first', 20), gpuId: undefined }, b = point('second', 20)
+    expect(solveOptimStreamProbe([a, b], [a, b], [], [], 100)?.point).toBe(b)
+    expect(solveOptimStreamProbe([a, b], [a], [b], [], 100)?.point).toBe(a)
+    expect(solveOptimStreamProbe([a], [a], [], [], 100)?.point).toBe(a)
+  })
+
+  it('changes the next proposal when observed probe costs reverse', () => {
+    const a = point('one', 20), b = point('two', 20)
+    const nextA = point('one', 21), nextB = point('two', 21)
+    const all = [a, b, nextA, nextB, point('one', 0), point('two', 50)]
+    const next = (aMs: number, bMs: number) => solveOptimStreamProbe(all, [nextB, nextA], [a, b], [
+      { point: measured(a), probeMs: aMs }, { point: measured(b), probeMs: bMs },
+    ], 100)
+    expect(next(1000, 10000)?.point).toBe(nextA)
+    expect(next(10000, 1000)?.point).toBe(nextB)
+    expect(next(1000, 10000)?.gainPerSecond).toBeGreaterThan(0)
+  })
+
+  it('prefers feasible quality improvement to an oversized high-scoring neighbor', () => {
+    const a = point('within budget', 20), b = point('over budget', 20)
+    const nextA = point('within budget', 20.5), nextB = point('over budget', 20.5)
+    const all = [a, b, nextA, nextB, point('within budget', 0), point('over budget', 50)]
+    const result = solveOptimStreamProbe(all, [nextB, nextA], [a, b], [
+      { point: measured(a, { outputBytes: 75, vmafP5: 90 }), probeMs: 1000 },
+      { point: measured(b, { outputBytes: 150, vmafP5: 99 }), probeMs: 1000 },
+    ], 100)
+    expect(result?.point).toBe(nextA)
+  })
+
+  it('seeks better quality instead of extra savings far below the feasible incumbent', () => {
+    const small = { ...point('small', 20), encoder: 'small' }
+    const sharp = { ...point('sharp', 20), encoder: 'sharp' }
+    const nextSmall = { ...small, quality: 20.5 }
+    const nextSharp = { ...sharp, quality: 20.5 }
+    const all = [small, sharp, nextSmall, nextSharp, { ...small, quality: 51 }, { ...sharp, quality: 51 }]
+    const result = solveOptimStreamProbe(all, [nextSmall, nextSharp], [small, sharp], [
+      { point: measured(small, { outputBytes: 10, vmafP5: 87 }), probeMs: 1000 },
+      { point: measured(sharp, { outputBytes: 93, vmafP5: 96 }), probeMs: 1500 },
+    ], 100)
+    expect(result?.point).toBe(nextSharp)
+  })
+
+  it('does not remove an unmeasured setting even when its neighbor exceeded the cap', () => {
+    const a = point('single', 20), b = point('single', 21)
+    expect(solveOptimStreamProbe([a, b], [b], [a], [
+      { point: measured(a, { outputBytes: 500 }), probeMs: 1000 },
+    ], 100)?.point).toBe(b)
+  })
+})
+
+
+describe('objective-driven probe deadlines', () => {
+  it('does not propose a probe after the wall clock is exhausted', () => {
+    const a = point('p', 20)
+    expect(solveOptimStreamProbe([a], [a], [], [], 100, { remainingMs: 0 })).toBeUndefined()
+  })
+
+  it('skips a near-certain late probe without calling it low quality or excluding a longer run', () => {
+    const a = point('p', 20)
+    const neighbor = point('p', 20.00001)
+    const catalogue = [a, neighbor, point('p', 50)]
+    const observations = [{ point: measured(a, { vmafP5: 97 }), probeMs: 10_000 }]
+    expect(solveOptimStreamProbe(catalogue, [neighbor], [a], observations, 100, { remainingMs: 1000 })).toBeUndefined()
+    const pick = solveOptimStreamProbe(catalogue, [neighbor], [a], observations, 100, { remainingMs: 20_000 })
+    expect(pick?.point).toBe(neighbor)
+    expect(pick?.expectedProbeMs).toBeCloseTo(10_000, -1)
+    expect(pick?.completionProbability).toBeGreaterThan(0.99)
+  })
+
+  it('does not rule out an unseen encoder based on one slow observation elsewhere', () => {
+    const a = point('p', 20)
+    const other = { ...a, encoder: 'different-encoder' }
+    const measuredRows = [{ point: measured(a), probeMs: 10_000 }]
+    const selected = solveOptimStreamProbe([a, other], [other], [a], measuredRows, 100, { remainingMs: 1000 })
+    expect(selected?.point).toBe(other)
+    expect(selected?.completionProbability).toBeGreaterThan(0)
+  })
+
+  it('discounts a timeout only within the relevant encoder branch and budget', () => {
+    const a = point('p', 20), expensive = point('p', 21)
+    const other = { ...expensive, encoder: 'different-encoder' }
+    const origin = point('p', 50)
+    const all = [a, expensive, other, origin]
+    const censor = [{ point: a, waitedMs: 8000 }]
+    expect(solveOptimStreamProbe(all, [expensive, other], [a], [], 100, { remainingMs: 4000, censored: censor })?.point).toBe(other)
+    expect(solveOptimStreamProbe(all, [expensive], [a], [], 100, { remainingMs: 10_000, censored: censor })?.point).toBe(expensive)
+  })
+
+  it('uses the per-candidate allocation rather than the full remaining search time', () => {
+    const a = point('p', 20), neighbor = point('p', 20.00001)
+    const catalogue = [a, neighbor, point('p', 50)]
+    const observations = [{ point: measured(a), probeMs: 10_000 }]
+    expect(solveOptimStreamProbe(catalogue, [neighbor], [a], observations, 100, {
+      remainingMs: 20_000, candidateMs: () => 5000,
+    })).toBeUndefined()
+  })
+  it('yields a warm search to cancellation instead of choosing a stale probe', async () => {
+    const catalogue = Array.from({ length: 80_000 }, (_, quality) => ({ encoder: 'nvenc_h265', gpuId: 'gpu-0', preset: 'p7', quality }))
+    const measured = catalogue.slice(0, 40).map(point => ({ ...point, outputBytes: 200, sampledDurationSeconds: 3,
+      encodingDurationMs: 1, vmafMean: 94, vmafP5: 90, cambiMean: 0, incompleteMeasurement: false, playbackBlockers: [] }))
+    const measuredKeys = measured.map(candidateEncodingKey)
+    const attempted = new Set(measuredKeys)
+    const controller = new AbortController()
+    const pending = nextOptimStreamProbeAsync(controller.signal, catalogue, measured, attempted, {
+      maximumOutputBytesPerSecond: 100,
+      probeWallMs: new Map(measuredKeys.map(key => [key, 50])),
+    })
+    const firstTurn = setTimeout(() => controller.abort(new DOMException('stop', 'AbortError')), 0)
+    try { await expect(pending).rejects.toMatchObject({ name: 'AbortError' }) }
+    finally { clearTimeout(firstTurn) }
+  })
+
+  it('does not extrapolate implausibly fast costs from closely spaced conflicting timings', () => {
+    const make = (quality: number) => ({ encoder: 'nvenc_h265', preset: 'p7', quality })
+    const [a, b, candidate] = [10, 10.01, 12].map(make)
+    const measured = [a, b].map((point, i) => ({ point: { ...point, outputBytes: 200, sampledDurationSeconds: 3,
+      encodingDurationMs: 400, vmafMean: 94, vmafP5: 90, cambiMean: 0 }, probeMs: i ? 5000 : 500 }))
+    const result = solveOptimStreamProbe([a, b, candidate, make(30)], [candidate], [a, b], measured, 100, { remainingMs: 60_000 })
+    expect(result?.expectedProbeMs).toBeGreaterThanOrEqual(500)
+  })
+
+  it('tries the best eligible cross-source setting first without counting it as evidence', async () => {
+    const software = { encoder: 'x265', preset: 'slow', quality: 22 }
+    const cold = { encoder: 'nvenc_av1', gpuId: 'gpu-0', preset: 'p7', quality: 22 }
+    const warm = { ...cold, quality: 32 }
+    const catalogue = [cold, software, warm]
+    const warmStarts = [software, warm].map(point => ({ candidateKey: candidateEncodingKey(point), probeWallMs: 40 }))
+    const onDecision = vi.fn()
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set(), { warmStarts, onDecision })).toEqual(warm)
+    expect(onDecision).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'objective-warm-start', observations: 0 }))
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set([candidateEncodingKey(warm)]),
+      { warmStarts, firstProbe: true })).toEqual(cold)
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [measured(software)], new Set([candidateEncodingKey(software)]),
+      { warmStarts, firstProbe: true, onDecision })).toEqual(warm)
+    expect(onDecision).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'objective-warm-start', observations: 1 }))
+    await nextOptimStreamProbeAsync(undefined, catalogue, [measured(cold)], new Set([candidateEncodingKey(cold)]),
+      { warmStarts, firstProbe: true, onDecision })
+    expect(onDecision).not.toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'objective-warm-start' }))
+  })
+
+  it('starts live probes on GPU even when cached software evidence warms the model', async () => {
+    const cached = { encoder: 'x265', preset: 'slow', quality: 18, outputBytes: 80, sampledDurationSeconds: 1,
+      encodingDurationMs: 200, vmafMean: 98, vmafP5: 96, cambiMean: 0 }
+    const software = { encoder: cached.encoder, preset: cached.preset, quality: 19 }
+    const gpu = { encoder: 'nvenc_av1', gpuId: 'gpu-0', preset: 'p7', quality: 22 }
+    const catalogue = [cached, software, gpu]
+    const cachedKey = candidateEncodingKey(cached)
+    const options = { firstProbe: true, maximumOutputBytesPerSecond: 100, probeWallMs: new Map([[cachedKey, 250]]),
+      timeBudget: { remainingMs: 10_000 } }
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [cached], new Set([cachedKey]), options)).toEqual(gpu)
+    expect(await nextOptimStreamProbeAsync(undefined, [cached, software], [cached], new Set([cachedKey]), options)).toEqual(software)
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [cached], new Set([cachedKey]), {
+      ...options, timeBudget: { ...options.timeBudget, candidateMs: point => point.gpuId === undefined ? 5_000 : 0 },
+    })).toBeUndefined()
+  })
+
+})

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { availableOptimizationEncoders, supportedOptimizationCodecs, supportsMeasuredOptimizationEncoder, unsupportedOptimizationCodecReason, verifiedOptimizationDevices } from '@main/services/transcoding/OptimizationEncoderPolicy'
+import { TranscodeOptionsSchema } from '@main/validation/schemas'
+import { assertLiveOptimizationEncoderPolicy } from '../../../src/shared/optimizationEncoderPolicies'
+import { applyMeasuredEncoderControl, availableOptimizationEncoders, canonicalMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, parseMeasuredEncoderControl, supportedOptimizationCodecs, supportsMeasuredOptimizationEncoder, unsupportedOptimizationCodecReason, verifiedOptimizationDevices } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { chooseOptimizationVideoCodec } from '@main/services/transcoding/OptimizationCodecPolicy'
 import { buildCandidateLadder } from '@main/services/MeasuredOptimizationPolicy'
 import { ENCODER_PROBES, getHardwareEncoder } from '@main/services/TranscodingCapabilities'
@@ -33,12 +35,23 @@ describe('measured optimization encoder eligibility', () => {
     })).toEqual({ software: true, hardware: true, selectedHardware: false })
   })
 
-  it('uses only probed devices and requires both selected hardware and software for compare', () => {
+  it('keeps verified hardware and software independently selectable', () => {
     expect(verifiedOptimizationDevices('hevc', { gpus, deviceEncoders })).toEqual([{ encoder: 'x265' }, { encoder: 'nvenc_h265', gpuId: 'nvidia' }])
     expect(verifiedOptimizationDevices('hevc', { gpus, deviceEncoders: { ...deviceEncoders, software: [] } })).toEqual([{ encoder: 'nvenc_h265', gpuId: 'nvidia' }])
-    expect(supportedOptimizationCodecs({ gpus, deviceEncoders, encoderPolicy: 'compare', selectedGpuId: 'apple' })).toEqual([])
-    expect(supportedOptimizationCodecs({ gpus, deviceEncoders, encoderPolicy: 'compare', selectedGpuId: 'nvidia' })).toEqual(['hevc', 'av1'])
-    expect(supportedOptimizationCodecs({ gpus, deviceEncoders: { ...deviceEncoders, software: [] }, encoderPolicy: 'compare', selectedGpuId: 'nvidia' })).toEqual([])
+    expect(supportedOptimizationCodecs({ gpus, deviceEncoders, encoderPolicy: 'automatic', selectedGpuId: 'apple' })).toEqual(['hevc', 'av1'])
+    expect(supportedOptimizationCodecs({ gpus, deviceEncoders: { ...deviceEncoders, software: [] }, encoderPolicy: 'automatic' })).toEqual(['hevc', 'av1'])
+    expect(supportedOptimizationCodecs({ gpus, deviceEncoders: { ...deviceEncoders, software: [] }, encoderPolicy: 'software' })).toEqual([])
+  })
+
+  it('does not readmit retired comparison requests or reinterpret already-saved policies', () => {
+    for (const encoderPolicy of ['automatic', 'hardware', 'software']) {
+      expect(TranscodeOptionsSchema.safeParse({ encoderPolicy }).success).toBe(true)
+      expect(() => assertLiveOptimizationEncoderPolicy(encoderPolicy)).not.toThrow()
+    }
+    const saved = JSON.parse('{"encoderPolicy":"compare"}')
+    expect(TranscodeOptionsSchema.safeParse(saved).success).toBe(false)
+    expect(() => assertLiveOptimizationEncoderPolicy(saved.encoderPolicy)).toThrow('Run a new optimization review')
+    expect(saved.encoderPolicy).toBe('compare')
   })
 
   it('explains unsupported targets using the same playback and encoder rules', () => {
@@ -78,4 +91,42 @@ describe('canonical FFmpeg encoder registry', () => {
     expect(ENCODER_PROBES.qsv_h265.ffmpegName).toBe('hevc_qsv')
     expect(getHardwareEncoder('Apple', 'av1')).toBeUndefined()
   })
+})
+
+describe('bounded OptimStream encoder-control combinations', () => {
+  it('keeps single IDs compatible and canonicalizes joined IDs', () => {
+    expect(parseMeasuredEncoderControl('lookahead-off')).toEqual(['lookahead-off'])
+    expect(canonicalMeasuredEncoderControl(['spatial-aq-on', 'lookahead-off'], 'nvenc_h265')).toBe('lookahead-off+spatial-aq-on')
+    expect(() => parseMeasuredEncoderControl('spatial-aq-on+lookahead-off', 'nvenc_h265')).toThrow('Non-canonical')
+    expect(() => parseMeasuredEncoderControl('lookahead-off+lookahead-off', 'nvenc_h265')).toThrow('Duplicate')
+    expect(() => parseMeasuredEncoderControl('multipass-qres+multipass-fullres', 'nvenc_h265')).toThrow('Conflicting')
+  })
+
+  it('enumerates only capability-verified singles and bounded subsets', () => {
+    expect(enumerateMeasuredEncoderControlCombinations('nvenc_h265', ['spatial-aq-on', 'lookahead-off', 'temporal-aq-off'])).toEqual([
+      'lookahead-off', 'lookahead-off+temporal-aq-off', 'lookahead-off+spatial-aq-on',
+      'temporal-aq-off', 'temporal-aq-off+spatial-aq-on', 'spatial-aq-on',
+    ])
+    expect(() => enumerateMeasuredEncoderControlCombinations('svt_av1', ['lookahead-off'])).toThrow('incompatible')
+    const nvenc = enumerateMeasuredEncoderControlCombinations('nvenc_h265', ['multipass-qres', 'multipass-fullres'], 2)
+    expect(nvenc).toEqual(['multipass-qres', 'multipass-fullres'])
+  })
+
+  it('applies every validated member of a joined control without pass-through', () => {
+    const args = ['-c:v', 'hevc_nvenc', 'output.mkv']
+    applyMeasuredEncoderControl(args, 'nvenc_h265', 'lookahead-off+spatial-aq-on')
+    expect(args).toEqual(['-c:v', 'hevc_nvenc', '-rc-lookahead', '0', '-spatial-aq', '1', 'output.mkv'])
+    expect(() => applyMeasuredEncoderControl(['output.mkv'], 'nvenc_h265', 'not-a-control' as never)).toThrow('Unsupported')
+  })
+})
+
+it('adds conditional NVENC knobs without scoring conflicting or unverified combinations', () => {
+  const args = ['ffmpeg', '-spatial-aq', '0', '-rc-lookahead', '0', 'test.mkv']
+  applyMeasuredEncoderControl(args, 'nvenc_av1', 'aq-12+lookahead-level-3')
+  expect(args).toEqual(['ffmpeg', '-spatial-aq', '1', '-rc-lookahead', '32', '-aq-strength', '12', '-lookahead_level', '3', 'test.mkv'])
+  expect(() => parseMeasuredEncoderControl('lookahead-off+lookahead-level-3', 'nvenc_h265')).toThrow('Conflicting')
+  expect(() => parseMeasuredEncoderControl('b-frames-0+b-refs-middle', 'nvenc_av1')).toThrow('Conflicting')
+  expect(() => parseMeasuredEncoderControl('weighted-prediction-on', 'svt_av1')).toThrow('incompatible')
+  expect(enumerateMeasuredEncoderControlCombinations('nvenc_av1', ['aq-4','gop-120','weighted-prediction-on'], 3))
+    .not.toContain('aq-4+gop-120+weighted-prediction-on')
 })

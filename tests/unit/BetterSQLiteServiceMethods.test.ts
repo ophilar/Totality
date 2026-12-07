@@ -713,10 +713,12 @@ describe('BetterSQLiteService — Media Items', () => {
   })
 
   it('getMediaItems filters by type', () => {
-    service.upsertMediaItem(makeMediaItem({ plex_id: 'm1', type: 'movie' }))
-    service.upsertMediaItem(makeMediaItem({ plex_id: 'e1', type: 'episode', series_title: 'Show' }))
+    const movieId = service.upsertMediaItem(makeMediaItem({ plex_id: 'm1', title: 'Filter target', type: 'movie' }))
+    const episodeId = service.upsertMediaItem(makeMediaItem({ plex_id: 'e1', type: 'episode', series_title: 'Show' }))
     const movies = service.getMediaItems({ type: 'movie' })
-    expect(movies.every((m: any) => m.type === 'movie')).toBe(true)
+    expect(movies).toContainEqual(expect.objectContaining({ id: movieId, title: 'Filter target' }))
+    expect(movies.some(movie => movie.id === episodeId)).toBe(false)
+    expect(movies.every(movie => movie.type === 'movie')).toBe(true)
   })
 
   it('sorts movies by numeric estimated savings with missing estimates last', () => {
@@ -1545,7 +1547,9 @@ describe('BetterSQLiteService — Notifications', () => {
       message: 'Something happened',
     })
     const notifications = service.getNotifications({})
-    expect(notifications.some((n: any) => n.title === 'Test Alert')).toBe(true)
+    expect(notifications).toContainEqual(expect.objectContaining({
+      type: 'info', title: 'Test Alert', message: 'Something happened',
+    }))
   })
 
   it('markNotificationsRead updates is_read', () => {

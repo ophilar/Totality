@@ -1,3 +1,4 @@
+import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { describe, expect, it } from 'vitest'
 import { OUTPUT_HANDLING_CHOICES } from '../../src/renderer/src/components/library/transcoding/OutputHandlingSelection'
 import { OPTIMIZATION_METHODS } from '../../src/renderer/src/components/library/transcoding/OptimizationMethodSelection'
@@ -266,6 +267,22 @@ describe('optimization UI contract', () => {
     expect(markup).toContain('Not measured')
     expect(markup).not.toContain('sample_required')
   })
+
+  it('does not offer queue admission for a compatible review rejected by measurement', () => {
+    const item = { label: 'Test clip', compatible: true, decisionStatus: 'quality_threshold_unmet', reason: 'No measured candidate meets the selected quality requirement' }
+    const disabled = !isOptimizationReviewQueueable(item)
+    const row = renderToStaticMarkup(React.createElement(OptimizationReviewItem, { item, targetSelected: true }))
+    const footer = renderToStaticMarkup(React.createElement(OptimizationDialogFooter, { primaryAction: {
+      label: 'Start optimization', onClick: () => undefined, disabled,
+    } }))
+    expect(row).toContain(item.reason)
+    expect(row).toContain('Quality threshold not met')
+    expect(row).not.toContain('Not compatible')
+    expect(footer).toMatch(/<button[^>]+disabled[^>]*>Start optimization/)
+    expect(isOptimizationReviewQueueable({ compatible: true, decisionStatus: 'no_positive_savings' })).toBe(false)
+    expect(isOptimizationReviewQueueable({ compatible: true, decisionStatus: 'sample_required' })).toBe(true)
+  })
+
 
   it('shows the actual planned audio stream choices even for a blocked video measurement', () => {
     const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {

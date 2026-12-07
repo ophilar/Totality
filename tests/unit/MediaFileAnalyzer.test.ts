@@ -3,7 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockSpawn = vi.hoisted(() => vi.fn())
 
-vi.mock('child_process', () => ({
+vi.mock('child_process', async importOriginal => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
   spawn: mockSpawn,
 }))
 vi.mock('crypto', () => ({

@@ -1,0 +1,117 @@
+# OptimStream stopping contract
+
+OptimStream must distinguish **search completion** from **optimality**.
+
+`decideOptimizationStopping` is the shared decision contract:
+
+- `catalogue-exhausted`: every coordinate in the pinned, legal catalogue has
+  resolved evidence. This is complete coverage, not a proof of a global optimum.
+- `operational-budget` / `no-probe-fits-remaining-budget`: the run stopped for
+  measurement economics. The best observed candidate remains provisional.
+- `unresolved-measurements`: the catalogue still contains coordinates without
+  resolved evidence. No convergence claim is made.
+- `near-optimal-certified`: permitted only when the caller supplies a calibrated
+  upper bound on the remaining optimality gap and an explicit tolerance. The
+  current VMAF v1 quality contract has no such calibrated bound, so this branch
+  is intentionally not enabled for ordinary OS runs.
+
+The contract never turns a plateau, a fixed probe count, or an observed frontier
+into a fabricated certificate. Search reports must carry both the stopping
+reason and `optimalityCertified`; consumers must not present catalogue or budget
+termination as “best possible.” Quality remains the primary objective, followed
+by source-size-constrained savings and encode effort. A later calibrated model
+may provide the bound without changing the search or GPU-first capability
+selection.
+
+## Offline replay evidence
+
+The existing Paris observations can compare stopping policies using
+`scripts/optimization-replay.mjs`. Replay is evidence about recorded points only:
+it must not claim an unmeasured candidate was evaluated or that a replayed policy
+proved the global optimum. A cost-aware replay can report the first point at
+which the recorded best was found, total recorded encode/probe-wall cost, and
+whether the pinned catalogue was fully covered. It must retain the distinction
+between `near-optimal-certified` and operational termination.
+
+Paris read-only replay of the recorded observation sequence: operator stop,
+225 attempts, 212 resolved out of 282,052 coordinates (281,840 unscored).
+The best recorded feasible p5 (94.83, HEVC CQ22) first appeared at resolved
+observation 196. That hindsight cannot certify a decision at observation 196.
+
+CLI coverage output and the desktop search terminal event now use the same
+classifier for terminal evidence. Neither feeds a predictive bound. Probe-wall
+history can support operational budget admission but does not establish the
+cost of giving up unmeasured quality improvement. A future global bound must
+cover the entire unresolved feasible catalogue, including unseen families:
+50 independent 1% marginal improvement risks combine to about 39.5%, not 1%.
+
+The existing GP acquisition model now reports its selected probe's estimated
+VMAF p5, sampled video bytes per second, and wall-clock measurement cost. It
+marks whether the full categorical combination was observed and always marks
+these outputs unvalidated. These are marginal estimates, not a joint bound.
+Untimed/coverage-only selections and warm-start replays do not supply forecasts.
+
+Static Paris replay fit on the first 104 complete scored observations and
+evaluated on the next 104 using the recorded coordinate range. All 104 held-out
+settings had unseen categorical combinations. MAE: 1.264 VMAF p5 points,
+64,094 bytes/s and 832 ms probe wall time. This is same-title temporal
+validation, not held-out title or scene calibration; adaptive stopping remains
+disabled. The point estimates do not authorize output or change proposal order.
+
+Reproduce the Paris diagnostic without FFmpeg:
+`node scripts/optimstream-forecast-replay.mjs <result.json> <trace.jsonl>`.
+
+## Next calibration capture (not authorized by a readiness marker)
+
+* Pin two non-overlapping three-second windows per title (B5, Lower Decks,
+  Kiki), near 25% and 75% of runtime. Inspect the actual frames before freezing
+  the starts: avoid credits, black frames and cuts within windows; use distinct
+  visual complexity. Store exact starts, frame rate and source fingerprint; run
+  each scene separately so p5 and byte rates are scene-level, not averaged.
+* Freeze the same small coordinate subset for both scenes before inspecting any
+  outcomes. Take two separated legal quality coordinates per available hardware
+  encoder from runtime capabilities, so capture work is proportional to verified
+  hardware and does not assume a codec is present. Keep depth, metric basis,
+  sample duration and measuring host fixed within a comparison. Record exclusions.
+* Run all six captures serially, measurement-only, with an explicit timeout and
+  stdout/stderr persisted independently. Treat deadline survivors as censored
+  wall costs, not completed rows. No output option, and never replace a source.
+* Rotate held-out title across the three titles. Train on both scenes from the
+  other two titles only, leave both held-out scenes untouched, and report errors
+  and feasibility misses by title, scene and hardware/control support. Separate
+  outcome prediction from bound calibration; three titles cannot substantiate a
+  long-tail joint error guarantee.
+
+Canonical CLI pins positions and points through
+`--measure-file <absolute> --benchmark-capture <plan.json> --timeout-seconds N`.
+Use `{"metric":"v1","positions":[0.25],"durationSeconds":3,"points":[...]}`,
+with one position per capture. To specify an exact unclamped scene start
+`s`, set its position to `(s + 1.5) / sourceDurationSeconds`.
+V1 capture uses the ordinary automatic SDR/HDR metric route and the runtime
+catalogue, including legal explicit bit depth and encoder control keys.
+`"metric":"legacy-audit"` is separate and remains native 8-bit SDR only:
+legacy plans must now name it explicitly. Do not use the old scratch
+no-deadline launcher, mix metric bases, or calibrate v1 on legacy measurements.
+
+For one explicit starting setting followed by normal adaptive measurement,
+use `--measure-file <source> --first-probe <point.json> --timeout-seconds N`.
+The JSON is a single coordinate in the same schema as one v1 capture point.
+The run verifies the coordinate against the live hardware catalogue and
+measures it fresh on the current source and normal search windows. Prior
+observations are not loaded into this run. It requires positive sampled size
+ceiling evidence, and cannot be combined with capture, software, or export.
+
+Every file measurement binds its report to full source SHA-256 and byte
+count. The measurement scope additionally captures windows, metric, tool and
+hardware evidence; adding source reporting does not change existing cache
+keys. A copied original can have the same byte digest without having the same
+path. Historical reports without a digest stay unbound; a matching title,
+byte count, timestamp or score is not proof of source identity.
+
+## Windows device availability recovery (2026-12-06)
+
+On measurement host the first pinned B5 capture found no verified hardware. A direct synthetic A/B confirmed that DirectX adapter 0 is Intel and cannot frame-produce NVENC, while adapter 1 is NVIDIA and produced AV1. A fresh capability-service run in the same Windows desktop session found NVENC AV1/H.264/HEVC; QSV still failed its live probe. The old service persisted a matching software-only snapshot and could then skip the re-probe after a transient all-device failure.
+
+When mapped GPUs exist, the app and CLI now neither persist nor reuse a snapshot with zero verified hardware encoders. Nonempty verified snapshots still reuse the same environment fingerprint; hardware changes do not rewrite previous scored observations. The in-process lifetime and explicit refresh controls are unchanged. This handles recovery from all-device unavailability; it does not reinterpret a failed QSV admission as success.
+
+Offline regression covers an all-device failure, a matching old software-only record, subsequent NVENC recovery, and reuse of the repaired snapshot. This is separate from calibrated stopping: no capture profile is activated and no cutoff or readiness marker is inferred.

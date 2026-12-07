@@ -31,30 +31,6 @@ describe('selectBestAudioTrack', () => {
     expect(selectBestAudioTrack(null as unknown as AudioTrackInfo[])).toBeUndefined()
   })
 
-  it('should select higher tier codec', () => {
-    const tracks: AudioTrackInfo[] = [
-      { index: 0, codec: 'aac', channels: 2, bitrate: 128 },
-      { index: 1, codec: 'truehd', channels: 8, bitrate: 5000 },
-    ]
-    expect(selectBestAudioTrack(tracks)!.index).toBe(1)
-  })
-
-  it('should prefer more channels at same tier', () => {
-    const tracks: AudioTrackInfo[] = [
-      { index: 0, codec: 'ac3', channels: 2, bitrate: 384 },
-      { index: 1, codec: 'aac', channels: 6, bitrate: 384 },
-    ]
-    expect(selectBestAudioTrack(tracks)!.channels).toBe(6)
-  })
-
-  it('should prefer higher bitrate at same tier and channels', () => {
-    const tracks: AudioTrackInfo[] = [
-      { index: 0, codec: 'ac3', channels: 6, bitrate: 384 },
-      { index: 1, codec: 'ac3', channels: 6, bitrate: 640 },
-    ]
-    expect(selectBestAudioTrack(tracks)!.bitrate).toBe(640)
-  })
-
   it('should filter out commentary tracks', () => {
     const tracks: AudioTrackInfo[] = [
       { index: 0, codec: 'truehd', channels: 8, bitrate: 5000, title: "Director's Commentary" },

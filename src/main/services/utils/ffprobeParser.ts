@@ -1,9 +1,9 @@
 import type { AnalyzedAudioStream, AnalyzedSubtitleStream, AnalyzedVideoStream, EmbeddedMetadataTags, FileAnalysisResult } from '../MediaFileAnalyzer'
 import { hasObjectAudio } from '../MediaNormalizer'
-import { detectHdrFormat, estimateAudioBitrate, extractBitDepth, parseFrameRate } from './ffprobeMetadata'
+import { detectHdrFormat, estimateAudioBitrate, extractBitDepth, findDolbyVisionSideData, parseFrameRate, type FFprobeMetadata } from './ffprobeMetadata'
 
 // FFprobe JSON output types
-interface FFprobeStream {
+interface FFprobeStream extends FFprobeMetadata {
   index: number
   codec_name?: string
   codec_long_name?: string
@@ -14,15 +14,8 @@ interface FFprobeStream {
   height?: number
   coded_width?: number
   coded_height?: number
-  pix_fmt?: string
-  color_space?: string
-  color_transfer?: string
-  color_primaries?: string
   field_order?: string
-  r_frame_rate?: string
-  avg_frame_rate?: string
   bit_rate?: string
-  bits_per_raw_sample?: string
   sample_rate?: string
   channels?: number
   channel_layout?: string
@@ -80,9 +73,12 @@ export interface FFprobeOutput {
   format: FFprobeFormat
 }
 
+export const FFPROBE_METADATA_VERSION = 1
+
 export function parseFFprobeOutput(filePath: string, output: FFprobeOutput, log?: (message: string) => void): FileAnalysisResult {
   const result: FileAnalysisResult = {
     success: true,
+    metadataProbeVersion: FFPROBE_METADATA_VERSION,
     filePath,
     audioTracks: [],
     subtitleTracks: [],
@@ -268,7 +264,7 @@ function parseVideoStream(stream: FFprobeStream, durationMs?: number, log?: (mes
   const frameRate = parseFrameRate(stream.avg_frame_rate || stream.r_frame_rate)
   const bitDepth = extractBitDepth(stream)
   const hdrFormat = detectHdrFormat(stream)
-  const dvProfile = stream.side_data_list?.find(sideData => sideData.side_data_type.toLowerCase().includes('dolby vision'))?.dv_profile
+  const dvProfile = findDolbyVisionSideData(stream.side_data_list)?.dv_profile
   const dolbyVisionProfile = typeof dvProfile === 'number' ? dvProfile : typeof dvProfile === 'string' && /^\d+$/.test(dvProfile) ? Number(dvProfile) : undefined
 
   return {
@@ -283,6 +279,7 @@ function parseVideoStream(stream: FFprobeStream, durationMs?: number, log?: (mes
     frameRate,
     bitDepth,
     pixelFormat: stream.pix_fmt,
+    colorRange: stream.color_range,
     colorSpace: stream.color_space,
     colorTransfer: stream.color_transfer,
     colorPrimaries: stream.color_primaries,

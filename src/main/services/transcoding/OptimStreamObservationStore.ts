@@ -1,0 +1,270 @@
+import { createHash } from 'node:crypto'
+import { mkdir, readFile } from 'node:fs/promises'
+import Database from 'better-sqlite3'
+import path from 'node:path'
+
+import { candidateEncodingKey, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import type { FileAnalysisResult } from '../MediaFileAnalyzer'
+import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
+
+/** The durable observation deliberately has no source/sample path.  Paths are
+ * run-local implementation details and must never become a cache identity. */
+export type CachedOptimStreamCandidate = Omit<MeasuredCandidate, 'samplePaths'>
+
+export interface OptimStreamWarmSource {
+  sourceSha256: string
+  compatibility: string
+  // The source's available video bytes per second, after retaining other streams.
+  maximumVideoRate: number
+}
+
+export function optimStreamWarmSource(sourceSha256: string | undefined, video: NonNullable<FileAnalysisResult['video']>,
+  context: readonly unknown[], maximumVideoRate: number | undefined): OptimStreamWarmSource | undefined {
+  if (!sourceSha256 || !SHA256.test(sourceSha256) || !isFinitePositive(maximumVideoRate)) return undefined
+  const { codec, bitDepth, width, height, frameRate, colorSpace, colorTransfer, colorPrimaries, colorRange } = video
+  return { sourceSha256, compatibility: createHash('sha256')
+    .update(JSON.stringify([context, codec, bitDepth, width, height, frameRate, colorSpace, colorTransfer, colorPrimaries, colorRange]))
+    .digest('hex'), maximumVideoRate }
+}
+
+export interface OptimStreamObservation {
+  candidate: CachedOptimStreamCandidate
+  /** Wall time of the positive probe, for diagnostics only. */
+  probeWallMs: number
+  /** Measurement identity of the actual FFmpeg command, independent of the search catalogue. */
+  commandFingerprint?: string
+  warmSource?: OptimStreamWarmSource
+}
+
+export interface OptimStreamObservationStoreOptions {
+  /** Per identity bound.  A bounded file is preferable to an unbounded history. */
+  maxEntries?: number
+  maxBytes?: number
+}
+
+export const OPTIM_STREAM_OBSERVATION_STORE_VERSION = 1
+
+interface PersistedObservationFile {
+  version: typeof OPTIM_STREAM_OBSERVATION_STORE_VERSION
+  identity: string
+  observations: OptimStreamObservation[]
+}
+
+const DEFAULT_MAX_ENTRIES = 256
+const DEFAULT_MAX_BYTES = 5 * 1024 * 1024
+const SHA256 = /^[a-f0-9]{64}$/
+
+const isFiniteNonnegative = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
+const isFinitePositive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
+const isString = (value: unknown): value is string => typeof value === 'string'
+
+function identityPath(directory: string, identity: string): string {
+  return path.join(directory, `observations-${identity}.json`)
+}
+
+function assertIdentity(identity: string): void {
+  if (!SHA256.test(identity)) throw new Error('OptimStream observation identity must be a lowercase SHA-256 digest')
+}
+
+function validMetricBasis(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object') return false
+  const basis = value as Record<string, unknown>
+  return isString(basis.model) && isString(basis.domain) && isFinitePositive(basis.vmafMaximum) &&
+    isString(basis.qualityContract)
+}
+
+function validateCandidate(value: unknown): value is CachedOptimStreamCandidate {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const candidate = value as Record<string, unknown>
+  // Reject rather than silently persisting a path accidentally added by a caller.
+  if ('samplePaths' in candidate || Object.keys(candidate).some(key => /(?:^|)(?:source|sample).*path/i.test(key))) return false
+  if (!isString(candidate.encoder) || !candidate.encoder ||
+      (candidate.gpuId !== undefined && !isString(candidate.gpuId)) ||
+      !isString(candidate.preset) || !candidate.preset || !Number.isFinite(candidate.quality) ||
+      !isFinitePositive(candidate.outputBytes) || !isFinitePositive(candidate.sampledDurationSeconds) ||
+      !isFiniteNonnegative(candidate.vmafMean) || candidate.vmafMean > 100 ||
+      !isFiniteNonnegative(candidate.vmafP5) || candidate.vmafP5 > 100 ||
+      !isFiniteNonnegative(candidate.cambiMean) || !validMetricBasis(candidate.metricBasis)) return false
+  if (candidate.measuredBitDepth !== undefined && candidate.measuredBitDepth !== 8 && candidate.measuredBitDepth !== 10) return false
+  if (candidate.measuredRateControlMode !== undefined && candidate.measuredRateControlMode !== 'nvenc-hevc-constqp') return false
+  if (candidate.measuredEncoderControl !== undefined) {
+    if (!isString(candidate.measuredEncoderControl) || candidate.measuredRateControlMode !== undefined) return false
+    try { parseMeasuredEncoderControl(candidate.measuredEncoderControl, candidate.encoder) } catch { return false }
+  }
+  if (candidate.encodingDurationMs !== undefined && !isFiniteNonnegative(candidate.encodingDurationMs)) return false
+  if (candidate.sourceSelfVmaf !== undefined && (!isFiniteNonnegative(candidate.sourceSelfVmaf) || candidate.sourceSelfVmaf > 100)) return false
+  if (candidate.sourceCambiMean !== undefined && !isFiniteNonnegative(candidate.sourceCambiMean)) return false
+  if (candidate.playbackBlockers !== undefined && (!Array.isArray(candidate.playbackBlockers) || candidate.playbackBlockers.length !== 0)) return false
+  if (candidate.qualityRejectedReason !== undefined || candidate.incompleteMeasurement !== false) return false
+  if (candidate.sampleResponseFingerprint !== undefined && !isString(candidate.sampleResponseFingerprint)) return false
+  if (candidate.searchSummary !== undefined) {
+    const summary = candidate.searchSummary as Record<string, unknown>
+    const measuredCount = summary?.measuredCount
+    const maximumCandidates = summary?.maximumCandidates
+    if (!summary || !Number.isInteger(measuredCount) || (measuredCount as number) < 0 ||
+        !Number.isInteger(maximumCandidates) || (maximumCandidates as number) < 0 || typeof summary.budgetReached !== 'boolean') return false
+  }
+  return true
+}
+
+function validateObservation(value: unknown): value is OptimStreamObservation {
+  if (!value || typeof value !== 'object') return false
+  const observation = value as Record<string, unknown>
+  const source = observation.warmSource as Partial<OptimStreamWarmSource> | undefined
+  if (source !== undefined && (!source || !isString(source.sourceSha256) || !SHA256.test(source.sourceSha256) ||
+      !isString(source.compatibility) || !SHA256.test(source.compatibility) || !isFinitePositive(source.maximumVideoRate))) return false
+  return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
+    (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
+}
+
+function encode(file: PersistedObservationFile): Buffer {
+  return Buffer.from(JSON.stringify(file) + '\n', 'utf8')
+}
+
+function trimToBounds(identity: string, input: readonly OptimStreamObservation[], maxEntries: number, maxBytes: number): OptimStreamObservation[] {
+  const observations = [...input].slice(-maxEntries)
+  while (observations.length && encode({ version: OPTIM_STREAM_OBSERVATION_STORE_VERSION, identity, observations }).byteLength > maxBytes) observations.shift()
+  return observations
+}
+
+function decode(value: unknown, identity: string): OptimStreamObservation[] | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const file = value as Partial<PersistedObservationFile>
+  if (file.version !== OPTIM_STREAM_OBSERVATION_STORE_VERSION || file.identity !== identity || !Array.isArray(file.observations)) return undefined
+  const observations = file.observations.filter(validateObservation)
+  return observations.length === file.observations.length ? observations : undefined
+}
+
+export function createOptimStreamObservationStore(directory: string, options: OptimStreamObservationStoreOptions = {}) {
+  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
+  if (!Number.isInteger(maxEntries) || maxEntries < 1 || !Number.isInteger(maxBytes) || maxBytes < 1024) throw new Error('Invalid OptimStream observation cache bounds')
+
+  const withDatabase = async <T>(run: (db: Database.Database) => T): Promise<T> => {
+    await mkdir(directory, { recursive: true })
+    const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'), { timeout: 1000 })
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS observations (
+        seq INTEGER PRIMARY KEY,
+        identity TEXT NOT NULL,
+        candidate_key TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        UNIQUE (identity, candidate_key)
+      );
+      CREATE INDEX IF NOT EXISTS observations_by_identity ON observations (identity, seq);
+      CREATE INDEX IF NOT EXISTS observations_warm_compatibility ON observations
+        (json_extract(payload, '$.warmSource.compatibility'), seq);`)
+      return run(db)
+    } finally {
+      db.close()
+    }
+  }
+
+  const select = (db: Database.Database, identity: string): OptimStreamObservation[] => {
+    const rows = db.prepare<[string], { payload: string }>(
+      'SELECT payload FROM observations WHERE identity = ? ORDER BY seq',
+    ).all(identity)
+    return rows.map(row => {
+      const observation: unknown = JSON.parse(row.payload)
+      if (!validateObservation(observation)) throw new Error('Invalid stored OptimStream observation')
+      return observation
+    })
+  }
+
+  const readPrevious = async (identity: string): Promise<OptimStreamObservation[]> => {
+    try {
+      const decoded = decode(JSON.parse(await readFile(identityPath(directory, identity), 'utf8')), identity)
+      if (!decoded) throw new Error('Invalid OptimStream observation content')
+      return decoded
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw new Error('Could not load existing OptimStream observations', { cause: error })
+    }
+  }
+
+  const merge = (db: Database.Database, identity: string, initial: readonly OptimStreamObservation[],
+    updates: readonly OptimStreamObservation[]): OptimStreamObservation[] => db.transaction(() => {
+    const existing = select(db, identity)
+    const byKey = new Map((existing.length ? existing : initial).map(item => [candidateEncodingKey(item.candidate), item]))
+    const updatedKeys = new Set<string>()
+    for (const item of updates) {
+      const key = candidateEncodingKey(item.candidate)
+      if (!validateObservation(item) || !trimToBounds(identity, [item], 1, maxBytes).length) {
+        throw new Error('Invalid or oversized OptimStream observation')
+      }
+      byKey.delete(key)
+      byKey.set(key, item)
+      updatedKeys.add(key)
+    }
+    const bounded = trimToBounds(identity, [...byKey.values()], maxEntries, maxBytes)
+    const deleteRow = db.prepare('DELETE FROM observations WHERE identity = ? AND candidate_key = ?')
+    const insert = db.prepare('INSERT INTO observations (identity, candidate_key, payload) VALUES (?, ?, ?)')
+    const existingKeys = new Set(existing.map(item => candidateEncodingKey(item.candidate)))
+    const boundedKeys = new Set(bounded.map(item => candidateEncodingKey(item.candidate)))
+    for (const key of existingKeys) if (!boundedKeys.has(key) || updatedKeys.has(key)) deleteRow.run(identity, key)
+    for (const item of bounded) {
+      const key = candidateEncodingKey(item.candidate)
+      if (!existingKeys.has(key) || updatedKeys.has(key)) insert.run(identity, key, JSON.stringify(item))
+    }
+    return bounded
+  }).immediate()
+
+  const read = async (identity: string): Promise<OptimStreamObservation[]> => {
+    assertIdentity(identity)
+    const current = await withDatabase(db => select(db, identity))
+    if (current.length) return trimToBounds(identity, current, maxEntries, maxBytes)
+    // Preserve measurement evidence already gathered in the JSON store.
+    const previous = await readPrevious(identity)
+    return previous.length ? withDatabase(db => merge(db, identity, previous, [])) : current
+  }
+
+  const upsert = async (identity: string, observation: OptimStreamObservation): Promise<OptimStreamObservation[]> => {
+    assertIdentity(identity)
+    // SQLite is authoritative once this identity has migrated. The historical
+    // file is migration input only and cannot block subsequent writes.
+    const current = await withDatabase(db => {
+      const migrated = db.prepare('SELECT 1 FROM observations WHERE identity = ? LIMIT 1').get(identity)
+      return migrated ? merge(db, identity, [], [observation]) : undefined
+    })
+    if (current !== undefined) return current
+    const previous = await readPrevious(identity)
+    return withDatabase(db => merge(db, identity, previous, [observation]))
+  }
+
+  const readWarmStarts = (source: OptimStreamWarmSource) => withDatabase(db => {
+    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number },
+      { payload: string }>(`
+      WITH compatible AS (
+        SELECT seq, payload,
+          json_extract(payload, '$.warmSource.maximumVideoRate') AS prior_rate,
+          json_extract(payload, '$.candidate.outputBytes') * 1.0 /
+            json_extract(payload, '$.candidate.sampledDurationSeconds') AS measured_rate
+        FROM observations
+        WHERE json_extract(payload, '$.warmSource.compatibility') = @compatibility
+          AND json_extract(payload, '$.warmSource.sourceSha256') <> @sourceSha256
+          AND json_extract(payload, '$.candidate.gpuId') IS NOT NULL
+      )
+      SELECT payload FROM compatible WHERE measured_rate <= prior_rate
+      ORDER BY max(prior_rate / @rate, @rate / prior_rate),
+        json_extract(payload, '$.candidate.vmafP5') DESC,
+        json_extract(payload, '$.candidate.vmafMean') DESC,
+        measured_rate, json_extract(payload, '$.probeWallMs'), seq DESC LIMIT @limit`)
+      .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
+        rate: source.maximumVideoRate, limit: maxEntries })
+    const ranked = rows.map(({ payload }) => {
+      const value: unknown = JSON.parse(payload)
+      if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream warm-start evidence')
+      return value
+    })
+    const seen = new Set<string>()
+    return ranked.flatMap(observation => {
+      const candidateKey = candidateEncodingKey(observation.candidate)
+      if (seen.has(candidateKey)) return []
+      seen.add(candidateKey)
+      return [{ candidateKey, probeWallMs: observation.probeWallMs }]
+    })
+  })
+
+  return { read, upsert, readWarmStarts }
+}

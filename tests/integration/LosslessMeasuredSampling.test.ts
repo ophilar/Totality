@@ -3,12 +3,13 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildMeasuredCandidateArgs } from '@main/services/MeasuredOptimizationService'
+import { TranscodingService, type TranscodeProgress } from '@main/services/TranscodingService'
+import { buildMeasuredCandidateArgs, ChildProcessMeasurementRunner } from '@main/services/MeasuredOptimizationService'
 
-const toolsAvailable = ['ffmpeg', 'ffprobe'].every(binary => spawnSync(binary, ['-version'], { stdio: 'ignore' }).status === 0)
+const toolsAvailable = ['ffmpeg', 'ffprobe'].every(binary => spawnSync(binary, ['-version'], { stdio: 'ignore', timeout: 5000, killSignal: 'SIGKILL' }).status === 0)
 
 function run(binary: string, args: string[]): string {
-  const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024 })
+  const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 })
   if (result.status !== 0) throw result.error ?? new Error(result.stderr)
   return result.stdout + result.stderr
 }
@@ -21,6 +22,32 @@ function decodedTimestamps(filePath: string): number[] {
 }
 
 describe.skipIf(!toolsAvailable)('direct-source measured video sampling (real FFmpeg)', () => {
+  it('stops a live FFmpeg probe at its deadline instead of returning a score', async () => {
+    const signal = AbortSignal.timeout(750)
+    const runner = new ChildProcessMeasurementRunner()
+    await expect(runner.run('ffmpeg', [
+      '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc2=size=96x72:rate=12', '-f', 'null', '-',
+    ], signal)).rejects.toMatchObject({ name: 'TimeoutError' })
+    await expect(runner.run('ffmpeg', ['-version'], AbortSignal.timeout(5_000))).resolves.toMatch(/^ffmpeg version/)
+  })
+
+  it('drives desktop encode progress from real FFmpeg and observes cancellation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'totality-desktop-process-'))
+    try {
+      const service = new TranscodingService()
+      const progress: TranscodeProgress[] = []
+      const encode = (duration: string, signal: AbortSignal) => service['runFFmpeg']('-', join(dir, 'output.mkv'),
+        { summary: 'generated clip', ffmpegArgs: ['-y', '-v', 'error', '-re', '-f', 'lavfi',
+          '-i', 'testsrc2=size=96x72:rate=12', '-t', duration, '-c:v', 'ffv1', '<output>'] },
+        {}, entry => progress.push(entry), signal, Number(duration) * 1000)
+      await expect(encode('1', AbortSignal.timeout(6_000))).resolves.toBe(true)
+      expect(progress.some(entry => entry.status === 'encoding' && entry.percent > 0)).toBe(true)
+      await expect(encode('60', AbortSignal.timeout(800))).resolves.toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('preserves the final frame of a 30-second 23.976 fps window', () => {
     const dir = mkdtempSync(join(tmpdir(), 'totality-sample-boundary-'))
     try {
@@ -61,7 +88,7 @@ describe.skipIf(!toolsAvailable)('direct-source measured video sampling (real FF
         '-f', 'lavfi', '-i', 'testsrc2=size=160x96:rate=24000/1001:duration=5',
         '-f', 'lavfi', '-i', 'sine=frequency=550:sample_rate=48000:duration=5',
         ...(vfr ? ['-vf', 'select=not(eq(mod(n\\,7)\\,0))'] : []),
-        '-fps_mode', 'passthrough', '-enc_time_base:v:0', 'filter',
+        '-fps_mode', 'passthrough', '-enc_time_base:v:0', '1:24000',
         '-c:v', 'mpeg4', '-bf', '2', '-g', '24', '-q:v', '4',
         '-c:a', 'aac', '-shortest', input,
       ])
@@ -69,7 +96,7 @@ describe.skipIf(!toolsAvailable)('direct-source measured video sampling (real FF
       run('ffmpeg', buildMeasuredCandidateArgs([
         '-y', '-v', 'error', '-i', '<input>', '-fps_mode', 'passthrough',
         '-map', '0:v:0', '-map', '0:a:0',
-        '-c:v', 'mpeg4', '-q:v', '4', '-c:a', 'copy', '<output>',
+        '-c:v', 'ffv1', '-threads', '1', '-c:a', 'copy', '<output>',
       ], input, candidate, window))
       const reference = run('ffmpeg', [
         '-hide_banner', '-nostats', '-v', 'info',
