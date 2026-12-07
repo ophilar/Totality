@@ -13,8 +13,8 @@ describe('optimization metric eligibility', () => {
     [sdr, 'sdr', 'vmaf_v1.0.16_3d0h'],
     [{ ...sdr, pixelFormat: 'yuv420p10le' }, 'sdr', 'vmaf_v1.0.16_3d0h'],
     [hdr, 'hdr10', 'hdr_vmaf_v1.1.8_3d0h'],
-  ] as const)('returns only an uncalibrated route for %o', (frame, domain, model) => {
-    const metricBasis = { domain, model, vmafMaximum: 100, qualityContract: 'uncalibrated' }
+  ] as const)('returns the official model route for %o', (frame, domain, model) => {
+    const metricBasis = { domain, model, vmafMaximum: 100, qualityContract: model.startsWith('hdr_') ? 'uncalibrated' : 'calibrated' }
     expect(assessOptimizationMetricBasis(frame)).toEqual({ status: 'supported', metricBasis })
     expect(resolveOptimizationMetricBasis(frame)).toEqual(metricBasis)
   })

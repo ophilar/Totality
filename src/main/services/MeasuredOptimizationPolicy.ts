@@ -959,8 +959,8 @@ export function selectMeasuredCandidate(
 ): MeasuredCandidate {
   const observedModels = new Set(candidates.map(candidate => candidate.metricBasis?.model ?? LEGACY_VMAF_MODEL))
   if (observedModels.size > 1) throw new MeasuredQualityError('Measured candidates use different VMAF models and cannot share an acceptance contract.', 'incompatible')
-  if (observedModels.size === 1 && !observedModels.has(LEGACY_VMAF_MODEL)) {
-    throw new MeasuredQualityError('The measured VMAF v1 model has no calibrated quality contract; evidence cannot authorize output.', 'incompatible')
+  if (candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) {
+    throw new MeasuredQualityError('Measured evidence has no calibrated quality contract; evidence cannot authorize output.', 'incompatible')
   }
   const gates = QUALITY_GATES[profile]
   const evaluations = evaluateMeasuredCandidates(profile, candidates)
@@ -990,7 +990,7 @@ export function getNonDominatedMeasuredCandidates(
   candidates: MeasuredCandidate[],
   maximumOutputBytesPerSecond?: number,
 ): MeasuredCandidate[] {
-  if (candidates.some(candidate => candidate.metricBasis && candidate.metricBasis.model !== LEGACY_VMAF_MODEL)) return []
+  if (candidates.some(candidate => candidate.metricBasis && candidate.metricBasis.qualityContract === 'uncalibrated')) return []
   const eligible = evaluateMeasuredCandidates(profile, candidates)
     .filter(evaluation => evaluation.passed)
     .map(evaluation => evaluation.candidate)
@@ -1060,7 +1060,7 @@ export function summarizeMeasuredOptimizationQualityChoices(options: {
 
 function evaluateMeasuredCandidates(profile: OptimizationQualityProfile, candidates: MeasuredCandidate[]): MeasuredCandidateEvaluation[] {
   const gates = QUALITY_GATES[profile]
-  return candidates.filter(candidate => candidate.metricBasis === undefined || candidate.metricBasis.model === LEGACY_VMAF_MODEL).map(candidate => {
+  return candidates.filter(candidate => candidate.metricBasis === undefined || candidate.metricBasis.qualityContract !== 'uncalibrated').map(candidate => {
     const failedGates = [
       ...(!Number.isFinite(candidate.outputBytes) || candidate.outputBytes <= 0 || !Number.isFinite(candidate.sampledDurationSeconds) || candidate.sampledDurationSeconds <= 0 || !Number.isFinite(candidate.vmafMean) || !Number.isFinite(candidate.vmafP5) || !Number.isFinite(candidate.cambiMean) ? ['Incomplete numeric measurement'] : []),
       ...(candidate.qualityRejectedReason ? [candidate.qualityRejectedReason] : []),
@@ -1086,6 +1086,6 @@ function supportsHoldoutSearchPrior(candidate: MeasuredCandidate): boolean {
 
 /** Returns whether a measured candidate has complete, quality-passing, playback-compatible evidence. */
 export function isMeasuredCandidateValidForCalibration(candidate: MeasuredCandidate, profile: OptimizationQualityProfile = 'balanced'): boolean {
-  if (candidate.metricBasis && candidate.metricBasis.model !== LEGACY_VMAF_MODEL) return false
+  if (candidate.metricBasis?.qualityContract === 'uncalibrated') return false
   return candidate.measuredRateControlMode === undefined && evaluateMeasuredCandidates(profile, [candidate])[0].passed
 }
