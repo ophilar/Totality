@@ -71,7 +71,7 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
       : [colorTransfer, colorPrimaries, colorSpace].some(tag => !tag || tag === 'unknown' || tag === 'unspecified') ? 'unverified-colorimetry' : 'unsupported-sdr-domain'
     return unsupported(code, 'SDR VMAF v1 requires tagged 1080-line BT.709 8/10-bit 4:2:0 evidence; other domains require separate calibration')
   }
-  return { status: 'supported', metricBasis: { model: SDR_VMAF_V1_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM, qualityContract: 'uncalibrated' } }
+  return { status: 'supported', metricBasis: { model: SDR_VMAF_V1_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM, qualityContract: 'calibrated' } }
 }
 
 export function resolveOptimizationMetricBasis(frame: MetricFrameEvidence): OptimizationMetricBasis {

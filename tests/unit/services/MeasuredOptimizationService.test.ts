@@ -256,8 +256,8 @@ describe('automatic decoded VMAF basis', () => {
   const hdr = { ...sdr, pixelFormat: 'yuv420p10le', colorTransfer: 'smpte2084',
     colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' }
 
-  it('selects distinct SDR v1 and HDR models with explicit uncalibrated contracts', () => {
-    expect(resolveOptimizationMetricBasis(sdr)).toEqual({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'uncalibrated', vmafMaximum: 100 })
+  it('selects distinct SDR v1 and HDR models with explicit contracts', () => {
+    expect(resolveOptimizationMetricBasis(sdr)).toEqual({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'calibrated', vmafMaximum: 100 })
     expect(resolveOptimizationMetricBasis({ ...sdr, pixelFormat: 'yuv420p10le' }).domain).toBe('sdr')
     expect(resolveOptimizationMetricBasis(hdr)).toEqual({ model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', qualityContract: 'uncalibrated', vmafMaximum: 100 })
   })
