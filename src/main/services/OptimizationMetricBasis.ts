@@ -5,8 +5,8 @@ export const VMAF_SCORE_MAXIMUM = 100 as const
 
 export type OptimizationMetricBasis =
   | { model: typeof LEGACY_VMAF_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'legacy-audit' }
-  | { model: typeof SDR_VMAF_V1_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'uncalibrated' }
-  | { model: typeof HDR_VMAF_V1_MODEL; domain: 'hdr10'; vmafMaximum: 100; qualityContract: 'uncalibrated' }
+  | { model: typeof SDR_VMAF_V1_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated' }
+  | { model: typeof HDR_VMAF_V1_MODEL; domain: 'hdr10'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated' }
 
 export const LEGACY_VMAF_AUDIT: OptimizationMetricBasis =
   { model: LEGACY_VMAF_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM, qualityContract: 'legacy-audit' }
@@ -17,8 +17,8 @@ export function isOptimizationMetricBasis(value: unknown): value is Optimization
   const m = value as Partial<OptimizationMetricBasis>
   return m.vmafMaximum === VMAF_SCORE_MAXIMUM && (
     (m.model === LEGACY_VMAF_MODEL && m.domain === 'sdr' && m.qualityContract === 'legacy-audit') ||
-    (m.model === SDR_VMAF_V1_MODEL && m.domain === 'sdr' && m.qualityContract === 'uncalibrated') ||
-    (m.model === HDR_VMAF_V1_MODEL && m.domain === 'hdr10' && m.qualityContract === 'uncalibrated'))
+    (m.model === SDR_VMAF_V1_MODEL && m.domain === 'sdr' && ['uncalibrated', 'calibrated'].includes(m.qualityContract as string)) ||
+    (m.model === HDR_VMAF_V1_MODEL && m.domain === 'hdr10' && ['uncalibrated', 'calibrated'].includes(m.qualityContract as string)))
 }
 
 interface MetricFrameEvidence {

@@ -733,7 +733,7 @@ describe('VMAF v1 model-qualified evidence', () => {
       const observations = collect(source)
       const priors = buildValidatedCalibrationEntries(observations, '2026-12-05')
       expect(priors).toHaveLength(1)
-      expect(priors[0].metricBasis).toEqual(source.metricBasis)
+      expect(priors[0].metricBasis).toEqual({ ...source.metricBasis, qualityContract: 'calibrated' })
       expect(priors[0].deviceFingerprint).toBe('software-runtime-a')
       expect(priors[0].holdoutCount).toBe(1)
       const point = { encoder: source.encoder, preset: source.preset, quality: source.quality, measuredBitDepth: 10 as const }
