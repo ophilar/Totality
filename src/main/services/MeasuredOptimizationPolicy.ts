@@ -1,32 +1,45 @@
-import { measuredOptimizationEncoderSpec } from './transcoding/OptimizationEncoderPolicy'
+import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
+import { setImmediate } from 'node:timers/promises'
+import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction } from './OptimStreamObjective'
+import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
+import { candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
 
 import { APP_CONFIG } from '@main/config'
 import { getOptimizationVideoCodec, isSameVideoCodec, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import type { MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
+import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
+import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
 
-export type OptimizationQualityProfile = 'transparent' | 'balanced' | 'maximum_savings'
+export { isOptimizationMetricBasis } from './OptimizationMetricBasis'
+export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 
-export const MEASUREMENT_VERSION = 20
-export const OPTIMIZATION_SEARCH_VERSION = 15
+export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
+
+export const MEASUREMENT_VERSION = 22
+export const OPTIMIZATION_SEARCH_VERSION = 33
+export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 15 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
 export const VMAF_LOW_PERCENTILE = 0.05
 export const SHOW_PREFLIGHT_SETTING_PREFIX = 'transcoding.preflight.'
 export const MEASUREMENT_SETTING_PREFIX = 'transcoding.measurement.'
 export const OPTIMIZATION_CALIBRATION_VERSION = 4
-export const OPTIMIZATION_QUALITY_PROFILES = ['transparent', 'balanced', 'maximum_savings'] as const
 export interface OptimizationCalibrationEntry {
   /** Serialized measurement context; exact equality is required before using this search prior. */
   scopeKey: string
   /** Interpolation envelope of the observed encoder rate ceilings, in bits/s. */
   rateLimitMin?: number
   rateLimitMax?: number
+  metricBasis?: OptimizationMetricBasis
   sourceCodec: string
   targetCodec: OptimizationVideoCodec
   encoder: string
   gpuId?: string
+  /** Per-device runtime identity. Unlike the old whole-machine scope, adding another GPU does not invalidate this device's evidence. */
+  deviceFingerprint?: string
   preset: string
   quality: number
   outputBytesPerSecond: number
@@ -48,6 +61,7 @@ export function isValidOptimizationCalibrationEntry(value: unknown): value is Op
   if (!value || typeof value !== 'object') return false
   const entry = value as Partial<OptimizationCalibrationEntry>
   return typeof entry.scopeKey === 'string' && entry.scopeKey.length > 0 &&
+    (entry.metricBasis === undefined || isOptimizationMetricBasis(entry.metricBasis)) &&
     ((entry.rateLimitMin === undefined && entry.rateLimitMax === undefined) ||
       (typeof entry.rateLimitMin === 'number' && Number.isFinite(entry.rateLimitMin) && entry.rateLimitMin > 0 &&
        typeof entry.rateLimitMax === 'number' && Number.isFinite(entry.rateLimitMax) && entry.rateLimitMax >= entry.rateLimitMin)) &&
@@ -62,23 +76,48 @@ export function isValidOptimizationCalibrationEntry(value: unknown): value is Op
     typeof entry.vmafP5 === 'number' && Number.isFinite(entry.vmafP5) &&
     typeof entry.cambiMean === 'number' && Number.isFinite(entry.cambiMean) &&
     (entry.encodingMsPerSecond === undefined || Number.isFinite(entry.encodingMsPerSecond) && entry.encodingMsPerSecond >= 0) &&
+    (entry.deviceFingerprint === undefined || typeof entry.deviceFingerprint === 'string' && entry.deviceFingerprint.length > 0) &&
     Number.isInteger(entry.trainingCount) && entry.trainingCount! >= 2 && Number.isInteger(entry.holdoutCount) && entry.holdoutCount! >= 1 &&
     typeof entry.measuredAt === 'string' && entry.measuredAt.length > 0
 }
 
 /** Profiles are views of one validated frontier, never separately persisted models. */
 export function calibrationEntrySupportsProfile(entry: OptimizationCalibrationEntry, profile: OptimizationQualityProfile): boolean {
+  if (entry.metricBasis?.qualityContract === 'uncalibrated') return false
   const gates = QUALITY_GATES[profile]
   return entry.vmafMean >= gates.vmafMean && entry.vmafP5 >= gates.vmafP5 && entry.cambiMean <= gates.cambiMean
 }
 
 export type EncoderRateLimits = Readonly<Partial<Record<string, number>>>
 
-export function scopedCalibrationEntries(entries: OptimizationCalibrationEntry[], scopeKey: string | undefined, rateLimits: EncoderRateLimits = {}): OptimizationCalibrationEntry[] {
-  return scopeKey === undefined ? [] : entries.filter(entry => {
+export function scopedCalibrationEntries(entries: OptimizationCalibrationEntry[], scopeKey: string | undefined, rateLimits: EncoderRateLimits = {},
+  deviceFingerprints: Readonly<Record<string, string>> = {}, capabilityFingerprint?: string): OptimizationCalibrationEntry[] {
+  if (scopeKey === undefined) return []
+  const parseScope = (serialized: string): Record<string, unknown> | undefined => {
+    try {
+      const value: unknown = JSON.parse(serialized)
+      return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const contextKey = (serialized: string) => {
+    const value = parseScope(serialized)
+    if (!value) return serialized
+    const { capabilityFingerprint: _legacyInventory, ...context } = value
+    return JSON.stringify(context)
+  }
+  const requestedScope = contextKey(scopeKey)
+  return entries.filter(entry => {
     const rateLimit = rateLimits[entry.encoder]
-    return entry.scopeKey === scopeKey && (rateLimit === undefined ? entry.rateLimitMin === undefined && entry.rateLimitMax === undefined :
-      entry.rateLimitMin !== undefined && entry.rateLimitMax !== undefined && rateLimit >= entry.rateLimitMin && rateLimit <= entry.rateLimitMax)
+    if (contextKey(entry.scopeKey) !== requestedScope || !(rateLimit === undefined ? entry.rateLimitMin === undefined && entry.rateLimitMax === undefined :
+      entry.rateLimitMin !== undefined && entry.rateLimitMax !== undefined && rateLimit >= entry.rateLimitMin && rateLimit <= entry.rateLimitMax)) return false
+    if (entry.deviceFingerprint) return deviceFingerprints[candidateDeviceKey(entry)] === entry.deviceFingerprint
+    // Legacy records are still usable in the exact environment that produced
+    // them. Their aggregate hash cannot prove device-level compatibility after
+    // the machine's inventory or driver changes, so retain but do not replay.
+    const recordedFingerprint = parseScope(entry.scopeKey)?.capabilityFingerprint
+    return entry.scopeKey === scopeKey || typeof recordedFingerprint === 'string' && recordedFingerprint === capabilityFingerprint
   })
 }
 
@@ -97,12 +136,13 @@ export interface CalibrationCandidateEvidence {
   role: 'calibration' | 'holdout'
   mediaItemId?: number
   measuredCandidate: MeasuredCandidate
+  deviceFingerprint?: string
   preflightValidated: boolean
   maximumOutputBytesPerSecond: number
   rateLimit?: number
 }
 
-function groupCalibrationEvidence<T, K>(values: T[], key: (value: T) => K): Map<K, T[]> {
+function groupMeasurementsBy<T, K>(values: T[], key: (value: T) => K): Map<K, T[]> {
   const groups = new Map<K, T[]>()
   for (const value of values) {
     const identity = key(value)
@@ -115,23 +155,25 @@ function groupCalibrationEvidence<T, K>(values: T[], key: (value: T) => K): Map<
 
 /** Shared measured frontier: a candidate must be evaluated on every title in its context. */
 export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateEvidence[], measuredAt: string): OptimizationCalibrationEntry[] {
-  const contexts = groupCalibrationEvidence(evidence, entry => entry.scopeKey)
+  const contexts = groupMeasurementsBy(evidence, entry => entry.scopeKey)
   const result: OptimizationCalibrationEntry[] = []
-  for (const [scopeKey, observations] of [...contexts].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [, observations] of [...contexts].sort(([a], [b]) => a.localeCompare(b))) {
+    const scopeKey = observations[0].scopeKey
     const sourceCodec = normalizeVideoCodec(observations[0].sourceCodec)
     const targetCodec = observations[0].targetCodec
+    if (new Set(observations.map(row => row.measuredCandidate.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size !== 1) continue
     if (!sourceCodec || observations.some(entry => normalizeVideoCodec(entry.sourceCodec) !== sourceCodec ||
       entry.targetCodec !== targetCodec || isSameVideoCodec(entry.sourceCodec, entry.targetCodec))) continue
     const training = new Set(observations.filter(entry => entry.role === 'calibration').map(entry => entry.mediaItemId))
     const holdouts = new Set(observations.filter(entry => entry.role === 'holdout').map(entry => entry.mediaItemId))
     if (training.size < 2 || !holdouts.size || training.has(undefined) || holdouts.has(undefined) || [...training].some(id => holdouts.has(id))) continue
     const expected = training.size + holdouts.size
-    const candidates = groupCalibrationEvidence(observations, ({ measuredCandidate: candidate }) => candidateEncodingKey(candidate))
-    const aggregated: Array<{ candidate: MeasuredCandidate; rateLimitMin?: number; rateLimitMax?: number }> = []
+    const candidates = groupMeasurementsBy(observations, ({ measuredCandidate: candidate }) => candidateEncodingKey(candidate))
+    const aggregated: Array<{ candidate: MeasuredCandidate; deviceFingerprint?: string; rateLimitMin?: number; rateLimitMax?: number }> = []
     for (const group of candidates.values()) {
       if (group.length !== expected || new Set(group.map(entry => entry.mediaItemId)).size !== expected ||
         group.some(entry => !entry.preflightValidated || !Number.isFinite(entry.maximumOutputBytesPerSecond) ||
-          !isMeasuredCandidateValidForCalibration(entry.measuredCandidate, 'maximum_savings') ||
+          !supportsHoldoutSearchPrior(entry.measuredCandidate) ||
           entry.measuredCandidate.outputBytes / entry.measuredCandidate.sampledDurationSeconds >= entry.maximumOutputBytesPerSecond)) continue
       const rates = group.map(entry => entry.rateLimit)
       const bounded = rates.every(rate => typeof rate === 'number' && Number.isFinite(rate) && rate > 0)
@@ -142,7 +184,10 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
       const rateLimitMax = bounded ? Math.min(Math.max(...trainingRates), Math.max(...holdoutRates)) : undefined
       if (rateLimitMin !== undefined && rateLimitMax! < rateLimitMin) continue
       const samples = group.map(entry => entry.measuredCandidate)
-      aggregated.push({ rateLimitMin, rateLimitMax, candidate: {
+      const deviceFingerprints = new Set(group.map(entry => entry.deviceFingerprint))
+      if (deviceFingerprints.size > 1) continue
+      aggregated.push({ rateLimitMin, rateLimitMax, deviceFingerprint: [...deviceFingerprints][0], candidate: {
+        metricBasis: samples[0].metricBasis, measuredBitDepth: samples[0].measuredBitDepth,
         encoder: samples[0].encoder, gpuId: samples[0].gpuId, preset: samples[0].preset, quality: samples[0].quality,
         outputBytes: Math.max(...samples.map(sample => sample.outputBytes / sample.sampledDurationSeconds)),
         sampledDurationSeconds: 1,
@@ -154,13 +199,18 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
       } })
     }
     // Do not let evidence at different rate bounds dominate one another.
-    const families = groupCalibrationEvidence(aggregated, entry => JSON.stringify([candidateFamilyKey(entry.candidate), entry.rateLimitMin ?? null, entry.rateLimitMax ?? null]))
+    const families = groupMeasurementsBy(aggregated, entry => JSON.stringify([candidateFamilyKey(entry.candidate), entry.rateLimitMin ?? null, entry.rateLimitMax ?? null]))
     for (const family of families.values()) {
       const { rateLimitMin, rateLimitMax } = family[0]
-      for (const candidate of getNonDominatedMeasuredCandidates('maximum_savings', family.map(entry => entry.candidate))) {
+      const candidates = family.map(entry => entry.candidate)
+      const frontier = candidates[0].metricBasis?.qualityContract === 'uncalibrated'
+        ? measuredTradeoffFrontier(candidates, true)
+        : getNonDominatedMeasuredCandidates('maximum_savings', candidates)
+      for (const candidate of frontier) {
         const { encoder, gpuId, preset, quality, outputBytes, vmafMean, vmafP5, cambiMean, encodingDurationMs } = candidate
+        const deviceFingerprint = family.find(entry => candidateEncodingKey(entry.candidate) === candidateEncodingKey(candidate))?.deviceFingerprint
         result.push({ scopeKey, rateLimitMin, rateLimitMax, sourceCodec: observations[0].sourceCodec, targetCodec: observations[0].targetCodec,
-          encoder, gpuId, preset, quality, outputBytesPerSecond: outputBytes, vmafMean, vmafP5, cambiMean,
+          metricBasis: candidate.metricBasis, encoder, gpuId, deviceFingerprint, preset, quality, outputBytesPerSecond: outputBytes, vmafMean, vmafP5, cambiMean,
           encodingMsPerSecond: encodingDurationMs, trainingCount: training.size, holdoutCount: holdouts.size, measuredAt })
       }
     }
@@ -255,6 +305,10 @@ export interface CachedMeasurement {
 }
 
 export interface MeasuredCandidateSample {
+  metricBasis?: OptimizationMetricBasis
+  measuredBitDepth?: 8 | 10
+  measuredRateControlMode?: MeasuredRateControlMode
+  measuredEncoderControl?: MeasuredEncoderControl
   screeningOnly?: boolean
   encoder: string
   gpuId?: string
@@ -272,6 +326,10 @@ export interface MeasuredCandidateSample {
 }
 
 export interface MeasuredCandidate {
+  metricBasis?: OptimizationMetricBasis
+  measuredBitDepth?: 8 | 10
+  measuredRateControlMode?: MeasuredRateControlMode
+  measuredEncoderControl?: MeasuredEncoderControl
   encoder: string
   gpuId?: string
   preset: string
@@ -289,11 +347,16 @@ export interface MeasuredCandidate {
   playbackBlockers?: string[]
   qualityRejectedReason?: string
   incompleteMeasurement?: boolean
+  /** Exact observed metric/size response, not encoded-packet identity or proof for unseen windows. */
+  sampleResponseFingerprint?: string
   /** Bounded search selects the best tested candidate, not a proven global optimum. */
   searchSummary?: { measuredCount: number; maximumCandidates: number; budgetReached: boolean }
 }
 
 export interface CandidateEncodingParameters {
+  measuredBitDepth?: 8 | 10
+  measuredRateControlMode?: MeasuredRateControlMode
+  measuredEncoderControl?: MeasuredEncoderControl
   encoder: string
   gpuId?: string
   preset: string
@@ -305,18 +368,19 @@ export function candidateDeviceKey(candidate: Pick<CandidateEncodingParameters, 
   return JSON.stringify([candidate.encoder, candidate.gpuId ?? null])
 }
 
-export function candidateFamilyKey(candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'preset'>): string {
-  return JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
+export function candidateFamilyKey(candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'preset' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>): string {
+  return JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset, ...(candidate.measuredRateControlMode ? [candidate.measuredRateControlMode] : []), ...(candidate.measuredBitDepth === undefined ? [] : [candidate.measuredBitDepth]), ...(candidate.measuredEncoderControl ? [candidate.measuredEncoderControl] : [])])
 }
 
 export function candidateEncodingKey(candidate: CandidateEncodingParameters): string {
-  return JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset, candidate.quality])
+  return JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset, candidate.quality, ...(candidate.measuredRateControlMode ? [candidate.measuredRateControlMode] : []), ...(candidate.measuredBitDepth === undefined ? [] : [candidate.measuredBitDepth]), ...(candidate.measuredEncoderControl ? [candidate.measuredEncoderControl] : [])])
 }
 
 /** Shared eligibility and ranking for already scoped calibration priors. */
 export function selectCalibrationPrior(entries: readonly OptimizationCalibrationEntry[], profile: OptimizationQualityProfile,
   targetCodec: OptimizationVideoCodec, maximumOutputBytesPerSecond: number,
-  device: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId'>, presets: readonly string[], qualities: readonly number[]): OptimizationCalibrationEntry | undefined {
+  device: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'measuredRateControlMode'>, presets: readonly string[], qualities: readonly number[]): OptimizationCalibrationEntry | undefined {
+  if (device.measuredRateControlMode !== undefined) return undefined
   return entries.filter(entry => entry.targetCodec === targetCodec &&
     candidateDeviceKey(entry) === candidateDeviceKey(device) && presets.includes(entry.preset) &&
     Number.isInteger(entry.quality) && entry.quality >= Math.min(...qualities) && entry.quality <= Math.max(...qualities) &&
@@ -328,13 +392,32 @@ export function selectCalibrationPrior(entries: readonly OptimizationCalibration
 
 /** Report the eligible seed in each actual search family using the search policy itself. */
 export function eligibleCalibrationSeeds(ladder: readonly CandidateEncodingParameters[], entries: readonly OptimizationCalibrationEntry[],
-  profile: OptimizationQualityProfile, targetCodec: OptimizationVideoCodec, maximumOutputBytesPerSecond: number): CandidateEncodingParameters[] {
-  const families = [...new Map(ladder.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
-  return families.flatMap(family => {
-    const qualities = ladder.filter(candidate => candidateFamilyKey(candidate) === candidateFamilyKey(family)).map(candidate => candidate.quality)
-    const prior = selectCalibrationPrior(entries, profile, targetCodec, maximumOutputBytesPerSecond, family, [family.preset], qualities)
-    return prior ? [{ encoder: family.encoder, gpuId: family.gpuId, preset: family.preset, quality: prior.quality }] : []
+  profile: OptimizationQualityProfile, targetCodec: OptimizationVideoCodec, maximumOutputBytesPerSecond: number,
+  nativeBitDepth?: 8 | 10, metricBasis?: OptimizationMetricBasis): CandidateEncodingParameters[] {
+  if (!entries.length) return []
+  const matchingEntries = entries.filter(entry => (entry.metricBasis?.model ?? LEGACY_VMAF_MODEL) === (metricBasis?.model ?? LEGACY_VMAF_MODEL))
+  if (!matchingEntries.length) return []
+  const baseline = ladder.filter(point => point.measuredBitDepth === nativeBitDepth &&
+    !point.measuredRateControlMode && !point.measuredEncoderControl)
+  const groups = groupMeasurementsBy(baseline, candidateFamilyKey)
+  return [...groups.values()].flatMap(points => {
+    const byQuality = new Map(points.map(point => [point.quality, point]))
+    const scoped = matchingEntries.filter(entry => byQuality.has(entry.quality))
+    const prior = metricBasis?.qualityContract === 'uncalibrated'
+      ? scoped.filter(entry => entry.targetCodec === targetCodec && entry.preset === points[0].preset &&
+        candidateDeviceKey(entry) === candidateDeviceKey(points[0]) && entry.outputBytesPerSecond < maximumOutputBytesPerSecond)
+        .sort((a, b) => b.vmafP5 - a.vmafP5 || b.vmafMean - a.vmafMean ||
+          a.outputBytesPerSecond - b.outputBytesPerSecond || (a.encodingMsPerSecond ?? Infinity) - (b.encodingMsPerSecond ?? Infinity))[0]
+      : selectCalibrationPrior(scoped, profile, targetCodec, maximumOutputBytesPerSecond, points[0], [points[0].preset], [...byQuality.keys()])
+    const point = prior && byQuality.get(prior.quality)
+    return point ? [point] : []
   })
+}
+
+function hasRepeatedMeasuredResponse(observations: readonly MeasuredCandidate[]): boolean {
+  const latest = observations.at(-1)
+  return Boolean(latest?.sampleResponseFingerprint && observations.slice(0, -1).some(previous =>
+    previous.quality !== latest.quality && previous.sampleResponseFingerprint === latest.sampleResponseFingerprint))
 }
 
 /** Returns the next measurement batch for adaptive search across the configured encoder and preset domain. */
@@ -346,90 +429,362 @@ export function nextCandidateSearch(
   calibrationPrior?: { entries: readonly OptimizationCalibrationEntry[]; targetCodec: OptimizationVideoCodec; maximumOutputBytesPerSecond: number },
 ): CandidateEncodingParameters[] {
   const presets = [...new Map(domainCatalogue.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
-  // A validated calibration prior controls probe order only. All families stay
-  // in the catalogue and remain eligible for later adaptive exploration.
-  const orderedPresets = calibrationPrior
-    ? [...presets].sort((left, right) => {
-      const leftSeed = selectCalibrationPrior(calibrationPrior.entries, profile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, left, [left.preset], domainCatalogue.filter(candidate => candidateFamilyKey(candidate) === candidateFamilyKey(left)).map(candidate => candidate.quality))
-      const rightSeed = selectCalibrationPrior(calibrationPrior.entries, profile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, right, [right.preset], domainCatalogue.filter(candidate => candidateFamilyKey(candidate) === candidateFamilyKey(right)).map(candidate => candidate.quality))
-      return Number(rightSeed !== undefined) - Number(leftSeed !== undefined)
-    })
-    : presets
   const evaluation = (candidate: MeasuredCandidate) => evaluateMeasuredCandidates(profile, [candidate])[0]
-  const qualityPasses = (candidate: MeasuredCandidate) => evaluation(candidate).qualityPassed
+  const qualityPasses = (candidate: MeasuredCandidate) => !candidate.incompleteMeasurement && evaluation(candidate).qualityPassed
+  const measuredFamilyKeys = new Set(measuredCandidates.map(candidateFamilyKey))
+  // Seed each verified hardware family before refining one. Preserve order within each tier.
   const encoderKeys = [...new Set(presets.map(candidateDeviceKey))]
-  for (const encoderKey of encoderKeys) {
-    for (const presetCandidate of orderedPresets.filter(candidate => candidateDeviceKey(candidate) === encoderKey)) {
-      const familyKey = candidateFamilyKey(presetCandidate)
-      const domain = domainCatalogue.filter(candidate => candidateFamilyKey(candidate) === familyKey)
-      const measured = measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === familyKey)
-      const qualities = [...new Set(domain.map(candidate => candidate.quality))].sort((a, b) => a - b)
-      const tested = new Set(measured.map(candidate => candidate.quality))
-      const untested = (values: number[]) => values.filter(quality => !tested.has(quality)).map(quality => ({ ...presetCandidate, quality }))
-      if (measured.length >= maxCandidatesPerPreset) continue
-      if (measured.length === 0) {
-        const prior = calibrationPrior
-          ? selectCalibrationPrior(calibrationPrior.entries, profile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, presetCandidate, [presetCandidate.preset], qualities)
-          : undefined
-        const middle = qualities[Math.floor((qualities.length - 1) / 2)]
-        return untested([prior?.quality ?? middle])
-      }
-      const ordered = [...measured].sort((a, b) => a.quality - b.quality)
-      const passFlags = ordered.map(qualityPasses)
-      if (!passFlags.some(Boolean) && !tested.has(qualities[0])) return untested([qualities[0]])
-      const passTransitions = passFlags.reduce((count, pass, index) => count + (index > 0 && pass !== passFlags[index - 1] ? 1 : 0), 0)
-      const contradictory = passTransitions > 1 || ordered.some((candidate, index) => index > 0 && (candidate.vmafMean > ordered[index - 1].vmafMean || candidate.vmafP5 > ordered[index - 1].vmafP5))
-      if (contradictory) {
-        // Perceptual metrics can be non-monotonic. Never schedule the entire
-        // integer interval: it can contain dozens of full encodes per preset.
-        // Probe the widest unresolved gap, one candidate at a time, under the budget.
-        const anchors = [qualities[0], ...ordered.map(candidate => candidate.quality), qualities[qualities.length - 1]]
-        const gaps = [...new Set(anchors)].sort((a, b) => a - b)
-        const midpointCandidates = gaps.slice(1).map((high, index) => {
-          const low = gaps[index]
-          return { gap: high - low, midpoint: Math.floor((high + low) / 2) }
-        }).filter(entry => entry.gap > 1 && !tested.has(entry.midpoint))
-          .sort((a, b) => b.gap - a.gap)
-        if (midpointCandidates.length) return untested([midpointCandidates[0].midpoint]).slice(0, maxCandidatesPerPreset - measured.length)
-      }
-      const next = new Set<number>()
-      if (measured.length === 1) {
-        const direction = qualityPasses(measured[0]) ? qualities[qualities.length - 1] : qualities[0]
-        if (!tested.has(direction)) next.add(direction)
-        else {
-          const middle = qualities[Math.floor((qualities.length - 1) / 2)]
-          if (!tested.has(middle)) next.add(middle)
-        }
-      }
-      for (let index = 1; index < ordered.length; index += 1) {
-        if (passFlags[index] !== passFlags[index - 1]) {
-          const midpoint = Math.floor((ordered[index].quality + ordered[index - 1].quality) / 2)
-          if (!tested.has(midpoint)) next.add(midpoint)
-        }
-      }
-      if (next.size) return untested([...next].sort((a, b) => a - b)).slice(0, maxCandidatesPerPreset - measured.length)
+  const orderedPresets = encoderKeys.flatMap(key => presets.filter(candidate => candidateDeviceKey(candidate) === key))
+  const needsHardwareSeed = (candidate: CandidateEncodingParameters) =>
+    candidate.gpuId !== undefined && !measuredFamilyKeys.has(candidateFamilyKey(candidate))
+  const hasStalledResponse = (family: CandidateEncodingParameters) => hasRepeatedMeasuredResponse(measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === candidateFamilyKey(family)))
+  const seededPresets = orderedPresets.filter(candidate => !needsHardwareSeed(candidate))
+  // Repeated observed responses are evidence to spend the next probe elsewhere,
+  // not proof that another quality or any unobserved window will behave the same.
+  const stalled = new Set(seededPresets.filter(hasStalledResponse).map(candidateFamilyKey))
+  for (const presetCandidate of [
+    ...orderedPresets.filter(needsHardwareSeed),
+    ...seededPresets.filter(candidate => !stalled.has(candidateFamilyKey(candidate))),
+    ...seededPresets.filter(candidate => stalled.has(candidateFamilyKey(candidate))),
+  ]) {
+    const familyKey = candidateFamilyKey(presetCandidate)
+    const domain = domainCatalogue.filter(candidate => candidateFamilyKey(candidate) === familyKey)
+    const measured = measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === familyKey)
+    const qualities = [...new Set(domain.map(candidate => candidate.quality))].sort((a, b) => a - b)
+    const tested = new Set(measured.map(candidate => candidate.quality))
+    const untested = (values: number[]) => values.filter(quality => !tested.has(quality)).map(quality => ({ ...presetCandidate, quality }))
+    if (measured.length >= maxCandidatesPerPreset) continue
+    if (presetCandidate.measuredRateControlMode) {
+      // Only documented native QPs, with the near-fit observed center first.
+      // Seek a stronger setting after a miss, or a cheaper setting after a pass.
+      // Untested neighbors remain unknown even when both endpoints fail.
+      const strong = qualities[0], weak = qualities[qualities.length - 1]
+      const seed = qualities[Math.floor((qualities.length - 1) / 2)]
+      const passing = measured.filter(qualityPasses)
+      if (measured.length === 0) return untested([seed])
+      const weakestPassing = passing.length ? Math.max(...passing.map(point => point.quality)) : undefined
+      const next = weakestPassing === undefined
+        ? untested([strong, ...qualities])
+        : untested([weak, ...qualities.filter(quality => quality > weakestPassing), ...qualities])
+      if (next.length) return [next[0]]
+      continue
     }
+    if (measured.length === 0) {
+      const prior = calibrationPrior
+        ? selectCalibrationPrior(calibrationPrior.entries, profile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, presetCandidate, [presetCandidate.preset], qualities)
+        : undefined
+      const middle = qualities[Math.floor((qualities.length - 1) / 2)]
+      return untested([prior?.quality ?? middle])
+    }
+    const ordered = [...measured].sort((a, b) => a.quality - b.quality)
+    const gateObservations = ordered.filter(candidate => !candidate.incompleteMeasurement || candidate.qualityRejectedReason)
+    const passFlags = gateObservations.map(qualityPasses)
+    if (!passFlags.some(Boolean) && !tested.has(qualities[0])) return untested([qualities[0]])
+    const passTransitions = passFlags.reduce((count, pass, index) => count + (index > 0 && pass !== passFlags[index - 1] ? 1 : 0), 0)
+    // Partial windows do not measure the same population and cannot establish a numeric trend.
+    const complete = ordered.filter(candidate => !candidate.incompleteMeasurement)
+    const contradictory = passTransitions > 1 || complete.some((candidate, index) => index > 0 && (candidate.vmafMean > complete[index - 1].vmafMean || candidate.vmafP5 > complete[index - 1].vmafP5))
+    // Agreeing anchors are not proof about an unmeasured interval. Reuse one
+    // deterministic gap exploration rule for plateaus and contradictory results.
+    const widestGap = (upper = qualities[qualities.length - 1]) => {
+      const anchors = [...new Set([qualities[0], ...[...tested].filter(quality => quality <= upper), upper])].sort((a, b) => a - b)
+      const gaps = anchors.slice(1).map((high, index) => ({
+        width: high - anchors[index], midpoint: Math.floor((anchors[index] + high) / 2),
+      }))
+      return gaps.filter(gap => gap.width > 1).sort((left, right) => right.width - left.width || left.midpoint - right.midpoint)[0]?.midpoint
+    }
+    if (!passFlags.some(Boolean)) {
+      // Lower native CQ/CRF is the quality-improving direction of the
+      // configured families. The strong endpoint may fail without ruling out
+      // untested interior settings; spend remaining probes near the strong end first.
+      const strongerRegion = widestGap(measured[0].quality)
+      if (strongerRegion !== undefined) return untested([strongerRegion])
+    }
+    if (contradictory) {
+      const midpoint = widestGap()
+      if (midpoint !== undefined) return untested([midpoint])
+    }
+    const next = new Set<number>()
+    if (measured.length === 1) {
+      const direction = qualityPasses(measured[0]) ? qualities[qualities.length - 1] : qualities[0]
+      if (!tested.has(direction)) next.add(direction)
+      else {
+        const middle = qualities[Math.floor((qualities.length - 1) / 2)]
+        if (!tested.has(middle)) next.add(middle)
+      }
+    }
+    for (let index = 1; index < ordered.length; index += 1) {
+      if (passFlags[index] !== passFlags[index - 1]) {
+        const midpoint = Math.floor((gateObservations[index].quality + gateObservations[index - 1].quality) / 2)
+        if (!tested.has(midpoint)) next.add(midpoint)
+      }
+    }
+    if (next.size) return untested([...next].sort((a, b) => a - b)).slice(0, maxCandidatesPerPreset - measured.length)
+    const endpoint = untested([qualities[0], qualities[qualities.length - 1]])[0]
+    if (endpoint) return [endpoint]
+    const midpoint = widestGap()
+    if (midpoint !== undefined) return untested([midpoint])
   }
   return []
 }
 
-export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: 'automatic' | 'hardware' | 'software' | 'compare', hardwareEncoder?: string, hardwareCandidates?: Array<{ encoder: string; gpuId: string }>, _automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }): CandidateEncodingParameters[] {
+export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: OptimizationEncoderPolicy, hardwareEncoder?: string, hardwareCandidates?: Array<{ encoder: string; gpuId: string }>, automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }): CandidateEncodingParameters[] {
   const softwareEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
   const hardware = hardwareEncoder ?? ''
-  const encoders = encoderPolicy === 'hardware' ? [{ encoder: hardware, gpuId: undefined }] : encoderPolicy === 'software' ? [{ encoder: softwareEncoder, gpuId: undefined }] : encoderPolicy === 'automatic' ? (hardwareCandidates?.length ? hardwareCandidates : [{ encoder: hardware || softwareEncoder, gpuId: undefined }]) : [{ encoder: hardware, gpuId: undefined }, { encoder: softwareEncoder, gpuId: undefined }]
+  const encoders = encoderPolicy === 'hardware' ? [{ encoder: hardware, gpuId: undefined }]
+    : encoderPolicy === 'software' ? [{ encoder: softwareEncoder, gpuId: undefined }]
+      : hardwareCandidates?.length ? hardwareCandidates : [{ encoder: hardware || softwareEncoder, gpuId: undefined }]
   if (encoders.some(candidate => !candidate.encoder)) throw new Error('A verified hardware encoder is required for hardware candidate measurement')
   return encoders.flatMap(({ encoder, gpuId }) => {
     const policy = measuredOptimizationEncoderSpec(encoder, targetCodec)
     const presets = policy.presets
     const qualities = APP_CONFIG.transcoding.sampleQualityDomains[policy.qualityDomain]
-    // Automatic mode must expose every validated preset to the adaptive search.
-    // Calibration may still seed the first probe, but must not hide the other
-    // measured families: preset efficiency is content- and device-dependent.
-    const selectedPresets = [...new Set(presets)]
+    // Retain the one-preset-per-device automatic budget. A scoped, validated
+    // prior can choose that preset, but never authorize the current encode.
+    const prior = encoderPolicy === 'automatic' && automaticPrior
+      ? selectCalibrationPrior(automaticPrior.entries, automaticPrior.profile, targetCodec, automaticPrior.maximumOutputBytesPerSecond, { encoder, gpuId }, presets, qualities)
+      : undefined
+    const selectedPresets = encoderPolicy === 'automatic' ? [prior?.preset ?? presets[Math.floor(presets.length / 2)]] : [...new Set(presets)]
     return selectedPresets.flatMap(preset => qualities.map(quality => ({ encoder, gpuId, preset, quality })))
   })
 }
 
+/** Expand a quantizer interval on its encoder's OptimStream measurement grid.
+ * Native rate-control variants retain their separately declared discrete coordinates. */
+export function buildMeasuredSearchCatalogue(points: CandidateEncodingParameters[]): CandidateEncodingParameters[] {
+  const families = groupMeasurementsBy(points, candidateFamilyKey)
+  return [...families.values()].flatMap(rows => {
+    const [family] = rows
+    if (family.measuredRateControlMode) return rows
+    const anchors = rows.map(row => row.quality)
+    const min = Math.min(...anchors), max = Math.max(...anchors)
+    const step = optimStreamQualityStep(family.encoder, family.measuredRateControlMode)
+    return Array.from({ length: (max - min) / step + 1 }, (_, index) => ({ ...family, quality: min + index * step }))
+  })
+}
+
+export function isOptimStreamCatalogueCoordinate(
+  targetCodec: OptimizationVideoCodec,
+  point: CandidateEncodingParameters,
+): boolean {
+  const key = candidateEncodingKey({ ...point, measuredBitDepth: undefined, measuredEncoderControl: undefined })
+  const base = buildMeasuredSearchCatalogue(buildJointComparisonLadder(targetCodec, [point], true))
+  if (!base.some(row => candidateEncodingKey(row) === key)) return false
+  return !point.measuredEncoderControl || candidateControlApplies(point.encoder, point.measuredEncoderControl)
+}
+
+/** Expand registry-defined axes for every preset. Only an attempted lane runs admission. */
+export function buildOptimStreamControlCatalogue(
+  catalogue: readonly CandidateEncodingParameters[],
+  nativeBitDepth: 8 | 10,
+  allowSdrDepthChange: boolean,
+): CandidateEncodingParameters[] {
+  const controlsByEncoder = new Map<string, MeasuredEncoderControl[]>()
+  const result: CandidateEncodingParameters[] = []
+  for (const point of catalogue) {
+    result.push(point)
+    if (point.measuredRateControlMode) continue
+    const encoder = point.encoder
+    let controls = controlsByEncoder.get(encoder)
+    if (!controls) {
+      const singles = candidateControlApplies(encoder)
+      const multiAxisLimit = Math.max(2, singles.filter(control => !measuredEncoderControlNeedsProbe(control)).length)
+      controls = enumerateMeasuredEncoderControlCombinations(encoder, singles, multiAxisLimit)
+      controlsByEncoder.set(encoder, controls)
+    }
+    for (const measuredEncoderControl of controls) result.push({ ...point, measuredBitDepth: nativeBitDepth, measuredEncoderControl })
+    if (allowSdrDepthChange && ['nvenc_h265', 'nvenc_av1', 'x265', 'svt_av1'].includes(encoder)) {
+      const measuredBitDepth = nativeBitDepth === 8 ? 10 : 8
+      result.push({ ...point, measuredBitDepth })
+      for (const measuredEncoderControl of controls) result.push({ ...point, measuredBitDepth, measuredEncoderControl })
+    }
+  }
+  return result
+}
+
+export function createOptimStreamControlVerification(
+  verify: (point: CandidateEncodingParameters, signal: AbortSignal) => Promise<void>,
+  observed: readonly MeasuredCandidate[],
+  nativeBitDepth: 8 | 10 | undefined,
+  report: (result: { point: CandidateEncodingParameters; status: 'verified-encode' | 'unverified'; reason?: string }) => void,
+) {
+  const checked = new Set(observed.filter(isComparableOptimStreamObservation).map(candidateFamilyKey))
+  const cachedSlots = new Set(observed.map(candidateEncodingKey)).size
+  let liveProbeCount = 0
+  async function admit(point: CandidateEncodingParameters, signal: AbortSignal | undefined): Promise<boolean> {
+    if (!point.measuredEncoderControl &&
+        (nativeBitDepth === undefined || point.measuredBitDepth === undefined || point.measuredBitDepth === nativeBitDepth)) {
+      liveProbeCount += 1
+      return true
+    }
+    const family = candidateFamilyKey(point)
+    if (checked.has(family)) {
+      liveProbeCount += 1
+      return true
+    }
+    const timeout = AbortSignal.timeout(12_000)
+    try {
+      await verify(point, signal ? AbortSignal.any([signal, timeout]) : timeout)
+    } catch (error) {
+      if (signal?.aborted && error === signal.reason) throw error
+      if (timeout.aborted && error === timeout.reason) report({ point, status: 'unverified', reason: 'control-verification-timeout' })
+      else if (error instanceof CandidateMeasurementError) report({ point, status: 'unverified', reason: error.message })
+      else throw error
+      return false
+    }
+    checked.add(family)
+    report({ point, status: 'verified-encode' })
+    liveProbeCount += 1
+    return true
+  }
+  return {
+    admit,
+    get firstProbe() { return liveProbeCount === 0 },
+    get liveProbeCount() { return liveProbeCount },
+    hasMeasurementSlot(limit: number) { return cachedSlots + liveProbeCount < limit },
+  }
+}
+
+type OptimStreamProbeDecision = {
+  reason: 'objective-coverage' | 'objective-improvement' |
+    'objective-no-time-fit' | 'objective-warm-start' | 'no-eligible-coordinate'
+  point?: CandidateEncodingParameters
+  pending: number
+  observations: number
+  priority?: number
+  completionProbability?: number
+  expectedProbeMs?: number
+  prediction?: OptimStreamProbePrediction
+}
+
+type OptimStreamProbeOptions = {
+  firstProbe?: boolean
+  maximumOutputBytesPerSecond?: number
+  probeWallMs?: ReadonlyMap<string, number>
+  warmStarts?: readonly { candidateKey: string; probeWallMs: number }[]
+  timeBudget?: OptimStreamTimeBudget
+  onDecision?: (decision: OptimStreamProbeDecision) => void
+}
+
+export async function nextOptimStreamProbeAsync(
+  signal: AbortSignal | undefined,
+  catalogue: readonly CandidateEncodingParameters[],
+  measurements: readonly MeasuredCandidate[],
+  attempted: ReadonlySet<string>,
+  options: OptimStreamProbeOptions = {},
+): Promise<CandidateEncodingParameters | undefined> {
+  signal?.throwIfAborted()
+  const deadline = options.timeBudget === undefined ? Infinity : performance.now() + options.timeBudget.remainingMs
+  const measureByKey = new Map<string, MeasuredCandidate | null>()
+  for (const measurement of measurements) {
+    const key = candidateEncodingKey(measurement)
+    measureByKey.set(key, measureByKey.has(key) ? null : measurement)
+  }
+  const explored: CandidateEncodingParameters[] = []
+  const pending: CandidateEncodingParameters[] = []
+  const observations: MeasuredCandidate[] = []
+  const sliceMs = 8
+  let yieldAt = performance.now() + sliceMs
+  const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
+    model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }) => {
+    options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
+      priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
+      prediction: model?.prediction })
+    return point
+  }
+
+  for (const point of catalogue) {
+    const now = performance.now()
+    if (now >= deadline) return choose('objective-no-time-fit')
+    if (now >= yieldAt) {
+      await setImmediate(undefined, { signal })
+      signal?.throwIfAborted()
+      yieldAt = performance.now() + sliceMs
+    }
+    const key = candidateEncodingKey(point)
+    if (!attempted.has(key)) { pending.push(point); continue }
+    explored.push(point)
+    const measurement = measureByKey.get(key)
+    if (measurement === null) throw new Error('OptimStream encountered duplicate evidence for an attempted coordinate')
+    if (measurement) observations.push(measurement)
+  }
+  if (new Set(observations.map(point => point.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size > 1) {
+    throw new Error('OptimStream cannot search using mixed scoring models')
+  }
+  if (!pending.length) return choose('no-eligible-coordinate')
+  const evidence = observations.filter(isComparableOptimStreamObservation)
+    .map(point => ({ point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)) }))
+  const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
+  if ((options.firstProbe ?? explored.length === 0) && !evidence.some(({ point }) => point.gpuId !== undefined) && options.warmStarts?.length) {
+    const legalHardware = new Map(pending.filter(point => point.gpuId !== undefined)
+      .map(point => [candidateEncodingKey(point), point]))
+    for (const seed of options.warmStarts) {
+      const point = legalHardware.get(seed.candidateKey)
+      if (point && seed.probeWallMs <= Math.min(budget?.remainingMs ?? Infinity,
+        budget?.candidateMs?.(point) ?? Infinity)) {
+        return choose('objective-warm-start', point, { expectedProbeMs: seed.probeWallMs })
+      }
+    }
+  }
+  const steps = optimStreamObjectiveSteps(catalogue, pending, explored, evidence, options.maximumOutputBytesPerSecond, budget, options.firstProbe)
+  for (let step = steps.next(); ; step = steps.next()) {
+    const now = performance.now()
+    if (now >= deadline) return choose('objective-no-time-fit')
+    if (step.done) {
+      const model = step.value
+      if (!model && budget) return choose('objective-no-time-fit')
+      return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
+    }
+    if (now < yieldAt) continue
+    await setImmediate(undefined, { signal })
+    signal?.throwIfAborted()
+    yieldAt = performance.now() + sliceMs
+  }
+}
+
+/** All configured presets for all independently verified devices. */
+export function buildJointComparisonLadder(
+  targetCodec: OptimizationVideoCodec,
+  devices: readonly { encoder: string; gpuId?: string }[],
+  optimStream = false,
+): CandidateEncodingParameters[] {
+  const ordinary = devices.flatMap(device => {
+    const points = buildAvailableCandidateLadder(
+      targetCodec, device.gpuId === undefined ? 'software' : 'hardware', [device], device.gpuId,
+    )
+    if (!optimStream || !device.gpuId || !optimStreamUsesNvenc(device.encoder) || points.some(point => point.preset === 'p4')) return points
+    // P4 is FFmpeg's named NVENC default, not an alias for a quality coordinate.
+    return [...points, ...points.filter(point => point.preset === points[0]?.preset).map(point => ({ ...point, preset: 'p4' }))]
+  })
+  if (targetCodec !== 'hevc') return ordinary
+  const nativeFamilies = ordinary.filter(point => point.encoder === 'nvenc_h265' &&
+    point.gpuId !== undefined && point.preset === NVENC_HEVC_CONSTQP.preset)
+  const distinct = [...new Map(nativeFamilies.map(point => [candidateFamilyKey(point), point])).values()]
+  return [...ordinary, ...distinct.flatMap(point => NVENC_HEVC_CONSTQP.qualities.map(quality => ({
+    ...point, quality, measuredRateControlMode: 'nvenc-hevc-constqp' as const,
+  })))]
+}
+
+/** Shared app/CLI candidate planning over an already verified snapshot. */
+export function buildAvailableCandidateLadder(
+  targetCodec: OptimizationVideoCodec,
+  encoderPolicy: OptimizationEncoderPolicy,
+  devices: readonly { encoder: string; gpuId?: string }[],
+  selectedGpuId?: string | null,
+  prior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number },
+): CandidateEncodingParameters[] {
+  const software = devices.find(device => device.gpuId === undefined)
+  const hardware = devices.filter((device): device is { encoder: string; gpuId: string } => device.gpuId !== undefined)
+  if (encoderPolicy === 'automatic') {
+    if (hardware.length) return buildCandidateLadder(targetCodec, 'automatic', undefined, hardware, prior)
+    return software ? buildCandidateLadder(targetCodec, 'automatic', software.encoder, undefined, prior) : []
+  }
+  const selectedHardware = hardware.find(device => device.gpuId === selectedGpuId)
+  if (encoderPolicy === 'software' && !software) return []
+  if (encoderPolicy === 'hardware' && !selectedHardware) return []
+  return buildCandidateLadder(targetCodec, encoderPolicy, selectedHardware?.encoder)
+    .map(candidate => ({ ...candidate, gpuId: candidate.encoder === software?.encoder ? undefined : selectedHardware?.gpuId }))
+}
 interface QualityGates {
   vmafMean: number
   vmafP5: number
@@ -526,28 +881,101 @@ export class MeasuredQualityError extends Error {
   }
 }
 
+/** Rank eligible settings identically for selection and frontier confirmation. */
+function compareMeasuredCandidateQualityThenSize(left: MeasuredCandidate, right: MeasuredCandidate): number {
+  const bytes = measuredBytesPerSecond(left) - measuredBytesPerSecond(right)
+  const effort = (measuredEncodeMillisecondsPerSecond(left) ?? Number.POSITIVE_INFINITY) -
+    (measuredEncodeMillisecondsPerSecond(right) ?? Number.POSITIVE_INFINITY)
+  const leftKey = candidateEncodingKey(left)
+  const rightKey = candidateEncodingKey(right)
+  return right.vmafP5 - left.vmafP5 || right.vmafMean - left.vmafMean || bytes || effort || (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0)
+}
+
+function measuredBytesPerSecond(row: MeasuredCandidate): number {
+  return row.outputBytes / row.sampledDurationSeconds
+}
+
+function measuredEncodeMillisecondsPerSecond(row: MeasuredCandidate): number | undefined {
+  const ms = row.encodingDurationMs
+  return ms !== undefined && Number.isFinite(ms) && ms > 0 ? ms / row.sampledDurationSeconds : undefined
+}
+
+function measuredTradeoffFrontier(rows: readonly MeasuredCandidate[], includeBanding = false): MeasuredCandidate[] {
+  const metrics = rows.map(row => ({
+    row, size: measuredBytesPerSecond(row), time: measuredEncodeMillisecondsPerSecond(row),
+  }))
+  return metrics.filter(candidate => !metrics.some(other => other !== candidate &&
+    other.size <= candidate.size &&
+    other.row.vmafMean >= candidate.row.vmafMean && other.row.vmafP5 >= candidate.row.vmafP5 &&
+    (!includeBanding || other.row.cambiMean <= candidate.row.cambiMean) &&
+    (candidate.time === undefined || other.time !== undefined && other.time <= candidate.time) &&
+    (other.size < candidate.size || other.row.vmafMean > candidate.row.vmafMean || other.row.vmafP5 > candidate.row.vmafP5 ||
+      includeBanding && other.row.cambiMean < candidate.row.cambiMean ||
+      other.time !== undefined && candidate.time !== undefined && other.time < candidate.time)
+  )).map(({ row }) => row)
+}
+
+function isComparableOptimStreamObservation(row: MeasuredCandidate): boolean {
+  return row.incompleteMeasurement !== true && !row.qualityRejectedReason && !row.playbackBlockers?.length &&
+    Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
+    Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
+    Number.isFinite(row.outputBytes) && row.outputBytes > 0 &&
+    Number.isFinite(row.sampledDurationSeconds) && row.sampledDurationSeconds > 0
+}
+
+function inBudgetOptimStreamObservations(
+  candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond: number | undefined,
+): MeasuredCandidate[] {
+  if (maximumOutputBytesPerSecond === undefined || !Number.isFinite(maximumOutputBytesPerSecond) ||
+    maximumOutputBytesPerSecond <= 0 || new Set(candidates.map(row => row.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size !== 1) return []
+  return candidates.filter(row => isComparableOptimStreamObservation(row) &&
+    measuredBytesPerSecond(row) <= maximumOutputBytesPerSecond)
+}
+
+/** A sample leader is not authorization to encode or replace the original. */
+export function bestInBudgetOptimStreamObservation(
+  candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond: number | undefined,
+): MeasuredCandidate | undefined {
+  return inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
+    .sort(compareMeasuredCandidateQualityThenSize)[0]
+}
+
+/** Discard a point only if another is at least as good on all measured axes and better on one. */
+export function inBudgetOptimStreamTradeoffs(
+  candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond: number | undefined,
+): MeasuredCandidate[] {
+  const timed = inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
+    .filter(row => measuredEncodeMillisecondsPerSecond(row) !== undefined)
+  return measuredTradeoffFrontier(timed).sort(compareMeasuredCandidateQualityThenSize)
+}
+
 export function selectMeasuredCandidate(
   profile: OptimizationQualityProfile,
   candidates: MeasuredCandidate[],
   maximumOutputBytesPerSecond?: number,
 ): MeasuredCandidate {
+  const observedModels = new Set(candidates.map(candidate => candidate.metricBasis?.model ?? LEGACY_VMAF_MODEL))
+  if (observedModels.size > 1) throw new MeasuredQualityError('Measured candidates use different VMAF models and cannot share an acceptance contract.', 'incompatible')
+  if (observedModels.size === 1 && !observedModels.has(LEGACY_VMAF_MODEL)) {
+    throw new MeasuredQualityError('The measured VMAF v1 model has no calibrated quality contract; evidence cannot authorize output.', 'incompatible')
+  }
   const gates = QUALITY_GATES[profile]
   const evaluations = evaluateMeasuredCandidates(profile, candidates)
   const gatePassing = evaluations.filter(evaluation => evaluation.passed)
   const eligible = evaluations
     .filter(evaluation => evaluation.passed)
     .map(evaluation => evaluation.candidate)
-    .filter(candidate => maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds < maximumOutputBytesPerSecond)
-    .sort((left, right) => left.outputBytes / left.sampledDurationSeconds - right.outputBytes / right.sampledDurationSeconds || (left.encodingDurationMs ?? Number.POSITIVE_INFINITY) / left.sampledDurationSeconds - (right.encodingDurationMs ?? Number.POSITIVE_INFINITY) / right.sampledDurationSeconds)
+    .filter(candidate => maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds <= maximumOutputBytesPerSecond)
+    .sort(compareMeasuredCandidateQualityThenSize)
   const selected = eligible[0]
   if (!selected) {
     const reports = evaluations.map(({ candidate, failedGates }) =>
-      `${candidate.encoder}/${candidate.preset} q${candidate.quality}: output ${candidate.outputBytes} bytes across ${candidate.sampledDurationSeconds}s, ${candidate.outputBytes / candidate.sampledDurationSeconds} bytes/s; VMAF mean ${candidate.vmafMean.toFixed(2)} (min ${gates.vmafMean}), VMAF p5 ${candidate.vmafP5.toFixed(2)} (min ${gates.vmafP5}), CAMBI ${candidate.cambiMean.toFixed(2)} (max ${gates.cambiMean}); failed=${failedGates.join(',')}`
+      `${candidate.encoder}/${candidate.preset} q${candidate.quality}: output ${candidate.outputBytes} bytes across ${candidate.sampledDurationSeconds}s, ${candidate.outputBytes / candidate.sampledDurationSeconds} bytes/s; ${candidate.incompleteMeasurement ? 'Partial-window metrics (not ranked): ' : ''}VMAF mean ${candidate.vmafMean.toFixed(2)} (min ${gates.vmafMean}), VMAF p5 ${candidate.vmafP5.toFixed(2)} (min ${gates.vmafP5}), CAMBI ${candidate.cambiMean.toFixed(2)} (max ${gates.cambiMean}); failed=${failedGates.join(',')}`
     )
     const qualityPassed = evaluations.some(evaluation => evaluation.qualityPassed)
     const decisionStatus = gatePassing.length > 0 ? 'no_positive_savings' : qualityPassed ? 'incompatible' : 'quality_threshold_unmet'
     const reason = decisionStatus === 'no_positive_savings'
-      ? `No measured candidate produces positive savings below ${maximumOutputBytesPerSecond} output bytes per second.`
+      ? `No measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`
       : `No measured candidate satisfies the ${profile} quality and playback requirements.`
     throw new MeasuredQualityError(`${reason} Candidate results: ${reports.join(' | ')}`, decisionStatus)
   }
@@ -559,24 +987,77 @@ export function getNonDominatedMeasuredCandidates(
   candidates: MeasuredCandidate[],
   maximumOutputBytesPerSecond?: number,
 ): MeasuredCandidate[] {
+  if (candidates.some(candidate => candidate.metricBasis && candidate.metricBasis.model !== LEGACY_VMAF_MODEL)) return []
   const eligible = evaluateMeasuredCandidates(profile, candidates)
     .filter(evaluation => evaluation.passed)
     .map(evaluation => evaluation.candidate)
-    .filter(candidate => maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds < maximumOutputBytesPerSecond)
-  return eligible.filter(candidate => !eligible.some(other => other !== candidate &&
-    other.outputBytes / other.sampledDurationSeconds <= candidate.outputBytes / candidate.sampledDurationSeconds &&
-    other.vmafMean >= candidate.vmafMean &&
-    other.vmafP5 >= candidate.vmafP5 &&
-    other.cambiMean <= candidate.cambiMean &&
-    (candidate.encodingDurationMs === undefined || other.encodingDurationMs !== undefined && other.encodingDurationMs / other.sampledDurationSeconds <= candidate.encodingDurationMs / candidate.sampledDurationSeconds) &&
-    (other.outputBytes / other.sampledDurationSeconds < candidate.outputBytes / candidate.sampledDurationSeconds || other.vmafMean > candidate.vmafMean || other.vmafP5 > candidate.vmafP5 || other.cambiMean < candidate.cambiMean ||
-      other.encodingDurationMs !== undefined && candidate.encodingDurationMs !== undefined && other.encodingDurationMs / other.sampledDurationSeconds < candidate.encodingDurationMs / candidate.sampledDurationSeconds)
-  )).sort((left, right) => left.outputBytes / left.sampledDurationSeconds - right.outputBytes / right.sampledDurationSeconds)
+    .filter(candidate => maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds <= maximumOutputBytesPerSecond)
+  return measuredTradeoffFrontier(eligible, true).sort(compareMeasuredCandidateQualityThenSize)
+}
+
+function qualityChoiceCandidate(candidate: MeasuredCandidate) {
+  const { encoder, gpuId, preset, quality, measuredBitDepth, measuredEncoderControl, measuredRateControlMode,
+    outputBytes, sampledDurationSeconds, vmafMean, vmafP5, cambiMean, encodingDurationMs,
+    sourceSelfVmaf, sourceCambiMean, searchSummary } = candidate
+  return { encoder, gpuId, preset, quality, measuredBitDepth, measuredEncoderControl, measuredRateControlMode,
+    outputBytes, sampledDurationSeconds, vmafMean, vmafP5, cambiMean, encodingDurationMs,
+    sourceSelfVmaf, sourceCambiMean, searchSummary }
+}
+
+export interface OptimizationQualityChoice {
+  profile: OptimizationQualityProfile
+  label: string
+  status: 'available' | 'quality_threshold_unmet' | 'no_positive_savings' | 'incompatible' | 'measurement_incomplete'
+  reason?: string
+  estimatedSavingsBytes?: number
+  candidate?: ReturnType<typeof qualityChoiceCandidate>
+  alternatives?: Array<ReturnType<typeof qualityChoiceCandidate>>
+}
+
+/** Three existing TTL choices are views over the same measured evidence, never extra encodes. */
+export function summarizeMeasuredOptimizationQualityChoices(options: {
+  candidates: MeasuredCandidate[]
+  complete: boolean
+  sourceSize?: number
+  sourceDurationSeconds?: number
+  nonVideoBytesPerSecond?: number
+  searchedProfile?: OptimizationQualityProfile
+  unavailableReason?: string
+}): OptimizationQualityChoice[] {
+  const { candidates, complete, sourceSize, sourceDurationSeconds, nonVideoBytesPerSecond, searchedProfile } = options
+  return OPTIMIZATION_QUALITY_PROFILES.map(profile => {
+    const result = { profile, label: OPTIMIZATION_QUALITY_PROFILE_LABELS[profile] }
+    if (options.unavailableReason || candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) {
+      return { ...result, status: 'measurement_incomplete', reason: options.unavailableReason ?? 'uncalibrated-model-quality-contract' }
+    }
+    if (!complete || !candidates.length || searchedProfile && searchedProfile !== profile) {
+      return { ...result, status: 'measurement_incomplete', reason: 'insufficient-profile-measurements' }
+    }
+    if (sourceSize === undefined || !Number.isFinite(sourceSize) || sourceSize <= 0 ||
+        sourceDurationSeconds === undefined || !Number.isFinite(sourceDurationSeconds) || sourceDurationSeconds <= 0 ||
+        nonVideoBytesPerSecond === undefined || !Number.isFinite(nonVideoBytesPerSecond) || nonVideoBytesPerSecond < 0) {
+      return { ...result, status: 'measurement_incomplete', reason: 'unknown-source-size-ceiling' }
+    }
+    const maximumOutputBytesPerSecond = sourceSize / sourceDurationSeconds - nonVideoBytesPerSecond
+    try {
+      const candidate = selectMeasuredCandidate(profile, candidates, maximumOutputBytesPerSecond)
+      return {
+        ...result, status: 'available',
+        estimatedSavingsBytes: projectMeasuredSavingsBytes(sourceSize, sourceDurationSeconds,
+          candidate.outputBytes + nonVideoBytesPerSecond * candidate.sampledDurationSeconds, candidate.sampledDurationSeconds),
+        candidate: qualityChoiceCandidate(candidate),
+        alternatives: getNonDominatedMeasuredCandidates(profile, candidates, maximumOutputBytesPerSecond).map(qualityChoiceCandidate),
+      }
+    } catch (error) {
+      if (!(error instanceof MeasuredQualityError)) throw error
+      return { ...result, status: error.decisionStatus }
+    }
+  })
 }
 
 function evaluateMeasuredCandidates(profile: OptimizationQualityProfile, candidates: MeasuredCandidate[]): MeasuredCandidateEvaluation[] {
   const gates = QUALITY_GATES[profile]
-  return candidates.map(candidate => {
+  return candidates.filter(candidate => candidate.metricBasis === undefined || candidate.metricBasis.model === LEGACY_VMAF_MODEL).map(candidate => {
     const failedGates = [
       ...(!Number.isFinite(candidate.outputBytes) || candidate.outputBytes <= 0 || !Number.isFinite(candidate.sampledDurationSeconds) || candidate.sampledDurationSeconds <= 0 || !Number.isFinite(candidate.vmafMean) || !Number.isFinite(candidate.vmafP5) || !Number.isFinite(candidate.cambiMean) ? ['Incomplete numeric measurement'] : []),
       ...(candidate.qualityRejectedReason ? [candidate.qualityRejectedReason] : []),
@@ -591,7 +1072,17 @@ function evaluateMeasuredCandidates(profile: OptimizationQualityProfile, candida
   })
 }
 
+/** Cross-title measurements may guide new probes without defining an approval floor. */
+function supportsHoldoutSearchPrior(candidate: MeasuredCandidate): boolean {
+  if (candidate.measuredEncoderControl !== undefined) return false
+  if (candidate.metricBasis?.qualityContract !== 'uncalibrated') return isMeasuredCandidateValidForCalibration(candidate, 'maximum_savings')
+  return isOptimizationMetricBasis(candidate.metricBasis) && candidate.measuredRateControlMode === undefined &&
+    candidate.incompleteMeasurement === false && isComparableOptimStreamObservation(candidate) &&
+    Number.isFinite(candidate.cambiMean) && candidate.cambiMean >= 0
+}
+
 /** Returns whether a measured candidate has complete, quality-passing, playback-compatible evidence. */
 export function isMeasuredCandidateValidForCalibration(candidate: MeasuredCandidate, profile: OptimizationQualityProfile = 'balanced'): boolean {
-  return evaluateMeasuredCandidates(profile, [candidate])[0].passed
+  if (candidate.metricBasis && candidate.metricBasis.model !== LEGACY_VMAF_MODEL) return false
+  return candidate.measuredRateControlMode === undefined && evaluateMeasuredCandidates(profile, [candidate])[0].passed
 }
