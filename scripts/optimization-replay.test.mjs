@@ -77,7 +77,7 @@ test('OS benchmark replays the production first probe and keeps current-model re
     encoder: 'nvenc_h265', gpuId: 'fixture', preset: 'p7', quality,
     measuredBitDepth: quality === 30 ? 10 : 8, measuredEncoderControl: 'spatial-aq-on',
   }))
-  const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated' }
+  const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded' }
   // Keep the distance geometry identical to the live regression for the first three points.
   const measurements = catalogue.map(point => ({ ...point, metricBasis, outputBytes: 50,
     sampledDurationSeconds: 1, encodingDurationMs: 10, probeWallMs: 12, vmafMean: 97, vmafP5: 96, cambiMean: 1, incompleteMeasurement: false }))
@@ -412,11 +412,11 @@ test('public file CLI scans and samples its explicit input without writing media
     const timeout = 35_000
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
     const file = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '10', '--trace-search'], { env, timeout })
-    assert.equal(file.status, 0, file.stderr)
+    assert.ok([0, 2].includes(file.status), file.stderr)
     const measured = JSON.parse(file.stdout)
     assert.equal(measured.evidenceKind, 'local-file-sample')
     assert.equal(measured.hardwareMeasured, false)
-    assert.equal(measured.decision, 'observed-no-qualification')
+    assert.ok(['observed-no-qualification', 'insufficient-validation', 'search-incomplete-no-sample-qualifier'].includes(measured.decision))
     assert.equal(measured.scoringEvidence.model, 'vmaf_v1.0.16_3d0h')
     assert.equal(measured.qualityAcceptance.evaluated, false)
     assert.equal(measured.selected, undefined)

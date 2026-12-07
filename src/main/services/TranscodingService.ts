@@ -1065,6 +1065,11 @@ export class TranscodingService {
               capabilityFingerprint,
               calibrationFingerprint,
               measurementFingerprint,
+              metricEvidence: analysis.video.colorTransfer === 'bt709' && analysis.video.colorPrimaries === 'bt709' && analysis.video.colorSpace === 'bt709' ? 'embedded' : 'inferred',
+              nativeSourceDimensions: { width: analysis.video.width, height: analysis.video.height },
+              screeningModel: 'vmaf_v1.0.16_3d0h-native',
+              validationModel: 'vmaf_v1.0.16_3d0h',
+              validationScaling: 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black',
               samplePlan: {
                 positions: options.measurementSamplePositions ?? APP_CONFIG.transcoding.samplePositions,
                 durationSeconds: options.measurementSampleDurationSeconds ?? APP_CONFIG.transcoding.sampleDurationSeconds,

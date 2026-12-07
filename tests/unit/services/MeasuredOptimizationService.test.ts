@@ -257,17 +257,35 @@ describe('automatic decoded VMAF basis', () => {
     colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' }
 
   it('selects distinct SDR v1 and HDR models with explicit contracts', () => {
-    expect(resolveOptimizationMetricBasis(sdr)).toEqual({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'calibrated', vmafMaximum: 100 })
+    expect(resolveOptimizationMetricBasis(sdr)).toEqual({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'calibrated', colorEvidence: 'embedded', vmafMaximum: 100 })
     expect(resolveOptimizationMetricBasis({ ...sdr, pixelFormat: 'yuv420p10le' }).domain).toBe('sdr')
-    expect(resolveOptimizationMetricBasis(hdr)).toEqual({ model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', qualityContract: 'uncalibrated', vmafMaximum: 100 })
+    expect(() => resolveOptimizationMetricBasis(hdr)).toThrow('outside the SDR')
   })
 
   it('does not silently score unsupported/ambiguous material as SDR or HDR10', () => {
-    expect(() => resolveOptimizationMetricBasis({ ...sdr, height: 720 })).toThrow('1080-line')
+    expect(resolveOptimizationMetricBasis({ ...sdr, height: 720 })).toMatchObject({ domain: 'sdr', colorEvidence: 'embedded', qualityContract: 'uncalibrated' })
     expect(() => resolveOptimizationMetricBasis({ ...sdr, colorRange: undefined })).toThrow('verified geometry')
-    expect(() => resolveOptimizationMetricBasis({ ...hdr, pixelFormat: 'yuv420p' })).toThrow('10+ bit')
+    expect(() => resolveOptimizationMetricBasis({ ...hdr, pixelFormat: 'yuv420p' })).toThrow('outside the SDR')
     expect(() => resolveOptimizationMetricBasis({ ...hdr, colorTransfer: 'arib-std-b67' })).toThrow()
     expect(() => resolveOptimizationMetricBasis({ ...hdr, unsupportedHdrMetadata: true })).toThrow('Dolby Vision')
+  })
+})
+
+describe('SDR classification evidence', () => {
+  it('infers metadata-free 8-bit 4:2:0 SDR for both legal ranges', () => {
+    for (const colorRange of ['tv', 'pc']) {
+      expect(resolveOptimizationMetricBasis({ width: 640, height: 480, pixelFormat: 'yuv420p', colorRange })).toMatchObject({
+        domain: 'sdr', colorEvidence: 'inferred', qualityContract: 'uncalibrated',
+      })
+    }
+  })
+
+  it.each(['smpte2084', 'arib-std-b67'])('rejects explicit HDR transfer %s', colorTransfer => {
+    expect(() => resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p10le', colorRange: 'tv', colorTransfer, colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' })).toThrow('outside the SDR')
+  })
+
+  it('rejects contradictory color metadata', () => {
+    expect(() => resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorTransfer: 'bt709', colorPrimaries: 'bt2020', colorSpace: 'bt709' })).toThrow('Contradictory')
   })
 })
 it('refuses incomplete or non-finite timestamp evidence even when declared frame counts match', () => {
