@@ -460,7 +460,7 @@ export class MeasuredOptimizationService {
     distortedStartSeconds?: number,
     referenceFilter?: string,
     referenceInputArgs: string[] = [],
-    metric: { model: typeof VMAF_MODEL_VERSION | typeof SDR_VMAF_V1_MODEL_VERSION | typeof HDR_VMAF_MODEL_VERSION; preprocessing?: 'format=yuv420p10le'; threads?: 1 } = { model: VMAF_MODEL_VERSION },
+    metric: { model: typeof VMAF_MODEL_VERSION | typeof SDR_VMAF_V1_MODEL_VERSION | typeof HDR_VMAF_MODEL_VERSION; preprocessing?: 'format=yuv420p10le'; scaling?: string; threads?: 1 } = { model: VMAF_MODEL_VERSION },
   ): Promise<{ vmafScores: number[]; cambiScores: number[] }> {
     // Native libvmaf is constrained by Windows MAX_PATH even for a relative
     // name in the final cache directory. Score in an exclusively owned short
@@ -474,11 +474,12 @@ export class MeasuredOptimizationService {
     const prefix = `trim=duration=${window.durationSeconds},setpts=PTS-STARTPTS,`
     const limit = frameLimit === undefined ? '' : `trim=end_frame=${frameLimit},`
     const normalize = metric.preprocessing ? `${metric.preprocessing},` : ''
+    const scaling = metric.scaling ? `${metric.scaling},` : ''
     const threads = metric.threads ? `:n_threads=${metric.threads}` : ''
     const hdrModel = metric.model === HDR_VMAF_MODEL_VERSION
     // Native HDR model owns its PQ-aware CAMBI feature; do not add an SDR one.
     const cambiFeature = hdrModel ? '' : ':feature=name=cambi'
-    const graph = `[0:v]${prefix}${normalize}${limit}settb=AVTB,setpts=N[d];[1:v]${prefix}${referenceFilter ? `${referenceFilter},` : ''}${normalize}${limit}settb=AVTB,setpts=N[r];[d][r]libvmaf=model=version=${metric.model}${threads}:shortest=1:repeatlast=0${cambiFeature}:log_fmt=json:log_path='${escapedPath}'`
+    const graph = `[0:v]${prefix}${scaling}${normalize}${limit}settb=AVTB,setpts=N[d];[1:v]${prefix}${referenceFilter ? `${referenceFilter},` : ''}${scaling}${normalize}${limit}settb=AVTB,setpts=N[r];[d][r]libvmaf=model=version=${metric.model}${threads}:shortest=1:repeatlast=0${cambiFeature}:log_fmt=json:log_path='${escapedPath}'`
     let terminationUnconfirmed = false
     try {
       if (process.platform === 'win32' && metricLogPath.length >= 260) throw new Error('FFmpeg metric log requires a shorter Windows temporary directory')
@@ -548,7 +549,8 @@ export class MeasuredOptimizationService {
     const sample = await this.inspectWindow(binary, distorted, window, signal)
     for (const video of [source, sample]) {
       try {
-        if (resolveOptimizationMetricBasis(video).domain !== 'hdr10') throw new Error('Non-HDR domain')
+        if (video.colorTransfer !== 'smpte2084' || video.colorPrimaries !== 'bt2020' || video.colorSpace !== 'bt2020nc' ||
+            !/^yuv420p(?:10|12|16)le$/.test(video.pixelFormat ?? '') || !['tv', 'pc'].includes(video.colorRange ?? '')) throw new Error('Non-HDR domain')
       } catch (error) {
         throw new Error('HDR VMAF requires fully tagged HDR10 PQ/BT.2020 inputs with explicit range and at least 10-bit 4:2:0', { cause: error })
       }
@@ -766,18 +768,22 @@ export class MeasuredOptimizationService {
             const screeningFrames = Math.min(referenceSamples[index].frames, Math.floor(totalFrames * VMAF_LOW_PERCENTILE) + 1)
             let screeningOnly = false
             let metrics: { vmafScores: number[]; cambiScores: number[] } | undefined
-            if (!this.experiment.skipPreliminaryScoring && legacyAudit && request.qualityProfile && screeningFrames < referenceSamples[index].frames) {
+            const nativeInferredSdr = metricBasis?.domain === 'sdr' && metricBasis.colorEvidence === 'inferred' &&
+              (referenceSamples[index].height ?? 1080) < 1080
+            if (!this.experiment.skipPreliminaryScoring && request.qualityProfile &&
+                ((legacyAudit && screeningFrames < referenceSamples[index].frames) || nativeInferredSdr)) {
               await request.onProgress?.(`Screening sample ${index + 1} of ${starts.length} for impossible quality`)
               const screeningLogPath = path.join(request.outputDirectory, `${stem}.screening.json`)
               ownedPaths.add(screeningLogPath)
               const screeningStartedAt = performance.now()
-              const screening = await this.measureFrameMetrics(binary, outputPath, request.inputPath, screeningLogPath, screeningFrames, { startSeconds: starts[index], durationSeconds: length }, request.signal, screeningFrames, undefined, request.referenceFilter, request.referenceInputArgs)
+              const screening = await this.measureFrameMetrics(binary, outputPath, request.inputPath, screeningLogPath, nativeInferredSdr ? referenceSamples[index].frames : screeningFrames, { startSeconds: starts[index], durationSeconds: length }, request.signal, nativeInferredSdr ? undefined : screeningFrames, undefined, request.referenceFilter, request.referenceInputArgs, scorerForBasis(metricBasis!))
               const reason = getImpossibleQualityReason(request.qualityProfile, [...candidateSamples.flatMap(sample => sample.vmafScores), ...screening.vmafScores], [...candidateSamples.flatMap(sample => sample.cambiScores), ...screening.cambiScores], totalFrames)
               this.environment.log?.info('[MeasuredOptimization]', `stage=preliminary-scoring encoder=${candidate.encoder} quality=${candidate.quality} sample=${index} frames=${screeningFrames} durationMs=${Math.round(performance.now() - screeningStartedAt)} rejected=${Boolean(reason)}`)
               await fs.unlink(screeningLogPath)
               if (reason) {
                 metrics = screening
                 screeningOnly = true
+                qualityRejectedReason = reason
               }
             }
             if (!screeningOnly) await request.onProgress?.(`Scoring sample ${index + 1} of ${starts.length} with VMAF and CAMBI: ${candidate.encoder} ${candidate.preset} q${candidate.quality}`)
@@ -786,7 +792,12 @@ export class MeasuredOptimizationService {
               quality: candidate.quality, sampleIndex: index, sampleCount: starts.length, screeningOnly,
             })
             const scoringStartedAt = performance.now()
-            const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, request.inputPath, logPath, referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, 0, request.referenceFilter, request.referenceInputArgs, scorerForBasis(metricBasis!))
+            const needsUpscale = metricBasis?.domain === 'sdr' && metricBasis.colorEvidence === 'inferred' && (referenceSamples[index].height ?? 1080) < 1080
+            const validationFilter = request.referenceFilter
+            const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, request.inputPath, logPath, referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, { ...scorerForBasis(metricBasis!), ...(needsUpscale ? { scaling: 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black' } : {}) })
+            if (!screeningOnly && metricBasis?.domain === 'sdr' && metricBasis.qualityContract === 'uncalibrated') {
+              metricBasis = { ...metricBasis, qualityContract: 'calibrated' }
+            }
             this.environment.log?.debug('[MeasuredOptimization]', 'Candidate sample evidence', { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality, sampleIndex: index, sourcePath: request.inputPath, samplePath: outputPath, startSeconds: starts[index], durationSeconds: length, reference: sampleTimingSummary(referenceSamples[index]), output: sampleTimingSummary(outputSample), sourceSelfVmaf: sourceSelfVmafs[index], scoredFrames: vmafScores.length, vmafFirst: vmafScores.slice(0, 5), vmafLast: vmafScores.slice(-5), referenceFilter: request.referenceFilter, referenceInputArgs: request.referenceInputArgs, ffmpegArgs: args })
             this.environment.log?.info('[MeasuredOptimization]', 'Candidate quality window evidence', {
               encoder: candidate.encoder,

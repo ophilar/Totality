@@ -12,21 +12,19 @@ describe('optimization metric eligibility', () => {
   it.each([
     [sdr, 'sdr', 'vmaf_v1.0.16_3d0h'],
     [{ ...sdr, pixelFormat: 'yuv420p10le' }, 'sdr', 'vmaf_v1.0.16_3d0h'],
-    [hdr, 'hdr10', 'hdr_vmaf_v1.1.8_3d0h'],
   ] as const)('returns the official model route for %o', (frame, domain, model) => {
-    const metricBasis = { domain, model, vmafMaximum: 100, qualityContract: model.startsWith('hdr_') ? 'uncalibrated' : 'calibrated' }
+    const metricBasis = { domain, model, vmafMaximum: 100, qualityContract: 'calibrated', colorEvidence: 'embedded' }
     expect(assessOptimizationMetricBasis(frame)).toEqual({ status: 'supported', metricBasis })
     expect(resolveOptimizationMetricBasis(frame)).toEqual(metricBasis)
   })
 
   it.each([
-    [{ ...hdr, unsupportedHdrMetadata: true }, 'dynamic-hdr', 'dynamic-hdr', 'outside the HDR10'],
-    [{ ...hdr, colorRange: undefined }, 'hdr10', 'missing-frame-evidence', 'verified geometry'],
-    [{ ...hdr, pixelFormat: 'yuv420p' }, 'hdr10', 'unsupported-hdr10-domain', 'fully tagged 10+ bit'],
-    [{ ...hdr, colorTransfer: 'arib-std-b67' }, 'hlg', 'unsupported-hlg', 'tagged 1080-line'],
-    [{ ...sdr, colorTransfer: undefined, colorPrimaries: undefined }, 'unknown', 'unverified-colorimetry', 'tagged 1080-line'],
-    [{ ...sdr, colorPrimaries: 'unknown' }, 'sdr', 'unverified-colorimetry', 'tagged 1080-line'],
-    [{ ...sdr, height: 720 }, 'sdr', 'unsupported-sdr-domain', 'tagged 1080-line'],
+    [{ ...hdr, unsupportedHdrMetadata: true }, 'dynamic-hdr', 'dynamic-hdr', 'outside the SDR'],
+    [{ ...hdr, colorRange: undefined }, 'hdr10', 'unsupported-hdr10-domain', 'outside the SDR'],
+    [{ ...hdr, pixelFormat: 'yuv420p' }, 'hdr10', 'unsupported-hdr10-domain', 'outside the SDR'],
+    [{ ...hdr, colorTransfer: 'arib-std-b67' }, 'hlg', 'unsupported-hlg', 'outside the SDR'],
+    [{ ...sdr, colorTransfer: undefined, colorPrimaries: undefined }, 'unknown', 'unverified-colorimetry', 'coherent BT.709'],
+    [{ ...sdr, colorPrimaries: 'unknown' }, 'sdr', 'unverified-colorimetry', 'coherent BT.709'],
   ] as const)('distinguishes refusals without selecting a substitute model: %o', (frame, domain, code, message) => {
     const assessed = assessOptimizationMetricBasis(frame)
     expect(assessed).toEqual({ status: 'unsupported', reason: { domain, code, message: expect.stringContaining(message) } })
@@ -40,5 +38,11 @@ describe('optimization metric eligibility', () => {
         expect(error.message).toEqual(assessed.reason.message)
       }
     }
+  })
+})
+
+it('accepts tagged sub-1080p SDR as inferred-quality evidence for finalist validation', () => {
+  expect(resolveOptimizationMetricBasis({ ...sdr, height: 720 })).toMatchObject({
+    domain: 'sdr', model: 'vmaf_v1.0.16_3d0h', qualityContract: 'uncalibrated', colorEvidence: 'embedded',
   })
 })
