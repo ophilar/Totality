@@ -711,8 +711,8 @@ it('preserves distinct device, family and quality identities despite delimiters 
 describe('VMAF v1 model-qualified evidence', () => {
   const old: MeasuredCandidate = { encoder: 'x265', preset: 'medium', quality: 22, outputBytes: 100,
     sampledDurationSeconds: 1, vmafMean: 100, vmafP5: 100, cambiMean: 0, encodingDurationMs: 2 }
-  const sdr: MeasuredCandidate = { ...old, metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded' } }
-  const hdr: MeasuredCandidate = { ...old, metricBasis: { model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded' } }
+  const sdr: MeasuredCandidate = { ...old, metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
+  const hdr: MeasuredCandidate = { ...old, metricBasis: { model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
 
   it('does not authorize a perfect uncalibrated candidate or borrow gates across models', () => {
     expect(() => selectMeasuredCandidate('balanced', [sdr])).toThrow('no calibrated quality contract')
