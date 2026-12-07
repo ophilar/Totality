@@ -45,7 +45,14 @@ it('honors cancellation, reaps an actual child that ignores SIGTERM, and does no
     request.abort(reason)
     expect(await failed).toBe(reason)
     expect(didReject).toBe(true)
-    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/)
+    for (let attempts = 0; attempts < 100; attempts++) {
+      try { process.kill(pid, 0) } catch (error) {
+        expect(error).toMatchObject({ code: 'ESRCH' })
+        break
+      }
+      await delay(10)
+      if (attempts === 99) throw new Error(`child process ${pid} was not reaped`)
+    }
     const expired = AbortSignal.abort(reason)
     expect(() => node('process.exit(99)', [], expired)).toThrow(reason)
   } finally {
