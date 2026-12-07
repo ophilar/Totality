@@ -209,8 +209,11 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
       for (const candidate of frontier) {
         const { encoder, gpuId, preset, quality, outputBytes, vmafMean, vmafP5, cambiMean, encodingDurationMs } = candidate
         const deviceFingerprint = family.find(entry => candidateEncodingKey(entry.candidate) === candidateEncodingKey(candidate))?.deviceFingerprint
+        const metricBasis = candidate.metricBasis?.qualityContract === 'uncalibrated'
+          ? { ...candidate.metricBasis, qualityContract: 'calibrated' as const }
+          : candidate.metricBasis
         result.push({ scopeKey, rateLimitMin, rateLimitMax, sourceCodec: observations[0].sourceCodec, targetCodec: observations[0].targetCodec,
-          metricBasis: candidate.metricBasis, encoder, gpuId, deviceFingerprint, preset, quality, outputBytesPerSecond: outputBytes, vmafMean, vmafP5, cambiMean,
+          metricBasis, encoder, gpuId, deviceFingerprint, preset, quality, outputBytesPerSecond: outputBytes, vmafMean, vmafP5, cambiMean,
           encodingMsPerSecond: encodingDurationMs, trainingCount: training.size, holdoutCount: holdouts.size, measuredAt })
       }
     }
