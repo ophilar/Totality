@@ -210,6 +210,7 @@ export class EncoderCapabilityService {
     })
   }
 
+<<<<<<< HEAD
   private async runCapabilityProcess(binary: string, args: string[], timeoutMs = 5000): Promise<{ code: number; output: string }> {
     try {
       const { stdout, stderr } = await runOptimStreamMediaProcess(PathUtils.resolveExecutablePath(binary), args, AbortSignal.timeout(timeoutMs))
@@ -228,6 +229,37 @@ export class EncoderCapabilityService {
     if (!ffmpegPath) throw new Error('FFmpeg path is unavailable')
     const encoderListing = await this.runCapabilityProcess(ffmpegPath, ['-hide_banner', '-encoders'])
     if (encoderListing.code !== 0) throw new Error(`FFmpeg encoder probe exited with code ${encoderListing.code}: ${encoderListing.output}`)
+=======
+  private runCapabilityProcess(binary: string, args: string[], timeoutMs = 5000): Promise<{ code: number | null; output: string; timedOut: boolean }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(PathUtils.resolveExecutablePath(binary), args, { windowsHide: true, timeout: timeoutMs })
+      let output = ''
+      let timedOut = false
+      const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, timeoutMs)
+      child.stdout.on('data', data => { output += data.toString() })
+      child.stderr.on('data', data => { output += data.toString() })
+      child.once('error', reject)
+      child.once('close', code => { clearTimeout(timer); resolve({ code, output, timedOut }) })
+    })
+  }
+
+  private async probeFfmpegEncoders(gpus: GpuInfo[]): Promise<{ deviceEncoders: Record<string, string[]>; failures: string[]; hardwareTimedOut: boolean }> {
+    const ffmpegPath = getMediaFileAnalyzer().getFFmpegPath()
+    if (!ffmpegPath) return {
+      deviceEncoders: { software: [], ...Object.fromEntries(gpus.map(gpu => [gpu.id, []])) },
+      failures: ['FFmpeg path is unavailable'], hardwareTimedOut: false
+    }
+    let encoderListing: { code: number | null; output: string }
+    try {
+      encoderListing = await this.runCapabilityProcess(ffmpegPath, ['-hide_banner', '-encoders'])
+    } catch (error) {
+      return { deviceEncoders: { software: [], ...Object.fromEntries(gpus.map(gpu => [gpu.id, []])) }, failures: [`Failed to execute ${ffmpegPath}: ${getErrorMessage(error)}`], hardwareTimedOut: false }
+    }
+    if (encoderListing.code !== 0) return {
+      deviceEncoders: { software: [], ...Object.fromEntries(gpus.map(gpu => [gpu.id, []])) },
+      failures: [`FFmpeg encoder probe exited with code ${encoderListing.code}: ${encoderListing.output}`], hardwareTimedOut: false
+    }
+>>>>>>> b34b14fc (fix(optimstream): isolate timed out encoder probes)
     const ffmpegNames = [...encoderListing.output.matchAll(/^\s*[A-Z.]+\s+(\S+)/gm)].map(match => match[1])
     const encoderByFfmpegName = new Map(Object.entries(ENCODER_PROBES).map(([encoder, probe]) => [probe.ffmpegName, encoder]))
     const encoderNames = ffmpegNames.flatMap(name => {
@@ -238,6 +270,22 @@ export class EncoderCapabilityService {
     const deviceEncoders: Record<string, string[]> = {}
     const failures: string[] = []
     let hardwareTimedOut = false
+<<<<<<< HEAD
+=======
+    const softwareEncoders: string[] = []
+    for (const encoder of encoderNames) {
+      const device = ENCODER_PROBES[encoder]
+      if (device.vendor) continue
+      try {
+        const result = await this.runCapabilityProcess(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`, '-frames:v', '1', '-c:v', device.ffmpegName, ...(device.arguments ?? []), '-f', 'null', '-'], 30000)
+        if (result.code !== 0) throw new Error(result.output || `FFmpeg exited with code ${result.code}`)
+        softwareEncoders.push(encoder)
+      } catch (error) {
+        failures.push(`Encoder ${encoder} (software): ${getErrorMessage(error)}`)
+      }
+    }
+    deviceEncoders.software = softwareEncoders
+>>>>>>> b34b14fc (fix(optimstream): isolate timed out encoder probes)
 
     for (const gpu of gpus) {
       const encoders: string[] = []
@@ -250,6 +298,7 @@ export class EncoderCapabilityService {
       for (const encoder of encoderNames) {
         const device = ENCODER_PROBES[encoder]
         if (device.vendor !== gpu.vendor) continue
+<<<<<<< HEAD
         const result = await this.runCapabilityProcess(ffmpegPath, [
           '-v', 'error', ...encoderInitializationArgs,
           '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`,
@@ -277,6 +326,25 @@ export class EncoderCapabilityService {
     }
     deviceEncoders.software = softwareEncoders
 
+=======
+        try {
+          const result = await this.runCapabilityProcess(ffmpegPath, [
+            '-v', 'error', ...encoderInitializationArgs,
+            '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`,
+            '-frames:v', '1', '-c:v', device.ffmpegName,
+            ...(process.platform === 'linux' && gpu.vendor === 'NVIDIA' ? ['-gpu', String(gpu.encoderDeviceSelector?.kind === 'nvenc' ? gpu.encoderDeviceSelector.index : ''), '-vf', 'format=nv12'] : ['-vf', 'format=nv12,hwupload']),
+            ...(device.arguments ?? []), '-f', 'null', '-'
+          ], 30000)
+          if (result.timedOut) hardwareTimedOut = true
+          if (result.code !== 0) throw new Error(result.output || `FFmpeg exited with code ${result.code}`)
+          encoders.push(encoder)
+        } catch (error) {
+          failures.push(`Encoder ${encoder} on ${gpu.name}: ${getErrorMessage(error)}`)
+        }
+      }
+      deviceEncoders[gpu.id] = encoders
+    }
+>>>>>>> b34b14fc (fix(optimstream): isolate timed out encoder probes)
     return { deviceEncoders, failures, hardwareTimedOut }
   }
 
