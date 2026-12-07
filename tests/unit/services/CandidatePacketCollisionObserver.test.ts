@@ -88,7 +88,7 @@ it.each([{ complete: false, deadline: false, noFit: false }, { complete: true, d
     await writeFile(source, 'synthetic metadata fixture; no video is opened')
     vi.spyOn(service, 'getCapabilities').mockResolvedValue({
       gpus: [{ id: 'test-gpu', vendor: 'NVIDIA', encoderDeviceSelector: { kind: process.platform === 'win32' ? 'directx' : 'nvenc', index: 0 } }],
-      deviceEncoders: { 'test-gpu': ['nvenc_h265'] }, selectedGpuId: 'test-gpu',
+      deviceEncoders: { 'test-gpu': ['nvenc_h265'] }, selectedGpuId: 'test-gpu', snapshotFingerprint: 'synthetic-capability-fixture',
     } as Awaited<ReturnType<typeof service.getCapabilities>>)
     vi.spyOn(service, 'getPlanningAnalysis' as keyof TranscodingService).mockResolvedValue({
       success: true, filePath: source, durationMs: 120000, fileSizeBytes: 1000,
