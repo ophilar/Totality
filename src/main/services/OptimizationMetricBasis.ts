@@ -4,12 +4,12 @@ export const HDR_VMAF_V1_MODEL = 'hdr_vmaf_v1.1.8_3d0h'
 export const VMAF_SCORE_MAXIMUM = 100 as const
 
 export type OptimizationMetricBasis =
-  | { model: typeof LEGACY_VMAF_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'legacy-audit'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous' }
-  | { model: typeof SDR_VMAF_V1_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous' }
-  | { model: typeof HDR_VMAF_V1_MODEL; domain: 'hdr10'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous' }
+  | { model: typeof LEGACY_VMAF_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'legacy-audit'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }
+  | { model: typeof SDR_VMAF_V1_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }
+  | { model: typeof HDR_VMAF_V1_MODEL; domain: 'hdr10'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }
 
 export const LEGACY_VMAF_AUDIT: OptimizationMetricBasis =
-  { model: LEGACY_VMAF_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM, qualityContract: 'legacy-audit', colorEvidence: 'embedded' }
+  { model: LEGACY_VMAF_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM, qualityContract: 'legacy-audit', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
 
 /** Validate the metric identity at persisted and replay evidence boundaries. */
 export function isOptimizationMetricBasis(value: unknown): value is OptimizationMetricBasis {
@@ -18,7 +18,8 @@ export function isOptimizationMetricBasis(value: unknown): value is Optimization
   return m.vmafMaximum === VMAF_SCORE_MAXIMUM && (
     (m.model === LEGACY_VMAF_MODEL && m.domain === 'sdr' && m.qualityContract === 'legacy-audit') ||
     (m.model === SDR_VMAF_V1_MODEL && m.domain === 'sdr' && ['uncalibrated', 'calibrated'].includes(m.qualityContract as string))) &&
-    ['embedded', 'inferred', 'ambiguous'].includes(m.colorEvidence as string)
+    ['embedded', 'inferred', 'ambiguous'].includes(m.colorEvidence as string) &&
+    ['embedded', 'measured', 'unknown'].includes(m.rangeEvidence as string)
 }
 
 interface MetricFrameEvidence {
@@ -63,7 +64,8 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
   if (colorTransfer === 'smpte2084' || colorTransfer === 'arib-std-b67' || colorPrimaries === 'bt2020' || colorSpace === 'bt2020nc') {
     return unsupported(colorTransfer === 'arib-std-b67' ? 'unsupported-hlg' : 'unsupported-hdr10-domain', 'HDR video is outside the SDR optimization measurement domain')
   }
-  if (!width || !height || !pixelFormat || !['tv', 'pc'].includes(colorRange ?? '')) {
+  if (!width || !height || !pixelFormat || (!['tv', 'pc'].includes(colorRange ?? '') && !(pixelFormat === 'yuv420p' &&
+      [colorTransfer, colorPrimaries, colorSpace].every(tag => !tag || tag === 'unknown' || tag === 'unspecified')))) {
     return unsupported('missing-frame-evidence', 'VMAF v1 requires verified geometry, pixel format and color range')
   }
   const explicitSdr = colorTransfer === 'bt709' && colorPrimaries === 'bt709' && colorSpace === 'bt709'
@@ -72,8 +74,9 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
     return unsupported('unverified-colorimetry', 'SDR classification requires coherent BT.709 metadata or metadata-free 8/10-bit 4:2:0 evidence')
   }
   const colorEvidence = explicitSdr ? 'embedded' : 'inferred'
+  const rangeEvidence = colorRange === 'tv' || colorRange === 'pc' ? 'embedded' : 'unknown'
   return { status: 'supported', metricBasis: { model: SDR_VMAF_V1_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM,
-    qualityContract: explicitSdr && height === 1080 && width <= 1920 ? 'calibrated' : 'uncalibrated', colorEvidence } }
+    qualityContract: explicitSdr && height === 1080 && width <= 1920 ? 'calibrated' : 'uncalibrated', colorEvidence, rangeEvidence } }
 }
 
 export function resolveOptimizationMetricBasis(frame: MetricFrameEvidence): OptimizationMetricBasis {

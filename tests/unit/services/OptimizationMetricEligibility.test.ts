@@ -13,7 +13,7 @@ describe('optimization metric eligibility', () => {
     [sdr, 'sdr', 'vmaf_v1.0.16_3d0h'],
     [{ ...sdr, pixelFormat: 'yuv420p10le' }, 'sdr', 'vmaf_v1.0.16_3d0h'],
   ] as const)('returns the official model route for %o', (frame, domain, model) => {
-    const metricBasis = { domain, model, vmafMaximum: 100, qualityContract: 'calibrated', colorEvidence: 'embedded' }
+    const metricBasis = { domain, model, vmafMaximum: 100, qualityContract: 'calibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
     expect(assessOptimizationMetricBasis(frame)).toEqual({ status: 'supported', metricBasis })
     expect(resolveOptimizationMetricBasis(frame)).toEqual(metricBasis)
   })
@@ -44,5 +44,11 @@ describe('optimization metric eligibility', () => {
 it('accepts tagged sub-1080p SDR as inferred-quality evidence for finalist validation', () => {
   expect(resolveOptimizationMetricBasis({ ...sdr, height: 720 })).toMatchObject({
     domain: 'sdr', model: 'vmaf_v1.0.16_3d0h', qualityContract: 'uncalibrated', colorEvidence: 'embedded',
+  })
+})
+
+it('accepts metadata-free 8-bit SDR with unknown range as probable SDR only', () => {
+  expect(resolveOptimizationMetricBasis({ width: 640, height: 480, pixelFormat: 'yuv420p' })).toMatchObject({
+    domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'uncalibrated',
   })
 })

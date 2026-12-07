@@ -77,7 +77,7 @@ test('OS benchmark replays the production first probe and keeps current-model re
     encoder: 'nvenc_h265', gpuId: 'fixture', preset: 'p7', quality,
     measuredBitDepth: quality === 30 ? 10 : 8, measuredEncoderControl: 'spatial-aq-on',
   }))
-  const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded' }
+  const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
   // Keep the distance geometry identical to the live regression for the first three points.
   const measurements = catalogue.map(point => ({ ...point, metricBasis, outputBytes: 50,
     sampledDurationSeconds: 1, encodingDurationMs: 10, probeWallMs: 12, vmafMean: 97, vmafP5: 96, cambiMean: 1, incompleteMeasurement: false }))

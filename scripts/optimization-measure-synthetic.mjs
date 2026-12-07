@@ -703,7 +703,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             trace('sample-scores', { phase, point: policy.candidateEncodingKey(rows[0]), sampleIndex, window: windows[sampleIndex],
               model: metricBasis?.model, outputBytes, encodingDurationMs, screeningOnly, vmafScores, cambiScores, sourceSelfVmaf, sourceCambiMean })
           }),
-          samplePositions: positions, sampleDurationSeconds: durationSeconds, qualityProfile: approvalUnavailable ? undefined : qualityProfile, retainSamples: false,
+          samplePositions: positions, sampleDurationSeconds: durationSeconds, qualityProfile, retainSamples: false,
           maximumSampleOutputBytesPerSecond: maximumSampleRate,
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
           async validateSample(filePath) {
