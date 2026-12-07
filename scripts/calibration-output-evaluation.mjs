@@ -168,7 +168,7 @@ export async function evaluateBenchmarkOutput({ source, output, directory, sampl
     const filter = `trim=duration=${window.durationSeconds},setpts=PTS-STARTPTS`
     // Capture timing before frame-index synchronization. VMAF/CAMBI then score
     // the same decoded frames, not interpolated or repeated frames.
-    const graph = `[0:v:0]${filter},showinfo@distorted,settb=AVTB,setpts=N[d];[1:v:0]${filter},showinfo@reference,settb=AVTB,setpts=N[r];[d][r]libvmaf=model=version=vmaf_v0.6.1:shortest=1:repeatlast=0:feature=name=cambi:log_fmt=json:log_path=${logName}[score]`
+    const graph = `[0:v:0]${filter},showinfo@distorted,settb=AVTB,setpts=N[d];[1:v:0]${filter},showinfo@reference,settb=AVTB,setpts=N[r];[d][r]libvmaf=model=version=vmaf_v1.0.16_3d0h:shortest=1:repeatlast=0:feature=name=cambi:log_fmt=json:log_path=${logName}[score]`
     const { stderr } = await run('ffmpeg', ['-hide_banner', '-v', 'info', '-ss', String(window.startSeconds), '-i', output,
       '-ss', String(window.startSeconds), '-i', source, '-filter_complex', graph, '-map', '[score]', '-fps_mode', 'passthrough', '-an', '-sn', '-f', 'null', '-'], directory)
     const timestamps = name => stderr.split('\n').filter(line => line.includes('showinfo@' + name)).flatMap(line => {

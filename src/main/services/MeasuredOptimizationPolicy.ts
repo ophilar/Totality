@@ -346,11 +346,20 @@ export function nextCandidateSearch(
   calibrationPrior?: { entries: readonly OptimizationCalibrationEntry[]; targetCodec: OptimizationVideoCodec; maximumOutputBytesPerSecond: number },
 ): CandidateEncodingParameters[] {
   const presets = [...new Map(domainCatalogue.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
+  // A validated calibration prior controls probe order only. All families stay
+  // in the catalogue and remain eligible for later adaptive exploration.
+  const orderedPresets = calibrationPrior
+    ? [...presets].sort((left, right) => {
+      const leftSeed = selectCalibrationPrior(calibrationPrior.entries, profile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, left, [left.preset], domainCatalogue.filter(candidate => candidateFamilyKey(candidate) === candidateFamilyKey(left)).map(candidate => candidate.quality))
+      const rightSeed = selectCalibrationPrior(calibrationPrior.entries, profile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, right, [right.preset], domainCatalogue.filter(candidate => candidateFamilyKey(candidate) === candidateFamilyKey(right)).map(candidate => candidate.quality))
+      return Number(rightSeed !== undefined) - Number(leftSeed !== undefined)
+    })
+    : presets
   const evaluation = (candidate: MeasuredCandidate) => evaluateMeasuredCandidates(profile, [candidate])[0]
   const qualityPasses = (candidate: MeasuredCandidate) => evaluation(candidate).qualityPassed
   const encoderKeys = [...new Set(presets.map(candidateDeviceKey))]
   for (const encoderKey of encoderKeys) {
-    for (const presetCandidate of presets.filter(candidate => candidateDeviceKey(candidate) === encoderKey)) {
+    for (const presetCandidate of orderedPresets.filter(candidate => candidateDeviceKey(candidate) === encoderKey)) {
       const familyKey = candidateFamilyKey(presetCandidate)
       const domain = domainCatalogue.filter(candidate => candidateFamilyKey(candidate) === familyKey)
       const measured = measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === familyKey)
@@ -404,7 +413,7 @@ export function nextCandidateSearch(
   return []
 }
 
-export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: 'automatic' | 'hardware' | 'software' | 'compare', hardwareEncoder?: string, hardwareCandidates?: Array<{ encoder: string; gpuId: string }>, automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }): CandidateEncodingParameters[] {
+export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encoderPolicy: 'automatic' | 'hardware' | 'software' | 'compare', hardwareEncoder?: string, hardwareCandidates?: Array<{ encoder: string; gpuId: string }>, _automaticPrior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number }): CandidateEncodingParameters[] {
   const softwareEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
   const hardware = hardwareEncoder ?? ''
   const encoders = encoderPolicy === 'hardware' ? [{ encoder: hardware, gpuId: undefined }] : encoderPolicy === 'software' ? [{ encoder: softwareEncoder, gpuId: undefined }] : encoderPolicy === 'automatic' ? (hardwareCandidates?.length ? hardwareCandidates : [{ encoder: hardware || softwareEncoder, gpuId: undefined }]) : [{ encoder: hardware, gpuId: undefined }, { encoder: softwareEncoder, gpuId: undefined }]
@@ -413,12 +422,10 @@ export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encode
     const policy = measuredOptimizationEncoderSpec(encoder, targetCodec)
     const presets = policy.presets
     const qualities = APP_CONFIG.transcoding.sampleQualityDomains[policy.qualityDomain]
-    // Retain the one-preset-per-device automatic budget. A scoped, validated
-    // prior can choose that preset, but never authorize the current encode.
-    const prior = encoderPolicy === 'automatic' && automaticPrior
-      ? selectCalibrationPrior(automaticPrior.entries, automaticPrior.profile, targetCodec, automaticPrior.maximumOutputBytesPerSecond, { encoder, gpuId }, presets, qualities)
-      : undefined
-    const selectedPresets = encoderPolicy === 'automatic' ? [prior?.preset ?? presets[Math.floor(presets.length / 2)]] : [...new Set(presets)]
+    // Automatic mode must expose every validated preset to the adaptive search.
+    // Calibration may still seed the first probe, but must not hide the other
+    // measured families: preset efficiency is content- and device-dependent.
+    const selectedPresets = [...new Set(presets)]
     return selectedPresets.flatMap(preset => qualities.map(quality => ({ encoder, gpuId, preset, quality })))
   })
 }

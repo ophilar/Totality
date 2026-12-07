@@ -2497,6 +2497,11 @@ export class TranscodingService {
     signal?.throwIfAborted()
     const analysis = await this.getPlanningAnalysis(filePath, reviewedAnalysis)
     if (!analysis.success || !analysis.video || !analysis.durationMs) throw new Error(analysis.error || 'Complete media analysis is required for measurement')
+    const sourceHdr = analysis.video.hdrFormat?.trim().toLowerCase()
+    const convertedToSdr = options.targetConversion?.hdrFormat?.trim().toLowerCase() === 'sdr'
+    if (sourceHdr && !['none', 'sdr'].includes(sourceHdr) && !convertedToSdr) {
+      throw new Error(`Measured SDR VMAF v1 is not valid for ${analysis.video.hdrFormat} input; HDR VMAF measurement is not enabled yet.`)
+    }
     assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
     if (!analysis.video.frameRate) throw new Error('A source frame rate is required for measured quality analysis')
     const activeCalibration = searchContext?.activeCalibration ?? await this.loadOptimizationCalibration()

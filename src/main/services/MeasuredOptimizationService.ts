@@ -87,7 +87,8 @@ export interface OutputQualityVerificationResult {
   frameCount: number
 }
 
-export const VMAF_MODEL_VERSION = 'vmaf_v0.6.1'
+/** measurement host' FFmpeg 9.1 build ships Netflix VMAF v1 as a built-in model. */
+export const VMAF_MODEL_VERSION = 'vmaf_v1.0.16_3d0h'
 
 export interface SampleWindow {
   startSeconds: number
