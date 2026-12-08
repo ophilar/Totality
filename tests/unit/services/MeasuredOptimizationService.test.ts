@@ -321,15 +321,20 @@ it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance
   const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValueOnce(video).mockResolvedValueOnce(video)
     .mockResolvedValueOnce({ ...video, grainObservation: { frameChecksums: ['AABBCCDD', '11223344'], observedAv1GrainSideDataRecords: 0 } } as typeof video)
     .mockResolvedValueOnce({ ...video, grainObservation: { frameChecksums: ['AABBCCDD', '44332211'], observedAv1GrainSideDataRecords: 2 } } as typeof video)
+    .mockResolvedValueOnce(video)
   const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValueOnce({ vmafScores: [90, 92], cambiScores: [1, 2] })
     .mockResolvedValueOnce({ vmafScores: [91, 93], cambiScores: [1, 2] })
     .mockResolvedValueOnce({ vmafScores: [94, 96], cambiScores: [1, 2] })
+    .mockResolvedValueOnce({ vmafScores: [98, 100], cambiScores: [1, 2] })
   try {
     const result = await service.compareAv1GrainVmaf('ffmpeg', 'source.mkv', 'av1.mkv', directory, 2)
     expect(result).toMatchObject({ acceptanceEvaluated: false, matchedGrain: false, grainSimilarityEvaluated: false })
-    expect(result.scores.map(row => row.vmafMean)).toEqual([91, 92, 95])
+    expect(result.scores.map(row => row.vmafMean)).toEqual([91, 92, 95, 99])
+    expect(result.scores.at(-1)?.comparison).toBe('denoised-vs-denoised')
+    expect(score.mock.calls[3][13]).toBe(GRAIN_REMOVAL_FILTER)
+    expect(inspect.mock.calls[4][4]).toBe(GRAIN_REMOVAL_FILTER)
     expect(result.residualEnergy.synthesized.normalizedRms).toEqual({ y: 2 / 255, u: 0, v: 1 / 255 })
-    expect(run).toHaveBeenCalledTimes(3)
+    expect(run).toHaveBeenCalledTimes(4)
     expect(run.mock.calls[1][1]).toContain('-noauto_conversion_filters')
     expect(run.mock.calls[1][1]).toContain('[0:v]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[a];[1:v]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1')
     run.mockResolvedValueOnce('frame:0 pts:0\nlavfi.psnr.mse.y=4')
@@ -342,6 +347,7 @@ it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance
       [undefined, ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']],
       [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']],
       [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-export_side_data', '+film_grain']],
+      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']],
     ])
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
@@ -428,4 +434,39 @@ it('binds reusable source preparation to exact measurement identity and window c
   expect(matchesMeasurementSourcePreparation(preparation, 'reference-a', 1, true)).toBe(false)
   expect(matchesMeasurementSourcePreparation(preparation, undefined, 1, false)).toBe(false)
   expect(matchesMeasurementSourcePreparation({ ...preparation, identity: undefined }, 'reference-a', 1, false)).toBe(false)
+})
+
+it('measures symmetric filtered structure for a non-AV1 encode without inventing synthesis evidence', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-structural-vmaf-'))
+  const video = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
+    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
+    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const run = vi.fn(async (_binary: string, _args: string[]) => [0, 1].map(frame =>
+    [`frame:${frame} pts:${frame}`, 'lavfi.psnr.mse.y=4', 'lavfi.psnr.mse.u=0', 'lavfi.psnr.mse.v=1'].join('\n')).join('\n'))
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run })
+  const internal = service as unknown as {
+    getFilterListing: () => Promise<string>
+    inspectWindow: (...args: unknown[]) => Promise<typeof video>
+    measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
+  }
+  vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V\n ... psnr VV->V\n ... metadata V->V')
+  const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
+  const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValue({ vmafScores: [98, 100], cambiScores: [1, 2] })
+  try {
+    const result = await service.compareAv1GrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false)
+    expect(result.evidenceKind).toBe('grain-vmaf-diagnostic')
+    expect(result.acceptanceEvaluated).toBe(false)
+    expect(result.grainEvidence).toBeUndefined()
+    expect(result.residualEnergy.synthesized).toBeUndefined()
+    expect(result.scores.map(row => row.comparison)).toEqual(['displayed-vs-original', 'displayed-vs-denoised-reference', 'denoised-vs-denoised'])
+    expect(score.mock.calls[2].slice(12)).toEqual([[], GRAIN_REMOVAL_FILTER])
+    expect(inspect.mock.calls.map(args => args[4])).toEqual([undefined, GRAIN_REMOVAL_FILTER, undefined, GRAIN_REMOVAL_FILTER])
+    expect(run).toHaveBeenCalledTimes(2)
+    inspect.mockReset().mockResolvedValueOnce(video).mockResolvedValueOnce(video).mockResolvedValueOnce(video)
+      .mockResolvedValueOnce({ ...video, timestamps: [0, 0.75] })
+    score.mockClear()
+    await expect(service.compareAv1GrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false))
+      .rejects.toThrow('frame timing')
+    expect(score).not.toHaveBeenCalled()
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })

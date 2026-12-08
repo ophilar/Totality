@@ -397,7 +397,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
           arg === '-i' ? ['-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2', '-threads', '1', arg] : [arg])], signal, cwd)
       },
     })
-    const signal = AbortSignal.timeout(outputGrainPolicy || hdrGrainRemoval ? 120_000 : 20_000)
+    const signal = AbortSignal.timeout(outputGrainPolicy || hdrGrainRemoval || grain ? 120_000 : 20_000)
     if (outputGrainPolicy) {
       const analyses = []
       for (const input of [reference, distorted]) {
@@ -426,20 +426,24 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
         sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
     }
     if (grain) {
+      let av1 = false
       for (const input of new Set([reference, distorted])) {
         const metadata = await readProbeMetadata(measurement, modules.ffprobe, [
           '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2',
           '-show_streams', '-show_format', '-of', 'json', input,
         ], signal)
         const streams = metadata.streams.filter(stream => stream.codec_type === 'video')
-        if (streams.length !== 1 || streams[0].disposition?.attached_pic || (input === distorted && streams[0].codec_name !== 'av1')) {
-          throw new Error('Grain assessment requires a single video stream and an AV1 encoded comparison input')
+        if (streams.length !== 1 || streams[0].disposition?.attached_pic) {
+          throw new Error('Grain assessment requires a single video stream')
         }
+        if (input === distorted) av1 = streams[0].codec_name === 'av1'
       }
-      const result = await service.compareAv1GrainVmaf(modules.ffmpeg, reference, distorted, dir, start, signal)
+      const result = await service.compareAv1GrainVmaf(modules.ffmpeg, reference, distorted, dir, start, signal, av1)
+      const measurementFingerprint = await service.getMeasurementFingerprint(signal)
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Grain assessment input changed during measurement')
-      return { ...result, sourceIdentity: optimStreamSourceIdentity(reference, identities[0]), encodedIdentity: optimStreamSourceIdentity(distorted, identities[1]) }
+      return { ...result, measurementFingerprint, sourceIdentity: optimStreamSourceIdentity(reference, identities[0]), encodedIdentity: optimStreamSourceIdentity(distorted, identities[1]),
+        sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
     }
     if (hdr) {
       for (const input of new Set([reference, distorted])) {
