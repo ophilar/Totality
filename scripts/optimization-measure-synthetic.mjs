@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { independentValidationPlan, isAbortFrom, createFinalistAudit, finalistValidationReserveMs as validationReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { link, lstat, mkdtemp, open, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
+import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
