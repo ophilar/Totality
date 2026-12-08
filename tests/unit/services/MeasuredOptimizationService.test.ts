@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
-import { inspectGrainShowinfo, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { matchesMeasurementSourcePreparation, inspectGrainShowinfo, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 describe('control preflight real input', () => {
   it('keeps hardware input and filter options on the bounded measured sample', async () => {
@@ -404,4 +404,18 @@ it('scores a short overlapping window plan once and rejects overlap beyond the a
     score.mockResolvedValueOnce({ vmafScores: [95], cambiScores: [1] })
     await expect(service.assessOutputQuality(request, 1)).rejects.toThrow('one score per aligned frame')
   } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('binds reusable source preparation to exact measurement identity and window coverage', () => {
+  const video = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001, durationSeconds: 1,
+    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
+    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const preparation = { identity: 'reference-a', metricBasis: resolveOptimizationMetricBasis(video),
+    samples: [{ source: video, reference: video, sourceSelfVmaf: 100, sourceCambiMean: 1 }] }
+  expect(matchesMeasurementSourcePreparation(preparation, 'reference-a', 1, false)).toBe(true)
+  expect(matchesMeasurementSourcePreparation(preparation, 'reference-b', 1, false)).toBe(false)
+  expect(matchesMeasurementSourcePreparation(preparation, 'reference-a', 2, false)).toBe(false)
+  expect(matchesMeasurementSourcePreparation(preparation, 'reference-a', 1, true)).toBe(false)
+  expect(matchesMeasurementSourcePreparation(preparation, undefined, 1, false)).toBe(false)
+  expect(matchesMeasurementSourcePreparation({ ...preparation, identity: undefined }, 'reference-a', 1, false)).toBe(false)
 })
