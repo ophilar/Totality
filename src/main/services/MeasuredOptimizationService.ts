@@ -646,11 +646,11 @@ export class MeasuredOptimizationService {
   async assessGrainWindows(binary: string, reference: string, distorted: string, directory: string,
     durationMs: number, signal?: AbortSignal, av1 = true,
     positions: readonly number[] = APP_CONFIG.transcoding.samplePositions) {
-    const { windows, windowCoverage } = planDisjointAssessmentWindows(durationMs, positions, 1)
-    const scenes = []
+    const { windows, windowCoverage } = planDisjointAssessmentWindows(durationMs, positions, APP_CONFIG.transcoding.searchSampleDurationSeconds)
+    const scenes: Array<Awaited<ReturnType<MeasuredOptimizationService['compareGrainVmaf']>>> = []
     for (const window of windows) {
       signal?.throwIfAborted()
-      scenes.push(await this.compareAv1GrainVmaf(binary, reference, distorted, directory,
+      scenes.push(await this.compareGrainVmaf(binary, reference, distorted, directory,
         window.startSeconds, signal, av1, window.durationSeconds))
     }
     const frames = scenes.reduce((sum, scene) => sum + scene.frames, 0)
@@ -671,7 +671,7 @@ export class MeasuredOptimizationService {
 
   /** Research-only grain assessment. Symmetric denoising measures structure;
    * native residuals are separate evidence. Neither certifies perceptual grain fidelity. */
-  async compareAv1GrainVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal, av1 = true, durationSeconds = 1) {
+  async compareGrainVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal, av1 = true, durationSeconds = APP_CONFIG.transcoding.searchSampleDurationSeconds) {
     if (!Number.isFinite(start) || start < 0 || !Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new Error('Grain assessment requires a finite non-negative start and positive duration')
     signal?.throwIfAborted()
     requireFfmpegFilters(await this.getFilterListing(binary, signal), ['libvmaf', GRAIN_REMOVAL_FILTER_NAME, 'psnr', 'metadata'])

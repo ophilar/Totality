@@ -445,7 +445,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       }
       const result = start === 'auto'
         ? await service.assessGrainWindows(modules.ffmpeg, reference, distorted, dir, sourceDurationMs, signal, av1)
-        : await service.compareAv1GrainVmaf(modules.ffmpeg, reference, distorted, dir, start, signal, av1)
+        : await service.compareGrainVmaf(modules.ffmpeg, reference, distorted, dir, start, signal, av1)
       const measurementFingerprint = await service.getMeasurementFingerprint(signal)
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Grain assessment input changed during measurement')
