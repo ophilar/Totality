@@ -1,5 +1,6 @@
 import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, createFinalistAudit, summarizeSoftwareDecodeChecks, independentValidationPlan } from './optimization-measure-synthetic.mjs'
+import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
+import { auditRankedFinalists, createFinalistAudit, independentValidationPlan } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { hashOptimStreamSourceIdentity, optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
@@ -629,6 +630,21 @@ test('audit runs when a large search first qualifies and survives a later deadli
   assert.equal(result.winner, catalogue[1])
   assert.equal(result.observations.length, 1)
 })
+test('a frontier from cached tuning can be audited without a live search round and retains the complete control identity', async () => {
+  const candidate = { encoder: 'nvenc_av1', gpuId: 'gpu', preset: 'p7', quality: 20, measuredBitDepth: 10, measuredEncoderControl: 'spatial-aq-on' }
+  let calls = 0
+  const audit = createFinalistAudit({
+    signal: new AbortController().signal, keyOf: point => JSON.stringify(point),
+    async measureOne(point) { calls++; return { status: 'passed', measurement: point } },
+    pickWinner: (previous, _next) => previous,
+  })
+  await audit.visit([candidate])
+  await audit.visit([candidate])
+  assert.equal(calls, 1)
+  assert.equal(audit.outcome().status, 'validated')
+  assert.equal(audit.outcome().observations[0].candidate.measuredEncoderControl, 'spatial-aq-on')
+})
+
 test('final output allows an independent winner from a partial search, not an unaudited or overlapping one', async () => {
   const { localEncodeEvidenceBlocker } = await import('./optimization-measure-synthetic.mjs')
   const selected = { encoder: 'x265', preset: 'medium', quality: 22 }
