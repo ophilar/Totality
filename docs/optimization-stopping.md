@@ -173,3 +173,5 @@ The constrained-Pareto solver treats the observed frontier as a proposal prefere
 An individual predicted dispatch overrun defers only that unattempted coordinate for the remaining bounded run; the engine reselects among other eligible coordinates without treating deferred points as observations. Lexicographic proposals respect the live size ceiling, eligibility, warm-start and bounded GPU/software selection policy.
 
 Search v47 activates baseline and control coordinates per encoder/device/preset root, including roots with explicit depth only. Comparable uncalibrated v1 structural scores can inform diagnostic proposals, but mixed-model or uncalibrated evidence cannot produce an accepted frontier or finalist. The acceptance contract is unchanged.
+
+Desktop review records the shared stopping receipt on measured checkpoints and the selected candidate. If a partial search has no qualifying observation, a quality or size miss is reported as insufficient evidence, rather than a conclusive rejection of the unmeasured catalogue. Metric incompatibility remains a separate acceptance failure.

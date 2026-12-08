@@ -37,7 +37,7 @@ import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCa
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
-import { decideOptimizationStopping } from './OptimizationStoppingDecision'
+import { decideOptimizationStopping, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
 import { CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
@@ -881,7 +881,7 @@ export class TranscodingService {
       const toInsufficientPlan = (error: unknown): ShowTranscodePreflight['episodes'][number] => {
         if (operation?.signal?.aborted) throw error
         const errorMsg = getErrorMessage(error)
-        const decisionStatus = error instanceof MeasuredQualityError ? error.decisionStatus : 'measurement_failed'
+        const decisionStatus = error instanceof MeasuredSearchIncompleteError ? 'insufficient_evidence' : error instanceof MeasuredQualityError ? error.decisionStatus : 'measurement_failed'
         const measuredOutcome = error instanceof MeasuredQualityError
         getLoggingService().warn('[TVOptimization]', `Episode preflight outcome: preflight=${preflightId}, mediaItem=${mediaItemId}, label="${label}", outcome=${decisionStatus}, reason=${errorMsg}`)
         return {
@@ -2766,10 +2766,16 @@ export class TranscodingService {
         return result
       }
       const fromCompletedCache = measurementComplete
+      const stoppingEvidence = () => decideOptimizationStopping({
+        catalogueSize: ladder.length,
+        resolvedCount: countResolvedOptimizationCoordinates(ladder, measuredCandidates),
+        searchTimedOut: budgetReached() && !search.noProbeFits,
+        noProbeFitsRemainingBudget: search.noProbeFits,
+      })
       const finishMeasurement = async (complete: boolean) => {
         measurementComplete = complete
         for (const candidate of measuredCandidates) {
-          candidate.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: budgetReached() }
+          candidate.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: budgetReached(), stopping: stoppingEvidence() }
         }
         await onMeasuredCandidates?.(measuredCandidates, complete, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
       }
@@ -2936,17 +2942,21 @@ export class TranscodingService {
       })
       signal?.throwIfAborted()
       if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
-      const stopping = decideOptimizationStopping({
-        catalogueSize: ladder.length,
-        resolvedCount: countResolvedOptimizationCoordinates(ladder, measuredCandidates),
-        searchTimedOut: budgetReached() && !search.noProbeFits,
-        noProbeFitsRemainingBudget: search.noProbeFits,
-      })
+      const stopping = stoppingEvidence()
       getLoggingService().info('[TVOptimization]', 'Measured candidate search stopping evidence', {
         event: 'candidate-search.stop', ...stopping,
       })
       const candidatesForSelection = selectionCandidates()
-      let selected = selectMeasuredCandidate(options.qualityProfile, candidatesForSelection, maximumOutputBytesPerSecond)
+      let selected: MeasuredCandidate
+      try {
+        selected = selectMeasuredCandidate(options.qualityProfile, candidatesForSelection, maximumOutputBytesPerSecond)
+      } catch (error) {
+        if (!stopping.optimalityCertified && stopping.reason !== 'catalogue-exhausted' &&
+            error instanceof MeasuredQualityError && error.decisionStatus !== 'incompatible') {
+          throw new MeasuredSearchIncompleteError(stopping, error)
+        }
+        throw error
+      }
       if (!searchContext?.calibration) {
         if (!auditPlan?.independent) throw new MeasuredQualityError('Independent finalist validation windows overlap tuning evidence.', 'incompatible')
         const outcome = await auditRankedFinalists(rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond), validationSignal, async candidate => {
@@ -2962,7 +2972,7 @@ export class TranscodingService {
         selected = { ...tuningCandidate, finalistValidation: { plan: auditPlan, measurement: outcome.winner } }
       }
       const reachedBudget = budgetReached()
-      selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: reachedBudget,
+      selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: reachedBudget, stopping,
         grainRankingBasis: optimStreamGrainRankingBasis(rankAlternativeMeasuredFinalists(selectionCandidates(), maximumOutputBytesPerSecond)) }
       await onProgress?.(reachedBudget
         ? `Search budget reached: recommending the best of ${measuredCandidates.length} measured candidates`
@@ -3006,7 +3016,8 @@ export class TranscodingService {
         measuredCandidateCount: measuredCandidates.length,
         outcome: signal?.aborted || error instanceof Error && error.name === 'AbortError'
           ? 'cancelled'
-          : error instanceof MeasuredQualityError ? error.decisionStatus : 'measurement_failed',
+          : error instanceof MeasuredSearchIncompleteError ? 'insufficient_evidence'
+            : error instanceof MeasuredQualityError ? error.decisionStatus : 'measurement_failed',
         errorName: error instanceof Error ? error.name : 'UnknownError',
         errorMessage: getErrorMessage(error),
       })

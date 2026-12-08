@@ -32,6 +32,14 @@ export interface OptimizationStoppingDecision {
   certification: 'calibrated-bound' | 'catalogue-only' | 'operational-only' | 'not-available'
 }
 
+/** Distinguish a provisional search miss from a measured acceptance failure. */
+export class MeasuredSearchIncompleteError extends Error {
+  constructor(public readonly stopping: OptimizationStoppingDecision, cause: Error) {
+    super(`Search incomplete (${stopping.reason}): no qualifying candidate was observed. ${cause.message}`, { cause })
+    this.name = 'MeasuredSearchIncompleteError'
+  }
+}
+
 export function decideOptimizationStopping(input: OptimizationStoppingInput): OptimizationStoppingDecision {
   if (!Number.isInteger(input.catalogueSize) || input.catalogueSize < 0) {
     throw new Error('catalogueSize must be a non-negative integer')

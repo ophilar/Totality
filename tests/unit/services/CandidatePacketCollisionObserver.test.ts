@@ -127,7 +127,8 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ c
     }, output, controller.signal, undefined, checkpoint, [], false, [], persisted, undefined, undefined, {
       preflightId: 'preflight_fixture', batchId: 'batch_fixture', mediaItemId: 1, activeCalibration: [],
     }, createHash('sha256').update('synthetic metadata fixture; no video is opened').digest('hex'))).rejects.toMatchObject(cancelled
-      ? { name: 'AbortError' } : { decisionStatus: 'quality_threshold_unmet' })
+      ? { name: 'AbortError' } : { name: 'MeasuredSearchIncompleteError', cause: { decisionStatus: 'quality_threshold_unmet' },
+        stopping: { optimalityCertified: false } })
     expect(measure).toHaveBeenCalledTimes(noFit ? 1 : 2)
     if (cancelled || noFit) {
       expect(checkpoint).toHaveBeenCalledTimes(1)
