@@ -194,9 +194,9 @@ export function* optimStreamObjectiveSteps(
   ], timed.map(row => Math.log(row.probeMs! / 1000)))
   const logCosts = timed.map(row => Math.log(row.probeMs! / 1000))
   const minLogCost = Math.min(...logCosts), maxLogCost = Math.max(...logCosts)
-  const frontier = timed.map(({ point }) => {
+  const frontier = timed.map(({ point, probeMs }) => {
     const savings = clamp01(1 - point.outputBytes / point.sampledDurationSeconds / byteRateCap)
-    const cost = Math.log(Math.max(1, timed.find(row => row.point === point)?.probeMs ?? Infinity) / 1000)
+    const cost = Math.log(Math.max(1, probeMs!) / 1000)
     return [clamp01(point.vmafP5 / 100), savings, clamp01(1 - (cost - minLogCost) / Math.max(Number.EPSILON, maxLogCost - minLogCost))] as [number, number, number]
   })
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1

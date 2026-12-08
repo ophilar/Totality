@@ -31,3 +31,16 @@ export const optimStreamCommandFingerprint = command =>
 
 export const optimStreamObservationMatches = (fingerprint, command) =>
   typeof fingerprint === 'string' && fingerprint === optimStreamCommandFingerprint(command)
+
+/** Stable persisted candidate identity, shared by live search and offline replay.
+ * Preserve the existing tuple order and omission rules for observation caches. */
+const candidateDevice = candidate => [candidate.encoder, candidate.gpuId ?? null]
+const candidateControls = candidate => [
+  ...(candidate.measuredRateControlMode ? [candidate.measuredRateControlMode] : []),
+  ...(candidate.measuredBitDepth === undefined ? [] : [candidate.measuredBitDepth]),
+  ...(candidate.measuredEncoderControl ? [candidate.measuredEncoderControl] : []),
+]
+
+export const candidateDeviceKey = candidate => JSON.stringify(candidateDevice(candidate))
+export const candidateFamilyKey = candidate => JSON.stringify([...candidateDevice(candidate), candidate.preset, ...candidateControls(candidate)])
+export const candidateEncodingKey = candidate => JSON.stringify([...candidateDevice(candidate), candidate.preset, candidate.quality, ...candidateControls(candidate)])

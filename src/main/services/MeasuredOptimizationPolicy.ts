@@ -13,6 +13,8 @@ import type { MediaItem } from '@main/types/database'
 import { normalizeVideoCodec } from './MediaNormalizer'
 import { OPTIMIZATION_QUALITY_PROFILES, OPTIMIZATION_QUALITY_PROFILE_LABELS, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
+import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export { isOptimizationMetricBasis } from './OptimizationMetricBasis'
 export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
@@ -369,11 +371,6 @@ export interface CandidateEncodingParameters {
   quality: number
 }
 
-/** Structured identity prevents delimiter collisions between devices, presets and qualities. */
-export function candidateDeviceKey(candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId'>): string {
-  return JSON.stringify([candidate.encoder, candidate.gpuId ?? null])
-}
-
 /** Activate depth and encoder-control variants only after measuring their encoder/device/preset root. */
 export function activeOptimStreamSearchCatalogue(
   catalogue: CandidateEncodingParameters[], measured: readonly CandidateEncodingParameters[], nativeBitDepth: 8 | 10 | undefined,
@@ -387,14 +384,6 @@ export function activeOptimStreamSearchCatalogue(
   return catalogue.filter(candidate =>
     candidate.measuredEncoderControl === undefined && candidate.measuredBitDepth === nativeBitDepth ||
     activatedRoots.has(familyRoot(candidate)))
-}
-
-export function candidateFamilyKey(candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'preset' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>): string {
-  return JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset, ...(candidate.measuredRateControlMode ? [candidate.measuredRateControlMode] : []), ...(candidate.measuredBitDepth === undefined ? [] : [candidate.measuredBitDepth]), ...(candidate.measuredEncoderControl ? [candidate.measuredEncoderControl] : [])])
-}
-
-export function candidateEncodingKey(candidate: CandidateEncodingParameters): string {
-  return JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset, candidate.quality, ...(candidate.measuredRateControlMode ? [candidate.measuredRateControlMode] : []), ...(candidate.measuredBitDepth === undefined ? [] : [candidate.measuredBitDepth]), ...(candidate.measuredEncoderControl ? [candidate.measuredEncoderControl] : [])])
 }
 
 /** Shared eligibility and ranking for already scoped calibration priors. */
