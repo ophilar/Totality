@@ -773,7 +773,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       })
       // A miss must not build every FFmpeg command just to guess an older
       // catalogue-wide key. Exact-key JSON evidence still imports in the store.
-      for (const { candidate, probeWallMs, commandFingerprint, timingMode: recordedMode = 'isolated' } of observations) {
+      // Prefer the newest matching cost context; other contexts can still
+      // supply exact quality/size when no matching timing exists.
+      const preferred = observations.toReversed()
+      const sameMode = row => (row.timingMode ?? 'isolated') === timingMode
+      for (const { candidate, probeWallMs, commandFingerprint, timingMode: recordedMode = 'isolated' } of [
+        ...preferred.filter(sameMode), ...preferred.filter(row => !sameMode(row)),
+      ]) {
         const key = policy.candidateEncodingKey(candidate)
         const point = byKey.get(key)
         if (!point || attempted.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
