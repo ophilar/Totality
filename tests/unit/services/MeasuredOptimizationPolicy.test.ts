@@ -4,9 +4,27 @@ import { applyMeasuredEncoderControl } from '@main/services/transcoding/Optimiza
 import { summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationSolver, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { classifySourceNoise, parseSourceNoiseMetadata } from '@main/services/SourceNoiseDetector'
-import { buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
+  it('activates control and depth lanes only for observed device/preset roots', () => {
+    const native: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu-a', preset: 'p7', quality: 18, measuredBitDepth: 8 }
+    const depth: CandidateEncodingParameters = { ...native, measuredBitDepth: 10 }
+    const control: CandidateEncodingParameters = { ...native, measuredEncoderControl: 'spatial-aq-on' }
+    const otherDevice: CandidateEncodingParameters = { ...native, gpuId: 'gpu-b' }
+    const otherDepth: CandidateEncodingParameters = { ...otherDevice, measuredBitDepth: 10 }
+    const otherPreset: CandidateEncodingParameters = { ...native, preset: 'p4' }
+    const otherControl: CandidateEncodingParameters = { ...otherPreset, measuredEncoderControl: 'spatial-aq-on' }
+    const catalogue = [native, depth, control, otherDevice, otherDepth, otherPreset, otherControl]
+    expect(activeOptimStreamSearchCatalogue(catalogue, [], 8)).toEqual([native, otherDevice, otherPreset])
+    expect(activeOptimStreamSearchCatalogue(catalogue, [{ ...native, quality: 20 }], 8)).toEqual([native, depth, control, otherDevice, otherPreset])
+    expect(activeOptimStreamSearchCatalogue(catalogue, [depth, otherDevice], 8)).toEqual([native, depth, control, otherDevice, otherDepth, otherPreset])
+    expect(activeOptimStreamSearchCatalogue(catalogue, [], 10)).toEqual([depth, otherDepth])
+    expect(activeOptimStreamSearchCatalogue([control], [], 8)).toEqual([control])
+    expect(activeOptimStreamSearchCatalogue([{ ...native, measuredBitDepth: undefined }, depth], [], undefined))
+      .toEqual([{ ...native, measuredBitDepth: undefined }])
+  })
+
   it('classifies sampled flat-region residual evidence without changing quality gates', () => {
     expect(classifySourceNoise([
       { residualVariance: 220, temporalCorrelation: 0.6, flatRegionCoverage: 0.2 },
