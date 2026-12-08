@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { independentValidationPlan, isAbortFrom, createFinalistAudit } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, open, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -411,71 +412,6 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
     return await service.compareSdrVmafModels(modules.ffmpeg, reference, distorted, dir, start, signal)
   } finally {
     await cleanMeasurementDirectory(dir)
-  }
-}
-
-/** Predeclared evidence windows must not overlap tuning, previous audits, or each other. */
-export function independentValidationPlan(measurement, durationMs, positions, windowSeconds, excluded) {
-  const windows = measurement.planMeasuredSampleWindows(durationMs, positions, windowSeconds)
-  const overlaps = []
-  for (const [index, window] of windows.entries()) {
-    for (const other of [...excluded, ...windows.slice(0, index).map((value, i) => ({ ...value, label: `validation-${i + 1}` }))]) {
-      if (window.startSeconds < other.startSeconds + other.durationSeconds &&
-          other.startSeconds < window.startSeconds + window.durationSeconds) overlaps.push({ windowIndex: index, with: other.label })
-    }
-  }
-  return { positions, windows, overlaps, independent: overlaps.length === 0 }
-}
-
-function isAbortFrom(error, signal) {
-  return signal.aborted && (error === signal.reason || error?.name === 'AbortError' || error?.name === 'TimeoutError')
-}
-
-/** Fixed audit panel, canonical order; insufficient evidence never promotes a lower rank. */
-export async function auditRankedFinalists(ranked, signal, measureOne) {
-  const observations = []
-  for (const candidate of ranked) {
-    if (signal.aborted) return { status: 'insufficient-validation', reason: 'search-deadline', observations }
-    let result
-    try {
-      result = await measureOne(candidate)
-    } catch (error) {
-      if (!isAbortFrom(error, signal)) throw error
-      return { status: 'insufficient-validation', reason: 'search-deadline', observations }
-    }
-    if (signal.aborted) return { status: 'insufficient-validation', reason: 'search-deadline', observations }
-    observations.push({ candidate: { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality,
-      gpuId: candidate.gpuId, measuredRateControlMode: candidate.measuredRateControlMode, measuredBitDepth: candidate.measuredBitDepth }, ...result })
-    if (result.status === 'passed') return { status: 'validated', winner: result.measurement, observations }
-    if (result.status !== 'rejected') return { status: 'insufficient-validation', reason: result.reason, observations }
-  }
-  return { status: 'no-audited-qualifier', observations }
-}
-
-/** Interleave the same audit panel with search, without retrying an audited coordinate. */
-export function createFinalistAudit({ signal, keyOf, measureOne, pickWinner }) {
-  const evidence = new Map()
-  let winner
-  let latest
-  return {
-    async visit(ranked) {
-      if (!ranked.length) return
-      latest = await auditRankedFinalists(ranked, signal, async candidate => {
-        const key = keyOf(candidate)
-        if (evidence.has(key)) return evidence.get(key).result
-        const result = await measureOne(candidate)
-        signal.throwIfAborted()
-        evidence.set(key, { candidate: { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality,
-          gpuId: candidate.gpuId, measuredRateControlMode: candidate.measuredRateControlMode, measuredBitDepth: candidate.measuredBitDepth }, result })
-        return result
-      })
-      if (latest.winner) winner = winner ? pickWinner(winner, latest.winner) : latest.winner
-    },
-    outcome() {
-      const observations = [...evidence.values()].map(({ candidate, result }) => ({ candidate, ...result }))
-      if (winner) return { status: 'validated', winner, observations }
-      return latest ? { ...latest, observations } : { status: 'not-started-no-observed-qualifier', observations }
-    },
   }
 }
 
@@ -903,6 +839,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (!isAbortFrom(error, searchSignal)) throw error
       searchTimedOut = true
     })
+    // Cached observations and a tuning deadline may leave a qualified frontier without a live search round.
+    if (audit) await audit.visit(currentFrontier())
     const resolved = new Set(measured.filter(row => !row.incompleteMeasurement || row.qualityRejectedReason || row.playbackBlockers.length)
       .map(policy.candidateEncodingKey))
     for (const rejection of sampledSavingsRejections) resolved.add(policy.candidateEncodingKey(rejection))
