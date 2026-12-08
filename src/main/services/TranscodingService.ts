@@ -38,7 +38,7 @@ import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
 import { decideOptimizationStopping } from './OptimizationStoppingDecision'
-import { CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
+import { CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, OptimStreamTerminationError, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
 import { getTaskQueueService } from './TaskQueueService'
@@ -2531,6 +2531,8 @@ export class TranscodingService {
     let measuredSamples = [...previouslyMeasuredSamples]
     let probeAdmission: ReturnType<typeof createOptimStreamControlVerification> | undefined
     const outputDirectory = sampleDirectory ?? path.join(app.getPath('userData'), 'transcoding-samples', randomUUID())
+    const referenceClips = searchContext?.calibration ? undefined : createMeasurementReferenceCache(outputDirectory)
+    let referenceTerminationUnconfirmed = false
     const observeCandidatePackets = searchContext?.calibration ? undefined : createCandidatePacketCollisionObserver(
       samplePath => getMediaFileAnalyzer().getGeneratedSampleVideoPacketIdentity(samplePath, outputDirectory, signal),
     )
@@ -2769,7 +2771,7 @@ export class TranscodingService {
           outputDirectory: path.join(outputDirectory, 'finalist-validation'),
           referenceFilter: grainReferenceFilter(options),
           referenceInputArgs: options.targetConversion?.inputArgs,
-          sourcePreparation: auditPreparation,
+          sourcePreparation: auditPreparation, referenceClips,
           candidates: buildCandidates([candidate]),
           qualityProfile: options.qualityProfile,
           retainSamples: false,
@@ -2833,7 +2835,7 @@ export class TranscodingService {
             outputExtension,
             referenceFilter: grainReferenceFilter(options),
             referenceInputArgs: options.targetConversion?.inputArgs,
-            sourcePreparation,
+            sourcePreparation, referenceClips,
             onSourcePrepared: async preparation => {
               await onSourcePrepared?.(preparation)
               probeStarted = performance.now()
@@ -3027,8 +3029,11 @@ export class TranscodingService {
         errorName: error instanceof Error ? error.name : 'UnknownError',
         errorMessage: getErrorMessage(error),
       })
-      if (!onMeasuredCandidates) await fs.rm(outputDirectory, { recursive: true, force: true })
+      referenceTerminationUnconfirmed = error instanceof OptimStreamTerminationError
+      if (!referenceTerminationUnconfirmed && !onMeasuredCandidates) await fs.rm(outputDirectory, { recursive: true, force: true })
       throw error
+    } finally {
+      if (!referenceTerminationUnconfirmed) await referenceClips?.dispose()
     }
   }
 

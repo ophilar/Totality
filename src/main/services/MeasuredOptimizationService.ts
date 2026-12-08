@@ -16,6 +16,7 @@ import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MO
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
+import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 import { independentValidationPlan } from './OptimizationFinalistValidation.mjs'
 export { CandidateMeasurementError }
@@ -54,7 +55,41 @@ export async function verifyOptimStreamEncoderFrameProduction(
   if (!/^frame=[ \t]*[1-9]\d*[ \t]*\r?$/m.test(progress)) throw new CandidateMeasurementError('Encoder preflight did not produce a frame')
 }
 
+/** Ephemeral per-file reference cache; never serialize paths into observations.
+ * A failed equivalence check is also memoized for this operation. */
+export function createMeasurementReferenceCache(root: string) {
+  const directories = new Set<string>()
+  const entries = new Map<string, Promise<{ file: string; identity: import('node:fs').BigIntStats } | undefined>>()
+  return {
+    async get(key: string, prepare: (file: string) => Promise<boolean>): Promise<string | undefined> {
+      let entry = entries.get(key)
+      if (!entry) {
+        entry = (async () => {
+          const directory = await fs.mkdtemp(path.join(root, '.reference-'))
+          directories.add(directory)
+          const file = path.join(directory, 'reference.mkv')
+          if (!await prepare(file)) return undefined
+          return { file, identity: await fs.lstat(file, { bigint: true }) }
+        })()
+        entries.set(key, entry)
+      }
+      const result = await entry
+      if (!result) return undefined
+      if (!sameOptimStreamSourceStat(result.identity, await fs.lstat(result.file, { bigint: true }))) {
+        throw new Error('Verified reference clip changed during measurement')
+      }
+      return result.file
+    },
+    async dispose() {
+      for (const directory of directories) await fs.rm(directory, { recursive: true, force: true })
+      directories.clear()
+      entries.clear()
+    },
+  }
+}
+
 export interface MeasuredSampleRequest {
+  referenceClips?: ReturnType<typeof createMeasurementReferenceCache>
   metricMode?: 'automatic' | 'legacy-audit'
   /** Extra model evidence only. Never changes quality selection or cached approval. */
   includeSdrV1Diagnostic?: boolean
@@ -530,6 +565,45 @@ export class MeasuredOptimizationService {
     }
   }
 
+  /** A lossless clip is a scoring input only. Verify the native pixel sequence
+   * independently of its container and require matching decoded timing/tags. */
+  async prepareVerifiedReferenceClip(binary: string, source: string, file: string, window: SampleWindow,
+    expected: SampleTimingEvidence, signal?: AbortSignal): Promise<boolean> {
+    const pixelFormat = expected.pixelFormat
+    if (pixelFormat !== 'yuv420p' && pixelFormat !== 'yuv420p10le') return false
+    const trim = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS'
+    await this.processRunner.run(binary, buildMeasuredCandidateArgs([
+      '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:v:0',
+      '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-threads', '1', '-pix_fmt', pixelFormat, '<output>',
+    ], source, file, window), signal)
+    const actual = await this.inspectWindow(binary, file, { ...window, startSeconds: 0 }, signal)
+    try {
+      verifySampleFrameAlignment(expected, actual)
+      verifySampleFrameAlignment(actual, expected)
+    } catch (error) {
+      this.environment.log?.info('[MeasuredOptimization]', 'Reference clip timing or color evidence differs; using original source', getErrorMessage(error))
+      return false
+    }
+    const hashes = async (input: string, startSeconds: number) => {
+      const output = await this.processRunner.run(binary, [
+        '-v', 'error', '-ss', String(startSeconds), '-i', PathUtils.sanitizeAbsolutePath(input),
+        '-noauto_conversion_filters', '-map', '0:v:0', '-vf', trim, '-fps_mode', 'passthrough',
+        '-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', pixelFormat, '-an', '-sn', '-dn',
+        '-f', 'framehash', '-hash', 'sha256', '-',
+      ], signal)
+      const rows = output.split(/\r?\n/).filter(line => line.trim() && !line.startsWith('#'))
+      const digests = rows.map(line => /^\s*0,\s*-?\d+,\s*-?\d+,\s*\d+,\s*\d+,\s*([0-9a-f]{64})\s*$/i.exec(line)?.[1])
+      if (digests.length !== expected.frames || digests.some(digest => !digest)) return undefined
+      return digests
+    }
+    const original = await hashes(source, window.startSeconds)
+    const prepared = await hashes(file, 0)
+    const equal = Boolean(original && prepared && original.every((digest, index) => digest === prepared[index]))
+    this.environment.log?.info('[MeasuredOptimization]', equal
+      ? 'Verified reference clip native frame hashes' : 'Reference clip frame hashes differ; using original source', { frames: expected.frames, window })
+    return equal
+  }
+
   private async measureFrameMetrics(
     binary: string,
     distortedPath: string,
@@ -954,6 +1028,16 @@ export class MeasuredOptimizationService {
         this.environment.log?.debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
         await fs.unlink(sourceControlLogPath)
       }
+      const scoringReferences: Array<string | undefined> = []
+      if (request.referenceClips && sourcePreparationKey && !legacyAudit && !request.referenceFilter &&
+          !request.referenceInputArgs?.length && metricBasis?.domain === 'sdr') {
+        for (const [index, window] of windows.entries()) {
+          const clip = await request.referenceClips.get(sourcePreparationKey + ':' + index,
+            file => this.prepareVerifiedReferenceClip(binary, request.inputPath, file, window, sourceSamples[index], request.signal))
+          scoringReferences[index] = clip
+          if (!clip) await request.onProgress?.('Reference clip equivalence unavailable; scoring original source')
+        }
+      }
       if (request.sourcePreparation) {
         request.sourcePreparation.identity = sourcePreparationKey
         request.sourcePreparation.metricBasis = metricBasis
@@ -1085,7 +1169,9 @@ export class MeasuredOptimizationService {
             })
             const scoringStartedAt = performance.now()
             const validationFilter = request.referenceFilter
-            const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, request.inputPath, logPath, referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, fullWindowScorer(metricBasis!, referenceSamples[index]))
+            const scoringReference = scoringReferences[index] ?? request.inputPath
+            const scoringWindow = { startSeconds: scoringReferences[index] ? 0 : starts[index], durationSeconds: length }
+            const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, scoringReference, logPath, referenceSamples[index].frames, scoringWindow, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, fullWindowScorer(metricBasis!, referenceSamples[index]))
             const grainSource = grainSources[index]
             let grainDiagnostic: GrainWindowEvidence | undefined
             if (grainSource.status === 'unavailable') {
@@ -1093,8 +1179,8 @@ export class MeasuredOptimizationService {
             } else if (!screeningOnly) {
               const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
               ownedPaths.add(grainLog)
-              const structural = await this.measureFrameMetrics(binary, outputPath, request.inputPath, grainLog,
-                referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length },
+              const structural = await this.measureFrameMetrics(binary, outputPath, scoringReference, grainLog,
+                referenceSamples[index].frames, scoringWindow,
                 request.signal, undefined, 0, GRAIN_REMOVAL_FILTER, [],
                 fullWindowScorer(metricBasis!, referenceSamples[index]), [], GRAIN_REMOVAL_FILTER)
               grainDiagnostic = { sampleIndex: index, source: grainSource,

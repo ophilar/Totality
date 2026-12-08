@@ -629,6 +629,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const sampleDurationSeconds = capture?.durationSeconds ?? modules.config.transcoding.searchSampleDurationSeconds
   const sourcePreparation = { samples: [] }
   const directory = await mkdtemp(path.join(os.tmpdir(), 'totality-synthetic-'))
+  const referenceClips = capture ? undefined : measurement.createMeasurementReferenceCache(directory)
   let terminationUnconfirmed = false
   try {
     const runner = {
@@ -690,7 +691,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const result = await service.measure({
           metricMode, referenceFilter, sourceSha256: sourceIdentity.sha256,
           inputPath: sourcePath, outputDirectory: directory, durationMs: analysis.durationMs,
-          outputExtension, sourcePreparation: preparation, signal: requestSignal,
+          outputExtension, sourcePreparation: preparation, referenceClips, signal: requestSignal,
           onSourcePrepared: async evidence => {
             trace?.('source-preparation', { phase, identity: evidence.identity, samples: evidence.samples.length })
             await onSourcePrepared?.(evidence)
@@ -1083,7 +1084,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (error instanceof Error && error.message.includes(sourcePath)) throw new Error(error.message.replaceAll(sourcePath, '<input>'), { cause: error })
     throw error
   } finally {
-    if (!terminationUnconfirmed) await cleanMeasurementDirectory(directory)
+    if (!terminationUnconfirmed) {
+      await referenceClips?.dispose()
+      await cleanMeasurementDirectory(directory)
+    }
   }
 }
 
