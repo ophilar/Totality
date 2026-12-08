@@ -4,9 +4,9 @@ import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 import { PathUtils } from './utils/PathUtils'
 import { APP_CONFIG } from '@main/config'
-import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQualityReason, VMAF_LOW_PERCENTILE, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, type OptimizationQualityProfile } from './MeasuredOptimizationPolicy'
+import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQualityReason, VMAF_LOW_PERCENTILE, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, type GrainSourceEvidence, type GrainWindowEvidence, type OptimizationQualityProfile } from './MeasuredOptimizationPolicy'
 import { getErrorMessage } from './utils/errorUtils'
-import { requireFfmpegFilters } from './transcoding/FfmpegFilterCapabilities'
+import { requireFfmpegFilters, parseFfmpegFilterNames } from './transcoding/FfmpegFilterCapabilities'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
 import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
 export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
@@ -274,6 +274,7 @@ export interface MeasurementSourcePreparation {
     reference: SampleTimingEvidence & { durationSeconds: number }
     sourceSelfVmaf: number
     sourceCambiMean: number
+    grainSource?: GrainSourceEvidence
   }>
 }
 
@@ -864,6 +865,8 @@ export class MeasuredOptimizationService {
       throw new Error('Unscored savings-proof observations cannot populate a scored sample cache')
     }
     const filterListing = await this.getFilterListing(binary, request.signal)
+    const availableFilters = new Set(parseFfmpegFilterNames(filterListing))
+    const grainFiltersAvailable = [GRAIN_REMOVAL_FILTER_NAME, 'psnr', 'metadata'].every(name => availableFilters.has(name))
     const requiredFilters = ['libvmaf', ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []), ...(request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : [])]
     requireFfmpegFilters(filterListing, requiredFilters)
     request.signal?.throwIfAborted()
@@ -876,6 +879,7 @@ export class MeasuredOptimizationService {
       sourceSha256: request.sourceSha256,
       measurement: await this.fingerprintBinary(binary, request.signal),
       metricMode: request.metricMode ?? 'automatic',
+      grainDiagnosticVersion: 1,
       durationMs: request.durationMs,
       referenceFilter: request.referenceFilter,
       referenceInputArgs: request.referenceInputArgs,
@@ -887,6 +891,7 @@ export class MeasuredOptimizationService {
     const sdrV1Diagnostics: NonNullable<MeasuredSampleResult['sdrV1Diagnostics']> = []
     const sourceSelfVmafs: number[] = []
     const sourceCambiMeans: number[] = []
+    const grainSources: GrainSourceEvidence[] = []
     const ownedPaths = new Set<string>()
     const retainedPaths = new Set<string>()
     let failure: unknown
@@ -909,6 +914,8 @@ export class MeasuredOptimizationService {
           referenceSamples.push(sample.reference)
           sourceSelfVmafs.push(sample.sourceSelfVmaf)
           sourceCambiMeans.push(sample.sourceCambiMean)
+          if (!sample.grainSource) throw new Error('Cached source preparation is missing grain evidence')
+          grainSources.push(sample.grainSource)
         }
       } else for (const [index, start] of starts.entries()) {
         const window = { startSeconds: start, durationSeconds: length }
@@ -922,6 +929,17 @@ export class MeasuredOptimizationService {
         if (reference.frames !== source.frames) throw new Error('Reference transform changed the source frame count')
         sourceSamples.push(source)
         referenceSamples.push(reference)
+        // Automatically collect a source-only residual once per exact sample plan.
+        // Without a validated classifier, structural evidence is collected for
+        // every eligible preserve-mode candidate rather than guessing at grain.
+        const grainSource: GrainSourceEvidence = legacyAudit || metricBasis?.domain !== 'sdr' ||
+            !['yuv420p', 'yuv420p10le'].includes(source.pixelFormat ?? '')
+          ? { status: 'unavailable', reason: 'unsupported-metric' }
+          : request.referenceFilter || request.referenceInputArgs?.length
+            ? { status: 'unavailable', reason: 'unsupported-reference-transform' }
+            : !grainFiltersAvailable ? { status: 'unavailable', reason: 'unsupported-filter' }
+              : { status: 'measured', sourceRemoved: await this.measureNativeResidual(binary, request.inputPath, window, source, [], [], GRAIN_REMOVAL_FILTER, request.signal) }
+        grainSources.push(grainSource)
         const sourceControlLogPath = path.join(request.outputDirectory, `source-${index}-self-control.json`)
         ownedPaths.add(sourceControlLogPath)
         // Explicit reduction measures the intended reference against itself,
@@ -930,7 +948,7 @@ export class MeasuredOptimizationService {
         const controlInputArgs = controlFilter ? request.referenceInputArgs ?? [] : []
         const control = await this.measureFrameMetrics(binary, request.inputPath, request.inputPath, sourceControlLogPath,
           reference.frames, window, request.signal, undefined, start, controlFilter, controlInputArgs,
-          controlFilter ? fullWindowScorer(metricBasis!, reference) : scorerForBasis(metricBasis!), controlInputArgs, controlFilter)
+          fullWindowScorer(metricBasis!, controlFilter ? reference : source), controlInputArgs, controlFilter)
         sourceSelfVmafs.push(control.vmafScores.reduce((sum, score) => sum + score, 0) / control.vmafScores.length)
         sourceCambiMeans.push(control.cambiScores.reduce((sum, score) => sum + score, 0) / control.cambiScores.length)
         this.environment.log?.debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
@@ -944,6 +962,7 @@ export class MeasuredOptimizationService {
           reference: referenceSamples[index],
           sourceSelfVmaf: sourceSelfVmafs[index],
           sourceCambiMean: sourceCambiMeans[index],
+          grainSource: grainSources[index],
         }))
         if (sourcePreparationKey) {
           this.sourcePreparations.delete(sourcePreparationKey)
@@ -972,6 +991,7 @@ export class MeasuredOptimizationService {
           const stem = measuredSampleStem(candidate, index)
           const outputPath = path.join(request.outputDirectory, `${stem}${request.outputExtension ?? '.mkv'}`)
           let sample = findReusableMeasuredSample(measuredSamples, candidate, index, referenceSamples[index].frames)
+          if (sample && !sample.grainDiagnostic) sample = undefined
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
@@ -1066,6 +1086,22 @@ export class MeasuredOptimizationService {
             const scoringStartedAt = performance.now()
             const validationFilter = request.referenceFilter
             const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, request.inputPath, logPath, referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, fullWindowScorer(metricBasis!, referenceSamples[index]))
+            const grainSource = grainSources[index]
+            let grainDiagnostic: GrainWindowEvidence | undefined
+            if (grainSource.status === 'unavailable') {
+              grainDiagnostic = { sampleIndex: index, source: grainSource, acceptanceEvaluated: false }
+            } else if (!screeningOnly) {
+              const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
+              ownedPaths.add(grainLog)
+              const structural = await this.measureFrameMetrics(binary, outputPath, request.inputPath, grainLog,
+                referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length },
+                request.signal, undefined, 0, GRAIN_REMOVAL_FILTER, [],
+                fullWindowScorer(metricBasis!, referenceSamples[index]), [], GRAIN_REMOVAL_FILTER)
+              grainDiagnostic = { sampleIndex: index, source: grainSource,
+                structural: { frames: structural.vmafScores.length, ...summarizeFrameScores(structural.vmafScores, structural.cambiScores) },
+                acceptanceEvaluated: false }
+              await fs.unlink(grainLog)
+            }
             this.environment.log?.debug('[MeasuredOptimization]', 'Candidate sample evidence', { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality, sampleIndex: index, sourcePath: request.inputPath, samplePath: outputPath, startSeconds: starts[index], durationSeconds: length, reference: sampleTimingSummary(referenceSamples[index]), output: sampleTimingSummary(outputSample), sourceSelfVmaf: sourceSelfVmafs[index], scoredFrames: vmafScores.length, vmafFirst: vmafScores.slice(0, 5), vmafLast: vmafScores.slice(-5), referenceFilter: request.referenceFilter, referenceInputArgs: request.referenceInputArgs, ffmpegArgs: args })
             this.environment.log?.info('[MeasuredOptimization]', 'Candidate quality window evidence', {
               encoder: candidate.encoder,
@@ -1081,6 +1117,7 @@ export class MeasuredOptimizationService {
             this.environment.log?.info('[MeasuredOptimization]', `stage=scoring encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - scoringStartedAt)}`)
               sample = {
               metricBasis,
+              ...(grainDiagnostic ? { grainDiagnostic } : {}),
                 encoder: candidate.encoder,
                 gpuId: candidate.gpuId,
               preset: candidate.preset,
@@ -1143,7 +1180,8 @@ export class MeasuredOptimizationService {
           metricBasis?.model, sample.sampleIndex, sample.sampledDurationSeconds, sample.outputBytes, sample.screeningOnly ?? false,
           sample.vmafScores, sample.cambiScores,
         ]))).digest('hex')
-        measured.push({ metricBasis, ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), ...pooledScores, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
+        const grainDiagnostics = candidateSamples.flatMap(sample => sample.grainDiagnostic ? [sample.grainDiagnostic] : [])
+        measured.push({ metricBasis, grainDiagnostics, ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), ...pooledScores, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
         await request.onCandidateMeasured?.(structuredClone(measured), measured.length === request.candidates.length)
         if (request.retainSamples === false) {
           for (const sample of candidateSamples) {
