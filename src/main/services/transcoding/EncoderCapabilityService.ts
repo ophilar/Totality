@@ -47,10 +47,8 @@ export class EncoderCapabilityService {
     this.capabilitiesCachedAt = Date.now()
     let reusable = false
     const promise = (async () => {
-      const [availability, detectedGpus] = await Promise.all([
-        this.checkAvailability(),
-        this.environment.softwareOnly ? [] : GpuDetector.detectGpus({ refresh: options.refresh || options.verifyEnvironment || !cacheFresh })
-      ])
+      const availability = await this.checkAvailability()
+      const detectedGpus = this.environment.softwareOnly || !availability.ffmpeg ? [] : await this.detectGpus(options, cacheFresh)
       const gpus = await this.resolveGpuEncoderDevices(detectedGpus)
       const mappedGpus = gpus.filter(gpu => gpu.encoderDeviceSelector !== undefined)
       // H.264 alone does not give OptimStream a verified target encoder.
@@ -100,6 +98,39 @@ export class EncoderCapabilityService {
     })
     this.capabilitiesPromise = promise
     return promise
+  }
+
+  private async detectGpus(options: { refresh?: boolean; verifyEnvironment?: boolean }, cacheFresh: boolean): Promise<GpuInfo[]> {
+    const refresh = options.refresh || options.verifyEnvironment || !cacheFresh
+    if (process.platform === 'win32') {
+      const ffmpegPath = this.environment.getFFmpegPath()
+      if (!ffmpegPath) throw new Error('FFmpeg path is unavailable for Windows GPU discovery')
+      return this.detectWindowsGpusWithFfmpeg(ffmpegPath)
+    }
+    return GpuDetector.detectGpus({ refresh })
+  }
+
+  private async detectWindowsGpusWithFfmpeg(ffmpegPath: string): Promise<GpuInfo[]> {
+    const gpus: GpuInfo[] = []
+    for (let adapterIndex = 0; ; adapterIndex++) {
+      const result = await this.runCapabilityProcess(ffmpegPath, [
+        '-hide_banner', '-loglevel', 'info',
+        '-init_hw_device', `d3d11va=adapter:${adapterIndex}`,
+        '-f', 'lavfi', '-i', 'color=c=black:s=16x16:d=0.04',
+        '-frames:v', '1', '-f', 'null', '-',
+      ])
+      const match = result.code === 0 && result.output.match(/Using device ([0-9a-f]{4}):([0-9a-f]{4}) \((.+)\)\./i)
+      if (!match) break
+      const [, vendorId, deviceId, name] = match
+      const vendor = GpuDetector.parseVendor(name)
+      gpus.push({
+        id: `win-d3d11-${adapterIndex}-${vendorId.toLowerCase()}-${deviceId.toLowerCase()}`,
+        name: name.trim(), vendor,
+        encoderDeviceSelector: { kind: 'directx', index: adapterIndex },
+      })
+    }
+    this.environment.log?.('info', '[TranscodingService]', `FFmpeg D3D11 GPU discovery found ${gpus.length} adapter(s): ${JSON.stringify(gpus.map(gpu => ({ id: gpu.id, name: gpu.name, vendor: gpu.vendor, selector: gpu.encoderDeviceSelector })))}`)
+    return gpus
   }
 
   /** Shared applicability check; consumers may explicitly recheck the environment. */
