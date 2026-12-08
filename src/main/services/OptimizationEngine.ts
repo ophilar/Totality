@@ -90,6 +90,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
   const solver = createOptimizationSolver(solverKind)
   let noProbeFits = false
   let dispatchEstimateMs: number | undefined
+  const dispatchDeferred = new Set<string>()
   const engine = {
     solverKind: solver.kind,
     get noProbeFits() { return noProbeFits },
@@ -100,12 +101,21 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
       explicitFirstProbe?: CandidateEncodingParameters,
     ): Promise<CandidateEncodingParameters[]> {
       if (noProbeFits) return []
+      dispatchEstimateMs = undefined
       if (explicitFirstProbe && !context.attempted.size) return [explicitFirstProbe]
+      const allowed = context.probeOptions?.candidateKeys
+      const candidateKeys = dispatchDeferred.size ? new Set(context.catalogue.map(candidateEncodingKey)
+        .filter(key => !dispatchDeferred.has(key) && (!allowed || allowed.has(key)))) : allowed
+      const remainingMs = deadline - performance.now()
+      const budget = context.probeOptions?.timeBudget
       const point = await solver.nextProbe(signal, {
         ...context,
         probeOptions: {
           ...context.probeOptions,
-          timeBudget: Number.isFinite(deadline) ? { remainingMs: Math.max(0, deadline - performance.now()) } : undefined,
+          candidateKeys,
+          timeBudget: Number.isFinite(deadline) || budget ? {
+            ...budget, remainingMs: Math.max(0, Math.min(remainingMs, budget?.remainingMs ?? Infinity)),
+          } : undefined,
           onDecision: decision => {
             noProbeFits = decision.reason === 'objective-no-time-fit'
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
@@ -113,11 +123,13 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           },
         },
       })
+      if (!point && dispatchDeferred.size) noProbeFits = true
       return point ? [point] : []
     },
-    checkDispatch(remainingMs: number) {
+    checkDispatch(remainingMs: number, point?: CandidateEncodingParameters) {
       const reason = optimStreamDispatchBudgetBlock(remainingMs, dispatchEstimateMs)
-      if (reason) noProbeFits = true
+      if (reason === 'predicted-no-fit' && point) dispatchDeferred.add(candidateEncodingKey(point))
+      else if (reason) noProbeFits = true
       return reason
     },
     async run(options: OptimizationEngineRun) {
@@ -149,8 +161,9 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           const dispatch = async () => {
           const dispatchStartedAt = performance.now()
           const remainingMs = deadline - dispatchStartedAt
-          const block = enforceBudget && engine.checkDispatch(remainingMs)
+          const block = enforceBudget && engine.checkDispatch(remainingMs, point)
           if (block) {
+            if (point === explicitFirstProbe) throw new Error('Explicit first probe cannot fit the remaining search budget')
             options.onDispatchBlocked?.(point, block, remainingMs, engine.dispatchEstimateMs)
             return
           }

@@ -32,10 +32,31 @@ export interface OptimizationSolver {
 export class LexicographicOptimizationSolver implements OptimizationSolver {
   readonly kind = 'lexicographic' as const
 
-  async nextProbe(_signal: AbortSignal | undefined, context: OptimizationSolverContext) {
-    _signal?.throwIfAborted()
-    return nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
-      Infinity, undefined, context.attempted)[0]
+  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+    signal?.throwIfAborted()
+    const options = context.probeOptions
+    const pending = context.catalogue.filter(point => !context.attempted.has(candidateEncodingKey(point)) &&
+      (!options?.candidateKeys || options.candidateKeys.has(candidateEncodingKey(point))))
+    const budget = options?.timeBudget
+    const allowed = pending.filter(point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity) > 0)
+    const gpuFirst = (options?.firstProbe ?? context.attempted.size === 0) && pending.some(point => point.gpuId !== undefined)
+    const choices = gpuFirst ? allowed.filter(point => point.gpuId !== undefined) : allowed
+    const software = options?.reserveSoftwareProbe && !gpuFirst &&
+      context.measurements.some(point => point.gpuId !== undefined) &&
+      !context.measurements.some(point => point.gpuId === undefined)
+      ? choices.filter(point => point.gpuId === undefined) : []
+    const candidates = software.length ? software : choices
+    const eligible = new Set(candidates.map(candidateEncodingKey))
+    const warm = gpuFirst && options?.warmStarts?.find(seed => eligible.has(seed.candidateKey) &&
+      seed.probeWallMs <= Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(candidates.find(point => candidateEncodingKey(point) === seed.candidateKey)!) ?? Infinity))
+    const point = warm ? candidates.find(point => candidateEncodingKey(point) === warm.candidateKey) :
+      nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
+        Infinity, undefined, context.attempted, context.maximumOutputBytesPerSecond, eligible)[0]
+    options?.onDecision?.({ reason: point ? warm ? 'objective-warm-start' : 'objective-coverage' :
+      pending.length && budget ? 'objective-no-time-fit' : 'no-eligible-coordinate',
+      point, pending: pending.length, observations: context.measurements.length,
+      expectedProbeMs: warm ? warm.probeWallMs : undefined })
+    return point
   }
 
   selectFinal(context: OptimizationSolverContext) {
