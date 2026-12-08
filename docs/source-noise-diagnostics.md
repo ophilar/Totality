@@ -85,3 +85,7 @@ The existing `optimization-replay.mjs` CLI is a client, not a second optimizer. 
 ### Shared scoring contract
 
 Grain diagnostics now use the same SDR domain resolver and full-window preprocessing as the live optimizer, including supported lower-resolution SDR for observational testing. Each scene records the exact metric basis and scorer configuration; uncalibrated inputs remain diagnostic. All native VMAF/CAMBI summaries (production, completed-output, legacy model comparisons, grain and HDR diagnostics) use the same frame validation, arithmetic mean and P5 rule. The strict tagged 1080-line gate remains for the separate legacy-versus-v1 model calibration experiment.
+
+### Native diagnostic failure isolation
+
+Failure reports retain the failed window position and, for an actual media process exit, its exit code and bounded native stderr. Missing frame/plane records remain explicitly unavailable, not zero noise. Run the existing source-noise test suite with `TOTALITY_FFMPEG_SMOKE=1` to compare eight lossless flat/textured and clean/noisy controls in native 8-bit and expanded 10-bit formats. This tests the existing detector and FFmpeg build; it does not establish a baked-in grain classifier or select a denoising strength. Local FFmpeg 7.1.5 produced complete native metadata for all eight controls; the measurement host FFmpeg build requires the same check and its own actual diagnostic results. Compare the same frames against upstream libaom `noise_model` using the existing grain filter, without adding another estimator implementation.

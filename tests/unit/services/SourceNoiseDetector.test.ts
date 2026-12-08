@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { detectSourceNoise, parseSourceNoiseMetadata } from '@main/services/SourceNoiseDetector'
-import { MediaProcessExitError } from '@main/services/transcoding/OptimStreamMediaProcess'
+import { MediaProcessExitError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 
 function metadata(depth: 8 | 10, count = 2) {
   return Array.from({ length: count }, (_, frame) => [
@@ -46,6 +49,7 @@ describe('native FFmpeg source noise adapter', () => {
       new MediaProcessExitError(1, null, '', "No such filter: 'bitplanenoise'"))
     expect(await detectSourceNoise({ run }, 'ffmpeg', 'movie.mkv', video)).toMatchObject({
       status: 'partial', reason: 'ffmpeg-bitplanenoise-unavailable', windows: [{ startMs: 1000 }],
+      failure: { startMs: 5000, exitCode: 1, detail: "No such filter: 'bitplanenoise'" },
     })
   })
   it('propagates cancellation without attempting a diagnostic', async () => {
@@ -72,3 +76,35 @@ it('distinguishes short native windows from complete sampling', async () => {
   expect(result).toMatchObject({ status: 'partial', reason: 'short-native-noise-window' })
   expect(result.windows).toHaveLength(3)
 })
+
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reads native metadata from clean and noisy lossless clips at both depths', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'optimstream-noise-panel-'))
+  const runner = { async run(binary: string, args: string[], signal?: AbortSignal) {
+    const { stdout, stderr } = await runOptimStreamMediaProcess(binary, args, signal)
+    return stdout + stderr
+  } }
+  try {
+    for (const depth of [8, 10] as const) {
+      const pixelFormat = depth === 8 ? 'yuv420p' : 'yuv420p10le'
+      for (const generator of ['color=c=gray:size=128x128:rate=24', 'testsrc2=size=128x128:rate=24']) {
+        const scores: number[] = []
+        for (const noisy of [false, true]) {
+          const file = path.join(directory, 'clip.mkv')
+          await runner.run('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i',
+            generator + (noisy ? ',noise=alls=12:allf=t+u' : ''),
+            '-t', '3', '-pix_fmt', pixelFormat, '-c:v', 'ffv1', file])
+          const result = await detectSourceNoise(runner, 'ffmpeg', file, {
+            width: 128, height: 128, durationMs: 3000, index: 0, pixelFormat,
+          })
+          expect(result.status, JSON.stringify(result)).toBe('complete')
+          const frames = result.windows.flatMap(window => window.frames)
+          expect(frames).toHaveLength(12)
+          // 10-bit control is an 8-bit test pattern expanded losslessly, so
+          // compare its corresponding bit plane, not the padded low bits.
+          scores.push(frames.reduce((sum, frame) => sum + frame.y[depth - 8], 0) / frames.length)
+        }
+        expect(scores[1]).toBeGreaterThan(scores[0])
+      }
+    }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+}, 120_000)
