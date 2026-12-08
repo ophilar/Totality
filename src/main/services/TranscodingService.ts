@@ -46,7 +46,7 @@ import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projec
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { createOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
-import { optimStreamSourceIdentity } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
@@ -2515,6 +2515,7 @@ export class TranscodingService {
       samplePath => getMediaFileAnalyzer().getGeneratedSampleVideoPacketIdentity(samplePath, outputDirectory, signal),
     )
     try {
+      const sourceStat = await fs.stat(filePath, { bigint: true })
       const stat = await fs.stat(filePath)
       await fs.mkdir(outputDirectory, { recursive: true })
       const sampleDurationSeconds = options.measurementSampleDurationSeconds ?? APP_CONFIG.transcoding.sampleDurationSeconds
@@ -2615,15 +2616,15 @@ export class TranscodingService {
           eligibleSeeds: calibrationSeeds,
         })
       }
-      const optimSourceIdentity = optimStreamSourceIdentity(filePath, stat)
+      const optimSourceIdentity = optimStreamSourceIdentity(filePath, sourceStat)
       const warmSource = !searchContext?.calibration && !options.targetConversion && !options.customArgs?.length &&
         metricEligibility.status === 'supported' ? optimStreamWarmSource(optimSourceIdentity.sha256, analysis.video,
           [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension],
           maximumOutputBytesPerSecond) : undefined
       const warmStore = warmSource ? createOptimStreamObservationStore(app.getPath('userData')) : undefined
-      const warmIdentity = warmSource && createHash('sha256').update(JSON.stringify([
+      const warmIdentity = warmSource && optimStreamMeasurementKey([
         'desktop-warm-source', warmSource, sampleDurationSeconds, samplePositions,
-      ])).digest('hex')
+      ])
       const warmStarts = !measuredCandidates.some(candidate => candidate.gpuId !== undefined) && !measurementComplete && warmSource && warmStore
         ? await warmStore.readWarmStarts(warmSource) : []
       const attemptLimit = options.measurementCandidateBudget
@@ -2860,7 +2861,8 @@ export class TranscodingService {
           if (!measured) return
           const probeDuration = performance.now() - probeStarted
           probeWallMs.set(coordinate, performance.now() - roundStartedAt)
-          if (warmStore && warmIdentity && matchesFileIdentity(stat, await fs.stat(filePath))) {
+          if (warmStore && warmIdentity) {
+            if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true }))) throw new Error('Source changed before storing OptimStream observations')
             for (const { samplePaths: _samplePaths, ...candidate } of measured.candidates) {
               if (!candidate.gpuId || candidate.incompleteMeasurement || candidate.qualityRejectedReason ||
                 candidate.playbackBlockers?.length || !candidate.metricBasis) continue
@@ -2992,6 +2994,7 @@ export class TranscodingService {
         selectedCandidate: { encoder: selected.encoder, gpuId: selected.gpuId, preset: selected.preset, quality: selected.quality, outputBytes: selected.outputBytes, encodingDurationMs: selected.encodingDurationMs, vmafMean: selected.vmafMean, vmafP5: selected.vmafP5, cambiMean: selected.cambiMean },
         candidates: measuredCandidates.map(candidate => ({ encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality, outputBytes: candidate.outputBytes, encodingDurationMs: candidate.encodingDurationMs, vmafMean: candidate.vmafMean, vmafP5: candidate.vmafP5, cambiMean: candidate.cambiMean, qualityRejectedReason: candidate.qualityRejectedReason, playbackBlockers: candidate.playbackBlockers })),
       })
+      if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true }))) throw new Error('Source changed during measured optimization')
       if (!onMeasuredCandidates && !sampleDirectory) {
         await fs.rm(outputDirectory, { recursive: true, force: true })
         selected.samplePaths = undefined

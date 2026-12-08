@@ -3,19 +3,7 @@ import { independentValidationPlan, isAbortFrom, createFinalistAudit, finalistVa
 import { link, lstat, mkdtemp, open, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { optimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-
-// Search order and other available candidates are not measurement inputs.
-export const optimStreamMeasurementKey = scope =>
-  createHash('sha256').update(JSON.stringify(['optimstream-measurement-v2', ...scope])).digest('hex')
-
-export const optimStreamCommandFingerprint = command =>
-  createHash('sha256').update(JSON.stringify(command)).digest('hex')
-
-export const optimStreamObservationMatches = (fingerprint, command) =>
-  typeof fingerprint === 'string' && fingerprint === optimStreamCommandFingerprint(command)
-
-const sameSourceStat = (a, b) => ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => a[key] === b[key])
+import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function optimStreamReportBinding(report, trace) {
   const complete = record => /^[a-f0-9]{64}$/.test(record?.sourceIdentity?.sha256 ?? '') &&
@@ -32,7 +20,7 @@ export async function hashOptimStreamSourceIdentity(sourcePath, expected) {
   const before = expected ?? await lstat(sourcePath, { bigint: true })
   if (!before.isFile()) throw new Error('OptimStream source identity requires a regular file')
   const current = await lstat(sourcePath, { bigint: true })
-  if (!sameSourceStat(before, current)) throw new Error('Source changed before identity capture')
+  if (!sameOptimStreamSourceStat(before, current)) throw new Error('Source changed before identity capture')
   return optimStreamSourceIdentity(sourcePath, before)
 }
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
@@ -444,7 +432,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     throw error
   })
   if (!input.isFile()) throw new Error('The input must be an existing regular file, not a link or directory')
-  const sourceUnchanged = async () => sameSourceStat(input, await lstat(sourcePath, { bigint: true }))
+  const sourceUnchanged = async () => sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true }))
   trace?.('preflight', { stage: 'source-identity' })
   const sourceIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
   const output = modules.options.encodeTo
@@ -842,7 +830,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: elapsedMs, attempted: attempted.size, resolved: resolved.size,
       measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping })
     const after = await lstat(sourcePath, { bigint: true })
-    if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => after[key] !== input[key])) {
+    if (!sameOptimStreamSourceStat(input, after)) {
       throw new Error('The input changed during measurement; the result was discarded')
     }
     let selected, decision
@@ -871,7 +859,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
     }
     const postAuditSource = await lstat(sourcePath, { bigint: true })
-    if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => postAuditSource[key] !== input[key])) {
+    if (!sameOptimStreamSourceStat(input, postAuditSource)) {
       throw new Error('The input changed during validation; the result was discarded')
     }
     const validationSeconds = modules.config.transcoding.sampleDurationSeconds
@@ -930,7 +918,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal,
           })
           const finalSource = await lstat(sourcePath, { bigint: true })
-          if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => finalSource[key] !== input[key])) throw new Error('The input changed during encoding; verification was discarded')
+          if (!sameOptimStreamSourceStat(input, finalSource)) throw new Error('The input changed during encoding; verification was discarded')
           await link(staged, output)
           encoding = { status: 'verified-output', output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
             outputQuality: quality, outputQualityPlan: { heldOut, windows: heldOut ? heldOutWindows :
