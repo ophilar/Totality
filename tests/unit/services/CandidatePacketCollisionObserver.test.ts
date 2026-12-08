@@ -6,7 +6,6 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createCandidatePacketCollisionObserver } from '@main/services/CandidatePacketCollisionObserver'
 import * as searchPolicy from '@main/services/MeasuredOptimizationPolicy'
-import { finalistValidationReserveMs } from '@main/services/OptimizationFinalistValidation.mjs'
 import type { MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 
 function sample(patch: Partial<MeasuredCandidateSample> = {}): MeasuredCandidateSample {
@@ -58,9 +57,9 @@ vi.mock('@main/services/LoggingService', () => ({ getLoggingService: () => logs 
 
 // This integration fixture builds an actual NVIDIA command. The observer's pure
 // packet-evidence tests above and below remain platform-independent.
-it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ complete: false, deadline: false, noFit: false }, { complete: true, deadline: false, noFit: false },
-  { complete: false, deadline: true, noFit: false }, { complete: false, deadline: false, noFit: true }])(
-  'preserves packet evidence and resumability (complete windows: $complete, deadline: $deadline, no fit: $noFit)', async ({ complete, deadline, noFit }) => {
+it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ complete: false, cancelled: false, noFit: false }, { complete: true, cancelled: false, noFit: false },
+  { complete: false, cancelled: true, noFit: false }, { complete: false, cancelled: false, noFit: true }])(
+  'preserves packet evidence and resumability (complete windows: $complete, cancelled: $cancelled, no fit: $noFit)', async ({ complete, cancelled, noFit }) => {
   logs.info.mockClear()
   const { TranscodingService } = await import('@main/services/TranscodingService')
   const { getMediaFileAnalyzer } = await import('@main/services/MediaFileAnalyzer')
@@ -73,10 +72,7 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ c
   const digest = createHash('sha256').update(fixture).digest('hex')
   const persisted = vi.fn(async () => digest)
   const checkpoint = vi.fn(async (_candidates: searchPolicy.MeasuredCandidate[], _complete: boolean) => {})
-  const timer = new AbortController()
-  const originalTimeout = AbortSignal.timeout.bind(AbortSignal)
-  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => deadline &&
-    ms === searchPolicy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS - finalistValidationReserveMs(searchPolicy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS) ? timer.signal : originalTimeout(ms))
+  const controller = new AbortController()
   // Select exact legal coordinates to exercise packet evidence, independently of optimizer preference.
   const choose = vi.spyOn(searchPolicy, 'nextOptimStreamProbeAsync').mockImplementation(async (_, catalogue, measured, attempted, options) => {
     if (noFit && attempted.size) {
@@ -101,8 +97,8 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ c
     } as never)
     const measure = vi.spyOn(service['measuredOptimizationService'], 'measure')
       .mockImplementation(async request => {
-        if (deadline && persisted.mock.calls.length) {
-          timer.abort(new DOMException('test search deadline', 'TimeoutError'))
+        if (cancelled && persisted.mock.calls.length) {
+          controller.abort(new DOMException('test cancellation', 'AbortError'))
           request.signal?.throwIfAborted()
         }
         const candidate = request.candidates[0]
@@ -125,11 +121,12 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ c
       })
     await expect(service.selectMeasuredParameters(source, {
       targetCodec: 'hevc', qualityProfile: 'balanced', encoderPolicy: 'automatic', measurementCandidateBudget: 2,
-    }, output, undefined, undefined, checkpoint, [], false, [], persisted, undefined, undefined, {
+    }, output, controller.signal, undefined, checkpoint, [], false, [], persisted, undefined, undefined, {
       preflightId: 'preflight_fixture', batchId: 'batch_fixture', mediaItemId: 1, activeCalibration: [],
-    }, createHash('sha256').update('synthetic metadata fixture; no video is opened').digest('hex'))).rejects.toMatchObject({ decisionStatus: 'quality_threshold_unmet' })
+    }, createHash('sha256').update('synthetic metadata fixture; no video is opened').digest('hex'))).rejects.toMatchObject(cancelled
+      ? { name: 'AbortError' } : { decisionStatus: 'quality_threshold_unmet' })
     expect(measure).toHaveBeenCalledTimes(noFit ? 1 : 2)
-    if (deadline || noFit) {
+    if (cancelled || noFit) {
       expect(checkpoint).toHaveBeenCalledTimes(1)
       expect(checkpoint.mock.calls[0][0]).toHaveLength(1)
       expect(checkpoint.mock.calls[0][1]).toBe(false)
@@ -146,7 +143,6 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ c
     if (complete) expect(fullPlanLogs[0][2]).toMatchObject({ packetsPerWindow: [2, 2, 2], scope: 'all-planned-sample-windows' })
   } finally {
     fingerprint.mockRestore()
-    timeout.mockRestore()
     choose.mockRestore()
     probe.mockRestore()
     await rm(directory, { recursive: true, force: true })
