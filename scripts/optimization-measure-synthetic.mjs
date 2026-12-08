@@ -458,9 +458,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     throw new Error('Standalone measurement requires one native 8-bit or 10-bit 4:2:0 video stream without attached artwork')
   }
   const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
-  const sourceNoise = await modules.noise.detectSourceNoise(ffmpegRunner, modules.ffmpeg, sourcePath,
-    { width: video.width, height: video.height, durationMs: analysis.durationMs,
-      pixelFormat: video.pix_fmt, index: video.index })
   const qualityProfile = 'balanced'
   const capture = modules.options.capture
   const legacyCapture = capture?.metric === 'legacy-audit'
@@ -477,6 +474,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (legacyCapture && (nativeBitDepth !== 8 || ['smpte2084', 'arib-std-b67'].includes(video.color_transfer))) {
     throw new Error('Legacy benchmark capture is limited to 8-bit SDR evidence')
   }
+  // Explicit diagnostics have their own bounded execution, outside search.
+  // Native encoder grain estimation is exercised by measured candidates.
+  const sourceNoise = modules.options.noiseDiagnostics
+    ? await modules.noise.detectSourceNoise(ffmpegRunner, modules.ffmpeg, sourcePath,
+      { width: video.width, height: video.height, durationMs: analysis.durationMs,
+        pixelFormat: video.pix_fmt, index: video.index })
+    : undefined
   let metricBasis
   if (!legacyCapture) {
     try {
@@ -490,7 +494,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('source-not-scored', { reason: error.reason })
       return {
         evidenceKind: 'local-file-samples', decision: 'unsupported-scoring-domain', scoringEligibility: error.reason,
-      sourceIdentity, sourceNoise, qualityAcceptance: { evaluated: false }, measurements: [],
+      sourceIdentity, ...(sourceNoise ? { sourceNoise } : {}), qualityAcceptance: { evaluated: false }, measurements: [],
         qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
           candidates: [], complete: false, unavailableReason: 'unsupported-scoring-domain',
         }),
@@ -908,7 +912,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
-      sourceIdentity, sourceNoise, measurementScope,
+      sourceIdentity, ...(sourceNoise ? { sourceNoise } : {}), measurementScope,
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint,
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],

@@ -6,7 +6,6 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createCandidatePacketCollisionObserver } from '@main/services/CandidatePacketCollisionObserver'
 import * as searchPolicy from '@main/services/MeasuredOptimizationPolicy'
-import * as noiseDetector from '@main/services/SourceNoiseDetector'
 import { finalistValidationReserveMs } from '@main/services/OptimizationFinalistValidation.mjs'
 import type { MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -68,9 +67,6 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ c
   const directory = await mkdtemp(path.join(tmpdir(), 'totality-packet-observer-test-'))
   const service = new TranscodingService()
   const fingerprint = vi.spyOn(service['measuredOptimizationService'], 'getMeasurementFingerprint').mockResolvedValue('fixture-measurement')
-  const noise = vi.spyOn(noiseDetector, 'detectSourceNoise').mockResolvedValue({
-    version: 3, estimator: 'ffmpeg-bitplanenoise', status: 'unavailable', bitDepth: null, windows: [], reason: 'fixture',
-  })
   const probe = vi.spyOn(getMediaFileAnalyzer(), 'getGeneratedSampleVideoPacketIdentity')
     .mockResolvedValue({ digest: 'fixture-packets', packetCount: 2 })
   const fixture = 'synthetic optimization sample; no video is opened'
@@ -150,7 +146,6 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ c
     if (complete) expect(fullPlanLogs[0][2]).toMatchObject({ packetsPerWindow: [2, 2, 2], scope: 'all-planned-sample-windows' })
   } finally {
     fingerprint.mockRestore()
-    noise.mockRestore()
     timeout.mockRestore()
     choose.mockRestore()
     probe.mockRestore()

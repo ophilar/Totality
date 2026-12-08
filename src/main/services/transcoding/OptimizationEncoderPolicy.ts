@@ -35,6 +35,7 @@ export const OPTIMSTREAM_ENCODER_CONTROLS = {
   'svt-grain-8-no-denoise': { encoders: ['svt_av1'], flag: '-svtav1-params', value: 'tune=0:film-grain=8:film-grain-denoise=0', conflictGroup: 'svt-grain', probeOnDemand: true },
   'aom-grain-4': { encoders: ['libaom_av1'], flag: '-denoise-noise-level', value: '4', conflictGroup: 'aom-grain', probeOnDemand: true },
   'aom-grain-8': { encoders: ['libaom_av1'], flag: '-denoise-noise-level', value: '8', conflictGroup: 'aom-grain', probeOnDemand: true },
+  'aom-grain-8-no-denoise': { encoders: ['libaom_av1'], flag: '-denoise-noise-level', value: '8', conflictGroup: 'aom-grain', probeOnDemand: true, paired: ['-aom-params', 'enable-dnl-denoising=0'] },
 } as const
 export type SingleMeasuredEncoderControl = keyof typeof OPTIMSTREAM_ENCODER_CONTROLS
 export type MeasuredEncoderControl = SingleMeasuredEncoderControl | `${SingleMeasuredEncoderControl}+${string}`

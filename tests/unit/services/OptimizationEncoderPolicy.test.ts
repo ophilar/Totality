@@ -139,6 +139,10 @@ it('uses native AV1 grain controls as distinct, mutually exclusive measured sett
   const aom = ['-c:v', 'libaom-av1', 'sample.mkv']
   applyMeasuredEncoderControl(aom, 'libaom_av1', 'aom-grain-8')
   expect(aom).toEqual(['-c:v', 'libaom-av1', '-denoise-noise-level', '8', 'sample.mkv'])
+  const original = ['-c:v', 'libaom-av1', 'sample.mkv']
+  applyMeasuredEncoderControl(original, 'libaom_av1', 'aom-grain-8-no-denoise')
+  expect(original).toEqual(['-c:v', 'libaom-av1', '-denoise-noise-level', '8', '-aom-params', 'enable-dnl-denoising=0', 'sample.mkv'])
+  expect(() => parseMeasuredEncoderControl('aom-grain-8+aom-grain-8-no-denoise', 'libaom_av1')).toThrow()
   expect(() => parseMeasuredEncoderControl('aom-grain-4+aom-grain-8', 'libaom_av1')).toThrow('Conflicting')
   expect(() => parseMeasuredEncoderControl('aom-grain-8', 'svt_av1')).toThrow('incompatible')
 })
