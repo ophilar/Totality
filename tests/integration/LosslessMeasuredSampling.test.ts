@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { TranscodingService, type TranscodeProgress } from '@main/services/TranscodingService'
-import { buildMeasuredCandidateArgs, ChildProcessMeasurementRunner } from '@main/services/MeasuredOptimizationService'
+import { buildMeasuredCandidateArgs, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache } from '@main/services/MeasuredOptimizationService'
 
 const toolsAvailable = ['ffmpeg', 'ffprobe'].every(binary => spawnSync(binary, ['-version'], { stdio: 'ignore', timeout: 5000, killSignal: 'SIGKILL' }).status === 0)
 
@@ -118,4 +118,29 @@ describe.skipIf(!toolsAvailable)('direct-source measured video sampling (real FF
       rmSync(dir, { recursive: true, force: true })
     }
   }, 90000)
+})
+
+describe.skipIf(!toolsAvailable)('verified lossless scoring reference reuse', () => {
+  it.each(['yuv420p', 'yuv420p10le'] as const)('reuses the exact native frames for %s VFR sources', async pixelFormat => {
+    const directory = mkdtempSync(join(tmpdir(), 'optimstream-reference-'))
+    const cache = createMeasurementReferenceCache(directory)
+    const source = join(directory, 'source.mkv')
+    const runner = new ChildProcessMeasurementRunner()
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
+    try {
+      run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x96:rate=24000/1001:duration=5',
+        '-vf', 'select=not(eq(mod(n\\,7)\\,0)),format=' + pixelFormat, '-fps_mode', 'passthrough',
+        '-c:v', 'ffv1', '-threads', '1', '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', source])
+      const window = { startSeconds: .73, durationSeconds: 1.7 }
+      const expected = await service['inspectWindow']('ffmpeg', source, window)
+      const file = await cache.get('exact-window', target => service.prepareVerifiedReferenceClip('ffmpeg', source, target, window, expected))
+      expect(file).toBeTruthy()
+      expect(await cache.get('exact-window', async () => { throw new Error('duplicate decode') })).toBe(file)
+      expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, join(directory, 'wrong.mkv'), window,
+        { ...expected, frames: expected.frames + 1 })).toBe(false)
+    } finally {
+      await cache.dispose()
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 120_000)
 })
