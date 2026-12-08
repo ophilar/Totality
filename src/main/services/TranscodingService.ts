@@ -2926,7 +2926,8 @@ export class TranscodingService {
             measuredCandidateCount: measuredCandidates.length,
           })
         },
-        onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0),
+        onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0 &&
+          countResolvedOptimizationCoordinates(ladder, measuredCandidates) === ladder.length),
       })
       signal?.throwIfAborted()
       if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)

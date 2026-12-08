@@ -866,11 +866,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (!isAbortFrom(error, searchSignal)) throw error
       searchTimedOut = true
     })
+    const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections)
+    searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= deadline
+    const tuningElapsedMs = Math.round(performance.now() - startedAt)
     // Tune first, then spend the held-out reserve on the final canonical order only.
     const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond) : []
     const auditOutcome = ranked.length ? await audit(ranked) : undefined
-    const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections)
-    searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= deadline
     const partialSearch = searchTimedOut || resolvedCount !== catalogue.length
     const stopping = policy.decideOptimizationStopping({
       catalogueSize: catalogue.length, resolvedCount: resolvedCount,
@@ -879,7 +880,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     const elapsedMs = Math.round(performance.now() - startedAt)
-    trace?.('search-stop', { reason: searchStop, searchElapsedMs: elapsedMs, attempted: attempted.size, resolved: resolvedCount,
+    trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, attempted: attempted.size, resolved: resolvedCount,
       measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping })
     const after = await lstat(sourcePath, { bigint: true })
     if (!sameOptimStreamSourceStat(input, after)) {
