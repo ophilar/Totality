@@ -9,6 +9,7 @@ export type OptimizationConfiguration = {
   targetContainerSelection: NonNullable<TranscodeOptions['targetContainerSelection']> | ''
   outputMode: NonNullable<TranscodeOptions['outputMode']> | ''
   qualityProfile: NonNullable<TranscodeOptions['qualityProfile']> | ''
+  grainPolicy: NonNullable<TranscodeOptions['grainPolicy']>
   encoderPolicy: NonNullable<TranscodeOptions['encoderPolicy']> | ''
   targetCodec: NonNullable<TranscodeOptions['targetCodec']> | ''
   targetAudioCodec: NonNullable<TranscodeOptions['targetAudioCodec']> | ''
@@ -35,6 +36,7 @@ export function createOptimizationConfiguration(seed: OptimizationConfigurationS
     targetContainerSelection: seed.targetContainerSelection ?? '',
     outputMode: seed.outputMode ?? 'quarantine-replace',
     qualityProfile: seed.qualityProfile ?? 'balanced',
+    grainPolicy: seed.grainPolicy ?? 'preserve',
     encoderPolicy: seed.encoderPolicy ?? 'automatic',
     targetCodec: seed.targetCodec ?? 'hevc',
     targetAudioCodec: seed.targetAudioCodec ?? '',
@@ -56,6 +58,7 @@ export function optimizationConfigurationFromOptions(options: TranscodeOptions):
     ...(options.targetContainerSelection === undefined ? {} : { targetContainerSelection: options.targetContainerSelection }),
     outputMode: options.outputMode ?? '',
     qualityProfile: options.qualityProfile ?? '',
+    grainPolicy: options.grainPolicy ?? 'preserve',
     encoderPolicy: options.encoderPolicy ?? '',
     targetCodec: options.targetCodec ?? '',
     targetAudioCodec: options.targetAudioCodec ?? '',
@@ -74,7 +77,7 @@ export function mergeSavedOptimizationConfiguration(current: OptimizationConfigu
   return { ...current, ...restored, optimizationMode: options.optimizationMode ?? current.optimizationMode }
 }
 
-export function optimizationConfigurationToOptions(configuration: OptimizationConfiguration): Pick<TranscodeOptions, 'optimizationMode' | 'targetProfileId' | 'targetContainer' | 'targetContainerSelection' | 'outputMode' | 'qualityProfile' | 'encoderPolicy' | 'targetCodec' | 'targetAudioCodec' | 'targetHdrFormat' | 'playbackPolicy' | 'streamSelection'> {
+export function optimizationConfigurationToOptions(configuration: OptimizationConfiguration): Pick<TranscodeOptions, 'optimizationMode' | 'targetProfileId' | 'targetContainer' | 'targetContainerSelection' | 'outputMode' | 'qualityProfile' | 'grainPolicy' | 'encoderPolicy' | 'targetCodec' | 'targetAudioCodec' | 'targetHdrFormat' | 'playbackPolicy' | 'streamSelection'> {
   return {
     optimizationMode: configuration.optimizationMode,
     targetProfileId: configuration.targetProfileId || null,
@@ -82,6 +85,7 @@ export function optimizationConfigurationToOptions(configuration: OptimizationCo
     targetContainerSelection: configuration.targetContainerSelection || undefined,
     outputMode: configuration.outputMode || undefined,
     qualityProfile: configuration.qualityProfile || undefined,
+    ...(configuration.optimizationMode !== 'remux_only' && configuration.grainPolicy === 'remove' ? { grainPolicy: 'remove' as const } : {}),
     encoderPolicy: configuration.encoderPolicy || undefined,
     targetCodec: configuration.targetCodec || undefined,
     targetAudioCodec: configuration.targetAudioCodec || undefined,

@@ -11,6 +11,7 @@ describe('optimization configuration', () => {
       targetContainerSelection: 'automatic',
       outputMode: 'quarantine-replace',
       qualityProfile: 'balanced',
+      grainPolicy: 'preserve',
       encoderPolicy: 'automatic',
       targetCodec: 'hevc',
       targetAudioCodec: '',
@@ -32,6 +33,7 @@ describe('optimization configuration', () => {
     const options: TranscodeOptions = {
       optimizationMode: 'transcode',
       qualityProfile: 'balanced',
+      grainPolicy: 'preserve',
       encoderPolicy: 'software',
       targetProfileId: 'living-room-tv',
       targetContainer: 'mp4',
@@ -47,6 +49,7 @@ describe('optimization configuration', () => {
       targetContainer: 'mp4',
       outputMode: 'copy',
       qualityProfile: 'balanced',
+      grainPolicy: 'preserve',
       encoderPolicy: 'software',
       targetCodec: 'hevc',
       targetAudioCodec: 'eac3',

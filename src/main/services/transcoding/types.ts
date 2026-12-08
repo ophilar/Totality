@@ -12,6 +12,7 @@ export interface TranscodeOptions {
   playbackPolicy?: 'allow-transcoding' | 'avoid-video-transcoding' | 'direct-play'
   targetProfileMode?: 'advisory'
   targetCodec?: OptimizationVideoCodec
+  grainPolicy?: import('./GrainPolicy').GrainPolicy
   streamSelection?: StreamSelectionPolicy
   outputMode?: 'copy' | 'quarantine-replace' | 'replace'
   tempDirectory?: string

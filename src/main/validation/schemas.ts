@@ -524,6 +524,7 @@ export const LetterOffsetSchema = z.object({
 export const TranscodeOptionsSchema = z.object({
   playbackPolicy: z.enum(['allow-transcoding', 'avoid-video-transcoding', 'direct-play']).optional(),
   targetCodec: z.enum(['av1', 'hevc']).optional(),
+  grainPolicy: z.enum(['preserve', 'remove']).optional(),
   outputMode: z.enum(['copy', 'quarantine-replace', 'replace']).optional(),
   tempDirectory: z.string().optional(),
   priority: z.enum(['low', 'normal', 'high']).optional(),

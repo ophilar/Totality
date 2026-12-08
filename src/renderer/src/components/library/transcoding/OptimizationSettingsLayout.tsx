@@ -20,6 +20,8 @@ export function OptimizationSettingsLayout({
   outputMode,
   onOutputModeChange,
   qualityProfile,
+  grainPolicy = 'preserve',
+  onGrainPolicyChange,
   targetCodec,
   supportedTargetCodecs,
   unsupportedTargetCodecReasons,
@@ -50,6 +52,8 @@ export function OptimizationSettingsLayout({
   outputMode: NonNullable<TranscodeOptions['outputMode']> | '' | undefined
   onOutputModeChange: (value: NonNullable<TranscodeOptions['outputMode']>) => void
   qualityProfile: NonNullable<TranscodeOptions['qualityProfile']> | ''
+  grainPolicy?: NonNullable<TranscodeOptions['grainPolicy']>
+  onGrainPolicyChange?: (value: NonNullable<TranscodeOptions['grainPolicy']>) => void
   targetCodec: NonNullable<TranscodeOptions['targetCodec']> | ''
   supportedTargetCodecs: readonly NonNullable<TranscodeOptions['targetCodec']>[]
   unsupportedTargetCodecReasons?: Partial<Record<NonNullable<TranscodeOptions['targetCodec']>, string>>
@@ -82,6 +86,7 @@ export function OptimizationSettingsLayout({
     <fieldset className="space-y-4">
       <legend className="mb-2 text-sm font-semibold">Output settings</legend>
       <OptimizationQualityFormatSelection qualityProfile={qualityProfile} targetCodec={targetCodec} supportedTargetCodecs={supportedTargetCodecs} unsupportedReasons={unsupportedTargetCodecReasons} videoRequired={videoRequired} disabled={disabled} onQualityProfileChange={onQualityProfileChange} onTargetCodecChange={onTargetCodecChange} />
+      {videoRequired && onGrainPolicyChange && <label className="block space-y-1 text-sm"><span className="font-medium">Film grain</span><select className="block w-full rounded-md border border-border bg-background p-2" value={grainPolicy} disabled={disabled} onChange={event => onGrainPolicyChange(event.currentTarget.value === 'remove' ? 'remove' : 'preserve')}><option value="preserve">Preserve grain (default)</option><option value="remove">Reduce grain (SDR)</option></select><span className="block text-xs text-muted-foreground">Reduction uses a fixed spatial denoising preset; review samples before encoding.</span></label>}
     </fieldset>
     <details open={trackSettingsOpen} onToggle={event => onTrackSettingsOpenChange?.(event.currentTarget.open)} className="rounded-lg border border-border/40 p-3">
       <summary className="cursor-pointer text-sm font-medium">{trackSummary} · Edit</summary>

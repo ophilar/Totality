@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { GRAIN_REMOVAL_FILTER, grainReferenceFilter } from '../../../../src/main/services/transcoding/GrainPolicy'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -247,3 +248,18 @@ it.runIf(process.env.TOTALITY_FFMPEG_SMOKE === '1').each(grainCases.flatMap(row 
     } finally { rmSync(directory, { recursive: true, force: true }) }
   }, 65000,
 )
+
+it('uses the same explicit grain-removal transform for the reference and the final and sampled encode', () => {
+  const source: FileAnalysisResult = { ...analysis, video: { ...analysis.video!, hdrFormat: 'SDR', pixelFormat: 'yuv420p10le' } }
+  const options: TranscodeOptions = { encoder: 'svt_av1', targetCodec: 'av1', preset: '8', crf: 24, grainPolicy: 'remove' }
+  const args = TranscodeCommandFactory.buildCommandTemplate(undefined, options, source, '.mkv')
+  expect(grainReferenceFilter(options)).toBe(GRAIN_REMOVAL_FILTER)
+  expect(args[args.indexOf('-vf') + 1]).toBe(GRAIN_REMOVAL_FILTER)
+  const sample = buildMeasuredCandidateArgs(args, path.resolve('source.mkv'), path.resolve('sample.mkv'), { startSeconds: 0, durationSeconds: 1 })
+  expect(sample[sample.indexOf('-vf') + 1]).toBe(GRAIN_REMOVAL_FILTER)
+  const preserved = TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, grainPolicy: 'preserve' }, source, '.mkv')
+  expect(preserved).not.toContain(GRAIN_REMOVAL_FILTER)
+  expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, measuredEncoderControl: 'svt-grain-8' }, source, '.mkv')).toThrow('cannot enable grain synthesis')
+  expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, optimizationMode: 'remux_only' }, source, '.mkv')).toThrow('requires video transcoding')
+  expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, options, { ...source, video: { ...source.video!, hdrFormat: 'HDR10' } }, '.mkv')).toThrow('SDR')
+})
