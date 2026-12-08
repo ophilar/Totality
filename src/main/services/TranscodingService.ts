@@ -38,7 +38,7 @@ import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
 import { decideOptimizationStopping } from './OptimizationStoppingDecision'
-import { CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, OptimStreamTerminationError, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
+import { CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
 import { getTaskQueueService } from './TaskQueueService'

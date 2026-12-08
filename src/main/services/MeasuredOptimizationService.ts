@@ -6,7 +6,7 @@ import { PathUtils } from './utils/PathUtils'
 import { APP_CONFIG } from '@main/config'
 import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQualityReason, VMAF_LOW_PERCENTILE, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, type GrainSourceEvidence, type GrainWindowEvidence, type OptimizationQualityProfile } from './MeasuredOptimizationPolicy'
 import { getErrorMessage } from './utils/errorUtils'
-import { requireFfmpegFilters, parseFfmpegFilterNames } from './transcoding/FfmpegFilterCapabilities'
+import { requireFfmpegFilters, parseFfmpegFilterNames, ffmpegVersionEvidence } from './transcoding/FfmpegFilterCapabilities'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
 import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
 export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
@@ -451,7 +451,7 @@ export class MeasuredOptimizationService {
   private static readonly MAX_PROBED_BINARIES = 8
   private static readonly MAX_SOURCE_PREPARATIONS = 16
   private readonly filterListings = new Map<string, { value: Promise<string>; expiresAt: number }>()
-  private readonly measurementFingerprints = new Map<string, { value: Promise<string>; expiresAt: number }>()
+  private readonly measurementFingerprints = new Map<string, { value: Promise<{ fingerprint: string; ffmpegVersion: string }>; expiresAt: number }>()
   private readonly sourcePreparations = new Map<string, MeasurementSourcePreparation>()
 
   constructor(
@@ -460,11 +460,11 @@ export class MeasuredOptimizationService {
     private readonly experiment: { skipPreliminaryScoring?: boolean } = {},
   ) {}
 
-  private rememberProbe(
-    cache: Map<string, { value: Promise<string>; expiresAt: number }>,
+  private rememberProbe<T>(
+    cache: Map<string, { value: Promise<T>; expiresAt: number }>,
     binary: string,
-    value: Promise<string>,
-  ): Promise<string> {
+    value: Promise<T>,
+  ): Promise<T> {
     cache.delete(binary)
     cache.set(binary, { value, expiresAt: Date.now() + MeasuredOptimizationService.PROBE_CACHE_TTL_MS })
     while (cache.size > MeasuredOptimizationService.MAX_PROBED_BINARIES) cache.delete(cache.keys().next().value!)
@@ -491,20 +491,32 @@ export class MeasuredOptimizationService {
     return this.fingerprintBinary(await this.environment.getFFmpegPath(), signal)
   }
 
-  private fingerprintBinary(binary: string, signal?: AbortSignal): Promise<string> {
-    const cached = this.measurementFingerprints.get(binary)
+  async getMeasurementToolEvidence(signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    return this.measurementToolEvidence(await this.environment.getFFmpegPath(), signal)
+  }
+
+  private async fingerprintBinary(binary: string, signal?: AbortSignal): Promise<string> {
+    return (await this.measurementToolEvidence(binary, signal)).fingerprint
+  }
+
+  private measurementToolEvidence(binary: string, signal?: AbortSignal) {
+    const required = process.env.TOTALITY_FFMPEG_REQUIRED_VERSION
+    const key = JSON.stringify([binary, required])
+    const cached = this.measurementFingerprints.get(key)
     if (cached && cached.expiresAt > Date.now()) return cached.value
 
     const budget = this.metadataSignal(signal)
     const fingerprint = (async () => {
       const version = await this.processRunner.run(binary, ['-version'], budget)
+      const ffmpegVersion = ffmpegVersionEvidence(version, required)
       const filterHelp = await this.processRunner.run(binary, ['-hide_banner', '-h', 'filter=libvmaf'], budget)
-      return createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, LEGACY_VMAF_MODEL], maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1' })).digest('hex')
+      return { ffmpegVersion, fingerprint: createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, LEGACY_VMAF_MODEL], maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1' })).digest('hex') }
     })().catch(error => {
-      if (this.measurementFingerprints.get(binary)?.value === fingerprint) this.measurementFingerprints.delete(binary)
+      if (this.measurementFingerprints.get(key)?.value === fingerprint) this.measurementFingerprints.delete(key)
       throw error
     })
-    return this.rememberProbe(this.measurementFingerprints, binary, fingerprint)
+    return this.rememberProbe(this.measurementFingerprints, key, fingerprint)
   }
 
   private async inspectWindow(

@@ -644,7 +644,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, runner)
     trace?.('preflight', { stage: 'measurement-fingerprint' })
-    const measurementFingerprint = await service.getMeasurementFingerprint(signal)
+    const { fingerprint: measurementFingerprint, ffmpegVersion } = await service.getMeasurementToolEvidence(signal)
     const optionsFor = row => {
       if (legacyCapture && row.measuredBitDepth !== nativeBitDepth) throw new Error('The candidate depth is outside the verified native-depth lane')
       const device = snapshot.gpus.find(gpu => gpu.id === row.gpuId)
@@ -1016,7 +1016,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       executionMode: modules.options.throughputCapture ? 'throughput-capture' : modules.deviceScheduler ? 'parallel-device-search' : 'isolated-search',
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), grainPolicy, ...(referenceFilter ? { referenceFilter } : {}), ...(sourceNoise ? { sourceNoise } : {}), measurementScope,
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
-      measurementFingerprint,
+      measurementFingerprint, ffmpegVersion,
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
       encoderPolicy, hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
