@@ -157,3 +157,14 @@ it('includes each available software AV1 encoder and its own grain family', () =
   expect(catalogue).toContainEqual(expect.objectContaining({ encoder: 'svt_av1', measuredEncoderControl: 'svt-grain-8-no-denoise', measuredBitDepth: 8 }))
   expect(catalogue).not.toContainEqual(expect.objectContaining({ encoder: 'libaom_av1', measuredEncoderControl: 'svt-grain-8' }))
 })
+
+it('excludes native grain synthesis from explicit removal without changing preserve-mode controls', () => {
+  const devices = [{ encoder: 'svt_av1' }, { encoder: 'libaom_av1' }]
+  const baseline = buildJointComparisonLadder('av1', devices)
+  const preserve = buildOptimStreamControlCatalogue(baseline, 8, true)
+  const removal = buildOptimStreamControlCatalogue(baseline, 8, true, 'remove')
+  expect(preserve).toContainEqual(expect.objectContaining({ encoder: 'svt_av1', measuredEncoderControl: 'svt-grain-8' }))
+  expect(preserve).toContainEqual(expect.objectContaining({ encoder: 'libaom_av1', measuredEncoderControl: 'aom-grain-8' }))
+  expect(removal.every(row => row.measuredEncoderControl === undefined)).toBe(true)
+  expect(removal).toContainEqual(expect.objectContaining({ encoder: 'libaom_av1', measuredBitDepth: 10 }))
+})
