@@ -142,3 +142,14 @@ it('uses the same metric contract for measured and persisted observations', () =
   expect(sameOptimizationMetricContract(expected, { ...expected, model: 'unknown' })).toBe(false)
   expect(sameOptimizationMetricContract(expected, undefined)).toBe(false)
 })
+
+it('retains exact parallel observations without using their cost as an isolated warm start', async () => {
+  const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-timing-')))
+  const warmSource = { sourceSha256: identity, compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
+  const parallel = { ...observation, warmSource, timingMode: 'parallel-devices' as const }
+  await store.upsert(identity, parallel)
+  expect(await store.read(identity)).toEqual([parallel])
+  expect(await store.readWarmStarts(warmSource)).toEqual([])
+  await store.upsert(identity, { ...parallel, timingMode: 'isolated' })
+  expect(await store.readWarmStarts(warmSource)).toHaveLength(1)
+})
