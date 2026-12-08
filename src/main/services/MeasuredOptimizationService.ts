@@ -138,6 +138,17 @@ export interface OutputQualityVerificationRequest {
   onProgress?: (phase: string) => Promise<void> | void
 }
 
+function summarizeOutputScores(vmafScores: number[], cambiScores: number[]) {
+  if (!vmafScores.length || vmafScores.length !== cambiScores.length ||
+      vmafScores.some(score => !Number.isFinite(score) || score < 0 || score > VMAF_MAXIMUM) ||
+      cambiScores.some(score => !Number.isFinite(score) || score < 0)) {
+    throw new Error('Completed-output assessment requires complete finite scores')
+  }
+  return { vmafMean: vmafScores.reduce((sum, score) => sum + score, 0) / vmafScores.length,
+    vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
+    cambiMean: cambiScores.reduce((sum, score) => sum + score, 0) / cambiScores.length }
+}
+
 export interface OutputQualityVerificationResult {
   vmafModel: OptimizationMetricBasis['model']
   vmafMaximum: typeof VMAF_MAXIMUM
@@ -258,6 +269,11 @@ function assertSdrV1Domain(video: SampleTimingEvidence): void {
 
 function scorerForBasis(basis: OptimizationMetricBasis) {
   return { model: basis.model, ...(basis.model === SDR_VMAF_V1_MODEL ? { preprocessing: 'format=yuv420p10le' as const } : {}) }
+}
+
+function fullWindowScorer(basis: OptimizationMetricBasis, reference: SampleTimingEvidence) {
+  const needsUpscale = basis.domain === 'sdr' && basis.colorEvidence === 'inferred' && (reference.height ?? 1080) < 1080
+  return { ...scorerForBasis(basis), ...(needsUpscale ? { scaling: 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black' } : {}) }
 }
 
 export function verifySampleFrameAlignment(source: SampleTimingEvidence, output: SampleTimingEvidence, allowBitDepthChange = false): void {
@@ -646,6 +662,48 @@ export class MeasuredOptimizationService {
     }
   }
 
+  /** Read-only, independently selected completed-output measurements. A score is
+   * evidence, not a calibrated publication contract or proof of grain fidelity. */
+  async assessOutputQuality(request: OutputQualityVerificationRequest, sampleDurationSeconds = APP_CONFIG.transcoding.sampleDurationSeconds) {
+    request.signal?.throwIfAborted()
+    const binary = await this.environment.getFFmpegPath()
+    requireFfmpegFilters(await this.getFilterListing(binary, request.signal), [
+      'libvmaf', ...(request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : []),
+      ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []),
+    ])
+    const windows = planMeasuredSampleWindows(request.durationMs, request.samplePositions ?? APP_CONFIG.transcoding.samplePositions, sampleDurationSeconds)
+    const vmaf: number[] = [], cambi: number[] = []
+    const evidence = []
+    let basis: OptimizationMetricBasis | undefined
+    // A private child directory avoids deleting or overwriting caller-owned logs.
+    await fs.mkdir(request.outputDirectory, { recursive: true })
+    const directory = await fs.mkdtemp(path.join(request.outputDirectory, 'output-assessment-'))
+    try {
+      for (const [index, window] of windows.entries()) {
+        request.signal?.throwIfAborted()
+        await request.onProgress?.(`Assessing completed output window ${index + 1} of ${windows.length}`)
+        const reference = await this.inspectWindow(binary, request.sourcePath, window, request.signal, request.referenceFilter, request.referenceInputArgs)
+        const output = await this.inspectWindow(binary, request.outputPath, window, request.signal)
+        const current = resolveOptimizationMetricBasis(reference)
+        if (resolveOptimizationMetricBasis(output).model !== current.model || basis && JSON.stringify(basis) !== JSON.stringify(current)) {
+          throw new Error('Final output windows do not share one reference metric basis')
+        }
+        basis = current
+        verifySampleFrameAlignment(reference, output, current.domain === 'sdr' && !request.referenceFilter)
+        const scores = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `window-${index}.json`),
+          reference.frames, window, request.signal, undefined, window.startSeconds, request.referenceFilter, request.referenceInputArgs,
+          fullWindowScorer(current, reference))
+        vmaf.push(...scores.vmafScores)
+        cambi.push(...scores.cambiScores)
+        evidence.push({ ...window, frames: reference.frames, ...summarizeOutputScores(scores.vmafScores, scores.cambiScores) })
+      }
+      return { evidenceKind: 'completed-output-assessment' as const, metricBasis: basis!, referenceFilter: request.referenceFilter,
+        ...summarizeOutputScores(vmaf, cambi), sampleCount: evidence.length, frameCount: vmaf.length, windows: evidence,
+        measurementFingerprint: await this.getMeasurementFingerprint(request.signal), acceptanceEvaluated: false as const,
+        publicationQualified: false as const }
+    } finally { await fs.rm(directory, { recursive: true, force: true }) }
+  }
+
   async verifyOutputQuality(request: OutputQualityVerificationRequest): Promise<OutputQualityVerificationResult> {
     request.signal?.throwIfAborted()
     const binary = await this.environment.getFFmpegPath()
@@ -870,9 +928,8 @@ export class MeasuredOptimizationService {
               quality: candidate.quality, sampleIndex: index, sampleCount: starts.length, screeningOnly,
             })
             const scoringStartedAt = performance.now()
-            const needsUpscale = metricBasis?.domain === 'sdr' && metricBasis.colorEvidence === 'inferred' && (referenceSamples[index].height ?? 1080) < 1080
             const validationFilter = request.referenceFilter
-            const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, request.inputPath, logPath, referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, { ...scorerForBasis(metricBasis!), ...(needsUpscale ? { scaling: 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black' } : {}) })
+            const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, request.inputPath, logPath, referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, fullWindowScorer(metricBasis!, referenceSamples[index]))
             if (!screeningOnly && metricBasis?.domain === 'sdr' && metricBasis.qualityContract === 'uncalibrated') {
               metricBasis = { ...metricBasis, qualityContract: 'calibrated' }
             }

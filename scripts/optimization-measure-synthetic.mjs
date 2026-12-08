@@ -365,14 +365,14 @@ async function cleanMeasurementDirectory(directory) {
   await rmdir(directory)
 }
 
-export async function calibrateLocalVmaf(measurement, modules, reference, distorted, start, hdr = false, grain = false) {
+export async function calibrateLocalVmaf(measurement, modules, reference, distorted, start, hdr = false, grain = false, outputGrainPolicy) {
   for (const input of [reference, distorted]) {
     if (!path.isAbsolute(input) || /^[/\\]{2}/.test(input) || !supportedFileExtensions.has(path.extname(input).toLowerCase()) || !(await lstat(input)).isFile()) {
       throw new Error('VMAF calibration requires two absolute local regular video paths')
     }
   }
   if (!Number.isFinite(start) || start < 0) throw new Error('Calibration start must be a nonnegative number of seconds')
-  const identities = grain ? await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true }))) : undefined
+  const identities = grain || outputGrainPolicy ? await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true }))) : undefined
   const dir = await mkdtemp(path.join(os.tmpdir(), 'totality-vmaf-calibration-'))
   try {
     const worker = new measurement.ChildProcessMeasurementRunner()
@@ -382,7 +382,32 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
           arg === '-i' ? ['-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2', '-threads', '1', arg] : [arg])], signal, cwd)
       },
     })
-    const signal = AbortSignal.timeout(20_000)
+    const signal = AbortSignal.timeout(outputGrainPolicy ? 120_000 : 20_000)
+    if (outputGrainPolicy) {
+      const analyses = []
+      for (const input of [reference, distorted]) {
+        const metadata = await readProbeMetadata(measurement, modules.ffprobe, [
+          '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2',
+          '-show_streams', '-show_format', '-of', 'json', input,
+        ], signal)
+        const streams = metadata.streams.filter(stream => stream.codec_type === 'video')
+        if (streams.length !== 1 || streams[0].disposition?.attached_pic) throw new Error('Completed-output assessment requires a single video stream')
+        analyses.push(modules.parser.parseFFprobeOutput(input, metadata))
+      }
+      const [source, encoded] = analyses
+      if (!source.success || !encoded.success || !source.video || !encoded.video || !Number.isFinite(source.durationMs) || source.durationMs <= 0) {
+        throw new Error('Completed-output assessment requires valid media analysis')
+      }
+      const grainOptions = { grainPolicy: outputGrainPolicy }
+      modules.grain.assertGrainPolicySource(grainOptions, source.video)
+      const result = await service.assessOutputQuality({
+        sourcePath: reference, outputPath: distorted, outputDirectory: dir, durationMs: source.durationMs,
+        qualityProfile: 'balanced', referenceFilter: modules.grain.grainReferenceFilter(grainOptions), signal,
+      }, 1)
+      const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
+      if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Completed-output assessment input changed during measurement')
+      return { ...result, grainPolicy: outputGrainPolicy, sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
+    }
     if (grain) {
       for (const input of new Set([reference, distorted])) {
         const metadata = await readProbeMetadata(measurement, modules.ffprobe, [

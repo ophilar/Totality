@@ -315,6 +315,7 @@ test('standalone help does not require a switch to explore encoder controls', ()
   assert.doesNotMatch(result.stdout, /--explore-controls/)
   assert.match(result.stdout, /--noise-diagnostics/)
   assert.match(result.stdout, /--assess-grain/)
+  assert.match(result.stdout, /--assess-output/)
 })
 
 test('standalone --encode-to does not overwrite an existing path even before probing', () => {
