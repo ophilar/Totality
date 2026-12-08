@@ -297,7 +297,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -331,6 +331,7 @@ async function main() {
     const options = {}
     for (let index = 2; index < args.length; index++) {
       if (args[index] === '--software' && !options.software) options.software = true
+      else if (args[0] === '--measure-folder' && args[index] === '--parallel-devices' && !options.parallelDevices) options.parallelDevices = true
       else if (args[index] === '--noise-diagnostics' && !options.noiseDiagnostics) options.noiseDiagnostics = true
       else if (args[index] === '--libaom-noise-model' && !options.libaomNoiseModel && args[index + 1]) options.libaomNoiseModel = args[++index]
       else if (args[index] === '--grain-policy' && !options.grainPolicy && ['preserve', 'remove'].includes(args[index + 1])) options.grainPolicy = args[++index]
@@ -343,7 +344,7 @@ async function main() {
         if (!/^\d+$/.test(value ?? '') || Number(value) < 1 || Number(value) > 86_400) throw new Error('--timeout-seconds requires an integer between 1 and 86400')
         options.timeoutSeconds = Number(value)
       }
-      else if (args[0] === '--measure-file' && ['--benchmark-capture', '--first-probe'].includes(args[index]) && args[index + 1]) {
+      else if (((args[0] === '--measure-file' && ['--benchmark-capture', '--first-probe'].includes(args[index])) || (args[0] === '--measure-folder' && args[index] === '--throughput-capture')) && args[index + 1]) {
         const flag = args[index]
         const point = z.strictObject({ encoder: z.string().min(1), preset: z.string().min(1), quality: z.number().finite(),
           gpuId: z.string().min(1).optional(), measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(),
@@ -353,7 +354,8 @@ async function main() {
           options.firstProbe = point.parse(await readEvidence(args[++index]))
           continue
         }
-        if (options.capture) throw new Error('Specify --benchmark-capture once')
+        if (options.capture) throw new Error('Specify one capture plan')
+        if (flag === '--throughput-capture') options.throughputCapture = true
         options.capture = z.discriminatedUnion('metric', [
           z.strictObject({ metric: z.literal('legacy-audit'), points: z.array(point.omit({ measuredEncoderControl: true })).min(1).max(64),
             positions: z.array(z.number().min(0).max(1)).min(1).max(10), durationSeconds: z.number().min(1).max(30) }),
@@ -367,6 +369,7 @@ async function main() {
       else if (args[index] === '--codec' && !options.codec && ['hevc', 'av1'].includes(args[index + 1])) options.codec = args[++index]
       else throw new Error('Expected optional --software, --codec hevc|av1, --refresh-capabilities, --trace-search, --noise-diagnostics, --grain-policy, or --encode-to <new-output> on file mode')
     }
+    if (options.throughputCapture && options.capture.metric !== 'v1') throw new Error('Throughput capture requires v1 measurement')
     if (options.libaomNoiseModel) options.noiseDiagnostics = true
     if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')
     if (options.firstProbe && (options.capture || options.encodeTo || options.software)) {

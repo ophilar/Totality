@@ -4,7 +4,61 @@ import { createOptimizationSolver, type OptimizationSolverContext } from './Opti
 import { optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
+/** A shared per-process device admission queue. CPU-only jobs run exclusively;
+ * physical GPU ids (not encoder names) own lanes. No nested leases. */
+export function createOptimizationDeviceScheduler() {
+  const active = new Set<string | undefined>()
+  type Pending = { gpuId?: string; signal?: AbortSignal; start: () => void; cancel: () => void }
+  const waiting: Pending[] = []
+  const pump = () => {
+    for (let index = 0; index < waiting.length;) {
+      const job = waiting[index]
+      if (job.signal?.aborted) { job.cancel(); continue }
+      const available = job.gpuId === undefined ? active.size === 0 :
+        !active.has(undefined) && !active.has(job.gpuId)
+      if (!available) {
+        // Do not starve a CPU-only probe by admitting more GPU work ahead of it.
+        if (job.gpuId === undefined) break
+        index++
+        continue
+      }
+      waiting.splice(index, 1)
+      active.add(job.gpuId)
+      job.start()
+    }
+  }
+  return {
+    async run<T>(gpuId: string | undefined, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+      signal?.throwIfAborted()
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          const index = waiting.indexOf(job)
+          if (index >= 0) waiting.splice(index, 1)
+          signal?.removeEventListener('abort', cancel)
+          reject(signal?.reason)
+        }
+        const job: Pending = { gpuId, signal, cancel, start: () => {
+          signal?.removeEventListener('abort', cancel)
+          resolve()
+        } }
+        waiting.push(job)
+        signal?.addEventListener('abort', cancel, { once: true })
+        pump()
+      })
+      try {
+        signal?.throwIfAborted()
+        return await work()
+      } finally {
+        active.delete(gpuId)
+        pump()
+      }
+    },
+  }
+}
+export type OptimizationDeviceScheduler = ReturnType<typeof createOptimizationDeviceScheduler>
+
 export interface OptimizationEngineRun {
+  deviceScheduler?: OptimizationDeviceScheduler
   catalogue: CandidateEncodingParameters[]
   measurements: MeasuredCandidate[]
   attempted: Set<string>
@@ -90,6 +144,7 @@ export function createOptimizationEngine(deadline: number) {
           }, explicitFirstProbe)
         },
         async measureRound([point]) {
+          const dispatch = async () => {
           const dispatchStartedAt = performance.now()
           const remainingMs = deadline - dispatchStartedAt
           const block = enforceBudget && engine.checkDispatch(remainingMs)
@@ -105,7 +160,13 @@ export function createOptimizationEngine(deadline: number) {
             return
           }
           await options.measure(point, dispatchStartedAt)
-          await options.afterMeasurement?.()
+          return true
+          }
+          const measured = options.deviceScheduler
+            ? await options.deviceScheduler.run(point.gpuId, signal, dispatch)
+            : await dispatch()
+          // Finalist audit can use another device; release the probe lease first.
+          if (measured) await options.afterMeasurement?.()
         },
         onExhausted: options.onExhausted,
       })
