@@ -668,8 +668,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let searchTimedOut = false
     const probeWallMsByCandidate = new Map()
     const attempted = new Set()
-    const activeSearchCatalogue = () => capture
-      ? catalogue : policy.activeOptimStreamSearchCatalogue(catalogue, measured, nativeBitDepth)
     const probeFailures = []
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
     if (measurementKey && !explicitFirstProbe) {
@@ -733,44 +731,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       controlPreflight.push(row)
       trace?.('control-preflight', row)
     })
-    const search = modules.solver.createAdaptiveOptimizationSearch(deadline)
-    await measurement.runMeasuredSearchRounds({
-      signal: searchSignal,
-      nextRound: async () => {
-        if (search.noProbeFits) return []
-        if (capture) {
-          const point = catalogue.find(row => !attempted.has(policy.candidateEncodingKey(row)))
-          trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size })
-          return point ? [point] : []
-        }
-        const remainingMs = Math.max(0, deadline - performance.now())
-        if (explicitFirstProbe && !attempted.size) trace?.('search-choice', {
-          reason: 'explicit-first-probe', point: explicitFirstProbe, attempted: 0, remainingMs,
-        })
-        return search.nextRound(signal, {
-          catalogue: activeSearchCatalogue(), measurements: measured, attempted, profile: qualityProfile, maximumOutputBytesPerSecond,
-          probeOptions: { firstProbe: probeAdmission.firstProbe, probeWallMs: probeWallMsByCandidate, warmStarts,
-            onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs }),
-          },
-        }, explicitFirstProbe)
-      },
-      async measureRound(rows) {
-        const [point] = rows
-        const dispatchStartedAt = performance.now()
-        const remainingMs = deadline - dispatchStartedAt
-        const dispatchBlock = search.checkDispatch(remainingMs)
-        if (dispatchBlock) {
-          trace?.('probe-dispatch-blocked', { reason: dispatchBlock, point, remainingMs, dispatchEstimateMs: search.dispatchEstimateMs })
-          return
-        }
-        attempted.add(policy.candidateEncodingKey(point))
-        trace?.('probe-start', { point, attempt: attempted.size,
-          remainingBudgetMs: Math.max(0, Math.floor(deadline - performance.now())) })
+    const search = modules.engine.createOptimizationEngine(deadline)
+    await search.run({
+      catalogue, measurements: measured, attempted, admission: probeAdmission,
+      profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
+      signal: searchSignal, ordered: Boolean(capture), enforceBudget: true,
+      explicitFirstProbe, probeWallMs: probeWallMsByCandidate, warmStarts,
+      onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
+      onExplicitFirstProbe: point => trace?.('search-choice', { reason: 'explicit-first-probe', point, attempted: 0, remainingMs: Math.max(0, deadline - performance.now()) }),
+      onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, deadline - performance.now()) }),
+      onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),
+      onProbeStart: (point, remainingMs) => trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) }),
+      async measure(point, dispatchStartedAt) {
+        const rows = [point]
         try {
-          if (!await probeAdmission.admit(point, signal)) {
-            if (point === explicitFirstProbe) throw new Error('Explicit first probe failed live encoder admission')
-            return
-          }
           let probeStarted = performance.now()
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
@@ -807,8 +781,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           probeFailures.push(failure)
           trace?.('probe-end', { ...failure, outcome: 'candidate-unscored' })
         }
-        if (audit) await audit.visit(currentFrontier())
       },
+      afterMeasurement: audit ? () => audit.visit(currentFrontier()) : undefined,
     }).catch(error => {
       if (!isAbortFrom(error, searchSignal)) throw error
       searchTimedOut = true
