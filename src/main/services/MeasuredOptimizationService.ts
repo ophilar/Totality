@@ -139,11 +139,11 @@ export interface OutputQualityVerificationRequest {
   onProgress?: (phase: string) => Promise<void> | void
 }
 
-function summarizeOutputScores(vmafScores: number[], cambiScores: number[]) {
+export function summarizeFrameScores(vmafScores: readonly number[], cambiScores: readonly number[]) {
   if (!vmafScores.length || vmafScores.length !== cambiScores.length ||
       vmafScores.some(score => !Number.isFinite(score) || score < 0 || score > VMAF_MAXIMUM) ||
       cambiScores.some(score => !Number.isFinite(score) || score < 0)) {
-    throw new Error('Completed-output assessment requires complete finite scores')
+    throw new Error('Measured frame scores are incomplete or outside the model range')
   }
   return { vmafMean: vmafScores.reduce((sum, score) => sum + score, 0) / vmafScores.length,
     vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
@@ -598,7 +598,7 @@ export class MeasuredOptimizationService {
     if (log.frames.length !== expectedFrames) throw new Error(`VMAF scored ${log.frames.length} of ${expectedFrames} source frames`)
     const vmafScores = log.frames.map(frame => frame.metrics.vmaf)
     const cambiScores = log.frames.map(frame => frame.metrics[banding])
-    if (vmafScores.some(score => !Number.isFinite(score) || score < 0 || score > VMAF_MAXIMUM) || cambiScores.some(score => !Number.isFinite(score))) throw new Error('Measured frame scores are incomplete or outside the model range')
+    if (vmafScores.some(score => !Number.isFinite(score) || score < 0 || score > VMAF_MAXIMUM) || cambiScores.some(score => !Number.isFinite(score) || score < 0)) throw new Error('Measured frame scores are incomplete or outside the model range')
     return { vmafScores, cambiScores }
   }
 
@@ -617,9 +617,7 @@ export class MeasuredOptimizationService {
         binary, distorted, reference, logPath, source.frames, window, signal, undefined, start, undefined, [],
         { model, ...(model === modelV1 ? { preprocessing: 'format=yuv420p10le' as const } : {}), threads: 1 },
       )
-      const average = (values: number[]) => values.reduce((sum, score) => sum + score, 0) / values.length
-      scores.push({ model, vmafMean: average(vmafScores), vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
-        cambiMean: average(cambiScores) })
+      scores.push({ model, ...summarizeFrameScores(vmafScores, cambiScores) })
     }
     return { frames: source.frames, width: source.width, height: source.height, startSeconds: start, durationSeconds: window.durationSeconds, scores, acceptanceEvaluated: false }
   }
@@ -683,10 +681,11 @@ export class MeasuredOptimizationService {
     const displayed = await this.inspectWindow(binary, distorted, window, signal, undefined, displayedArgs, av1)
     const base = av1 ? await this.inspectWindow(binary, distorted, window, signal, undefined, baseArgs, true) : undefined
     const filtered = await this.inspectWindow(binary, distorted, window, signal, GRAIN_REMOVAL_FILTER, displayedArgs)
-    for (const video of [original, denoised, displayed, filtered, ...(base ? [base] : [])]) {
-      assertSdrV1Domain(video)
-      if (resolveOptimizationMetricBasis(video).model !== SDR_VMAF_V1_MODEL) throw new Error('Grain assessment requires native SDR VMAF v1 inputs')
+    const metricBasis = resolveOptimizationMetricBasis(original)
+    for (const video of [denoised, displayed, filtered, ...(base ? [base] : [])]) {
+      if (resolveOptimizationMetricBasis(video).model !== metricBasis.model) throw new Error('Grain assessment requires one SDR VMAF v1 scoring domain')
     }
+    const scorer = { ...fullWindowScorer(metricBasis, original), threads: 1 as const }
     verifySampleFrameAlignment(original, denoised)
     verifySampleFrameAlignment(original, displayed, true)
     verifySampleFrameAlignment(displayed, filtered)
@@ -717,8 +716,8 @@ export class MeasuredOptimizationService {
       try {
         const { vmafScores, cambiScores } = await this.measureFrameMetrics(binary, distorted, reference, logPath,
           original.frames, window, signal, undefined, start, comparison.referenceFilter, [],
-          { model: SDR_VMAF_V1_MODEL, preprocessing: 'format=yuv420p10le', threads: 1 }, comparison.inputArgs, comparison.distortedFilter)
-        scores.push({ comparison: comparison.kind, ...summarizeOutputScores(vmafScores, cambiScores) })
+          scorer, comparison.inputArgs, comparison.distortedFilter)
+        scores.push({ comparison: comparison.kind, ...summarizeFrameScores(vmafScores, cambiScores) })
       } finally {
         await fs.rm(logPath, { force: true })
       }
@@ -732,7 +731,7 @@ export class MeasuredOptimizationService {
       } : {}),
       displayedRemoved: await this.measureNativeResidual(binary, distorted, window, displayed, displayedArgs, displayedArgs, GRAIN_REMOVAL_FILTER, signal),
     }
-    return { evidenceKind: av1 ? 'av1-grain-vmaf-diagnostic' : 'grain-vmaf-diagnostic', model: SDR_VMAF_V1_MODEL,
+    return { evidenceKind: av1 ? 'av1-grain-vmaf-diagnostic' : 'grain-vmaf-diagnostic', model: SDR_VMAF_V1_MODEL, metricBasis, scorer,
       ...(av1 ? { decoder: 'libdav1d' } : {}), residualEnergy,
       referenceFilter: GRAIN_REMOVAL_FILTER, structuralFilter: GRAIN_REMOVAL_FILTER,
       frames: original.frames, startSeconds: start, durationSeconds: window.durationSeconds,
@@ -772,13 +771,11 @@ export class MeasuredOptimizationService {
         binary, distorted, reference, logPath, source.frames, window, signal, undefined, start, referenceFilter, [],
         { model: HDR_VMAF_MODEL_VERSION, threads: 1 },
       )
-      const average = (values: number[]) => values.reduce((sum, score) => sum + score, 0) / values.length
       return {
         model: HDR_VMAF_MODEL_VERSION, vmafMaximum: VMAF_MAXIMUM, preprocessing: 'native-pq-bt2020-ictcp-16bit' as const,
         ...(referenceFilter ? { referenceFilter, grainPolicy: 'remove' as const } : {}),
         width: source.width, height: source.height, frames: source.frames, startSeconds: start, durationSeconds: window.durationSeconds,
-        vmafMean: average(vmafScores), vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
-        cambiMean: average(cambiScores), acceptanceEvaluated: false as const,
+        ...summarizeFrameScores(vmafScores, cambiScores), acceptanceEvaluated: false as const,
       }
     } finally {
       await fs.rm(logPath, { force: true })
@@ -823,10 +820,10 @@ export class MeasuredOptimizationService {
         }
         vmaf.push(...scores.vmafScores)
         cambi.push(...scores.cambiScores)
-        evidence.push({ ...window, frames: reference.frames, ...summarizeOutputScores(scores.vmafScores, scores.cambiScores) })
+        evidence.push({ ...window, frames: reference.frames, ...summarizeFrameScores(scores.vmafScores, scores.cambiScores) })
       }
       return { evidenceKind: 'completed-output-assessment' as const, metricBasis: basis!, referenceFilter: request.referenceFilter,
-        ...summarizeOutputScores(vmaf, cambi), sampleCount: evidence.length, frameCount: vmaf.length, windows: evidence,
+        ...summarizeFrameScores(vmaf, cambi), sampleCount: evidence.length, frameCount: vmaf.length, windows: evidence,
         measurementFingerprint: await this.getMeasurementFingerprint(request.signal), acceptanceEvaluated: false as const,
         publicationQualified: false as const, windowCoverage }
     } catch (error) {
@@ -1134,23 +1131,19 @@ export class MeasuredOptimizationService {
               request.referenceFilter, request.referenceInputArgs,
               { model: SDR_VMAF_V1_MODEL_VERSION, preprocessing: 'format=yuv420p10le', threads: 1 },
             )
-            const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length
             sdrV1Diagnostics.push({ candidateKey: candidateEncodingKey(candidate), sampleIndex: index, frames: vmafScores.length,
-              model: SDR_VMAF_V1_MODEL_VERSION, vmafMean: average(vmafScores),
-              vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
-              cambiMean: average(cambiScores), acceptanceEvaluated: false })
+              model: SDR_VMAF_V1_MODEL_VERSION, ...summarizeFrameScores(vmafScores, cambiScores), acceptanceEvaluated: false })
             await fs.unlink(logPath)
           }
         }
         const scores = candidateSamples.flatMap(sample => sample.vmafScores)
         const banding = candidateSamples.flatMap(sample => sample.cambiScores)
-        if (!scores.length || scores.some(score => !Number.isFinite(score)) || banding.some(score => !Number.isFinite(score))) throw new Error('Measured frame scores are incomplete or outside the model range')
-        scores.sort((a, b) => a - b)
+        const pooledScores = summarizeFrameScores(scores, banding)
         const sampleResponseFingerprint = createHash('sha256').update(JSON.stringify(candidateSamples.map(sample => [
           metricBasis?.model, sample.sampleIndex, sample.sampledDurationSeconds, sample.outputBytes, sample.screeningOnly ?? false,
           sample.vmafScores, sample.cambiScores,
         ]))).digest('hex')
-        measured.push({ metricBasis, ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), vmafMean: scores.reduce((a, b) => a + b, 0) / scores.length, vmafP5: scores[Math.floor(scores.length * VMAF_LOW_PERCENTILE)], cambiMean: banding.reduce((sum, score) => sum + score, 0) / banding.length, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
+        measured.push({ metricBasis, ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), ...pooledScores, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
         await request.onCandidateMeasured?.(structuredClone(measured), measured.length === request.candidates.length)
         if (request.retainSamples === false) {
           for (const sample of candidateSamples) {
