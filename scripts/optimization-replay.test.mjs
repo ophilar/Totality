@@ -11,7 +11,7 @@ import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStrea
 
 const fixtureResult = await replayOptimizationFixture()
 
-test('file identity binds full bytes, not pathname, byte count, or historical metadata', async () => {
+test('file identity binds the validated filesystem identity without reading full bytes', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-source-bytes-'))
   try {
     const a = path.join(directory, 'one.bin'), b = path.join(directory, 'different.bin'), c = path.join(directory, 'copy.bin')
@@ -19,9 +19,9 @@ test('file identity binds full bytes, not pathname, byte count, or historical me
     const [first, different, copied] = await Promise.all([a, b, c].map(file => hashOptimStreamSourceIdentity(file)))
     assert.equal(first.bytes, different.bytes)
     assert.notEqual(first.sha256, different.sha256)
-    assert.deepEqual(first, copied)
+    assert.notDeepEqual(first, copied)
     const report = { sourceIdentity: first, measurementScope: optimStreamMeasurementKey([first.sha256, 'scope']) }
-    assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: copied }), 'exact')
+    assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: copied }), 'mismatch')
     assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: different }), 'mismatch')
     assert.equal(optimStreamReportBinding(report, { sourcePath: a, sourceSize: 6, measurementScope: report.measurementScope }), 'unbound')
   } finally {

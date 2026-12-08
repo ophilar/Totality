@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { link, lstat, mkdtemp, open, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { optimStreamSourceIdentity } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 // Search order and other available candidates are not measurement inputs.
 export const optimStreamMeasurementKey = scope =>
@@ -26,24 +27,12 @@ export function optimStreamReportBinding(report, trace) {
   return 'exact'
 }
 
-export async function hashOptimStreamSourceIdentity(sourcePath, expected, signal) {
+export async function hashOptimStreamSourceIdentity(sourcePath, expected) {
   const before = expected ?? await lstat(sourcePath, { bigint: true })
   if (!before.isFile()) throw new Error('OptimStream source identity requires a regular file')
-  const handle = await open(sourcePath, 'r')
-  try {
-    if (!sameSourceStat(before, await handle.stat({ bigint: true }))) throw new Error('Source changed before hashing')
-    const hash = createHash('sha256')
-    let bytes = 0n
-    for await (const chunk of handle.createReadStream({ autoClose: false, signal })) {
-      hash.update(chunk)
-      bytes += BigInt(chunk.length)
-    }
-    if (bytes !== before.size || !sameSourceStat(before, await handle.stat({ bigint: true })) ||
-        !sameSourceStat(before, await lstat(sourcePath, { bigint: true }))) throw new Error('Source changed during hashing')
-    return { sha256: hash.digest('hex'), bytes: bytes.toString() }
-  } finally {
-    await handle.close()
-  }
+  const current = await lstat(sourcePath, { bigint: true })
+  if (!sameSourceStat(before, current)) throw new Error('Source changed before identity capture')
+  return optimStreamSourceIdentity(sourcePath, before)
 }
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -86,7 +75,7 @@ async function readProbeMetadata(measurement, binary, args, signal) {
 
 /** Replay two policies against the same measured points. No outcome is
  * invented for an unrecorded point, and an unavailable timer stays unknown. */
-export async function compareOptimStreamReplay(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode' }) {
+export async function compareOptimStreamReplay(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode', solverModule }) {
   const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
   const observed = new Map(measurements.map(point => [policy.candidateEncodingKey(point), point]))
   if (!catalogue.length || byKey.size !== catalogue.length || observed.size !== measurements.length ||
@@ -130,6 +119,10 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
     }
     return { stop, missing, encodeMs, firstBestProbe, trace, best: best(rows) }
   }
+  const runSolver = solverModule && (kind => run((rows, seen, probeWallMs, remainingMs) => solverModule.createOptimizationSolver(kind).nextProbe(undefined, {
+    catalogue, measurements: rows, attempted: seen, profile: qualityProfile, maximumOutputBytesPerSecond,
+    probeOptions: { probeWallMs, ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}) },
+  })))
   return {
     catalogueCount: catalogue.length, recordedCount: measurements.length,
     oracleScope: measurements.length === catalogue.length ? 'entire-pinned-catalogue' : 'recorded-points-only',
@@ -141,6 +134,12 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
         ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}),
       },
     )),
+    ...(runSolver ? { strategies: {
+      lexicographic: await runSolver('lexicographic'),
+      currentAdaptive: await runSolver('current-adaptive'),
+      constrainedPareto: await runSolver('constrained-pareto'),
+      hierarchicalFamily: await runSolver('hierarchical-family'),
+    } } : {}),
   }
 }
 
@@ -516,7 +515,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (!input.isFile()) throw new Error('The input must be an existing regular file, not a link or directory')
   const sourceUnchanged = async () => sameSourceStat(input, await lstat(sourcePath, { bigint: true }))
   trace?.('preflight', { stage: 'source-identity' })
-  const sourceIdentity = await hashOptimStreamSourceIdentity(sourcePath, input, AbortSignal.timeout(45_000))
+  const sourceIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
   const output = modules.options.encodeTo
   const outputExtension = output ? path.extname(output).toLowerCase() : '.mkv'
   if (output) {
@@ -540,6 +539,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     throw new Error('Standalone measurement requires one native 8-bit or 10-bit 4:2:0 video stream without attached artwork')
   }
   const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
+  const sourceNoise = await modules.noise.detectSourceNoise(ffmpegRunner, modules.ffmpeg, sourcePath, signal)
   const qualityProfile = 'balanced'
   const capture = modules.options.capture
   const legacyCapture = capture?.metric === 'legacy-audit'
@@ -569,7 +569,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('source-not-scored', { reason: error.reason })
       return {
         evidenceKind: 'local-file-samples', decision: 'unsupported-scoring-domain', scoringEligibility: error.reason,
-        sourceIdentity, qualityAcceptance: { evaluated: false }, measurements: [],
+      sourceIdentity, sourceNoise, qualityAcceptance: { evaluated: false }, measurements: [],
         qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
           candidates: [], complete: false, unavailableReason: 'unsupported-scoring-domain',
         }),
@@ -602,7 +602,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
   const explicitFirstProbe = chooseOptimStreamFirstProbe(policy, catalogue, modules.options.firstProbe, nativeBitDepth)
   const controlPreflight = []
-  const sourceOnlyVideo = metadata.streams.length === 1
   const retainedStreams = metadata.streams.filter(stream => stream.codec_type !== 'video')
   if (output && retainedStreams.some(stream => !['audio', 'subtitle'].includes(stream.codec_type))) {
     throw new Error('CLI encode supports retaining audio and subtitle streams only; other streams require app review')
@@ -611,26 +610,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   let retainedBytesPerSecond = knownRetainedRates
     ? retainedStreams.reduce((sum, stream) => sum + Number(stream.bit_rate) / 8, 0) : undefined
   let retainedRateEvidence = knownRetainedRates ? 'stream-metadata' : 'unmeasured'
-  if (!knownRetainedRates) {
-    trace?.('preflight', { stage: 'retained-stream-packet-scan' })
-    try {
-      const { streamBytes } = await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe, sourcePath, {
-        inputArgs: localInput, signal: AbortSignal.timeout(60_000),
-      })
-      const bytes = retainedStreams.map(stream => streamBytes[stream.index])
-      if (bytes.every(value => Number.isSafeInteger(value) && value >= 0)) {
-        retainedBytesPerSecond = bytes.reduce((sum, value) => sum + value, 0) * 1000 / analysis.durationMs
-        retainedRateEvidence = 'measured-packet-bytes'
-      }
-    } catch (error) {
-      throw new Error('Could not measure retained audio/subtitle bytes: ' + error.message, { cause: error })
-    }
-    if (retainedBytesPerSecond === undefined) throw new Error('Retained stream byte evidence is incomplete')
-  }
-  const maximumOutputBytesPerSecond = sourceOnlyVideo || retainedBytesPerSecond !== undefined
-    ? Number(input.size) * 1000 / analysis.durationMs - (retainedBytesPerSecond ?? 0) : undefined
+  // Candidate probes are video-only. When streams are not being retained by
+  // this optimization-only run, they must not trigger an O(file-size) scan.
+  // Encode-to output remains responsible for exact final-container accounting.
+  const maximumOutputBytesPerSecond = Number(input.size) * 1000 / analysis.durationMs -
+    (output && retainedBytesPerSecond !== undefined ? retainedBytesPerSecond : 0)
   const searchBudgetMs = modules.options.timeoutSeconds === undefined ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : modules.options.timeoutSeconds * 1_000
-  let deadline = performance.now() + searchBudgetMs
+  const finalistValidationReserveMs = !capture && searchBudgetMs >= 30_000
+    ? Math.min(60_000, Math.floor(searchBudgetMs * 0.2)) : 0
+  let deadline = performance.now() + searchBudgetMs - finalistValidationReserveMs
   signal = AbortSignal.timeout(capture ? searchBudgetMs : 10_000)
   const samplePositions = capture?.positions ?? modules.config.transcoding.samplePositions
   const sampleDurationSeconds = capture?.durationSeconds ?? 1
@@ -746,7 +734,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       metricBasis, searchWindows, outputExtension,
     ])
     // Cached metrics may inform diagnostics only, never approve an output.
-    if (approvalUnavailable && !capture && !output && modules.observationStore) {
+    if (!capture && !output && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
         if (!await sourceUnchanged()) throw new Error('source changed after hashing')
@@ -762,6 +750,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let searchTimedOut = false
     const probeWallMsByCandidate = new Map()
     const attempted = new Set()
+    const familyRoot = point => JSON.stringify([point.encoder, point.gpuId ?? null, point.preset])
+    const nativeSearchCatalogue = catalogue.filter(point =>
+      point.measuredEncoderControl === undefined && point.measuredBitDepth === nativeBitDepth)
+    const activeSearchCatalogue = () => {
+      if (capture || !nativeSearchCatalogue.length) return catalogue
+      const activatedRoots = new Set(measured.map(familyRoot))
+      return catalogue.filter(point =>
+        point.measuredEncoderControl === undefined && point.measuredBitDepth === nativeBitDepth ||
+        activatedRoots.has(familyRoot(point)))
+    }
     const probeFailures = []
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
     if (measurementKey && !explicitFirstProbe) {
@@ -787,12 +785,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length })
     }
     if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
+    let searchSignal = signal
     if (!capture) {
-      deadline = performance.now() + searchBudgetMs
+      deadline = performance.now() + searchBudgetMs - finalistValidationReserveMs
+      searchSignal = AbortSignal.timeout(Math.max(1, searchBudgetMs - finalistValidationReserveMs))
       signal = AbortSignal.timeout(searchBudgetMs)
     }
     const startedAt = performance.now()
-    trace?.('search-start', { searchBudgetMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
+    trace?.('search-start', { searchBudgetMs, finalistValidationReserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, measurementScope, qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     const requiresIndependentValidation = !capture && !approvalUnavailable
@@ -806,7 +806,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       signal, keyOf: policy.candidateEncodingKey,
       pickWinner: (previous, next) => policy.selectMeasuredCandidate(qualityProfile, [previous, next], maximumOutputBytesPerSecond),
       async measureOne(candidate) {
-        const result = await measureRows([candidate], {
+          const result = await measureRows([candidate], {
           positions: auditPlan.positions, durationSeconds: sampleDurationSeconds, preparation: auditPreparation, requestSignal: signal, phase: 'audit',
           maximumSampleRate: maximumOutputBytesPerSecond,
         }).catch(error => {
@@ -839,7 +839,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let stoppedForProbeBudget = false
     let dispatchEstimateMs
     await measurement.runMeasuredSearchRounds({
-      signal,
+      signal: searchSignal,
       nextRound: async () => {
         if (stoppedForProbeBudget) return []
         if (capture) {
@@ -851,13 +851,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (explicitFirstProbe && !attempted.size) trace?.('search-choice', {
           reason: 'explicit-first-probe', point: explicitFirstProbe, attempted: 0, remainingMs,
         })
-        return chooseOptimStreamAdaptiveRound(explicitFirstProbe, attempted, () => policy.nextOptimStreamProbeAsync(signal, catalogue, measured, attempted, {
-          maximumOutputBytesPerSecond, firstProbe: probeAdmission.firstProbe, probeWallMs: probeWallMsByCandidate,
+        const solver = modules.solver.createOptimizationSolver('current-adaptive')
+        const searchCatalogue = activeSearchCatalogue()
+        return chooseOptimStreamAdaptiveRound(explicitFirstProbe, attempted, () => solver.nextProbe(signal, {
+          catalogue: searchCatalogue, measurements: measured, attempted, profile: qualityProfile, maximumOutputBytesPerSecond,
+          probeOptions: { firstProbe: probeAdmission.firstProbe, probeWallMs: probeWallMsByCandidate,
           timeBudget: { remainingMs }, warmStarts,
           onDecision: choice => {
             stoppedForProbeBudget = choice.reason === 'objective-no-time-fit'
             dispatchEstimateMs = choice.prediction?.probeWallMs ?? choice.expectedProbeMs
             trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs })
+          },
           },
         }))
       },
@@ -881,7 +885,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           let probeStarted = performance.now()
           const result = await measureRows(rows, {
-            positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: signal,
+            positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
             maximumSampleRate: !capture && !approvalUnavailable ? maximumOutputBytesPerSecond : undefined,
             onSourcePrepared: async () => { probeStarted = performance.now() },
           })
@@ -918,7 +922,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (audit) await audit.visit(currentFrontier())
       },
     }).catch(error => {
-      if (!isAbortFrom(error, signal)) throw error
+      if (!isAbortFrom(error, searchSignal)) throw error
       searchTimedOut = true
     })
     const resolved = new Set(measured.filter(row => !row.incompleteMeasurement || row.qualityRejectedReason || row.playbackBlockers.length)
@@ -1038,7 +1042,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
-      sourceIdentity, measurementScope,
+      sourceIdentity, sourceNoise, measurementScope,
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint,
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],

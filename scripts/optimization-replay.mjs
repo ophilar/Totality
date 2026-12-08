@@ -86,9 +86,12 @@ async function withPolicy(run, measure = false, localFile = null) {
       const snapshot = await probe.getCapabilities({ refresh: localFile.refreshCapabilities })
       return { snapshot, fingerprint: probe.getCapabilitySnapshotFingerprint(snapshot) }
     })()
+    const solver = await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts')
     return await run(await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationPolicy.ts'), measure
       ? await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts') : undefined,
       await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationEncoderPolicy.ts'), localFile ? {
+        solver: await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts'),
+        noise: await vite.ssrLoadModule('/src/main/services/SourceNoiseDetector.ts'),
         parser: await vite.ssrLoadModule('/src/main/services/utils/ffprobeParser.ts'),
         packetScanner: await vite.ssrLoadModule('/src/main/services/utils/ffprobePacketScanner.ts'),
         codec: await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationCodecPolicy.ts'),
@@ -106,7 +109,7 @@ async function withPolicy(run, measure = false, localFile = null) {
           return probe.getCapabilitySnapshotFingerprint(await probe.getCapabilities({ verifyEnvironment: true }))
         },
         capabilityRechecks: () => capabilityRechecks,
-      } : undefined)
+      } : undefined, solver)
   } finally {
     await vite.close()
   }
@@ -243,7 +246,7 @@ export function replayOptimStreamBenchmark(input) {
     measurements: z.array(row).max(2048), qualityProfile, maximumOutputBytesPerSecond: z.number().positive(),
     probeLimit: z.number().int().min(1).max(2048), encodeBudgetMs: z.number().positive(),
     costBasis: z.enum(['encode', 'probe-wall']).optional() }).parse(input)
-  return withPolicy((policy, _, encoders) => {
+  return withPolicy((policy, _, encoders, _modules, solver) => {
     const bases = data.measurements.map(row => row.metricBasis)
     if (bases.some(basis => basis !== undefined && !policy.isOptimizationMetricBasis(basis)) ||
         new Set(bases.map(basis => basis?.model ?? 'legacy')).size > 1) {
@@ -256,7 +259,7 @@ export function replayOptimStreamBenchmark(input) {
     for (const point of [...data.catalogue, ...data.measurements]) if (point.measuredEncoderControl) {
       encoders.parseMeasuredEncoderControl(point.measuredEncoderControl, point.encoder)
     }
-    return compareOptimStreamReplay(policy, data)
+    return compareOptimStreamReplay(policy, { ...data, solverModule: solver })
   })
 }
 

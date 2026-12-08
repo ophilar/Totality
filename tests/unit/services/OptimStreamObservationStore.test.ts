@@ -48,7 +48,7 @@ describe('OptimStreamObservationStore', () => {
     await put('4', { ...source('d', 510), compatibility: 'e'.repeat(64) }, 21, 100)
     const result = await store.readWarmStarts(source('c', 510))
     const { candidateEncodingKey } = await import('@main/services/MeasuredOptimizationPolicy')
-    expect(result.map(row => row.candidateKey)).toEqual([17, 18, 19].map(quality =>
+    expect(result.map(row => row.candidateKey)).toEqual([20, 17, 18, 19].map(quality =>
       candidateEncodingKey({ ...candidate, quality })))
   })
 

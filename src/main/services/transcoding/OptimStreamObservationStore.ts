@@ -242,7 +242,6 @@ export function createOptimStreamObservationStore(directory: string, options: Op
             json_extract(payload, '$.candidate.sampledDurationSeconds') AS measured_rate
         FROM observations
         WHERE json_extract(payload, '$.warmSource.compatibility') = @compatibility
-          AND json_extract(payload, '$.warmSource.sourceSha256') <> @sourceSha256
           AND json_extract(payload, '$.candidate.gpuId') IS NOT NULL
       )
       SELECT payload FROM compatible WHERE measured_rate <= prior_rate
