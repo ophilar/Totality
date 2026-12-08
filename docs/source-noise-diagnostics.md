@@ -63,3 +63,7 @@ The AV1 grain diagnostic also measures native per-plane MSE via FFmpeg `psnr` me
 ### HDR10 grain-reduction qualification
 
 Run `node scripts/optimization-replay.mjs --assess-hdr-grain-removal <absolute-original> <absolute-encoded> [start-seconds]` for read-only native HDR VMAF on a denoised reference. Require one tagged HDR10 video stream, native 10-bit 4:2:0 input and output, preserved frame alignment and coherent PQ/BT.2020/range evidence after filtering. No SDR model fallback or output approval. The production HDR grain removal gate remains unchanged pending real device/metric and perceptual qualification.
+
+### Intel QSV SDR removal path
+
+The measured candidate catalogue permits verified Intel HEVC/AV1 encoders for explicit SDR removal. The canonical wavelet filter runs on software-decoded native frames before NV12/P010 conversion and upload to the already selected QSV device. Preserve mode retains the existing hardware-decoding path. The 64-frame upload pool follows Intel's documented QSV fixed-pool example (https://github.com/Intel-Media-SDK/MediaSDK/wiki/Build-FFmpeg-QSV); it is an encoder surface-pool requirement, not a quality/search parameter. Current-source measurement, output validation and publication gates remain authoritative; actual measurement host QSV operation requires device verification.

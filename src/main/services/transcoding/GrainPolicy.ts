@@ -1,5 +1,6 @@
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { TranscodeOptions } from './types'
+import { getHardwareEncoder } from '../TranscodingCapabilities'
 import { isMeasuredSoftwareEncoder, isNativeGrainControl, optimStreamUsesNvenc } from './OptimizationEncoderPolicy'
 
 export const GRAIN_POLICIES = ['preserve', 'remove'] as const
@@ -22,9 +23,10 @@ export function grainReferenceFilter(options: Pick<TranscodeOptions, 'grainPolic
 }
 
 export function supportsGrainPolicyEncoder(encoder: string, policy: GrainPolicy): boolean {
-  // These builders accept software frames before the existing encoder upload.
-  // QSV and other hardware paths must be qualified separately.
-  return policy === 'preserve' || isMeasuredSoftwareEncoder(encoder) || optimStreamUsesNvenc(encoder)
+  // Explicit removal runs on software frames before upload. The actual
+  // sample encode remains the per-source/device qualification boundary.
+  return policy === 'preserve' || isMeasuredSoftwareEncoder(encoder) || optimStreamUsesNvenc(encoder) ||
+    encoder === getHardwareEncoder('Intel', 'hevc') || encoder === getHardwareEncoder('Intel', 'av1')
 }
 
 export function assertGrainPolicySource(options: TranscodeOptions, video: FileAnalysisResult['video']): void {

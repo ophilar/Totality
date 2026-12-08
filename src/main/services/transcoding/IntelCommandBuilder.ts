@@ -6,6 +6,7 @@ import { appendStreamMappingArgs } from './StreamSelectionPlan'
 import { applyTargetTranscodePlan } from './TargetTranscodePlan'
 import { APP_CONFIG } from '@main/config'
 import { getEncoderBitDepth } from './EncoderPixelFormat'
+import { grainPolicy } from './GrainPolicy'
 
 export class IntelCommandBuilder implements ITranscodeCommandBuilder {
   buildFFmpegArgs(input: string, output: string, options: TranscodeOptions, analysis: FileAnalysisResult): string[] {
@@ -18,6 +19,7 @@ export class IntelCommandBuilder implements ITranscodeCommandBuilder {
     const quality = (options.crf ?? APP_CONFIG.transcoding.defaultIntelQuality).toString()
     const surfaceFormat = bitDepth === 10 ? 'p010le' : 'nv12'
     const windowsHardwareDecode = process.platform === 'win32'
+    const removeGrain = grainPolicy(options) === 'remove'
 
     const args: string[] = [
       '-y',
@@ -25,10 +27,11 @@ export class IntelCommandBuilder implements ITranscodeCommandBuilder {
         ? `qsv=selected:hw,child_device=${options.gpuDeviceSelector?.kind === 'directx' ? options.gpuDeviceSelector.index : ''},child_device_type=d3d11va`
         : `qsv=selected:hw,child_device=${options.gpuDeviceSelector?.kind === 'drm' ? options.gpuDeviceSelector.path : ''}`,
       '-filter_hw_device', 'selected',
-      ...(windowsHardwareDecode ? ['-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11'] : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
+      ...(removeGrain ? [] : windowsHardwareDecode ? ['-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11'] : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
       '-i', input,
       '-fps_mode', 'passthrough',
-      '-vf', windowsHardwareDecode ? 'hwmap=derive_device=qsv,format=qsv' : `vpp_qsv=format=${surfaceFormat}`,
+      '-vf', removeGrain ? `format=${surfaceFormat},hwupload=extra_hw_frames=64,format=qsv`
+        : windowsHardwareDecode ? 'hwmap=derive_device=qsv,format=qsv' : `vpp_qsv=format=${surfaceFormat}`,
       '-c:v', codec,
       '-preset', options.preset || APP_CONFIG.transcoding.defaultIntelPreset,
       '-global_quality', quality,
