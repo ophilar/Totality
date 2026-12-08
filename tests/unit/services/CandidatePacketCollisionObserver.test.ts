@@ -57,7 +57,9 @@ describe('fresh candidate sample packet collision telemetry', () => {
 const { logs } = vi.hoisted(() => ({ logs: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }))
 vi.mock('@main/services/LoggingService', () => ({ getLoggingService: () => logs }))
 
-it.each([{ complete: false, deadline: false, noFit: false }, { complete: true, deadline: false, noFit: false },
+// This integration fixture builds an actual NVIDIA command. The observer's pure
+// packet-evidence tests above and below remain platform-independent.
+it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ complete: false, deadline: false, noFit: false }, { complete: true, deadline: false, noFit: false },
   { complete: false, deadline: true, noFit: false }, { complete: false, deadline: false, noFit: true }])(
   'preserves packet evidence and resumability (complete windows: $complete, deadline: $deadline, no fit: $noFit)', async ({ complete, deadline, noFit }) => {
   logs.info.mockClear()

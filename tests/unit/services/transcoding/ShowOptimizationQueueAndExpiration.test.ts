@@ -66,7 +66,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
   })
 
 
-  it('keeps reviewed constant QP distinct from the same number in a manual CQ plan', async () => {
+  it.runIf(process.platform === 'win32' || process.platform === 'linux')('keeps reviewed constant QP distinct from the same number in a manual CQ plan', async () => {
     const service = getTranscodingService()
     const source = path.resolve('source.mkv')
     const analysis = {
