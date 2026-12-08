@@ -462,6 +462,12 @@ it('measures symmetric filtered structure for a non-AV1 encode without inventing
     expect(score.mock.calls[2].slice(12)).toEqual([[], GRAIN_REMOVAL_FILTER])
     expect(inspect.mock.calls.map(args => args[4])).toEqual([undefined, GRAIN_REMOVAL_FILTER, undefined, GRAIN_REMOVAL_FILTER])
     expect(run).toHaveBeenCalledTimes(2)
+    const lowResolution = { ...video, width: 640, height: 480 }
+    inspect.mockResolvedValue(lowResolution)
+    const low = await service.compareGrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false)
+    expect(low.metricBasis.qualityContract).toBe('uncalibrated')
+    expect(low.acceptanceEvaluated).toBe(false)
+    expect(low.scorer).toMatchObject({ model: 'vmaf_v1.0.16_3d0h', preprocessing: 'format=yuv420p10le' })
     inspect.mockReset().mockResolvedValueOnce(video).mockResolvedValueOnce(video).mockResolvedValueOnce(video)
       .mockResolvedValueOnce({ ...video, timestamps: [0, 0.75] })
     score.mockClear()
@@ -490,4 +496,14 @@ it('pools disjoint grain windows by frame count and retains the worst window per
   const short = await service.assessGrainWindows('ffmpeg', 'source.mkv', 'output.mkv', 'scratch', 1500, undefined, false, [.2, .2])
   expect(short.windowCoverage).toBe('full-short-clip')
   expect(measure.mock.calls[0].slice(4)).toEqual([0, undefined, false, 1.5])
+})
+
+it('uses one score aggregation rule for full, partial and diagnostic frame evidence', async () => {
+  const { summarizeFrameScores } = await import('@main/services/MeasuredOptimizationService')
+  const scores = [100, 80, 90, 98]
+  expect(summarizeFrameScores(scores, [0, 2, 4, 6])).toEqual({ vmafMean: 92, vmafP5: 80, cambiMean: 3 })
+  expect(scores).toEqual([100, 80, 90, 98])
+  for (const [vmaf, cambi] of [[[], []], [[90], []], [[101], [0]], [[90], [-1]], [[NaN], [0]]]) {
+    expect(() => summarizeFrameScores(vmaf, cambi)).toThrow('outside the model range')
+  }
 })

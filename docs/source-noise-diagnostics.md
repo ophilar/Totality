@@ -81,3 +81,7 @@ Use `node scripts/optimization-replay.mjs --assess-grain <absolute-original> <ab
 ### Ownership
 
 The existing `optimization-replay.mjs` CLI is a client, not a second optimizer. Both live desktop and CLI searches use `OptimizationEngine.ts`, the shared solver, and `MeasuredOptimizationService.ts`. The read-only grain assessment uses the same measurement service, native filter constant, VMAF scorer, configured search sample duration and disjoint-window planner. Grain assessment is intentionally outside adaptive search until its quality contract is calibrated.
+
+### Shared scoring contract
+
+Grain diagnostics now use the same SDR domain resolver and full-window preprocessing as the live optimizer, including supported lower-resolution SDR for observational testing. Each scene records the exact metric basis and scorer configuration; uncalibrated inputs remain diagnostic. All native VMAF/CAMBI summaries (production, completed-output, legacy model comparisons, grain and HDR diagnostics) use the same frame validation, arithmetic mean and P5 rule. The strict tagged 1080-line gate remains for the separate legacy-versus-v1 model calibration experiment.

@@ -301,12 +301,9 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
       inputPath, outputDirectory: directory, durationMs, qualityProfile, signal,
       samplePositions, sampleDurationSeconds, retainSamples: false, candidates: buildCandidates(rows), sourcePreparation, sourceSha256,
       async onSampleMeasured(sample) {
-        const vmaf = sample.vmafScores.toSorted((a, b) => a - b)
         windowEvidence.push({
-          quality: sample.quality, sampleIndex: sample.sampleIndex, frames: vmaf.length, screeningOnly: sample.screeningOnly,
-          vmafMean: vmaf.reduce((a, b) => a + b, 0) / vmaf.length,
-          vmafP5: vmaf[Math.floor(vmaf.length * policy.VMAF_LOW_PERCENTILE)],
-          cambiMean: sample.cambiScores.reduce((a, b) => a + b, 0) / sample.cambiScores.length,
+          quality: sample.quality, sampleIndex: sample.sampleIndex, frames: sample.vmafScores.length, screeningOnly: sample.screeningOnly,
+          ...measurement.summarizeFrameScores(sample.vmafScores, sample.cambiScores),
           outputBytes: sample.outputBytes, encodingDurationMs: sample.encodingDurationMs,
         })
       },
