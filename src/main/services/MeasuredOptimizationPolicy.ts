@@ -20,7 +20,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 
 export const MEASUREMENT_VERSION = 22
 export const OPTIMIZATION_SEARCH_VERSION = 33
-export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 15 * 60 * 1000
+export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
 export const VMAF_LOW_PERCENTILE = 0.05
@@ -660,7 +660,7 @@ type OptimStreamProbeDecision = {
   prediction?: OptimStreamProbePrediction
 }
 
-type OptimStreamProbeOptions = {
+export type OptimStreamProbeOptions = {
   firstProbe?: boolean
   maximumOutputBytesPerSecond?: number
   probeWallMs?: ReadonlyMap<string, number>
@@ -718,6 +718,33 @@ export async function nextOptimStreamProbeAsync(
   const evidence = observations.filter(isComparableOptimStreamObservation)
     .map(point => ({ point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)) }))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
+  // Every verified hardware encoder/GPU family gets one real probe before
+  // objective refinement can spend the budget inside an already-seeded family.
+  // The family key deliberately excludes preset, quality, and controls here.
+  const attemptedDeviceKeys = new Set([...attempted].flatMap(key => {
+    const point = catalogue.find(candidate => candidateEncodingKey(candidate) === key)
+    return point ? [candidateDeviceKey(point)] : []
+  }))
+  const observedDeviceKeys = new Set(observations.map(candidateDeviceKey))
+  const hardwareDeviceKeys = new Set(catalogue.filter(point => point.gpuId !== undefined).map(candidateDeviceKey))
+  const hardwareSeed = hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
+    !attemptedDeviceKeys.has(candidateDeviceKey(point)) && !observedDeviceKeys.has(candidateDeviceKey(point)))
+  if (hardwareSeed) return choose('objective-coverage', hardwareSeed)
+  if (hardwareDeviceKeys.size > 1) {
+    const attemptsByDevice = new Map<string, number>()
+    for (const key of attempted) {
+      const point = catalogue.find(candidate => candidateEncodingKey(candidate) === key)
+      if (point?.gpuId !== undefined) attemptsByDevice.set(candidateDeviceKey(point), (attemptsByDevice.get(candidateDeviceKey(point)) ?? 0) + 1)
+    }
+    const explorationTarget = 3
+    const familyToExplore = [...hardwareDeviceKeys]
+      .filter(key => (attemptsByDevice.get(key) ?? 0) < explorationTarget)
+      .sort((left, right) => (attemptsByDevice.get(left) ?? 0) - (attemptsByDevice.get(right) ?? 0) || left.localeCompare(right))[0]
+    const familyPoint = familyToExplore && pending.filter(point => point.gpuId !== undefined && candidateDeviceKey(point) === familyToExplore)
+      .sort((left, right) => Number(Boolean(left.measuredEncoderControl)) - Number(Boolean(right.measuredEncoderControl)) ||
+        Number(Boolean(left.measuredRateControlMode)) - Number(Boolean(right.measuredRateControlMode)) || left.quality - right.quality)[0]
+    if (familyPoint) return choose('objective-coverage', familyPoint)
+  }
   if ((options.firstProbe ?? explored.length === 0) && !evidence.some(({ point }) => point.gpuId !== undefined) && options.warmStarts?.length) {
     const legalHardware = new Map(pending.filter(point => point.gpuId !== undefined)
       .map(point => [candidateEncodingKey(point), point]))
@@ -953,7 +980,7 @@ export function inBudgetOptimStreamTradeoffs(
 }
 
 export function selectMeasuredCandidate(
-  profile: OptimizationQualityProfile,
+  _profile: OptimizationQualityProfile,
   candidates: MeasuredCandidate[],
   maximumOutputBytesPerSecond?: number,
 ): MeasuredCandidate {
@@ -962,39 +989,26 @@ export function selectMeasuredCandidate(
   if (candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) {
     throw new MeasuredQualityError('Measured evidence has no calibrated quality contract; evidence cannot authorize output.', 'incompatible')
   }
-  const gates = QUALITY_GATES[profile]
-  const evaluations = evaluateMeasuredCandidates(profile, candidates)
-  const gatePassing = evaluations.filter(evaluation => evaluation.passed)
-  const eligible = evaluations
-    .filter(evaluation => evaluation.passed)
-    .map(evaluation => evaluation.candidate)
-    .filter(candidate => maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds <= maximumOutputBytesPerSecond)
-    .sort(compareMeasuredCandidateQualityThenSize)
-  const selected = eligible[0]
+  const eligible = candidates.filter(candidate => isComparableOptimStreamObservation(candidate) &&
+    (maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond))
+  const selected = measuredTradeoffFrontier(eligible, true).sort(compareMeasuredCandidateQualityThenSize)[0]
   if (!selected) {
-    const reports = evaluations.map(({ candidate, failedGates }) =>
-      `${candidate.encoder}/${candidate.preset} q${candidate.quality}: output ${candidate.outputBytes} bytes across ${candidate.sampledDurationSeconds}s, ${candidate.outputBytes / candidate.sampledDurationSeconds} bytes/s; ${candidate.incompleteMeasurement ? 'Partial-window metrics (not ranked): ' : ''}VMAF mean ${candidate.vmafMean.toFixed(2)} (min ${gates.vmafMean}), VMAF p5 ${candidate.vmafP5.toFixed(2)} (min ${gates.vmafP5}), CAMBI ${candidate.cambiMean.toFixed(2)} (max ${gates.cambiMean}); failed=${failedGates.join(',')}`
-    )
-    const qualityPassed = evaluations.some(evaluation => evaluation.qualityPassed)
-    const decisionStatus = gatePassing.length > 0 ? 'no_positive_savings' : qualityPassed ? 'incompatible' : 'quality_threshold_unmet'
-    const reason = decisionStatus === 'no_positive_savings'
-      ? `No measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`
-      : `No measured candidate satisfies the ${profile} quality and playback requirements.`
-    throw new MeasuredQualityError(`${reason} Candidate results: ${reports.join(' | ')}`, decisionStatus)
+    const reason = maximumOutputBytesPerSecond === undefined
+      ? 'No complete, calibrated measured candidate is available.'
+      : `No complete, calibrated measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`
+    throw new MeasuredQualityError(reason, maximumOutputBytesPerSecond === undefined ? 'incompatible' : 'no_positive_savings')
   }
   return selected
 }
 
 export function getNonDominatedMeasuredCandidates(
-  profile: OptimizationQualityProfile,
+  _profile: OptimizationQualityProfile,
   candidates: MeasuredCandidate[],
   maximumOutputBytesPerSecond?: number,
 ): MeasuredCandidate[] {
   if (candidates.some(candidate => candidate.metricBasis && candidate.metricBasis.qualityContract === 'uncalibrated')) return []
-  const eligible = evaluateMeasuredCandidates(profile, candidates)
-    .filter(evaluation => evaluation.passed)
-    .map(evaluation => evaluation.candidate)
-    .filter(candidate => maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds <= maximumOutputBytesPerSecond)
+  const eligible = candidates.filter(candidate => isComparableOptimStreamObservation(candidate) &&
+    (maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond))
   return measuredTradeoffFrontier(eligible, true).sort(compareMeasuredCandidateQualityThenSize)
 }
 

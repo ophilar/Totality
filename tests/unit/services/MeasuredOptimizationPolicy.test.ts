@@ -2,9 +2,36 @@ import { describe, expect, it } from 'vitest'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
 import { applyMeasuredEncoderControl } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
+import { createOptimizationSolver, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
+import { classifySourceNoise, parseSourceNoiseMetadata } from '@main/services/SourceNoiseDetector'
 import { buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
+  it('classifies sampled flat-region residual evidence without changing quality gates', () => {
+    expect(classifySourceNoise([
+      { residualVariance: 220, temporalCorrelation: 0.6, flatRegionCoverage: 0.2 },
+      { residualVariance: 180, temporalCorrelation: 0.5, flatRegionCoverage: 0.2 },
+      { residualVariance: 200, temporalCorrelation: 0.7, flatRegionCoverage: 0.2 },
+    ])).toMatchObject({ classification: 'heavy-grain-noise', confidence: 'high' })
+    expect(classifySourceNoise([]).classification).toBe('uncertain')
+    expect(parseSourceNoiseMetadata('[Parsed_signalstats_0 @ 1] lavfi.signalstats.YDIF=210\n[Parsed_signalstats_0 @ 1] lavfi.signalstats.YLOW=10\n[Parsed_signalstats_0 @ 1] lavfi.signalstats.YHIGH=30\n[Parsed_signalstats_0 @ 1] lavfi.signalstats.YAVG=20')).toEqual([
+      { residualVariance: 20, temporalCorrelation: 0, flatRegionCoverage: 0.2 },
+    ])
+  })
+
+  it('exposes interchangeable lexicographic, adaptive, and constrained Pareto solvers', async () => {
+    expect(createOptimizationSolver('lexicographic')).toBeInstanceOf(LexicographicOptimizationSolver)
+    expect(createOptimizationSolver('current-adaptive')).toBeInstanceOf(CurrentAdaptiveOptimizationSolver)
+    expect(createOptimizationSolver('constrained-pareto')).toBeInstanceOf(ConstrainedParetoOptimizationSolver)
+    expect(createOptimizationSolver('hierarchical-family')).toBeInstanceOf(HierarchicalFamilyOptimizationSolver)
+    const catalogue: CandidateEncodingParameters[] = [
+      { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20 },
+      { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 24 },
+    ]
+    const solver = createOptimizationSolver('current-adaptive')
+    expect(await solver.nextProbe(undefined, { catalogue, measurements: [], attempted: new Set(), profile: 'balanced' })).toEqual(catalogue[0])
+  })
+
   it('reports TTL’s three canonical choices without treating a v1 score as calibrated', () => {
     const candidate: MeasuredCandidate = {
       encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20,
@@ -14,8 +41,8 @@ describe('OptimStream search catalogue', () => {
     const source = { complete: true, sourceSize: 1000, sourceDurationSeconds: 10, nonVideoBytesPerSecond: 10 }
     const choices = summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [candidate] })
     expect(choices.map(({ profile, label, status }) => [profile, label, status])).toEqual([
-      ['transparent', 'Higher fidelity', 'quality_threshold_unmet'],
-      ['balanced', 'Balanced', 'quality_threshold_unmet'],
+      ['transparent', 'Higher fidelity', 'available'],
+      ['balanced', 'Balanced', 'available'],
       ['maximum_savings', 'Smaller file', 'available'],
     ])
     expect(choices[2]).toMatchObject({ estimatedSavingsBytes: 150, candidate: { gpuId: 'gpu', quality: 20 } })
@@ -167,7 +194,7 @@ describe('selectMeasuredCandidate', () => {
     ...overrides
   })
 
-  it('selects highest quality before size among candidates that meet the gates', () => {
+  it('selects the dynamic Pareto leader before size', () => {
     const result = selectMeasuredCandidate('balanced', [
       candidate({ outputBytes: 70, vmafMean: 93, vmafP5: 88 }),
       candidate({ outputBytes: 90, vmafMean: 95, vmafP5: 92 }),
@@ -177,9 +204,8 @@ describe('selectMeasuredCandidate', () => {
     expect(result.outputBytes).toBe(110)
   })
 
-  it('does not claim a recommendation when measured quality gates fail', () => {
-    expect(() => selectMeasuredCandidate('transparent', [candidate({ vmafMean: 94, vmafP5: 90 })]))
-      .toThrow('No measured candidate satisfies the transparent quality and playback requirements')
+  it('selects a complete candidate without fixed quality gates', () => {
+    expect(selectMeasuredCandidate('transparent', [candidate({ vmafMean: 94, vmafP5: 90 })]).vmafMean).toBe(94)
   })
 
   it('accepts calibration evidence only when quality, completeness and playback pass', () => {
@@ -608,7 +634,7 @@ describe('selectMeasuredCandidate', () => {
     expect(nextCandidateSearch(domain, measured, 'balanced')).toEqual([{ ...family, quality: 30 }])
     measured.push(miss(30, 89, 1.001))
     expect(nextCandidateSearch(domain, measured, 'balanced')).toEqual([{ ...family, quality: 27 }])
-    expect(() => selectMeasuredCandidate('balanced', measured)).toThrow('Partial-window metrics (not ranked)')
+    expect(() => selectMeasuredCandidate('balanced', measured)).toThrow('No complete, calibrated measured candidate')
   })
 
   it.each([24, 72])('uses the final zero-based p5 rank for %s expected frames', total => {
@@ -632,12 +658,12 @@ describe('selectMeasuredCandidate', () => {
 
   it('excludes candidates marked as impossible from quality-passing selection', () => {
     expect(() => selectMeasuredCandidate('balanced', [candidate({ qualityRejectedReason: 'VMAF mean cannot reach 95' })]))
-      .toThrow('No measured candidate satisfies')
+      .toThrow('No complete, calibrated measured candidate')
   })
 
   it('never selects a quality-passing candidate with incomplete measurement coverage', () => {
     expect(() => selectMeasuredCandidate('balanced', [candidate({ incompleteMeasurement: true })]))
-      .toThrow('No measured candidate satisfies')
+      .toThrow('No complete, calibrated measured candidate')
   })
 
 })
