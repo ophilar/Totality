@@ -377,3 +377,31 @@ it('assesses all selected completed-output windows without authorizing publicati
       durationMs: 10000, samplePositions: [.2], qualityProfile: 'balanced', referenceFilter: GRAIN_REMOVAL_FILTER })).rejects.toThrow('refusing output activation')
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
+
+it('scores a short overlapping window plan once and rejects overlap beyond the assessment budget', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-output-coverage-'))
+  const video = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001, durationSeconds: 1,
+    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
+    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
+  const internal = service as unknown as {
+    getFilterListing: () => Promise<string>
+    inspectWindow: (...args: unknown[]) => Promise<typeof video>
+    measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
+  }
+  vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V')
+  vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
+  const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValue({ vmafScores: [95, 95], cambiScores: [1, 1] })
+  vi.spyOn(service, 'getMeasurementFingerprint').mockResolvedValue('fixture')
+  const request = { sourcePath: 'source.mkv', outputPath: 'encoded.mkv', outputDirectory: directory,
+    durationMs: 1000, samplePositions: [.1, .2], qualityProfile: 'balanced' as const }
+  try {
+    const result = await service.assessOutputQuality(request, 1)
+    expect(result).toMatchObject({ windowCoverage: 'full-short-clip', frameCount: 2, sampleCount: 1 })
+    expect(score).toHaveBeenCalledTimes(1)
+    expect(result.windows[0]).toMatchObject({ startSeconds: 0, durationSeconds: 1 })
+    await expect(service.assessOutputQuality({ ...request, durationMs: 10000, samplePositions: [.1, .1] }, 1)).rejects.toThrow('overlap')
+    score.mockResolvedValueOnce({ vmafScores: [95], cambiScores: [1] })
+    await expect(service.assessOutputQuality(request, 1)).rejects.toThrow('one score per aligned frame')
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})

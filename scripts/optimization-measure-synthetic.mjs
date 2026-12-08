@@ -406,7 +406,9 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       }, 1)
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Completed-output assessment input changed during measurement')
-      return { ...result, grainPolicy: outputGrainPolicy, sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
+      return { ...result, grainPolicy: outputGrainPolicy,
+        sourceIdentity: optimStreamSourceIdentity(reference, identities[0]), encodedIdentity: optimStreamSourceIdentity(distorted, identities[1]),
+        sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
     }
     if (grain) {
       for (const input of new Set([reference, distorted])) {
@@ -422,7 +424,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       const result = await service.compareAv1GrainVmaf(modules.ffmpeg, reference, distorted, dir, start, signal)
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Grain assessment input changed during measurement')
-      return result
+      return { ...result, sourceIdentity: optimStreamSourceIdentity(reference, identities[0]), encodedIdentity: optimStreamSourceIdentity(distorted, identities[1]) }
     }
     if (hdr) {
       for (const input of new Set([reference, distorted])) {

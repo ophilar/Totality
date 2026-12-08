@@ -17,6 +17,7 @@ export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './
 
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
+import { independentValidationPlan } from './OptimizationFinalistValidation.mjs'
 export { CandidateMeasurementError }
 
 export interface MeasurementProcessRunner {
@@ -671,13 +672,23 @@ export class MeasuredOptimizationService {
       'libvmaf', ...(request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : []),
       ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []),
     ])
-    const windows = planMeasuredSampleWindows(request.durationMs, request.samplePositions ?? APP_CONFIG.transcoding.samplePositions, sampleDurationSeconds)
+    const positions = request.samplePositions ?? APP_CONFIG.transcoding.samplePositions
+    const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions, sampleDurationSeconds, [])
+    // Avoid overweighting repeated frames on short clips. A single full clip
+    // is a valid alternative only when it is no longer than the requested
+    // aggregate measurement budget; otherwise the caller must supply disjoint
+    // windows. This remains diagnostic, not an independent search holdout.
+    if (!plan.independent && request.durationMs / 1000 > sampleDurationSeconds * positions.length) {
+      throw new Error('Completed-output assessment windows overlap; select disjoint positions')
+    }
+    const windows = plan.independent ? plan.windows : [{ startSeconds: 0, durationSeconds: request.durationMs / 1000 }]
     const vmaf: number[] = [], cambi: number[] = []
     const evidence = []
     let basis: OptimizationMetricBasis | undefined
     // A private child directory avoids deleting or overwriting caller-owned logs.
     await fs.mkdir(request.outputDirectory, { recursive: true })
     const directory = await fs.mkdtemp(path.join(request.outputDirectory, 'output-assessment-'))
+    let terminationUnconfirmed = false
     try {
       for (const [index, window] of windows.entries()) {
         request.signal?.throwIfAborted()
@@ -693,6 +704,9 @@ export class MeasuredOptimizationService {
         const scores = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `window-${index}.json`),
           reference.frames, window, request.signal, undefined, window.startSeconds, request.referenceFilter, request.referenceInputArgs,
           fullWindowScorer(current, reference))
+        if (scores.vmafScores.length !== reference.frames || scores.cambiScores.length !== reference.frames) {
+          throw new Error('Completed-output assessment requires one score per aligned frame')
+        }
         vmaf.push(...scores.vmafScores)
         cambi.push(...scores.cambiScores)
         evidence.push({ ...window, frames: reference.frames, ...summarizeOutputScores(scores.vmafScores, scores.cambiScores) })
@@ -700,8 +714,11 @@ export class MeasuredOptimizationService {
       return { evidenceKind: 'completed-output-assessment' as const, metricBasis: basis!, referenceFilter: request.referenceFilter,
         ...summarizeOutputScores(vmaf, cambi), sampleCount: evidence.length, frameCount: vmaf.length, windows: evidence,
         measurementFingerprint: await this.getMeasurementFingerprint(request.signal), acceptanceEvaluated: false as const,
-        publicationQualified: false as const }
-    } finally { await fs.rm(directory, { recursive: true, force: true }) }
+        publicationQualified: false as const, windowCoverage: plan.independent ? 'disjoint-samples' as const : 'full-short-clip' as const }
+    } catch (error) {
+      terminationUnconfirmed = error instanceof OptimStreamTerminationError
+      throw error
+    } finally { if (!terminationUnconfirmed) await fs.rm(directory, { recursive: true, force: true }) }
   }
 
   async verifyOutputQuality(request: OutputQualityVerificationRequest): Promise<OutputQualityVerificationResult> {
