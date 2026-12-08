@@ -61,7 +61,7 @@ import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
-import { auditRankedFinalists, independentValidationPlan, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from './OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from './OptimizationFinalistValidation.mjs'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
@@ -2928,6 +2928,11 @@ export class TranscodingService {
         },
         onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0 &&
           countResolvedOptimizationCoordinates(ladder, measuredCandidates) === ladder.length),
+      }).catch(async error => {
+        // Explicit cancellation preserves completed observations and the incomplete
+        // checkpoint, but never proceeds to selection or output validation.
+        if (signal && isAbortFrom(error, signal) && !measurementComplete) await finishMeasurement(false)
+        throw error
       })
       signal?.throwIfAborted()
       if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
