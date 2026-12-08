@@ -40,7 +40,7 @@ export interface OptimStreamObservation {
 }
 
 export interface OptimStreamObservationStoreOptions {
-  /** Per identity bound.  A bounded file is preferable to an unbounded history. */
+  /** Explicit per-identity retention bounds. By default retain all distinct observations. */
   maxEntries?: number
   maxBytes?: number
 }
@@ -53,8 +53,8 @@ interface PersistedObservationFile {
   observations: OptimStreamObservation[]
 }
 
-const DEFAULT_MAX_ENTRIES = 256
-const DEFAULT_MAX_BYTES = 5 * 1024 * 1024
+const DEFAULT_WARM_START_LIMIT = 256
+const MAX_OBSERVATION_BYTES = 5 * 1024 * 1024
 const SHA256 = /^[a-f0-9]{64}$/
 
 const isFiniteNonnegative = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
@@ -114,6 +114,11 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
     (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
 }
 
+/** The same coordinate can have different commands and timing contexts. */
+function observationKey(item: OptimStreamObservation): string {
+  return JSON.stringify([candidateEncodingKey(item.candidate), item.commandFingerprint ?? null, item.timingMode ?? 'isolated'])
+}
+
 function encode(file: PersistedObservationFile): Buffer {
   return Buffer.from(JSON.stringify(file) + '\n', 'utf8')
 }
@@ -133,9 +138,11 @@ function decode(value: unknown, identity: string): OptimStreamObservation[] | un
 }
 
 export function createOptimStreamObservationStore(directory: string, options: OptimStreamObservationStoreOptions = {}) {
-  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
-  if (!Number.isInteger(maxEntries) || maxEntries < 1 || !Number.isInteger(maxBytes) || maxBytes < 1024) throw new Error('Invalid OptimStream observation cache bounds')
+  const maxEntries = options.maxEntries ?? Infinity
+  const maxBytes = options.maxBytes ?? Infinity
+  const bounded = options.maxEntries !== undefined || options.maxBytes !== undefined
+  if ((options.maxEntries !== undefined && (!Number.isSafeInteger(maxEntries) || maxEntries < 1)) ||
+      (options.maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 1024))) throw new Error('Invalid OptimStream observation cache bounds')
 
   const withDatabase = async <T>(run: (db: Database.Database) => T): Promise<T> => {
     await mkdir(directory, { recursive: true })
@@ -151,6 +158,19 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       CREATE INDEX IF NOT EXISTS observations_by_identity ON observations (identity, seq);
       CREATE INDEX IF NOT EXISTS observations_warm_compatibility ON observations
         (json_extract(payload, '$.warmSource.compatibility'), seq);`)
+      // The database is dedicated to this store. Upgrade old coordinate keys
+      // atomically, preserving every existing payload and sequence number.
+      if (db.pragma('user_version', { simple: true }) === 0) db.transaction(() => {
+        if (db.pragma('user_version', { simple: true }) !== 0) return
+        const rows = db.prepare<[], { seq: number; payload: string }>('SELECT seq, payload FROM observations').iterate()
+        const update = db.prepare('UPDATE observations SET candidate_key = ? WHERE seq = ?')
+        for (const row of [...rows]) {
+          const observation: unknown = JSON.parse(row.payload)
+          if (!validateObservation(observation)) throw new Error('Invalid stored OptimStream observation')
+          update.run(observationKey(observation), row.seq)
+        }
+        db.pragma('user_version = 1')
+      }).immediate()
       return run(db)
     } finally {
       db.close()
@@ -180,52 +200,52 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   }
 
   const merge = (db: Database.Database, identity: string, initial: readonly OptimStreamObservation[],
-    updates: readonly OptimStreamObservation[]): OptimStreamObservation[] => db.transaction(() => {
-    const existing = select(db, identity)
-    const byKey = new Map((existing.length ? existing : initial).map(item => [candidateEncodingKey(item.candidate), item]))
-    const updatedKeys = new Set<string>()
-    for (const item of updates) {
-      const key = candidateEncodingKey(item.candidate)
-      if (!validateObservation(item) || !trimToBounds(identity, [item], 1, maxBytes).length) {
+    updates: readonly OptimStreamObservation[]): void => db.transaction(() => {
+    // Migration and writes use the same transaction. A competing process may
+    // have already imported this identity; never replace its current evidence.
+    const exists = db.prepare('SELECT 1 FROM observations WHERE identity = ? LIMIT 1').get(identity)
+    const insert = db.prepare('INSERT INTO observations (identity, candidate_key, payload) VALUES (?, ?, ?)')
+    const remove = db.prepare('DELETE FROM observations WHERE identity = ? AND candidate_key = ?')
+    for (const item of [...(exists ? [] : initial), ...updates]) {
+      if (!validateObservation(item) || !trimToBounds(identity, [item], 1, Math.min(maxBytes, MAX_OBSERVATION_BYTES)).length) {
         throw new Error('Invalid or oversized OptimStream observation')
       }
-      byKey.delete(key)
-      byKey.set(key, item)
-      updatedKeys.add(key)
+      const key = observationKey(item)
+      remove.run(identity, key)
+      insert.run(identity, key, JSON.stringify(item))
     }
-    const bounded = trimToBounds(identity, [...byKey.values()], maxEntries, maxBytes)
-    const deleteRow = db.prepare('DELETE FROM observations WHERE identity = ? AND candidate_key = ?')
-    const insert = db.prepare('INSERT INTO observations (identity, candidate_key, payload) VALUES (?, ?, ?)')
-    const existingKeys = new Set(existing.map(item => candidateEncodingKey(item.candidate)))
-    const boundedKeys = new Set(bounded.map(item => candidateEncodingKey(item.candidate)))
-    for (const key of existingKeys) if (!boundedKeys.has(key) || updatedKeys.has(key)) deleteRow.run(identity, key)
-    for (const item of bounded) {
-      const key = candidateEncodingKey(item.candidate)
-      if (!existingKeys.has(key) || updatedKeys.has(key)) insert.run(identity, key, JSON.stringify(item))
+    if (bounded) {
+      const current = select(db, identity)
+      const retained = new Set(trimToBounds(identity, current, maxEntries, maxBytes).map(observationKey))
+      for (const item of current) if (!retained.has(observationKey(item))) remove.run(identity, observationKey(item))
     }
-    return bounded
   }).immediate()
 
   const read = async (identity: string): Promise<OptimStreamObservation[]> => {
     assertIdentity(identity)
     const current = await withDatabase(db => select(db, identity))
-    if (current.length) return trimToBounds(identity, current, maxEntries, maxBytes)
-    // Preserve measurement evidence already gathered in the JSON store.
+    if (current.length) return bounded ? trimToBounds(identity, current, maxEntries, maxBytes) : current
     const previous = await readPrevious(identity)
-    return previous.length ? withDatabase(db => merge(db, identity, previous, [])) : current
+    if (!previous.length) return current
+    return withDatabase(db => {
+      merge(db, identity, previous, [])
+      return select(db, identity)
+    })
   }
 
-  const upsert = async (identity: string, observation: OptimStreamObservation): Promise<OptimStreamObservation[]> => {
+  const upsert = async (identity: string, observation: OptimStreamObservation): Promise<void> => {
     assertIdentity(identity)
-    // SQLite is authoritative once this identity has migrated. The historical
-    // file is migration input only and cannot block subsequent writes.
-    const current = await withDatabase(db => {
-      const migrated = db.prepare('SELECT 1 FROM observations WHERE identity = ? LIMIT 1').get(identity)
-      return migrated ? merge(db, identity, [], [observation]) : undefined
+    // The normal write touches only this exact coordinate/command/timing key,
+    // not the entire source's measurement history.
+    const migrated = await withDatabase(db => {
+      if (!db.prepare('SELECT 1 FROM observations WHERE identity = ? LIMIT 1').get(identity)) return false
+      merge(db, identity, [], [observation])
+      return true
     })
-    if (current !== undefined) return current
-    const previous = await readPrevious(identity)
-    return withDatabase(db => merge(db, identity, previous, [observation]))
+    if (!migrated) {
+      const previous = await readPrevious(identity)
+      await withDatabase(db => merge(db, identity, previous, [observation]))
+    }
   }
 
   const readWarmStarts = (source: OptimStreamWarmSource, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => withDatabase(db => {
@@ -247,7 +267,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         json_extract(payload, '$.candidate.vmafMean') DESC,
         measured_rate, json_extract(payload, '$.probeWallMs'), seq DESC LIMIT @limit`)
       .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
-        rate: source.maximumVideoRate, limit: maxEntries, timingMode })
+        rate: source.maximumVideoRate, limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
     const ranked = rows.map(({ payload }) => {
       const value: unknown = JSON.parse(payload)
       if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream warm-start evidence')

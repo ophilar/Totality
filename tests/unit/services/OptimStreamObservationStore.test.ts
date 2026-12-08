@@ -25,7 +25,8 @@ describe('OptimStreamObservationStore', () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
     const store = createOptimStreamObservationStore(directory)
     await store.upsert(identity, observation)
-    const result = await store.upsert(identity, { ...observation, probeWallMs: 55 })
+    await store.upsert(identity, { ...observation, probeWallMs: 55 })
+    const result = await store.read(identity)
     expect(result).toHaveLength(1)
     expect(result[0]).toMatchObject({ probeWallMs: 55, candidate: { outputBytes: 1234, measuredBitDepth: 10 } })
     expect(await store.read(identity)).toEqual(result)
@@ -76,7 +77,7 @@ describe('OptimStreamObservationStore', () => {
     await writeFile(file, '{not-json')
     expect(await store.read(identity)).toEqual([observation])
     const updated = { ...observation, probeWallMs: 55 }
-    expect(await store.upsert(identity, updated)).toEqual([updated])
+    await store.upsert(identity, updated)
     expect(await store.read(identity)).toEqual([updated])
   })
 
@@ -150,6 +151,19 @@ it('retains exact parallel observations without using their cost as an isolated 
   await store.upsert(identity, parallel)
   expect(await store.read(identity)).toEqual([parallel])
   expect(await store.readWarmStarts(warmSource)).toEqual([])
-  await store.upsert(identity, { ...parallel, timingMode: 'isolated' })
+  const isolated = { ...parallel, timingMode: 'isolated' as const }
+  await store.upsert(identity, isolated)
+  expect(await store.read(identity)).toEqual([parallel, isolated])
   expect(await store.readWarmStarts(warmSource)).toHaveLength(1)
+})
+
+it('retains more than 256 distinct observations and distinguishes command identities', async () => {
+  const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-full-history-')))
+  for (let quality = 0; quality < 260; quality++) {
+    await store.upsert(identity, { ...observation, candidate: { ...candidate, quality } })
+  }
+  await store.upsert(identity, { ...observation, candidate: { ...candidate, quality: 0 }, commandFingerprint: 'c'.repeat(64) })
+  const rows = await store.read(identity)
+  expect(rows).toHaveLength(261)
+  expect(rows.filter(row => row.candidate.quality === 0)).toHaveLength(2)
 })
