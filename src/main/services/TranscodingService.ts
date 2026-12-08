@@ -2781,7 +2781,7 @@ export class TranscodingService {
         onDispatchBlocked: (_point, reason, remainingMs, dispatchEstimateMs) => getLoggingService().info('[TVOptimization]',
           'Candidate dispatch blocked by measurement budget', { event: 'candidate-search.dispatch-blocked', reason, remainingMs, dispatchEstimateMs }),
         onAdmissionRejected: () => { failedProbes += 1 },
-        async measure(point, roundStartedAt) {
+        measure: async (point, roundStartedAt) => {
           const candidates = buildCandidates([point])
           const coordinate = candidateEncodingKey(point)
           let probeStarted = roundStartedAt
