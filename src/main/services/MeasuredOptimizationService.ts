@@ -170,6 +170,16 @@ export interface SampleWindow {
   durationSeconds: number
 }
 
+function planDisjointAssessmentWindows(durationMs: number, positions: readonly number[], sampleDurationSeconds: number) {
+  const plan = independentValidationPlan({ planMeasuredSampleWindows }, durationMs, positions, sampleDurationSeconds, [])
+  // Never double-count overlapping windows. A full short clip fits the same aggregate sample budget.
+  if (!plan.independent && durationMs / 1000 > sampleDurationSeconds * positions.length) {
+    throw new Error('Completed-output assessment windows overlap; select disjoint positions')
+  }
+  return { windows: plan.independent ? plan.windows : [{ startSeconds: 0, durationSeconds: durationMs / 1000 }],
+    windowCoverage: plan.independent ? 'disjoint-samples' as const : 'full-short-clip' as const }
+}
+
 export function planMeasuredSampleWindows(durationMs: number, positions: readonly number[], requestedWindowSeconds: number): SampleWindow[] {
   if (!Number.isFinite(durationMs) || durationMs <= 0 || !positions.length ||
       !Number.isFinite(requestedWindowSeconds) || requestedWindowSeconds <= 0 ||
@@ -631,13 +641,41 @@ export class MeasuredOptimizationService {
     return parseNativeResidualMse(output, timing.frames, bitDepth)
   }
 
+  /** Multi-scene grain diagnostics share the completed-output disjoint window planner.
+   * Per-scene P5 is retained rather than incorrectly averaging percentiles. */
+  async assessGrainWindows(binary: string, reference: string, distorted: string, directory: string,
+    durationMs: number, signal?: AbortSignal, av1 = true,
+    positions: readonly number[] = APP_CONFIG.transcoding.samplePositions) {
+    const { windows, windowCoverage } = planDisjointAssessmentWindows(durationMs, positions, 1)
+    const scenes = []
+    for (const window of windows) {
+      signal?.throwIfAborted()
+      scenes.push(await this.compareAv1GrainVmaf(binary, reference, distorted, directory,
+        window.startSeconds, signal, av1, window.durationSeconds))
+    }
+    const frames = scenes.reduce((sum, scene) => sum + scene.frames, 0)
+    const scores = scenes[0].scores.map(({ comparison }) => {
+      const rows = scenes.map(scene => {
+        const score = scene.scores.find(row => row.comparison === comparison)
+        if (!score) throw new Error('Grain diagnostic comparison changed across windows')
+        return { ...score, frames: scene.frames }
+      })
+      return { comparison, vmafMean: rows.reduce((sum, row) => sum + row.vmafMean * row.frames, 0) / frames,
+        worstWindowVmafP5: Math.min(...rows.map(row => row.vmafP5)),
+        cambiMean: rows.reduce((sum, row) => sum + row.cambiMean * row.frames, 0) / frames }
+    })
+    return { evidenceKind: 'multi-scene-grain-vmaf-diagnostic' as const, model: SDR_VMAF_V1_MODEL,
+      structuralFilter: GRAIN_REMOVAL_FILTER, windows: scenes, windowCoverage, sampleCount: scenes.length, frames,
+      scores, acceptanceEvaluated: false as const, matchedGrain: false as const, grainSimilarityEvaluated: false as const }
+  }
+
   /** Research-only grain assessment. Symmetric denoising measures structure;
    * native residuals are separate evidence. Neither certifies perceptual grain fidelity. */
-  async compareAv1GrainVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal, av1 = true) {
-    if (!Number.isFinite(start) || start < 0) throw new Error('Grain assessment requires a non-negative finite sample start')
+  async compareAv1GrainVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal, av1 = true, durationSeconds = 1) {
+    if (!Number.isFinite(start) || start < 0 || !Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new Error('Grain assessment requires a finite non-negative start and positive duration')
     signal?.throwIfAborted()
     requireFfmpegFilters(await this.getFilterListing(binary, signal), ['libvmaf', GRAIN_REMOVAL_FILTER_NAME, 'psnr', 'metadata'])
-    const window = { startSeconds: start, durationSeconds: 1 }
+    const window = { startSeconds: start, durationSeconds }
     const original = await this.inspectWindow(binary, reference, window, signal)
     const denoised = await this.inspectWindow(binary, reference, window, signal, GRAIN_REMOVAL_FILTER)
     const displayedArgs = av1 ? ['-c:v', 'libdav1d', '-export_side_data', '-film_grain'] : []
@@ -757,15 +795,7 @@ export class MeasuredOptimizationService {
       ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []),
     ])
     const positions = request.samplePositions ?? APP_CONFIG.transcoding.samplePositions
-    const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions, sampleDurationSeconds, [])
-    // Avoid overweighting repeated frames on short clips. A single full clip
-    // is a valid alternative only when it is no longer than the requested
-    // aggregate measurement budget; otherwise the caller must supply disjoint
-    // windows. This remains diagnostic, not an independent search holdout.
-    if (!plan.independent && request.durationMs / 1000 > sampleDurationSeconds * positions.length) {
-      throw new Error('Completed-output assessment windows overlap; select disjoint positions')
-    }
-    const windows = plan.independent ? plan.windows : [{ startSeconds: 0, durationSeconds: request.durationMs / 1000 }]
+    const { windows, windowCoverage } = planDisjointAssessmentWindows(request.durationMs, positions, sampleDurationSeconds)
     const vmaf: number[] = [], cambi: number[] = []
     const evidence = []
     let basis: OptimizationMetricBasis | undefined
@@ -798,7 +828,7 @@ export class MeasuredOptimizationService {
       return { evidenceKind: 'completed-output-assessment' as const, metricBasis: basis!, referenceFilter: request.referenceFilter,
         ...summarizeOutputScores(vmaf, cambi), sampleCount: evidence.length, frameCount: vmaf.length, windows: evidence,
         measurementFingerprint: await this.getMeasurementFingerprint(request.signal), acceptanceEvaluated: false as const,
-        publicationQualified: false as const, windowCoverage: plan.independent ? 'disjoint-samples' as const : 'full-short-clip' as const }
+        publicationQualified: false as const, windowCoverage }
     } catch (error) {
       terminationUnconfirmed = error instanceof OptimStreamTerminationError
       throw error

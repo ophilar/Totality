@@ -386,7 +386,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       throw new Error('VMAF calibration requires two absolute local regular video paths')
     }
   }
-  if (!Number.isFinite(start) || start < 0) throw new Error('Calibration start must be a nonnegative number of seconds')
+  if (!(grain && start === 'auto') && (!Number.isFinite(start) || start < 0)) throw new Error('Calibration start must be a nonnegative number of seconds or auto for grain assessment')
   const identities = grain || outputGrainPolicy || hdrGrainRemoval ? await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true }))) : undefined
   const dir = await mkdtemp(path.join(os.tmpdir(), 'totality-vmaf-calibration-'))
   try {
@@ -397,7 +397,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
           arg === '-i' ? ['-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2', '-threads', '1', arg] : [arg])], signal, cwd)
       },
     })
-    const signal = AbortSignal.timeout(outputGrainPolicy || hdrGrainRemoval || grain ? 120_000 : 20_000)
+    const signal = AbortSignal.timeout(grain && start === 'auto' ? 360_000 : outputGrainPolicy || hdrGrainRemoval || grain ? 120_000 : 20_000)
     if (outputGrainPolicy) {
       const analyses = []
       for (const input of [reference, distorted]) {
@@ -426,7 +426,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
         sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
     }
     if (grain) {
-      let av1 = false
+      let av1 = false, sourceDurationMs
       for (const input of new Set([reference, distorted])) {
         const metadata = await readProbeMetadata(measurement, modules.ffprobe, [
           '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2',
@@ -437,8 +437,15 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
           throw new Error('Grain assessment requires a single video stream')
         }
         if (input === distorted) av1 = streams[0].codec_name === 'av1'
+        if (input === reference && start === 'auto') {
+          const analysis = modules.parser.parseFFprobeOutput(input, metadata)
+          if (!analysis.success || !Number.isFinite(analysis.durationMs) || analysis.durationMs <= 0) throw new Error('Automatic grain assessment requires known source duration')
+          sourceDurationMs = analysis.durationMs
+        }
       }
-      const result = await service.compareAv1GrainVmaf(modules.ffmpeg, reference, distorted, dir, start, signal, av1)
+      const result = start === 'auto'
+        ? await service.assessGrainWindows(modules.ffmpeg, reference, distorted, dir, sourceDurationMs, signal, av1)
+        : await service.compareAv1GrainVmaf(modules.ffmpeg, reference, distorted, dir, start, signal, av1)
       const measurementFingerprint = await service.getMeasurementFingerprint(signal)
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Grain assessment input changed during measurement')
