@@ -123,3 +123,12 @@ describe('optimization configuration', () => {
   })
 
 })
+
+it('preserves grain by default and restores an explicit reduction choice without affecting remux', () => {
+  const configuration = createInitialOptimizationConfiguration()
+  expect(optimizationConfigurationToOptions(configuration).grainPolicy).toBeUndefined()
+  const remove = mergeSavedOptimizationConfiguration(configuration, { optimizationMode: 'transcode', grainPolicy: 'remove' })
+  expect(optimizationConfigurationToOptions(remove).grainPolicy).toBe('remove')
+  expect(optimizationConfigurationToOptions({ ...remove, optimizationMode: 'remux_only' }).grainPolicy).toBeUndefined()
+  expect(mergeSavedOptimizationConfiguration(remove, { optimizationMode: 'transcode' }).grainPolicy).toBe('preserve')
+})

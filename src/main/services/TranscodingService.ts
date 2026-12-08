@@ -178,6 +178,8 @@ export interface ShowOptimizationDiscovery {
 }
 
 function getPreflightSamplingProfileKey(episode: MediaItem, options: TranscodeOptions, analysis?: FileAnalysisResult): string | undefined {
+  // Grain content varies within technical cohorts. Qualify each transformed source.
+  if (grainPolicy(options) === 'remove') return undefined
   const video = analysis?.video
   const seasonNumber = episode.season_number
   const codec = video?.codec ?? episode.video_codec
@@ -214,7 +216,6 @@ function getPreflightSamplingProfileKey(episode: MediaItem, options: TranscodeOp
     options.targetCodec,
     options.encoderPolicy,
     options.gpuId ?? null,
-    ...(grainPolicy(options) === 'remove' ? ['remove', grainReferenceFilter(options)] : []),
     options.targetConversion && {
       width: options.targetConversion.width,
       height: options.targetConversion.height,
@@ -1907,6 +1908,8 @@ export class TranscodingService {
     const analysis = await this.getPlanningAnalysis(filePath, reviewedAnalysis)
     if (!analysis.success) throw new Error(`Failed to analyze file: ${analysis.error}`)
     const effectiveOptions: TranscodeOptions = { ...options }
+    assertGrainPolicySource(effectiveOptions, analysis.video)
+    if (grainPolicy(effectiveOptions) === 'remove' && effectiveOptions.optimizationMode === 'smart') effectiveOptions.optimizationMode = 'transcode'
 
     if (effectiveOptions.optimizationMode === 'smart') {
       let itemForAdvice: Partial<MediaItem> | null = null
