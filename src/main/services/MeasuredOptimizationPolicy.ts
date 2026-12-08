@@ -20,7 +20,7 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 24
-export const OPTIMIZATION_SEARCH_VERSION = 39
+export const OPTIMIZATION_SEARCH_VERSION = 40
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -681,6 +681,7 @@ type OptimStreamProbeDecision = {
 
 export type OptimStreamProbeOptions = {
   firstProbe?: boolean
+  reserveSoftwareProbe?: boolean
   maximumOutputBytesPerSecond?: number
   probeWallMs?: ReadonlyMap<string, number>
   warmStarts?: readonly { candidateKey: string; probeWallMs: number }[]
@@ -746,10 +747,17 @@ export async function nextOptimStreamProbeAsync(
   }))
   const observedDeviceKeys = new Set(observations.map(candidateDeviceKey))
   const hardwareDeviceKeys = new Set(catalogue.filter(point => point.gpuId !== undefined).map(candidateDeviceKey))
-  const hardwareSeed = hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
+  // Reserve the final bounded measurement slot for an unobserved verified software
+  // candidate, after hardware has actually been measured. A time-infeasible
+  // software candidate must not prevent an otherwise feasible hardware probe.
+  const reservedSoftware = options.reserveSoftwareProbe && !options.firstProbe &&
+    observations.some(point => point.gpuId !== undefined) &&
+    !observations.some(point => point.gpuId === undefined)
+    ? pending.filter(point => point.gpuId === undefined) : []
+  const hardwareSeed = !reservedSoftware.length && hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
     !attemptedDeviceKeys.has(candidateDeviceKey(point)) && !observedDeviceKeys.has(candidateDeviceKey(point)))
   if (hardwareSeed) return choose('objective-coverage', hardwareSeed)
-  if (hardwareDeviceKeys.size > 1) {
+  if (!reservedSoftware.length && hardwareDeviceKeys.size > 1) {
     const attemptsByDevice = new Map<string, number>()
     for (const key of attempted) {
       const point = catalogue.find(candidate => candidateEncodingKey(candidate) === key)
@@ -775,12 +783,21 @@ export async function nextOptimStreamProbeAsync(
       }
     }
   }
-  const steps = optimStreamObjectiveSteps(catalogue, pending, explored, evidence, options.maximumOutputBytesPerSecond, budget, options.firstProbe)
+  let reservingSoftware = reservedSoftware.length > 0
+  const objective = (choices: CandidateEncodingParameters[]) =>
+    optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
+      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe)
+  let steps = objective(reservingSoftware ? reservedSoftware : pending)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
     if (now >= deadline) return choose('objective-no-time-fit')
     if (step.done) {
       const model = step.value
+      if (!model && reservingSoftware) {
+        reservingSoftware = false
+        steps = objective(pending)
+        continue
+      }
       if (!model && budget) return choose('objective-no-time-fit')
       return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
     }
@@ -825,8 +842,10 @@ export function buildAvailableCandidateLadder(
   const software = devices.filter(device => device.gpuId === undefined)
   const hardware = devices.filter((device): device is { encoder: string; gpuId: string } => device.gpuId !== undefined)
   if (encoderPolicy === 'automatic') {
-    if (hardware.length) return buildCandidateLadder(targetCodec, 'automatic', undefined, hardware, prior)
-    return software.flatMap(device => buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, prior))
+    return [
+      ...(hardware.length ? buildCandidateLadder(targetCodec, 'automatic', undefined, hardware, prior) : []),
+      ...software.flatMap(device => buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, prior)),
+    ]
   }
   if (encoderPolicy === 'software') return software.flatMap(device => buildCandidateLadder(targetCodec, 'software', device.encoder))
   const selectedHardware = hardware.find(device => device.gpuId === selectedGpuId)

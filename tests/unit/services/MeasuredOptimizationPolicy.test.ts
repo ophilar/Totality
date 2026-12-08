@@ -71,6 +71,30 @@ describe('OptimStream search catalogue', () => {
     expect(await run(false)).toEqual(await run(true))
   })
 
+  it('reserves the final bounded live measurement for verified software after a hardware probe', async () => {
+    const gpu: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20, measuredBitDepth: 8 }
+    const secondGpu: CandidateEncodingParameters = { ...gpu, quality: 24 }
+    const software: CandidateEncodingParameters = { encoder: 'x265', preset: 'medium', quality: 20, measuredBitDepth: 8 }
+    const run = async (maximumCandidates: number, catalogue = [gpu, secondGpu, software]) => {
+      const measurements: MeasuredCandidate[] = []
+      const attempted = new Set<string>()
+      const admission = createOptimStreamControlVerification(async () => { throw new Error('Unexpected control probe') }, [], 8, () => undefined)
+      await createOptimizationEngine(Infinity).run({
+        catalogue, measurements, attempted, admission, profile: 'balanced', nativeBitDepth: 8,
+        ordered: false, enforceBudget: true, maximumCandidates, probeWallMs: new Map(),
+        async measure(point) {
+          measurements.push({ ...point, outputBytes: 75, sampledDurationSeconds: 1,
+            encodingDurationMs: 100, vmafMean: 95, vmafP5: 90, cambiMean: 0 })
+        },
+      })
+      expect(admission.liveProbeCount).toBe(maximumCandidates)
+      return measurements
+    }
+    expect((await run(1)).map(point => point.encoder)).toEqual(['nvenc_h265'])
+    expect((await run(2)).map(point => point.encoder)).toEqual(['nvenc_h265', 'x265'])
+    expect((await run(2, [gpu, secondGpu])).map(point => point.encoder)).toEqual(['nvenc_h265', 'nvenc_h265'])
+  })
+
   it('exposes interchangeable lexicographic, adaptive, and constrained Pareto solvers', async () => {
     expect(createOptimizationSolver('lexicographic')).toBeInstanceOf(LexicographicOptimizationSolver)
     expect(createOptimizationSolver('current-adaptive')).toBeInstanceOf(CurrentAdaptiveOptimizationSolver)
@@ -552,10 +576,10 @@ describe('selectMeasuredCandidate', () => {
     expect(eligibleCalibrationSeeds([nvidiaPoint], restored, 'balanced', 'hevc', 100)).toEqual([nvidiaPoint])
   })
 
-  it('plans verified hardware by default and honors explicit device/software overrides', () => {
+  it('plans verified hardware and software in Automatic and honors explicit overrides', () => {
     const devices = [{ encoder: 'x265' }, { encoder: 'nvenc_h265', gpuId: 'nvidia' }, { encoder: 'qsv_h265', gpuId: 'intel' }]
     const set = (rows: CandidateEncodingParameters[]) => [...new Set(rows.map(row => row.encoder))]
-    expect(set(buildAvailableCandidateLadder('hevc', 'automatic', devices))).toEqual(['nvenc_h265', 'qsv_h265'])
+    expect(set(buildAvailableCandidateLadder('hevc', 'automatic', devices))).toEqual(['nvenc_h265', 'qsv_h265', 'x265'])
     expect(set(buildAvailableCandidateLadder('hevc', 'software', devices))).toEqual(['x265'])
     expect(set(buildAvailableCandidateLadder('hevc', 'hardware', devices, 'intel'))).toEqual(['qsv_h265'])
     expect(buildAvailableCandidateLadder('hevc', 'hardware', devices, 'missing')).toEqual([])
