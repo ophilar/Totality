@@ -5,3 +5,8 @@ export function optimStreamSourceIdentity(sourcePath: string, fileStat: BigIntSt
 export function optimStreamMeasurementKey(scope: readonly unknown[]): string
 export function optimStreamCommandFingerprint(command: readonly string[]): string
 export function optimStreamObservationMatches(fingerprint: unknown, command: readonly string[]): boolean
+
+import type { CandidateEncodingParameters } from '../MeasuredOptimizationPolicy'
+export function candidateDeviceKey(candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId'>): string
+export function candidateFamilyKey(candidate: Omit<CandidateEncodingParameters, 'quality'>): string
+export function candidateEncodingKey(candidate: CandidateEncodingParameters): string

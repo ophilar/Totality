@@ -1,5 +1,5 @@
 import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
-import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, optimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, optimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { hashOptimStreamSourceIdentity, optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
@@ -830,4 +830,19 @@ test('real grain diagnostic compares aligned independent noise and self-control 
     assert.deepEqual(readFileSync(encoded), comparison)
     assert.deepEqual(readdirSync(temp).sort(), ['comparison.mkv', 'reference.mkv'])
   } finally { rmSync(temp, { recursive: true, force: true }) }
+})
+
+test('offline candidate identity retains the persisted live tuple format', () => {
+  const baseline = { encoder: 'x265', preset: 'medium', quality: 20 }
+  assert.equal(candidateDeviceKey(baseline), '["x265",null]')
+  assert.equal(candidateFamilyKey(baseline), '["x265",null,"medium"]')
+  assert.equal(candidateEncodingKey(baseline), '["x265",null,"medium",20]')
+  assert.equal(candidateEncodingKey({ ...baseline, gpuId: null }), candidateEncodingKey(baseline))
+  const controlled = { encoder: 'nvenc_h265', gpuId: 'gpu:0', preset: 'p5', quality: 22,
+    measuredRateControlMode: 'nvenc-hevc-constqp', measuredBitDepth: 10, measuredEncoderControl: 'lookahead-off' }
+  assert.deepEqual(JSON.parse(candidateEncodingKey(controlled)),
+    ['nvenc_h265', 'gpu:0', 'p5', 22, 'nvenc-hevc-constqp', 10, 'lookahead-off'])
+  assert.deepEqual(JSON.parse(candidateFamilyKey(controlled)),
+    ['nvenc_h265', 'gpu:0', 'p5', 'nvenc-hevc-constqp', 10, 'lookahead-off'])
+  assert.notEqual(candidateEncodingKey(controlled), candidateEncodingKey({ ...controlled, measuredBitDepth: 8 }))
 })

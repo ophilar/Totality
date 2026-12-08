@@ -4,8 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { solveOptimStreamProbe } from '../src/main/services/OptimStreamObjective.ts'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 
-const coordinateKey = point => JSON.stringify([point.encoder, point.gpuId, point.preset, point.quality,
-  point.measuredBitDepth, point.measuredRateControlMode, point.measuredEncoderControl])
+import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function readForecastEvidence(report, events) {
   const cap = report.maximumOutputBytesPerSecond
@@ -23,7 +22,7 @@ export function readForecastEvidence(report, events) {
       Number.isFinite(point.outputBytes) && point.outputBytes > 0 &&
       Number.isFinite(point.sampledDurationSeconds) && point.sampledDurationSeconds > 0 &&
       Number.isFinite(point.encodingDurationMs) && point.encodingDurationMs > 0)
-  if (new Set(rows.map(({ point }) => coordinateKey(point))).size !== rows.length) throw new Error('Duplicate tuning coordinate in one capture')
+  if (new Set(rows.map(({ point }) => candidateEncodingKey(point))).size !== rows.length) throw new Error('Duplicate tuning coordinate in one capture')
   return { cap, sourceBinding, rows, report, start: starts[0] }
 }
 
@@ -59,7 +58,7 @@ function validateTitleCaptures(captures) {
   const contract = row => JSON.stringify([row.start?.model, row.report.measurementVersion,
     row.report.measurementFingerprint, row.report.hardwareSnapshotFingerprint,
     row.report.grainPolicy, row.report.samplePlan?.sampleDurationSeconds])
-  const catalogueKeys = row => JSON.stringify(row.report.benchmarkCapture?.map(coordinateKey).sort())
+  const catalogueKeys = row => JSON.stringify(row.report.benchmarkCapture?.map(candidateEncodingKey).sort())
   if (!baseline.start?.model || !baseline.report.measurementFingerprint || !baseline.report.hardwareSnapshotFingerprint ||
       !baseline.report.benchmarkCapture?.length || baseline.report.benchmarkCaptureMetric !== 'v1' ||
       captures.some(row => row.sourceBinding !== 'exact' || row.report.benchmarkCaptureMetric !== 'v1' ||
@@ -82,7 +81,7 @@ function validateTitleCaptures(captures) {
       throw new Error('Title capture windows must be disjoint: ' + title)
     }
     if (scenes.some(row => row.rows.length < 2 || row.rows.some(({ point }) =>
-        !row.report.benchmarkCapture.some(candidate => coordinateKey(candidate) === coordinateKey(point))))) {
+        !row.report.benchmarkCapture.some(candidate => candidateEncodingKey(candidate) === candidateEncodingKey(point))))) {
       throw new Error('Each scene needs at least two complete observations from its pinned coordinate set: ' + title)
     }
   }
