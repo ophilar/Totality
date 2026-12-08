@@ -365,14 +365,14 @@ async function cleanMeasurementDirectory(directory) {
   await rmdir(directory)
 }
 
-export async function calibrateLocalVmaf(measurement, modules, reference, distorted, start, hdr = false, grain = false, outputGrainPolicy) {
+export async function calibrateLocalVmaf(measurement, modules, reference, distorted, start, hdr = false, grain = false, outputGrainPolicy, hdrGrainRemoval = false) {
   for (const input of [reference, distorted]) {
     if (!path.isAbsolute(input) || /^[/\\]{2}/.test(input) || !supportedFileExtensions.has(path.extname(input).toLowerCase()) || !(await lstat(input)).isFile()) {
       throw new Error('VMAF calibration requires two absolute local regular video paths')
     }
   }
   if (!Number.isFinite(start) || start < 0) throw new Error('Calibration start must be a nonnegative number of seconds')
-  const identities = grain || outputGrainPolicy ? await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true }))) : undefined
+  const identities = grain || outputGrainPolicy || hdrGrainRemoval ? await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true }))) : undefined
   const dir = await mkdtemp(path.join(os.tmpdir(), 'totality-vmaf-calibration-'))
   try {
     const worker = new measurement.ChildProcessMeasurementRunner()
@@ -382,7 +382,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
           arg === '-i' ? ['-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2', '-threads', '1', arg] : [arg])], signal, cwd)
       },
     })
-    const signal = AbortSignal.timeout(outputGrainPolicy ? 120_000 : 20_000)
+    const signal = AbortSignal.timeout(outputGrainPolicy || hdrGrainRemoval ? 120_000 : 20_000)
     if (outputGrainPolicy) {
       const analyses = []
       for (const input of [reference, distorted]) {
@@ -439,7 +439,11 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
           throw new Error('HDR VMAF calibration requires a single HDR10 video stream and excludes Dolby Vision, HDR10+, and HLG')
         }
       }
-      return await service.measureHdrVmaf(modules.ffmpeg, reference, distorted, dir, start, signal)
+      const result = await service.measureHdrVmaf(modules.ffmpeg, reference, distorted, dir, start, signal, hdrGrainRemoval)
+      if (!hdrGrainRemoval) return result
+      const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
+      if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('HDR grain assessment input changed during measurement')
+      return { ...result, sourceIdentity: optimStreamSourceIdentity(reference, identities[0]), encodedIdentity: optimStreamSourceIdentity(distorted, identities[1]) }
     }
     return await service.compareSdrVmafModels(modules.ffmpeg, reference, distorted, dir, start, signal)
   } finally {
