@@ -846,3 +846,26 @@ test('offline candidate identity retains the persisted live tuple format', () =>
     ['nvenc_h265', 'gpu:0', 'p5', 'nvenc-hevc-constqp', 10, 'lookahead-off'])
   assert.notEqual(candidateEncodingKey(controlled), candidateEncodingKey({ ...controlled, measuredBitDepth: 8 }))
 })
+
+test('real low-resolution SDR measurement does not manufacture a calibrated quality contract', {
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
+}, () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-uncalibrated-'))
+  const source = path.join(temp, 'source.mkv')
+  try {
+    const generated = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      'testsrc2=size=320x240:rate=8,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+      '-t', '4', '-c:v', 'ffv1', '-threads', '1', source], { encoding: 'utf8', timeout: 30_000 })
+    assert.equal(generated.status, 0, generated.stderr)
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))),
+      TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: path.join(temp, 'profile') }
+    const result = runStandalone(['--measure-file', source, '--software', '--codec', 'hevc', '--timeout-seconds', '30'], { env, timeout: 90_000 })
+    assert.ok([0, 2].includes(result.status), result.stderr)
+    const report = JSON.parse(result.stdout)
+    assert.equal(report.scoringEvidence.qualityContract, 'uncalibrated')
+    assert.equal(report.qualityAcceptance.evaluated, false)
+    assert.ok(report.measurements.length > 0)
+    assert.ok(report.measurements.every(row => row.metricBasis?.qualityContract === 'uncalibrated'))
+    assert.equal(report.selected, undefined)
+  } finally { rmSync(temp, { recursive: true, force: true }) }
+})
