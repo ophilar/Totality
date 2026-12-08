@@ -23,7 +23,7 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 31
-export const OPTIMIZATION_SEARCH_VERSION = 45
+export const OPTIMIZATION_SEARCH_VERSION = 46
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -405,6 +405,7 @@ export function countResolvedOptimizationCoordinates(
 /** Activate depth and encoder-control variants only after measuring their encoder/device/preset root. */
 export function activeOptimStreamSearchCatalogue(
   catalogue: CandidateEncodingParameters[], measured: readonly CandidateEncodingParameters[], nativeBitDepth: 8 | 10 | undefined,
+  attempted?: ReadonlySet<string>,
 ): CandidateEncodingParameters[] {
   const familyRoot = (candidate: CandidateEncodingParameters) =>
     JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
@@ -412,8 +413,9 @@ export function activeOptimStreamSearchCatalogue(
     (nativeBitDepth === undefined || candidate.measuredBitDepth === nativeBitDepth))
   if (!hasNativeLane) return catalogue
   const activatedRoots = new Set(measured.map(familyRoot))
+  for (const point of catalogue) if (attempted?.has(candidateEncodingKey(point))) activatedRoots.add(familyRoot(point))
   return catalogue.filter(candidate =>
-    candidate.measuredEncoderControl === undefined && candidate.measuredBitDepth === nativeBitDepth ||
+    candidate.measuredEncoderControl === undefined && (nativeBitDepth !== undefined || candidate.measuredBitDepth === undefined) ||
     activatedRoots.has(familyRoot(candidate)))
 }
 
@@ -476,7 +478,7 @@ export function nextCandidateSearch(
 ): CandidateEncodingParameters[] {
   const presets = [...new Map(domainCatalogue.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
   const evaluation = (candidate: MeasuredCandidate) => evaluateMeasuredCandidates(profile, [candidate])[0]
-  const qualityPasses = (candidate: MeasuredCandidate) => !candidate.incompleteMeasurement && evaluation(candidate).qualityPassed
+  const qualityPasses = (candidate: MeasuredCandidate) => !candidate.incompleteMeasurement && evaluation(candidate)?.qualityPassed === true
   const measuredFamilyKeys = new Set(measuredCandidates.map(candidateFamilyKey))
   for (const candidate of domainCatalogue) {
     if (attempted?.has(candidateEncodingKey(candidate))) measuredFamilyKeys.add(candidateFamilyKey(candidate))
@@ -491,11 +493,29 @@ export function nextCandidateSearch(
   // Repeated observed responses are evidence to spend the next probe elsewhere,
   // not proof that another quality or any unobserved window will behave the same.
   const stalled = new Set(seededPresets.filter(hasStalledResponse).map(candidateFamilyKey))
-  for (const presetCandidate of [
+  const orderedFamilies = [
     ...orderedPresets.filter(needsHardwareSeed),
     ...seededPresets.filter(candidate => !stalled.has(candidateFamilyKey(candidate))),
     ...seededPresets.filter(candidate => stalled.has(candidateFamilyKey(candidate))),
-  ]) {
+  ]
+  if (attempted) {
+    // Cover encoder/device/depth lanes before refining presets or controls.
+    const lane = (point: CandidateEncodingParameters) => JSON.stringify([candidateDeviceKey(point), point.measuredBitDepth])
+    const laneCounts = new Map<string, number>(), familyCounts = new Map<string, number>()
+    for (const point of domainCatalogue) if (attempted.has(candidateEncodingKey(point))) {
+      laneCounts.set(lane(point), (laneCounts.get(lane(point)) ?? 0) + 1)
+      familyCounts.set(candidateFamilyKey(point), (familyCounts.get(candidateFamilyKey(point)) ?? 0) + 1)
+    }
+    const first = attempted.size === 0 && !measuredCandidates.length
+    const hasHardware = orderedFamilies.some(point => point.gpuId !== undefined)
+    orderedFamilies.sort((a, b) =>
+      (first && hasHardware ? Number(a.gpuId === undefined) - Number(b.gpuId === undefined) : 0) ||
+      Number(Boolean(a.measuredEncoderControl || a.measuredRateControlMode)) - Number(Boolean(b.measuredEncoderControl || b.measuredRateControlMode)) ||
+      (laneCounts.get(lane(a)) ?? 0) - (laneCounts.get(lane(b)) ?? 0) ||
+      Number(stalled.has(candidateFamilyKey(a))) - Number(stalled.has(candidateFamilyKey(b))) ||
+      (familyCounts.get(candidateFamilyKey(a)) ?? 0) - (familyCounts.get(candidateFamilyKey(b)) ?? 0))
+  }
+  for (const presetCandidate of orderedFamilies) {
     const familyKey = candidateFamilyKey(presetCandidate)
     const domain = domainCatalogue.filter(candidate => candidateFamilyKey(candidate) === familyKey)
     const measured = measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === familyKey)
@@ -567,7 +587,7 @@ export function nextCandidateSearch(
         if (!tested.has(middle)) next.add(middle)
       }
     }
-    for (let index = 1; index < ordered.length; index += 1) {
+    for (let index = 1; index < gateObservations.length; index += 1) {
       if (passFlags[index] !== passFlags[index - 1]) {
         const midpoint = Math.floor((gateObservations[index].quality + gateObservations[index - 1].quality) / 2)
         if (!tested.has(midpoint)) next.add(midpoint)
@@ -774,19 +794,22 @@ export async function nextOptimStreamProbeAsync(
     throw new Error('OptimStream cannot search using mixed scoring models')
   }
   if (!pending.length) return choose('no-eligible-coordinate')
-  const evidence = observations.filter(isComparableOptimStreamObservation)
-    .map(point => ({ point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)) }))
+  const comparable = observations.filter(isComparableOptimStreamObservation)
+  const structural = comparableStructuralVmaf(comparable)
+  const evidence = comparable.map(point => ({ point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)),
+    rankingP5: structural?.get(point)?.worstSceneP5 }))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
   // Every verified hardware encoder/GPU family gets one real probe before
   // objective refinement can spend the budget inside an already-seeded family.
   // The family key deliberately excludes preset, quality, and controls here.
+  const coverageLane = (point: CandidateEncodingParameters) => JSON.stringify([candidateDeviceKey(point), point.measuredBitDepth])
   const attemptsByDevice = new Map<string, number>()
   for (const point of explored) {
     if (point.gpuId === undefined) continue
-    const key = candidateDeviceKey(point)
+    const key = coverageLane(point)
     attemptsByDevice.set(key, (attemptsByDevice.get(key) ?? 0) + 1)
   }
-  const hardwareDeviceKeys = new Set(catalogue.filter(point => point.gpuId !== undefined).map(candidateDeviceKey))
+  const hardwareDeviceKeys = new Set(catalogue.filter(point => point.gpuId !== undefined).map(coverageLane))
   // Reserve the final bounded measurement slot for an unobserved verified software
   // candidate, after hardware has actually been measured. A time-infeasible
   // software candidate must not prevent an otherwise feasible hardware probe.
@@ -806,7 +829,7 @@ export async function nextOptimStreamProbeAsync(
     }
   }
   const hardwareSeed = !reservedSoftware.length && hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
-    !attemptsByDevice.has(candidateDeviceKey(point)) && !point.measuredEncoderControl && !point.measuredRateControlMode)
+    !attemptsByDevice.has(coverageLane(point)) && !point.measuredEncoderControl && !point.measuredRateControlMode)
   if (hardwareSeed) {
     // Cover each device/encoder once, using the existing middle-of-family seed rule.
     // Do not spend three probes per device repeating the least compressed endpoint.

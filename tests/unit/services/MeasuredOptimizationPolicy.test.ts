@@ -7,7 +7,7 @@ import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimiz
 import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
-  it('activates control and depth lanes only for observed device/preset roots', () => {
+  it('exposes both depth lanes and activates controls only after a root is attempted', () => {
     const native: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu-a', preset: 'p7', quality: 18, measuredBitDepth: 8 }
     const depth: CandidateEncodingParameters = { ...native, measuredBitDepth: 10 }
     const control: CandidateEncodingParameters = { ...native, measuredEncoderControl: 'spatial-aq-on' }
@@ -16,10 +16,11 @@ describe('OptimStream search catalogue', () => {
     const otherPreset: CandidateEncodingParameters = { ...native, preset: 'p4' }
     const otherControl: CandidateEncodingParameters = { ...otherPreset, measuredEncoderControl: 'spatial-aq-on' }
     const catalogue = [native, depth, control, otherDevice, otherDepth, otherPreset, otherControl]
-    expect(activeOptimStreamSearchCatalogue(catalogue, [], 8)).toEqual([native, otherDevice, otherPreset])
-    expect(activeOptimStreamSearchCatalogue(catalogue, [{ ...native, quality: 20 }], 8)).toEqual([native, depth, control, otherDevice, otherPreset])
+    expect(activeOptimStreamSearchCatalogue(catalogue, [], 8)).toEqual([native, depth, otherDevice, otherDepth, otherPreset])
+    expect(activeOptimStreamSearchCatalogue(catalogue, [{ ...native, quality: 20 }], 8)).toEqual([native, depth, control, otherDevice, otherDepth, otherPreset])
     expect(activeOptimStreamSearchCatalogue(catalogue, [depth, otherDevice], 8)).toEqual([native, depth, control, otherDevice, otherDepth, otherPreset])
-    expect(activeOptimStreamSearchCatalogue(catalogue, [], 10)).toEqual([depth, otherDepth])
+    expect(activeOptimStreamSearchCatalogue(catalogue, [], 10)).toEqual([native, depth, otherDevice, otherDepth, otherPreset])
+    expect(activeOptimStreamSearchCatalogue(catalogue, [], 8, new Set([candidateEncodingKey(native)]))).toContain(control)
     expect(activeOptimStreamSearchCatalogue([control], [], 8)).toEqual([control])
     expect(activeOptimStreamSearchCatalogue([{ ...native, measuredBitDepth: undefined }, depth], [], undefined))
       .toEqual([{ ...native, measuredBitDepth: undefined }])
@@ -55,6 +56,25 @@ describe('OptimStream search catalogue', () => {
     expect(await search.nextRound(undefined, context)).toEqual([nvenc])
     attempted.add(candidateEncodingKey(nvenc))
     expect(await search.nextRound(undefined, context)).toEqual([])
+  })
+
+  it('covers distinct encoder and depth lanes before refining and continues past five live probes', async () => {
+    const a = { encoder: 'nvenc_av1', gpuId: 'gpu', preset: 'p7', measuredBitDepth: 8 as const, quality: 18 }
+    const b = { ...a, encoder: 'nvenc_h265', measuredBitDepth: 10 as const }
+    const catalogue = [...Array.from({ length: 7 }, (_, i) => ({ ...a, quality: 18 + i })), b]
+    const attempted = new Set<string>()
+    const solver = createOptimizationSolver('lexicographic')
+    const context = { catalogue, measurements: [], attempted, profile: 'balanced' as const }
+    const first = (await solver.nextProbe(undefined, context))!
+    attempted.add(candidateEncodingKey(first))
+    expect(await solver.nextProbe(undefined, context)).toEqual(b)
+    attempted.add(candidateEncodingKey(b))
+    while (attempted.size < catalogue.length) {
+      const next = await solver.nextProbe(undefined, context)
+      expect(next).toBeDefined()
+      attempted.add(candidateEncodingKey(next!))
+    }
+    expect(await solver.nextProbe(undefined, context)).toBeUndefined()
   })
 
   it('runs the same ordered and adaptive dispatch lifecycle through the production engine', async () => {
