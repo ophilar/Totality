@@ -805,10 +805,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       signal, keyOf: policy.candidateEncodingKey,
       pickWinner: (previous, next) => policy.selectMeasuredCandidate(qualityProfile, [previous, next], maximumOutputBytesPerSecond),
       async measureOne(candidate) {
-          const result = await measureRows([candidate], {
+          const measure = () => measureRows([candidate], {
           positions: auditPlan.positions, durationSeconds: FINALIST_VALIDATION_WINDOW_SECONDS, preparation: auditPreparation, requestSignal: signal, phase: 'audit',
           maximumSampleRate: maximumOutputBytesPerSecond,
-        }).catch(error => {
+        })
+        const result = await (modules.deviceScheduler
+          ? modules.deviceScheduler.run(candidate.gpuId, signal, measure) : measure()).catch(error => {
           if (signal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
           trace?.('probe-end', { phase: 'audit', point: candidate, reason: error.message, outcome: 'candidate-unscored' })
           return undefined
@@ -824,6 +826,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     })
     const search = modules.engine.createOptimizationEngine(deadline)
     await search.run({
+      deviceScheduler: modules.deviceScheduler,
       catalogue, measurements: measured, attempted, admission: probeAdmission,
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
       signal: searchSignal, ordered: Boolean(capture), enforceBudget: true,
@@ -996,6 +999,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
+      executionMode: modules.options.throughputCapture ? 'throughput-capture' : modules.deviceScheduler ? 'parallel-device-search' : 'isolated-search',
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), grainPolicy, ...(referenceFilter ? { referenceFilter } : {}), ...(sourceNoise ? { sourceNoise } : {}), measurementScope,
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint,
@@ -1103,7 +1107,18 @@ export async function measureLocalFolder(policy, measurement, modules, directory
   if (!info.isDirectory()) throw new Error('The folder must be an existing directory, not a link')
   const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
   const results = []
-  const fileLimit = 8
+  // Use the existing folder limit for normal searches. Explicit fixed-plan
+  // throughput runs measure every supported file in the requested batch.
+  const fileLimit = modules.options.throughputCapture ? entries.length : 8
+  const snapshot = modules.options.parallelDevices && !modules.options.software ? (await modules.capabilities()).snapshot : undefined
+  const verifiedGpuIds = snapshot ? [...new Set(
+    (modules.options.codec ? [modules.options.codec] : modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value))
+      .flatMap(codec => modules.eligibility.verifiedOptimizationDevices(codec, snapshot))
+      .flatMap(device => device.gpuId === undefined ? [] : [device.gpuId]))] : []
+  const workerCount = Math.max(1, verifiedGpuIds.length)
+  const batchModules = workerCount > 1 ? { ...modules, deviceScheduler: modules.engine.createOptimizationDeviceScheduler() } : modules
+  const jobs = []
+  const startedAt = performance.now()
   let attempted = 0
   for (const entry of entries) {
     if (!entry.isFile() || !supportedFileExtensions.has(path.extname(entry.name).toLowerCase())) {
@@ -1113,18 +1128,37 @@ export async function measureLocalFolder(policy, measurement, modules, directory
     } else {
       attempted++
       const source = path.join(directory, entry.name)
+      const resultIndex = results.length
+      results.push(null)
+      jobs.push(async () => {
       try {
-        const result = await measureLocalVideo(policy, measurement, modules, source)
+        const result = await measureLocalVideo(policy, measurement, batchModules, source)
         const status = result.decision === 'unsupported-scoring-domain' ? 'unsupported-scoring-domain' :
           result.decision === 'no-comparable-model-observations' ? 'insufficient-evidence' : 'measured'
-        results.push({ name: entry.name, status, result })
+        results[resultIndex] = { name: entry.name, status, result }
       } catch (error) {
         if (error instanceof measurement.OptimStreamTerminationError) throw error
-        results.push({ name: entry.name, status: 'failed', error: error instanceof Error ? error.message.replaceAll(source, '<input>') : 'File measurement failed' })
+        results[resultIndex] = { name: entry.name, status: 'failed', error: error instanceof Error ? error.message.replaceAll(source, '<input>') : 'File measurement failed' }
       }
+      })
     }
   }
-  return { evidenceKind: 'local-folder-samples', fileLimit, attempted, results, hardwareCapabilityQueries: modules.capabilityQueries(), partial: results.some(entry => entry.status === 'failed' || entry.status === 'insufficient-evidence' ||
+  let nextJob = 0
+  let fatal
+  const outcomes = await Promise.allSettled(Array.from({ length: Math.min(workerCount, jobs.length) }, async () => {
+    while (!fatal && nextJob < jobs.length) {
+      try { await jobs[nextJob++]() } catch (error) { fatal = error; throw error }
+    }
+  }))
+  if (fatal) throw fatal
+  if (outcomes.some(row => row.status === 'rejected')) throw new Error('OptimStream batch worker failed')
+  const wallMs = performance.now() - startedAt
+  const measuredCandidates = results.reduce((sum, row) => sum + (row.result?.measurements?.length ?? 0), 0)
+  const reusedCandidates = results.reduce((sum, row) => sum + (row.result?.measurementCache?.reused ?? 0), 0)
+  return { evidenceKind: 'local-folder-samples', fileLimit, attempted, results,
+    execution: { mode: workerCount > 1 ? 'parallel-devices' : 'serial', throughputCapture: Boolean(modules.options.throughputCapture),
+      workerCount, verifiedGpuIds, wallMs, measuredCandidates, reusedCandidates, liveCandidatesPerSecond: (measuredCandidates - reusedCandidates) / Math.max(wallMs / 1000, Number.EPSILON) },
+    hardwareCapabilityQueries: modules.capabilityQueries(), partial: results.some(entry => entry.status === 'failed' || entry.status === 'insufficient-evidence' ||
     (entry.result?.decision !== 'observed-no-qualification' && entry.result?.partial) || entry.result?.finalistValidation?.status === 'insufficient-validation' || entry.reason === 'folder job limit reached') ||
     (attempted > 0 && !results.some(entry => entry.status === 'measured')) }
 }

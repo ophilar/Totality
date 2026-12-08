@@ -211,3 +211,43 @@ it('counts only unique resolved coordinates within the active catalogue', () => 
   expect(countResolvedOptimizationCoordinates(catalogue, [complete, complete, incomplete, playbackRejected, stale], [catalogue[3], catalogue[3], stale])).toBe(3)
   expect(countResolvedOptimizationCoordinates(catalogue, [])).toBe(0)
 })
+
+it('allows distinct physical GPU lanes to overlap, serializes equal ids and runs software exclusively', async () => {
+  const { createOptimizationDeviceScheduler } = await import('@main/services/OptimizationEngine')
+  const scheduler = createOptimizationDeviceScheduler()
+  const active = new Set<string>()
+  const events: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const run = (name: string, gpuId?: string) => scheduler.run(gpuId, undefined, async () => {
+    expect(active.has(gpuId ?? 'cpu')).toBe(false)
+    if (gpuId === undefined) expect(active.size).toBe(0)
+    active.add(gpuId ?? 'cpu')
+    events.push(name)
+    if (name === 'nvenc-1' || name === 'qsv') await gate
+    active.delete(gpuId ?? 'cpu')
+  })
+  const tasks = [run('nvenc-1', 'nvidia'), run('nvenc-2', 'nvidia'), run('qsv', 'intel'), run('cpu')]
+  await Promise.resolve()
+  expect(events).toEqual(['nvenc-1', 'qsv'])
+  release()
+  await Promise.all(tasks)
+  expect(events).toEqual(['nvenc-1', 'qsv', 'nvenc-2', 'cpu'])
+})
+
+it('cancels queued device work without losing the device lane', async () => {
+  const { createOptimizationDeviceScheduler } = await import('@main/services/OptimizationEngine')
+  const scheduler = createOptimizationDeviceScheduler()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const first = scheduler.run('gpu', undefined, () => gate)
+  const controller = new AbortController()
+  const work = vi.fn(async () => 1)
+  const waiting = scheduler.run('gpu', controller.signal, work)
+  controller.abort()
+  await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+  expect(work).not.toHaveBeenCalled()
+  release()
+  await first
+  await expect(scheduler.run('gpu', undefined, work)).resolves.toBe(1)
+})

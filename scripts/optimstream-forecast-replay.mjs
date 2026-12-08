@@ -7,6 +7,9 @@ import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function readForecastEvidence(report, events) {
+  if (report.executionMode === 'throughput-capture' || report.executionMode === 'parallel-device-search') {
+    throw new Error('Throughput evidence cannot train isolated solver forecasts')
+  }
   const cap = report.maximumOutputBytesPerSecond
   if (!(Number.isFinite(cap) && cap > 0)) throw new Error('Positive sampled byte rate ceiling required')
   const starts = events.filter(row => row.event === 'search-start')
