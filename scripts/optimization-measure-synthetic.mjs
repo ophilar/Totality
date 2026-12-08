@@ -653,9 +653,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const checks = []
       try {
         const result = await service.measure({
-          metricMode, referenceFilter,
+          metricMode, referenceFilter, sourceSha256: sourceIdentity.sha256,
           inputPath: sourcePath, outputDirectory: directory, durationMs: analysis.durationMs,
-          outputExtension, sourcePreparation: preparation, signal: requestSignal, onSourcePrepared,
+          outputExtension, sourcePreparation: preparation, signal: requestSignal,
+          onSourcePrepared: async evidence => {
+            trace?.('source-preparation', { phase, identity: evidence.identity, samples: evidence.samples.length })
+            await onSourcePrepared?.(evidence)
+          },
           onProgress: trace && (stage => trace('probe-stage', { phase, point: policy.candidateEncodingKey(rows[0]), stage })),
           allowSdrBitDepthChange: metricBasis?.domain === 'sdr',
           onSampleScored: trace && (sample => {
