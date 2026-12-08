@@ -19,7 +19,7 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 22
-export const OPTIMIZATION_SEARCH_VERSION = 33
+export const OPTIMIZATION_SEARCH_VERSION = 34
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -350,6 +350,8 @@ export interface MeasuredCandidate {
   playbackBlockers?: string[]
   qualityRejectedReason?: string
   incompleteMeasurement?: boolean
+  /** Held-out qualification is separate from the tuning samples used for review. */
+  finalistValidation?: { plan: import('./OptimizationFinalistValidation.mjs').IndependentValidationPlan; measurement: MeasuredCandidate }
   /** Exact observed metric/size response, not encoded-packet identity or proof for unseen windows. */
   sampleResponseFingerprint?: string
   /** Bounded search selects the best tested candidate, not a proven global optimum. */

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { independentValidationPlan, isAbortFrom, createFinalistAudit } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentValidationPlan, isAbortFrom, createFinalistAudit, finalistValidationReserveMs as validationReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, open, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -547,8 +547,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const maximumOutputBytesPerSecond = Number(input.size) * 1000 / analysis.durationMs -
     (output && retainedBytesPerSecond !== undefined ? retainedBytesPerSecond : 0)
   const searchBudgetMs = modules.options.timeoutSeconds === undefined ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : modules.options.timeoutSeconds * 1_000
-  const finalistValidationReserveMs = !capture && searchBudgetMs >= 30_000
-    ? Math.min(60_000, Math.floor(searchBudgetMs * 0.2)) : 0
+  const finalistValidationReserveMs = capture ? 0 : validationReserve(searchBudgetMs)
   let deadline = performance.now() + searchBudgetMs - finalistValidationReserveMs
   signal = AbortSignal.timeout(capture ? searchBudgetMs : 10_000)
   const samplePositions = capture?.positions ?? modules.config.transcoding.samplePositions
@@ -721,7 +720,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const requiresIndependentValidation = !capture && !approvalUnavailable
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
     const auditPlan = requiresIndependentValidation ? independentValidationPlan(
-      measurement, analysis.durationMs, [0.25, 0.65, 0.75], sampleDurationSeconds, tuningEvidence,
+      measurement, analysis.durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, tuningEvidence,
     ) : undefined
     const currentFrontier = () => approvalUnavailable ? [] : policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
@@ -730,28 +729,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       pickWinner: (previous, next) => policy.selectMeasuredCandidate(qualityProfile, [previous, next], maximumOutputBytesPerSecond),
       async measureOne(candidate) {
           const result = await measureRows([candidate], {
-          positions: auditPlan.positions, durationSeconds: sampleDurationSeconds, preparation: auditPreparation, requestSignal: signal, phase: 'audit',
+          positions: auditPlan.positions, durationSeconds: FINALIST_VALIDATION_WINDOW_SECONDS, preparation: auditPreparation, requestSignal: signal, phase: 'audit',
           maximumSampleRate: maximumOutputBytesPerSecond,
         }).catch(error => {
           if (signal.aborted || !(error instanceof measurement.CandidateMeasurementError)) throw error
           trace?.('probe-end', { phase: 'audit', point: candidate, reason: error.message, outcome: 'candidate-unscored' })
           return undefined
         })
-        if (!result) return { status: 'insufficient', reason: 'finalist-could-not-be-measured' }
-        traceScores('audit', candidate, result)
-        if (result.sampledSavingsRejections?.length) return { status: 'rejected', reason: 'sampled-projection-proven-no-savings',
-          sampledSavingsRejection: result.sampledSavingsRejections[0] }
-        const row = result.candidates[0]
-        if (!row || row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length) {
-          return { status: 'insufficient', reason: 'no-comparable-audit-measurement' }
-        }
-        try {
-          policy.selectMeasuredCandidate(qualityProfile, [row], maximumOutputBytesPerSecond)
-          return { status: 'passed', measurement: row }
-        } catch (error) {
-          if (!(error instanceof policy.MeasuredQualityError)) throw error
-          return { status: 'rejected', reason: error.decisionStatus, measurement: row }
-        }
+        if (result) traceScores('audit', candidate, result)
+        return evaluateFinalistMeasurement(policy, qualityProfile, maximumOutputBytesPerSecond, result)
       },
     }) : undefined
     const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {

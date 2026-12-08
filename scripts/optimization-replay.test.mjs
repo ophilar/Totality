@@ -1,6 +1,6 @@
 import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, createFinalistAudit, independentValidationPlan } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { hashOptimStreamSourceIdentity, optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
@@ -548,6 +548,16 @@ test('sample projection prefix proof matches the inclusive source-size ceiling, 
       }
     }
   }
+})
+
+test('shared finalist budget reserves time and classifies only comparable evidence', () => {
+  assert.deepEqual([0, 29999, 30000, 300000, 600000].map(finalistValidationReserveMs), [0, 0, 6000, 60000, 60000])
+  class MeasuredQualityError extends Error { decisionStatus = 'no_positive_savings' }
+  const policy = { MeasuredQualityError, selectMeasuredCandidate: () => { throw new MeasuredQualityError() } }
+  assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, undefined).status, 'insufficient')
+  assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [{ incompleteMeasurement: true }] }).status, 'insufficient')
+  assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [{}] }).reason, 'no_positive_savings')
+  assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [], sampledSavingsRejections: [{}] }).reason, 'sampled-projection-proven-no-savings')
 })
 
 test('finalist and final-output panels must avoid tuning and each other', () => {
