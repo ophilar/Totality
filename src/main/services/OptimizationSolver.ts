@@ -9,6 +9,7 @@ import {
   type OptimStreamProbeOptions,
 } from './MeasuredOptimizationPolicy'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
+import { optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 
 export type OptimizationSolverKind = 'lexicographic' | 'current-adaptive' | 'constrained-pareto' | 'hierarchical-family'
 
@@ -111,5 +112,42 @@ export function createOptimizationSolver(kind: OptimizationSolverKind): Optimiza
     case 'current-adaptive': return new CurrentAdaptiveOptimizationSolver()
     case 'constrained-pareto': return new ConstrainedParetoOptimizationSolver()
     case 'hierarchical-family': return new HierarchicalFamilyOptimizationSolver()
+  }
+}
+
+/** One adaptive proposal and dispatch-budget authority for live optimization. */
+export function createAdaptiveOptimizationSearch(deadline: number) {
+  const solver = createOptimizationSolver('current-adaptive')
+  let noProbeFits = false
+  let dispatchEstimateMs: number | undefined
+  return {
+    get noProbeFits() { return noProbeFits },
+    get dispatchEstimateMs() { return dispatchEstimateMs },
+    async nextRound(
+      signal: AbortSignal | undefined,
+      context: OptimizationSolverContext,
+      explicitFirstProbe?: CandidateEncodingParameters,
+    ): Promise<CandidateEncodingParameters[]> {
+      if (noProbeFits) return []
+      if (explicitFirstProbe && !context.attempted.size) return [explicitFirstProbe]
+      const point = await solver.nextProbe(signal, {
+        ...context,
+        probeOptions: {
+          ...context.probeOptions,
+          timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
+          onDecision: decision => {
+            noProbeFits = decision.reason === 'objective-no-time-fit'
+            dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
+            context.probeOptions?.onDecision?.(decision)
+          },
+        },
+      })
+      return point ? [point] : []
+    },
+    checkDispatch(remainingMs: number) {
+      const reason = optimStreamDispatchBudgetBlock(remainingMs, dispatchEstimateMs)
+      if (reason) noProbeFits = true
+      return reason
+    },
   }
 }

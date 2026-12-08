@@ -62,11 +62,6 @@ export function chooseOptimStreamFirstProbe(policy, catalogue, requested, native
   return point
 }
 
-export async function chooseOptimStreamAdaptiveRound(firstProbe, attempted, adaptive) {
-  const point = firstProbe && !attempted.size ? firstProbe : await adaptive()
-  return point ? [point] : []
-}
-
 async function readProbeMetadata(measurement, binary, args, signal) {
   const { stdout, stderr } = await measurement.runOptimStreamMediaProcess(binary, args, signal)
   if (stderr.trim()) throw new Error(stderr.trim())
@@ -828,12 +823,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       controlPreflight.push(row)
       trace?.('control-preflight', row)
     })
-    let stoppedForProbeBudget = false
-    let dispatchEstimateMs
+    const search = modules.solver.createAdaptiveOptimizationSearch(deadline)
     await measurement.runMeasuredSearchRounds({
       signal: searchSignal,
       nextRound: async () => {
-        if (stoppedForProbeBudget) return []
+        if (search.noProbeFits) return []
         if (capture) {
           const point = catalogue.find(row => !attempted.has(policy.candidateEncodingKey(row)))
           trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size })
@@ -843,28 +837,20 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (explicitFirstProbe && !attempted.size) trace?.('search-choice', {
           reason: 'explicit-first-probe', point: explicitFirstProbe, attempted: 0, remainingMs,
         })
-        const solver = modules.solver.createOptimizationSolver('current-adaptive')
-        const searchCatalogue = activeSearchCatalogue()
-        return chooseOptimStreamAdaptiveRound(explicitFirstProbe, attempted, () => solver.nextProbe(signal, {
-          catalogue: searchCatalogue, measurements: measured, attempted, profile: qualityProfile, maximumOutputBytesPerSecond,
-          probeOptions: { firstProbe: probeAdmission.firstProbe, probeWallMs: probeWallMsByCandidate,
-          timeBudget: { remainingMs }, warmStarts,
-          onDecision: choice => {
-            stoppedForProbeBudget = choice.reason === 'objective-no-time-fit'
-            dispatchEstimateMs = choice.prediction?.probeWallMs ?? choice.expectedProbeMs
-            trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs })
+        return search.nextRound(signal, {
+          catalogue: activeSearchCatalogue(), measurements: measured, attempted, profile: qualityProfile, maximumOutputBytesPerSecond,
+          probeOptions: { firstProbe: probeAdmission.firstProbe, probeWallMs: probeWallMsByCandidate, warmStarts,
+            onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs }),
           },
-          },
-        }))
+        }, explicitFirstProbe)
       },
       async measureRound(rows) {
         const [point] = rows
         const dispatchStartedAt = performance.now()
         const remainingMs = deadline - dispatchStartedAt
-        const dispatchBlock = policy.optimStreamDispatchBudgetBlock(remainingMs, dispatchEstimateMs)
+        const dispatchBlock = search.checkDispatch(remainingMs)
         if (dispatchBlock) {
-          stoppedForProbeBudget = true
-          trace?.('probe-dispatch-blocked', { reason: dispatchBlock, point, remainingMs, dispatchEstimateMs })
+          trace?.('probe-dispatch-blocked', { reason: dispatchBlock, point, remainingMs, dispatchEstimateMs: search.dispatchEstimateMs })
           return
         }
         attempted.add(policy.candidateEncodingKey(point))
@@ -924,7 +910,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const partialSearch = searchTimedOut || resolved.size !== catalogue.length
     const stopping = policy.decideOptimizationStopping({
       catalogueSize: catalogue.length, resolvedCount: resolved.size,
-      searchTimedOut, noProbeFitsRemainingBudget: stoppedForProbeBudget,
+      searchTimedOut, noProbeFitsRemainingBudget: search.noProbeFits,
     })
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason

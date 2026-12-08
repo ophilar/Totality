@@ -36,7 +36,7 @@ import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCa
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
-import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
+import { decideOptimizationStopping } from './OptimizationStoppingDecision'
 import { runMeasuredSearchRounds, CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
@@ -59,7 +59,7 @@ import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREF
 import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
-import { createOptimizationSolver } from './OptimizationSolver'
+import { createAdaptiveOptimizationSearch } from './OptimizationSolver'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
@@ -2631,8 +2631,7 @@ export class TranscodingService {
       const deadline = performance.now() + OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS
       const timeout = searchContext?.calibration ? undefined : AbortSignal.timeout(OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS)
       const searchSignal = signal && timeout ? AbortSignal.any([signal, timeout]) : timeout ?? signal
-      let noProbeFits = false
-      let dispatchEstimateMs: number | undefined
+      const search = createAdaptiveOptimizationSearch(deadline)
       const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
         const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
         return {
@@ -2683,7 +2682,7 @@ export class TranscodingService {
       const admission = probeAdmission = createOptimStreamControlVerification(smoke, previouslyMeasured, measurementDepth, outcome => {
         getLoggingService().info('[TVOptimization]', 'Encoder combination verification', { event: 'candidate-search.combination-preflight', ...outcome })
       })
-      const budgetReached = () => !searchContext?.calibration && (noProbeFits || Boolean(timeout?.aborted) ||
+      const budgetReached = () => !searchContext?.calibration && (search.noProbeFits || Boolean(timeout?.aborted) ||
         performance.now() >= deadline || !admission.hasMeasurementSlot(maximumCandidates) && attempted.size < ladder.length)
       const buildCandidates = (parameters: CandidateEncodingParameters[]) => parameters.map(candidate => {
         const candidateOptions = optionsForCandidate(candidate)
@@ -2692,23 +2691,17 @@ export class TranscodingService {
       })
       const nextCandidates = async () => {
         if (searchContext?.calibration) return ladder.filter(candidate => !attempted.has(candidateEncodingKey(candidate))).slice(0, 1)
-        if (noProbeFits) return []
         if (!admission.hasMeasurementSlot(maximumCandidates)) return []
-        const catalogue = activeSearchCatalogue()
-        const point = await createOptimizationSolver('current-adaptive').nextProbe(searchSignal, {
-          catalogue, measurements: measuredCandidates, attempted, profile: options.qualityProfile!,
+        return search.nextRound(searchSignal, {
+          catalogue: activeSearchCatalogue(), measurements: measuredCandidates, attempted, profile: options.qualityProfile!,
           maximumOutputBytesPerSecond, probeOptions: { firstProbe: admission.firstProbe, probeWallMs, warmStarts,
-            timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
             onDecision: decision => {
-              noProbeFits = decision.reason === 'objective-no-time-fit'
-              dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
               if (decision.prediction) getLoggingService().info('[TVOptimization]',
                 'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
               if (decision.reason === 'objective-warm-start') getLoggingService().info('[TVOptimization]',
                 'Probing a prior winner from compatible media', { event: 'candidate-search.warm-start', point: decision.point })
             } },
         })
-        return point ? [point] : []
       }
       const validateSample = async (samplePath: string): Promise<string[]> => {
         const sample = await getMediaFileAnalyzer().analyzeCompleteFile(samplePath, { scanBitrate: true, detectVolume: false, signal: searchSignal })
@@ -2746,11 +2739,10 @@ export class TranscodingService {
           const candidates = [...round]
           const roundStartedAt = performance.now()
           const remainingMs = deadline - roundStartedAt
-          const dispatchBlock = !searchContext?.calibration && optimStreamDispatchBudgetBlock(remainingMs, dispatchEstimateMs)
+          const dispatchBlock = !searchContext?.calibration && search.checkDispatch(remainingMs)
           if (dispatchBlock) {
-            noProbeFits = true
             getLoggingService().info('[TVOptimization]', 'Candidate dispatch blocked by measurement budget', {
-              event: 'candidate-search.dispatch-blocked', reason: dispatchBlock, remainingMs, dispatchEstimateMs,
+              event: 'candidate-search.dispatch-blocked', reason: dispatchBlock, remainingMs, dispatchEstimateMs: search.dispatchEstimateMs,
             })
             return
           }
@@ -2907,8 +2899,8 @@ export class TranscodingService {
       const stopping = decideOptimizationStopping({
         catalogueSize: ladder.length,
         resolvedCount: ladder.filter(candidate => resolvedCoordinates.has(candidateEncodingKey(candidate))).length,
-        searchTimedOut: budgetReached() && !noProbeFits,
-        noProbeFitsRemainingBudget: noProbeFits,
+        searchTimedOut: budgetReached() && !search.noProbeFits,
+        noProbeFitsRemainingBudget: search.noProbeFits,
       })
       getLoggingService().info('[TVOptimization]', 'Measured candidate search stopping evidence', {
         event: 'candidate-search.stop', ...stopping,
