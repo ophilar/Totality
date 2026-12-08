@@ -780,3 +780,46 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   assert.equal(finite.productionStoppingAuthorized, false)
   assert.throws(() => calibratePinnedForecastBound(captures, ['a', 'a'], .05), /fixed training/)
 })
+
+test('real grain diagnostic compares aligned independent noise and self-control with symmetric denoising', {
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
+}, () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-structural-vmaf-'))
+  const reference = path.join(temp, 'reference.mkv'), encoded = path.join(temp, 'comparison.mkv')
+  try {
+    for (const [file, seed] of [[reference, 42], [encoded, 43]]) {
+      const generated = spawnSync('ffmpeg', ['-v', 'error', '-filter_threads', '1', '-f', 'lavfi', '-i',
+        `testsrc2=size=320x1080:rate=4,noise=alls=12:allf=t+u:all_seed=${seed},setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709`,
+        '-t', '2', '-pix_fmt', 'yuv420p', '-c:v', 'ffv1', '-threads', '1', file], { encoding: 'utf8', timeout: 30_000 })
+      assert.equal(generated.status, 0, generated.stderr)
+    }
+    const original = readFileSync(reference), comparison = readFileSync(encoded)
+    assert.notDeepEqual(original, comparison)
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))),
+      TEMP: temp, TMP: temp, TMPDIR: temp }
+    const measure = output => {
+      const result = runStandalone(['--assess-grain', reference, output, '0'], { env, timeout: 150_000 })
+      assert.equal(result.status, 0, result.stderr)
+      const report = JSON.parse(result.stdout)
+      assert.equal(report.evidenceKind, 'grain-vmaf-diagnostic')
+      assert.equal(report.frames, 4)
+      assert.equal(report.acceptanceEvaluated, false)
+      assert.equal(report.matchedGrain, false)
+      assert.ok(report.measurementFingerprint)
+      assert.deepEqual(report.scores.map(row => row.comparison),
+        ['displayed-vs-original', 'displayed-vs-denoised-reference', 'denoised-vs-denoised'])
+      assert.ok(report.scores.every(row => Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100))
+      assert.ok(report.residualEnergy.sourceRemoved.normalizedRms.y > 0)
+      assert.ok(report.residualEnergy.displayedRemoved.normalizedRms.y > 0)
+      return report
+    }
+    const control = measure(reference)
+    assert.ok(control.scores[0].vmafMean >= 99)
+    assert.ok(control.scores[2].vmafMean >= 99)
+    const noisy = measure(encoded)
+    assert.equal(noisy.residualEnergy.synthesized, undefined)
+    assert.deepEqual(readFileSync(reference), original)
+    assert.deepEqual(readFileSync(encoded), comparison)
+    assert.deepEqual(readdirSync(temp).sort(), ['comparison.mkv', 'reference.mkv'])
+  } finally { rmSync(temp, { recursive: true, force: true }) }
+})
