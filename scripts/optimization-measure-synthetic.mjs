@@ -4,7 +4,7 @@ import { independentValidationPlan, isAbortFrom, createFinalistAudit, finalistVa
 import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function optimStreamReportBinding(report, trace) {
   const complete = record => /^[a-f0-9]{64}$/.test(record?.sourceIdentity?.sha256 ?? '') &&
@@ -633,9 +633,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   try {
     const runner = {
       run(binary, args, requestSignal, cwd) {
-        const singleThread = args.map((arg, index) => args[index - 1] === '-threads' ? '1' : arg)
-        const scopedArgs = singleThread.flatMap(arg => arg === '-i' ? [...localInput, arg] : [arg])
-        return ffmpegRunner.run(binary, ['-filter_threads', '1', '-filter_complex_threads', '1', ...measurement.withSingleThreadX265Pool(scopedArgs)], requestSignal ?? signal, cwd)
+        const scopedArgs = args.flatMap(arg => arg === '-i' ? [...localInput, arg] : [arg])
+        // Only fixed captures retain the isolated single-thread experimental
+        // configuration. Normal CLI and desktop use the same native CPU budget.
+        const executionArgs = capture ? ['-filter_threads', '1', '-filter_complex_threads', '1',
+          ...measurement.withSingleThreadX265Pool(scopedArgs.map((arg, index) => scopedArgs[index - 1] === '-threads' ? '1' : arg))] : scopedArgs
+        return ffmpegRunner.run(binary, executionArgs, requestSignal ?? signal, cwd)
       },
     }
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, runner)
@@ -739,10 +742,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let measurementKey, warmSource
     let warmStarts = []
     const searchWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
-    const measurementScope = optimStreamMeasurementKey([
-      sourceIdentity.sha256, policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint,
-      metricBasis, searchWindows, outputExtension, ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : []),
-    ])
+    const measurementScope = optimStreamMeasurementScope({
+      sourceSha256: sourceIdentity.sha256, measurementVersion: policy.MEASUREMENT_VERSION,
+      capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows: searchWindows,
+      outputExtension, grainPolicy, referenceFilter,
+    })
     // Cached metrics may inform diagnostics only, never approve an output.
     if (!capture && !output && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })

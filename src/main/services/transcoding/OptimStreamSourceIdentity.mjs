@@ -26,6 +26,13 @@ export function optimStreamSourceIdentity(sourcePath, fileStat) {
 export const optimStreamMeasurementKey = scope =>
   createHash('sha256').update(JSON.stringify(['optimstream-measurement-v2', ...scope])).digest('hex')
 
+/** Canonical exact observation scope for desktop and standalone measurement.
+ * The actual candidate command is checked separately on every reuse. */
+export const optimStreamMeasurementScope = ({ sourceSha256, measurementVersion, capabilityFingerprint, measurementFingerprint,
+  metricBasis, windows, outputExtension, grainPolicy, referenceFilter }) =>
+  optimStreamMeasurementKey([sourceSha256, measurementVersion, capabilityFingerprint, measurementFingerprint,
+    metricBasis, windows, outputExtension, ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : [])])
+
 export const optimStreamCommandFingerprint = command =>
   createHash('sha256').update(JSON.stringify(command)).digest('hex')
 
