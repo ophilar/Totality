@@ -248,11 +248,15 @@ export function buildMeasuredCandidateArgs(template: string[], inputPath: string
 
 /** Native showinfo evidence only: an absent printed record does not establish
  * absence of grain parameters on a build that does not print that side data. */
+function signalledAv1GrainFrames(output: string) {
+  return output.split(/\r?\n/).filter(line =>
+    /showinfo/i.test(line) && /side data\s*-\s*film grain parameters:\s*type av1\b/i.test(line)).length
+}
+
 export function inspectGrainShowinfo(output: string, frameLines: readonly string[]): { frameChecksums: string[]; observedAv1GrainSideDataRecords: number } {
   const frameChecksums = frameLines.map(line => line.match(/\bchecksum:([0-9a-f]{8})\b/i)?.[1]?.toUpperCase() ?? '')
   if (frameChecksums.some(checksum => !checksum)) throw new Error('Grain diagnostic requires native decoded-frame checksums')
-  const observedAv1GrainSideDataRecords = output.split(/\r?\n/).filter(line =>
-    /showinfo/i.test(line) && /side data\s*-\s*film grain parameters:\s*type av1\b/i.test(line)).length
+  const observedAv1GrainSideDataRecords = signalledAv1GrainFrames(output)
   if (observedAv1GrainSideDataRecords > frameLines.length) throw new Error('Grain diagnostic returned ambiguous frame side data')
   return { frameChecksums, observedAv1GrainSideDataRecords }
 }
@@ -322,6 +326,7 @@ export interface SampleTimingEvidence {
   colorTransfer?: string
   colorPrimaries?: string
   unsupportedHdrMetadata?: boolean
+  signalledGrainFrames?: number
 }
 
 export interface MeasurementSourcePreparation {
@@ -574,6 +579,7 @@ export class MeasuredOptimizationService {
     if (unstable(colorLines, ['color_range', 'color_space', 'color_primaries', 'color_trc'])) {
       throw new Error('Sample decoded colorimetry changes within one measurement window: ' + filePath)
     }
+    const colourGrainRecords = signalledAv1GrainFrames(output)
     const color = colorLines[0] ?? ''
     const size = first.match(/\bs:\s*(\d+)x(\d+)/)
     const lastDuration = Number(lines[lines.length - 1].match(/\bduration_time:\s*([^\s]+)/)?.[1])
@@ -597,6 +603,7 @@ export class MeasuredOptimizationService {
       colorPrimaries: metadata('color_primaries'),
       colorTransfer: metadata('color_trc'),
       unsupportedHdrMetadata: /side data[^\r\n]*(?:dolby vision|dovi|hdr10\+|smpte.?2094)/i.test(output),
+      ...(colourGrainRecords > 0 && colourGrainRecords <= lines.length ? { signalledGrainFrames: colourGrainRecords } : {}),
       ...(grainDiagnostic ? { grainObservation: inspectGrainShowinfo(output, lines) } : {}),
     }
   }
@@ -1001,7 +1008,7 @@ export class MeasuredOptimizationService {
       sourceSha256: request.sourceSha256,
       measurement: await this.fingerprintBinary(binary, request.signal),
       metricMode: request.metricMode ?? 'automatic',
-      grainDiagnosticVersion: 2,
+      grainDiagnosticVersion: 3,
       durationMs: request.durationMs,
       referenceFilter: request.referenceFilter,
       referenceInputArgs: request.referenceInputArgs,
@@ -1069,6 +1076,7 @@ export class MeasuredOptimizationService {
             width: source.width, height: source.height, pixelFormat: source.pixelFormat, durationMs: request.durationMs,
           }, request.signal, undefined, { startsMs: [window.startSeconds * 1000], primaryVideo: true })
         }
+        if (source.signalledGrainFrames) grainSource.signalledFrames = source.signalledGrainFrames
         grainSources.push(grainSource)
         const sourceControlLogPath = path.join(request.outputDirectory, `source-${index}-self-control.json`)
         ownedPaths.add(sourceControlLogPath)

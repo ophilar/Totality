@@ -139,6 +139,10 @@ function parseTrackMetadata<T>(raw: string | null | undefined, mediaItemId: numb
   }
 }
 
+const LowIndicator = () => (
+  <span className="inline-block w-2 h-2 rounded-full bg-red-500 ml-1.5" title="Below quality threshold" />
+)
+
 export function MediaDetails({ mediaId, onClose, onRescan, onFixMatch, onDismissUpgrade, isMobile = false }: MediaDetailsProps) {
   const [media, setMedia] = useState<MediaWithQuality | null>(null)
   const [versions, setVersions] = useState<MediaVersion[]>([])
@@ -351,10 +355,6 @@ export function MediaDetails({ mediaId, onClose, onRescan, onFixMatch, onDismiss
     const t = thresholds[tier || 'SD'] || DEFAULT_THRESHOLDS['SD']
     return bitrate < t.audio.medium
   }
-
-  const LowIndicator = () => (
-    <span className="inline-block w-2 h-2 rounded-full bg-red-500 ml-1.5" title="Below quality threshold" />
-  )
 
   const getTrackDiagnostic = (track: AudioTrack, tier?: string): { message: string; severity: 'error' | 'warning' } | null => {
     if (isCommentary(track)) return null

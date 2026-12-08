@@ -89,8 +89,7 @@ describe('MediaFileAnalyzer', () => {
   })
 
   describe('isAvailable', () => {
-    it('checks the WinGet Links install path on Windows', () => {
-      if (process.platform !== 'win32') return
+    it.skipIf(process.platform !== 'win32')('checks the WinGet Links install path on Windows', () => {
       const previousLocalAppData = process.env.LOCALAPPDATA
       process.env.LOCALAPPDATA = 'C:/Users/test/AppData/Local'
       try {

@@ -10,12 +10,12 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { randomInt, randomUUID, createHash } from 'node:crypto'
-import { _electron as electron, chromium } from 'playwright'
 import sharp from 'sharp'
 import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, compareBenchmarkSearch, compareBenchmarkApplicability, evaluateBenchmarkOutput, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
 import { startResourceSampler } from './benchmark-resources.mjs'
 import { reclaimBenchmarkInputCopies } from './calibration-benchmark-cleanup.mjs'
 
+const { _electron: electron, chromium } = createRequire(import.meta.url)('playwright')
 const [command, ...args] = process.argv.slice(2)
 const viewportSizes = {
   desktop: { width: 1440, height: 900 },
@@ -166,11 +166,14 @@ async function startApplication(appRoot, profile, disposableRoot) {
     process.stdout.write(message)
   })
   try {
-    await electronApp.firstWindow({ timeout: 20_000 })
-    // Electron opens docked DevTools in development builds. Playwright may
-    // report DevTools as the first page, so select the exact real app URL.
+    // DevTools can register a window before the renderer finishes navigating.
     const appUrl = pathToFileURL(path.join(appRoot, 'dist', 'index.html')).href
-    const page = electronApp.windows().find(window => window.url() === appUrl)
+    const deadline = performance.now() + 20_000
+    let page = electronApp.windows().find(window => window.url() === appUrl)
+    while (!page && performance.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      page = electronApp.windows().find(window => window.url() === appUrl)
+    }
     if (!page) throw new Error('Application window not found at ' + appUrl + '. Windows: ' + electronApp.windows().map(w => w.url()).join(', '))
     page.on('pageerror', error => console.error('[Electron renderer]', error))
     page.on('console', message => {
@@ -355,6 +358,49 @@ async function startDisposableApplication(appRoot, profile, disposableRoot) {
     throw new Error('Electron did not use the disposable profile: ' + instance.userData)
   }
   return instance
+}
+
+/** One real renderer > preload > main > SQLite timeline scenario. */
+async function timelineAcceptance(appRoot, outputDir) {
+  await mkdir(outputDir, { recursive: true })
+  const root = await mkdtemp(path.join(await realpath(outputDir), 'safe-operation-timeline-'))
+  const profile = path.join(root, 'profile')
+  const media = path.join(root, 'media')
+  const episodes = path.join(media, 'TV Shows', 'Midnight Diner', 'Season 01')
+  await mkdir(episodes, { recursive: true })
+  await Promise.all(['home', 'xdg', 'roaming', 'local', 'temp'].map(name => mkdir(path.join(profile, name), { recursive: true })))
+  createMovie(path.join(episodes, 'Midnight Diner - S01E01.mkv'))
+  const { electronApp, page } = await startDisposableApplication(appRoot, profile, root)
+  try {
+    await seedViaRealApplication(page, media, true)
+    await page.reload()
+    await page.getByRole('tab', { name: 'Timelines', exact: true }).click({ timeout: 15_000 })
+    await page.getByRole('heading', { name: 'Franchise Timelines & Playlists' }).waitFor()
+    const recipes = page.getByPlaceholder('Search recipes or franchise...')
+    const recipe = page.getByRole('heading', { name: 'Midnight Diner (Release Order)', exact: true }).first()
+    await recipe.waitFor({ state: 'visible' })
+    await recipes.fill('no guide has this name')
+    await recipe.waitFor({ state: 'hidden' })
+    await recipes.fill('Midnight Diner')
+    await recipe.click()
+    const match = page.getByRole('row').filter({ has: page.getByText('S01E01', { exact: true }) })
+      .filter({ has: page.getByText('Matched', { exact: true }) })
+    const missing = page.getByRole('row').filter({ has: page.getByText('S01E02', { exact: true }) })
+      .filter({ has: page.getByText('Missing in Library', { exact: true }) }).first()
+    const matchedFilter = page.getByRole('button', { name: 'Matched (1)', exact: true })
+    await matchedFilter.click()
+    await page.getByText(/^Local Library Completeness: 1 \//).waitFor({ state: 'visible' })
+    await match.waitFor({ state: 'visible' })
+    await missing.waitFor({ state: 'hidden' })
+    const publish = page.getByRole('button', { name: 'Sync to Plex Playlist', exact: true })
+    assert.equal(await publish.isDisabled(), true, 'A local library must not authorize Plex publication')
+    await page.getByRole('button', { name: /^Missing \(/ }).click()
+    await missing.waitFor({ state: 'visible' })
+    await match.waitFor({ state: 'hidden' })
+    console.log('Timeline acceptance passed: real recipe, local match, filters, and publication guard.')
+  } finally {
+    await electronApp.close()
+  }
 }
 
 async function hashFile(file) {
@@ -948,6 +994,9 @@ try {
     const [appRoot, mediaRoot, outputDir, version, seedDb] = args
     await mkdir(outputDir, { recursive: true })
     await shootApp(path.resolve(appRoot), path.resolve(mediaRoot), path.resolve(outputDir), version, seedDb === '-' ? null : path.resolve(seedDb))
+  } else if (command === 'timeline-acceptance') {
+    requireArgs(2)
+    await timelineAcceptance(path.resolve(args[0]), path.resolve(args[1]))
   } else if (command === 'safe-operation') {
     requireArgs(2)
     await safeOperation(path.resolve(args[0]), path.resolve(args[1]))
@@ -958,7 +1007,7 @@ try {
     requireArgs(1, 2)
     await report(path.resolve(args[0]), args[1])
   } else {
-    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | safe-operation APP_ROOT OUTPUT_DIR | calibration-benchmark APP_ROOT MANIFEST OUTPUT_DIR | report OUTPUT_DIR [BASELINE_VERSION]')
+    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | timeline-acceptance APP_ROOT OUTPUT_DIR | safe-operation APP_ROOT OUTPUT_DIR | calibration-benchmark APP_ROOT MANIFEST OUTPUT_DIR | report OUTPUT_DIR [BASELINE_VERSION]')
   }
 } catch (error) {
   console.error(error)

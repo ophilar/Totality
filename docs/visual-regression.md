@@ -1,10 +1,18 @@
-# Visual regression — upstream baseline versus candidate
+# Visual regression ΓÇö upstream baseline versus candidate
 
 The [visual comparison workflow](../.github/workflows/visual-regression.yml) compares actual Electron applications, using `master` (0.4.4) as the reference and the checked-out candidate branch as the target. It runs on pull requests to any branch when relevant files change and supports manual dispatch.
 
 It installs the application dependencies, builds both applications, creates local media fixtures with FFmpeg, imports them via the real Electron IPC/scanner, and carries the reference SQLite database into the candidate for migration. It captures desktop, tablet and mobile pages through Chromium/Playwright and records screenshot differences and interaction failures.
 
 The HTML report artifact is `totality-visual-comparison` (retained for **3 days**); extract it and open `index.html`. Screenshots are diagnostic: intentional redesigns require review, while missing screenshots, broken navigation, or unsuccessful scans fail validation.
+
+## Timeline acceptance
+
+The candidate-only Timeline scenario opens the real app and scans a generated episode into a disposable profile. It checks recipe search and selection, local completeness, matched/missing filters, and that a local source cannot publish a Plex playlist. It never uses the installed profile or benchmark media.
+
+Install Playwright 1.64.1 into a separate temporary prefix and set `NODE_PATH` to the `node_modules` directory inside that prefix. This preserves the application versions installed by npm ci. After building, run:
+
+    node scripts/visual-regression.mjs timeline-acceptance <checkout> <disposable-output-directory>
 
 ## Local Linux verification
 
@@ -22,7 +30,7 @@ Run from a clean Node 26 checkout on Linux with FFmpeg/FFprobe, a VMAF/CAMBI-cap
 xvfb-run -a node scripts/visual-regression.mjs safe-operation "$PWD" /tmp/totality-acceptance
 ```
 
-The command creates a fresh disposable media library and isolated HOME/XDG profile; never point it at real media. It exercises actual renderer→preload→IPC→main, authorization rejection, capability refresh, same-codec preservation, stream pruning, measured software and every detected verified HEVC GPU encode (copy mode, sample approval, positive savings, output FFprobe, original SHA-256), preflight cancellation and clean restart. It saves JSON evidence and generated outputs under the unique run directory. Unsupported GPU paths are reported explicitly. A failed case exits nonzero and keeps its evidence. Synthetic fixtures are smoke coverage only; Windows/macOS, representative library quality, interruption at every publication phase, replacement/purge and paired calibration benchmarks remain separate acceptance gates. A GPU-unavailable run cannot satisfy hardware acceptance.
+The command creates a fresh disposable media library and isolated HOME/XDG profile; never point it at real media. It exercises actual rendererΓåÆpreloadΓåÆIPCΓåÆmain, authorization rejection, capability refresh, same-codec preservation, stream pruning, measured software and every detected verified HEVC GPU encode (copy mode, sample approval, positive savings, output FFprobe, original SHA-256), preflight cancellation and clean restart. It saves JSON evidence and generated outputs under the unique run directory. Unsupported GPU paths are reported explicitly. A failed case exits nonzero and keeps its evidence. Synthetic fixtures are smoke coverage only; Windows/macOS, representative library quality, interruption at every publication phase, replacement/purge and paired calibration benchmarks remain separate acceptance gates. A GPU-unavailable run cannot satisfy hardware acceptance.
 
 ## Paired calibration benchmark (R7)
 

@@ -5,6 +5,19 @@ export function finalistValidationReserveMs(searchBudgetMs) {
   return searchBudgetMs >= 30_000 ? Math.min(60_000, Math.floor(searchBudgetMs * 0.2)) : 0
 }
 
+/** One search deadline; the finalist reserve is part of it, not extra runtime. */
+export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, parentSignal, enforceTuning = true } = {}) {
+  if (!Number.isSafeInteger(totalMs) || totalMs < 1) throw new RangeError('Optimization time budget must be positive integer milliseconds')
+  const startedAt = performance.now()
+  const reserveMs = reserveFinalist ? finalistValidationReserveMs(totalMs) : 0
+  const tuningMs = totalMs - reserveMs
+  const totalTimeout = AbortSignal.timeout(totalMs)
+  const tuningTimeout = enforceTuning ? reserveMs ? AbortSignal.timeout(tuningMs) : totalTimeout : undefined
+  const combine = timeout => parentSignal && timeout ? AbortSignal.any([parentSignal, timeout]) : timeout ?? parentSignal
+  return { reserveMs, tuningDeadline: startedAt + tuningMs, totalDeadline: startedAt + totalMs, tuningTimeout,
+    searchSignal: combine(tuningTimeout), validationSignal: combine(totalTimeout) }
+}
+
 /** Translate measured evidence using the same acceptance policy as search. */
 export function evaluateFinalistMeasurement(policy, profile, maximumOutputBytesPerSecond, result) {
   if (!result) return { status: 'insufficient', reason: 'finalist-could-not-be-measured' }

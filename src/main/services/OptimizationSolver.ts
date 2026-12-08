@@ -10,7 +10,8 @@ import {
 } from './MeasuredOptimizationPolicy'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-export type OptimizationSolverKind = 'lexicographic' | 'current-adaptive' | 'constrained-pareto' | 'hierarchical-family'
+export const optimizationSolverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family'] as const
+export type OptimizationSolverKind = typeof optimizationSolverKinds[number]
 
 const optimizationFamilyKey = (candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'preset'>) =>
   JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
@@ -34,8 +35,8 @@ export class LexicographicOptimizationSolver implements OptimizationSolver {
   readonly kind = 'lexicographic' as const
 
   async nextProbe(_signal: AbortSignal | undefined, context: OptimizationSolverContext) {
-    return nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile)
-      .find(candidate => !context.attempted.has(candidateEncodingKey(candidate)))
+    return nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
+      undefined, undefined, context.attempted)[0]
   }
 
   selectFinal(context: OptimizationSolverContext) {

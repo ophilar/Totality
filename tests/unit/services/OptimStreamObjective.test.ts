@@ -184,6 +184,18 @@ describe('objective-driven probe deadlines', () => {
     expect(onDecision).not.toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'objective-warm-start' }))
   })
 
+  it('uses a legal warm setting before cold multi-device coverage, whose default is the family midpoint', async () => {
+    const nvenc = { encoder: 'nvenc_h265', gpuId: 'gpu-0', preset: 'p5', quality: 10 }
+    const qsv = { encoder: 'qsv_h265', gpuId: 'gpu-1', preset: 'medium', quality: 6 }
+    const middle = { ...nvenc, quality: 22 }
+    const warm = { ...qsv, quality: 24 }
+    const catalogue = [nvenc, middle, { ...nvenc, quality: 35 }, qsv, warm, { ...qsv, quality: 35 }]
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set())).toEqual(middle)
+    const warmStarts = [{ candidateKey: candidateEncodingKey(warm), probeWallMs: 20 }]
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set(), { warmStarts })).toEqual(warm)
+    expect(await nextOptimStreamProbeAsync(undefined, catalogue, [], new Set([candidateEncodingKey(warm)]), { warmStarts })).toEqual(middle)
+  })
+
   it('starts live probes on GPU even when cached software evidence warms the model', async () => {
     const cached = { encoder: 'x265', preset: 'slow', quality: 18, outputBytes: 80, sampledDurationSeconds: 1,
       encodingDurationMs: 200, vmafMean: 98, vmafP5: 96, cambiMean: 0 }

@@ -1,7 +1,7 @@
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction } from './OptimStreamObjective'
-import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
 
@@ -22,8 +22,8 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-export const MEASUREMENT_VERSION = 30
-export const OPTIMIZATION_SEARCH_VERSION = 42
+export const MEASUREMENT_VERSION = 31
+export const OPTIMIZATION_SEARCH_VERSION = 45
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -313,7 +313,7 @@ export interface CachedMeasurement {
 
 /** Observational grain evidence shares the measured sample's identity and frame domain.
  * A spatial residual does not establish film-grain provenance. */
-export type GrainSourceEvidence = ({ nativeNoise?: SourceNoiseEvidence }) & (
+export type GrainSourceEvidence = ({ nativeNoise?: SourceNoiseEvidence; signalledFrames?: number }) & (
   | { status: 'measured'; sourceRemoved: { frames: number; bitDepth: 8 | 10; normalizedRms: { y: number; u: number; v: number } } }
   | { status: 'unavailable'; reason: 'unsupported-filter' | 'unsupported-reference-transform' | 'unsupported-metric' })
 
@@ -375,7 +375,7 @@ export interface MeasuredCandidate {
   /** Exact observed metric/size response, not encoded-packet identity or proof for unseen windows. */
   sampleResponseFingerprint?: string
   /** Bounded search selects the best tested candidate, not a proven global optimum. */
-  searchSummary?: { measuredCount: number; maximumCandidates: number; budgetReached: boolean }
+  searchSummary?: { measuredCount: number; maximumCandidates: number; budgetReached: boolean; grainRankingBasis?: ReturnType<typeof optimStreamGrainRankingBasis> }
 }
 
 export interface CandidateEncodingParameters {
@@ -455,6 +455,10 @@ export function eligibleCalibrationSeeds(ladder: readonly CandidateEncodingParam
   })
 }
 
+function middleQuality<T>(ordered: readonly T[]): T {
+  return ordered[Math.floor((ordered.length - 1) / 2)]
+}
+
 function hasRepeatedMeasuredResponse(observations: readonly MeasuredCandidate[]): boolean {
   const latest = observations.at(-1)
   return Boolean(latest?.sampleResponseFingerprint && observations.slice(0, -1).some(previous =>
@@ -468,11 +472,15 @@ export function nextCandidateSearch(
   profile: OptimizationQualityProfile,
   maxCandidatesPerPreset = MAX_MEASURED_CANDIDATES_PER_PRESET,
   calibrationPrior?: { entries: readonly OptimizationCalibrationEntry[]; targetCodec: OptimizationVideoCodec; maximumOutputBytesPerSecond: number },
+  attempted?: ReadonlySet<string>,
 ): CandidateEncodingParameters[] {
   const presets = [...new Map(domainCatalogue.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
   const evaluation = (candidate: MeasuredCandidate) => evaluateMeasuredCandidates(profile, [candidate])[0]
   const qualityPasses = (candidate: MeasuredCandidate) => !candidate.incompleteMeasurement && evaluation(candidate).qualityPassed
   const measuredFamilyKeys = new Set(measuredCandidates.map(candidateFamilyKey))
+  for (const candidate of domainCatalogue) {
+    if (attempted?.has(candidateEncodingKey(candidate))) measuredFamilyKeys.add(candidateFamilyKey(candidate))
+  }
   // Seed each verified hardware family before refining one. Preserve order within each tier.
   const encoderKeys = [...new Set(presets.map(candidateDeviceKey))]
   const orderedPresets = encoderKeys.flatMap(key => presets.filter(candidate => candidateDeviceKey(candidate) === key))
@@ -493,16 +501,19 @@ export function nextCandidateSearch(
     const measured = measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === familyKey)
     const qualities = [...new Set(domain.map(candidate => candidate.quality))].sort((a, b) => a - b)
     const tested = new Set(measured.map(candidate => candidate.quality))
-    const untested = (values: number[]) => values.filter(quality => !tested.has(quality)).map(quality => ({ ...presetCandidate, quality }))
-    if (measured.length >= maxCandidatesPerPreset) continue
+    for (const point of domain) {
+      if (attempted?.has(candidateEncodingKey(point))) tested.add(point.quality)
+    }
+    const untested = (values: number[]) => values.filter(quality => !tested.has(quality) && (!attempted || qualities.includes(quality))).map(quality => ({ ...presetCandidate, quality }))
+    if (tested.size >= maxCandidatesPerPreset || (attempted && qualities.every(quality => tested.has(quality)))) continue
     if (presetCandidate.measuredRateControlMode) {
       // Only documented native QPs, with the near-fit observed center first.
       // Seek a stronger setting after a miss, or a cheaper setting after a pass.
       // Untested neighbors remain unknown even when both endpoints fail.
       const strong = qualities[0], weak = qualities[qualities.length - 1]
-      const seed = qualities[Math.floor((qualities.length - 1) / 2)]
+      const seed = middleQuality(qualities)
       const passing = measured.filter(qualityPasses)
-      if (measured.length === 0) return untested([seed])
+      if (measured.length === 0) return untested([seed, ...qualities.slice().reverse()]).slice(0, 1)
       const weakestPassing = passing.length ? Math.max(...passing.map(point => point.quality)) : undefined
       const next = weakestPassing === undefined
         ? untested([strong, ...qualities])
@@ -514,8 +525,8 @@ export function nextCandidateSearch(
       const prior = calibrationPrior
         ? selectCalibrationPrior(calibrationPrior.entries, profile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, presetCandidate, [presetCandidate.preset], qualities)
         : undefined
-      const middle = qualities[Math.floor((qualities.length - 1) / 2)]
-      return untested([prior?.quality ?? middle])
+      const middle = middleQuality(qualities)
+      return untested([prior?.quality ?? middle, ...qualities.slice().reverse()]).slice(0, 1)
     }
     const ordered = [...measured].sort((a, b) => a.quality - b.quality)
     const gateObservations = ordered.filter(candidate => !candidate.incompleteMeasurement || candidate.qualityRejectedReason)
@@ -539,18 +550,20 @@ export function nextCandidateSearch(
       // configured families. The strong endpoint may fail without ruling out
       // untested interior settings; spend remaining probes near the strong end first.
       const strongerRegion = widestGap(measured[0].quality)
-      if (strongerRegion !== undefined) return untested([strongerRegion])
+      const strongProbe = strongerRegion === undefined ? undefined : untested([strongerRegion])[0]
+      if (strongProbe) return [strongProbe]
     }
     if (contradictory) {
       const midpoint = widestGap()
-      if (midpoint !== undefined) return untested([midpoint])
+      const contradictoryProbe = midpoint === undefined ? undefined : untested([midpoint])[0]
+      if (contradictoryProbe) return [contradictoryProbe]
     }
     const next = new Set<number>()
     if (measured.length === 1) {
       const direction = qualityPasses(measured[0]) ? qualities[qualities.length - 1] : qualities[0]
       if (!tested.has(direction)) next.add(direction)
       else {
-        const middle = qualities[Math.floor((qualities.length - 1) / 2)]
+        const middle = middleQuality(qualities)
         if (!tested.has(middle)) next.add(middle)
       }
     }
@@ -560,11 +573,17 @@ export function nextCandidateSearch(
         if (!tested.has(midpoint)) next.add(midpoint)
       }
     }
-    if (next.size) return untested([...next].sort((a, b) => a - b)).slice(0, maxCandidatesPerPreset - measured.length)
+    const refinement = untested([...next].sort((a, b) => a - b)).slice(0, maxCandidatesPerPreset - tested.size)
+    if (refinement.length) return refinement
     const endpoint = untested([qualities[0], qualities[qualities.length - 1]])[0]
     if (endpoint) return [endpoint]
     const midpoint = widestGap()
-    if (midpoint !== undefined) return untested([midpoint])
+    const midpointProbe = midpoint === undefined ? undefined : untested([midpoint])[0]
+    if (midpointProbe) return [midpointProbe]
+    if (attempted) {
+      const remaining = untested(qualities)
+      if (remaining.length) return [remaining[0]]
+    }
   }
   return []
 }
@@ -775,19 +794,6 @@ export async function nextOptimStreamProbeAsync(
     observations.some(point => point.gpuId !== undefined) &&
     !observations.some(point => point.gpuId === undefined)
     ? pending.filter(point => point.gpuId === undefined) : []
-  const hardwareSeed = !reservedSoftware.length && hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
-    !attemptsByDevice.has(candidateDeviceKey(point)))
-  if (hardwareSeed) return choose('objective-coverage', hardwareSeed)
-  if (!reservedSoftware.length && hardwareDeviceKeys.size > 1) {
-    const explorationTarget = 3
-    const familyToExplore = [...hardwareDeviceKeys]
-      .filter(key => (attemptsByDevice.get(key) ?? 0) < explorationTarget)
-      .sort((left, right) => (attemptsByDevice.get(left) ?? 0) - (attemptsByDevice.get(right) ?? 0) || left.localeCompare(right))[0]
-    const familyPoint = familyToExplore && pending.filter(point => point.gpuId !== undefined && candidateDeviceKey(point) === familyToExplore)
-      .sort((left, right) => Number(Boolean(left.measuredEncoderControl)) - Number(Boolean(right.measuredEncoderControl)) ||
-        Number(Boolean(left.measuredRateControlMode)) - Number(Boolean(right.measuredRateControlMode)) || left.quality - right.quality)[0]
-    if (familyPoint) return choose('objective-coverage', familyPoint)
-  }
   if ((options.firstProbe ?? explored.length === 0) && !evidence.some(({ point }) => point.gpuId !== undefined) && options.warmStarts?.length) {
     const legalHardware = new Map(pending.filter(point => point.gpuId !== undefined)
       .map(point => [candidateEncodingKey(point), point]))
@@ -798,6 +804,16 @@ export async function nextOptimStreamProbeAsync(
         return choose('objective-warm-start', point, { expectedProbeMs: seed.probeWallMs })
       }
     }
+  }
+  const hardwareSeed = !reservedSoftware.length && hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
+    !attemptsByDevice.has(candidateDeviceKey(point)) && !point.measuredEncoderControl && !point.measuredRateControlMode)
+  if (hardwareSeed) {
+    // Cover each device/encoder once, using the existing middle-of-family seed rule.
+    // Do not spend three probes per device repeating the least compressed endpoint.
+    const familyKey = candidateFamilyKey(hardwareSeed)
+    const family = pending.filter(point => candidateFamilyKey(point) === familyKey)
+      .sort((left, right) => left.quality - right.quality)
+    return choose('objective-coverage', middleQuality(family))
   }
   let reservingSoftware = reservedSoftware.length > 0
   const objective = (choices: CandidateEncodingParameters[]) =>
@@ -975,6 +991,48 @@ function compareMeasuredCandidateQualityThenSize(left: MeasuredCandidate, right:
   return right.vmafP5 - left.vmafP5 || right.vmafMean - left.vmafMean || bytes || effort || (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0)
 }
 
+function structuralVmafForRanking(row: MeasuredCandidate) {
+  const windows = row.grainDiagnostics
+  if (row.incompleteMeasurement || row.metricBasis?.model !== SDR_VMAF_V1_MODEL || row.metricBasis.qualityContract !== 'calibrated' || !windows?.length) return
+  let frames = 0, mean = 0, worstSceneP5 = 100
+  const plan: number[][] = []
+  for (const [index, window] of windows.entries()) {
+    if (!window || window.sampleIndex !== index || !('structural' in window) || !window.structural || !(window.source?.signalledFrames &&
+        Number.isSafeInteger(window.source.signalledFrames) && window.source.signalledFrames > 0)) return
+    const { structural } = window
+    if (!Number.isSafeInteger(structural.frames) || structural.frames < window.source.signalledFrames ||
+        structural.frames !== window.source.sourceRemoved?.frames ||
+        ![structural.vmafMean, structural.vmafP5].every(v => Number.isFinite(v) && v >= 0 && v <= 100)) return
+    plan.push([structural.frames, window.source.signalledFrames])
+    frames += structural.frames
+    mean += structural.frames * structural.vmafMean
+    worstSceneP5 = Math.min(worstSceneP5, structural.vmafP5)
+  }
+  return { worstSceneP5, mean: mean / frames, plan: JSON.stringify(plan) }
+}
+
+function comparableStructuralVmaf(rows: readonly MeasuredCandidate[]) {
+  const scores = rows.map(structuralVmafForRanking)
+  const [first] = scores
+  return first && scores.every(score => score?.plan === first.plan)
+    ? new Map(rows.map((row, index) => [row, scores[index]!])) : undefined
+}
+
+export function optimStreamGrainRankingBasis(rows: readonly MeasuredCandidate[]) {
+  return comparableStructuralVmaf(rows)
+    ? { mode: 'symmetric-filtered', reason: 'native-grain-signalled-in-all-windows', percentile: 'worst-window-p5' } as const
+    : { mode: 'primary-reference', reason: 'no-comparable-native-grain-evidence' } as const
+}
+
+function measuredCandidateOrder(rows: readonly MeasuredCandidate[]) {
+  const filtered = comparableStructuralVmaf(rows)
+  return (left: MeasuredCandidate, right: MeasuredCandidate) => {
+    const a = filtered?.get(left), b = filtered?.get(right)
+    return (a && b ? b.worstSceneP5 - a.worstSceneP5 || b.mean - a.mean : 0) ||
+      compareMeasuredCandidateQualityThenSize(left, right)
+  }
+}
+
 function measuredBytesPerSecond(row: MeasuredCandidate): number {
   return row.outputBytes / row.sampledDurationSeconds
 }
@@ -985,16 +1043,21 @@ function measuredEncodeMillisecondsPerSecond(row: MeasuredCandidate): number | u
 }
 
 function measuredTradeoffFrontier(rows: readonly MeasuredCandidate[], includeBanding = false): MeasuredCandidate[] {
+  const filtered = comparableStructuralVmaf(rows)
   const metrics = rows.map(row => ({
-    row, size: measuredBytesPerSecond(row), time: measuredEncodeMillisecondsPerSecond(row),
+    row, size: measuredBytesPerSecond(row), time: measuredEncodeMillisecondsPerSecond(row), structural: filtered?.get(row),
   }))
   return metrics.filter(candidate => !metrics.some(other => other !== candidate &&
     other.size <= candidate.size &&
     other.row.vmafMean >= candidate.row.vmafMean && other.row.vmafP5 >= candidate.row.vmafP5 &&
+    (!candidate.structural || other.structural && other.structural.mean >= candidate.structural.mean &&
+      other.structural.worstSceneP5 >= candidate.structural.worstSceneP5) &&
     (!includeBanding || other.row.cambiMean <= candidate.row.cambiMean) &&
     (candidate.time === undefined || other.time !== undefined && other.time <= candidate.time) &&
     (other.size < candidate.size || other.row.vmafMean > candidate.row.vmafMean || other.row.vmafP5 > candidate.row.vmafP5 ||
       includeBanding && other.row.cambiMean < candidate.row.cambiMean ||
+      candidate.structural && other.structural && (other.structural.mean > candidate.structural.mean ||
+        other.structural.worstSceneP5 > candidate.structural.worstSceneP5) ||
       other.time !== undefined && candidate.time !== undefined && other.time < candidate.time)
   )).map(({ row }) => row)
 }
@@ -1020,8 +1083,8 @@ function inBudgetOptimStreamObservations(
 export function bestInBudgetOptimStreamObservation(
   candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond: number | undefined,
 ): MeasuredCandidate | undefined {
-  return inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
-    .sort(compareMeasuredCandidateQualityThenSize)[0]
+  const eligible = inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
+  return eligible.sort(measuredCandidateOrder(eligible))[0]
 }
 
 /** Discard a point only if another is at least as good on all measured axes and better on one. */
@@ -1030,7 +1093,7 @@ export function inBudgetOptimStreamTradeoffs(
 ): MeasuredCandidate[] {
   const timed = inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
     .filter(row => measuredEncodeMillisecondsPerSecond(row) !== undefined)
-  return measuredTradeoffFrontier(timed).sort(compareMeasuredCandidateQualityThenSize)
+  return measuredTradeoffFrontier(timed).sort(measuredCandidateOrder(timed))
 }
 
 export function selectMeasuredCandidate(
@@ -1053,7 +1116,7 @@ export function selectMeasuredCandidate(
   }
   const eligible = comparable.filter(candidate =>
     maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond)
-  const selected = measuredTradeoffFrontier(eligible, true).sort(compareMeasuredCandidateQualityThenSize)[0]
+  const selected = rankedMeasuredFrontier(eligible)[0]
   if (!selected) {
     throw new MeasuredQualityError(
       `No complete, calibrated measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`,
@@ -1063,15 +1126,30 @@ export function selectMeasuredCandidate(
   return selected
 }
 
+function eligibleMeasuredFinalists(candidates: MeasuredCandidate[], maximumOutputBytesPerSecond?: number): MeasuredCandidate[] {
+  if (candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) return []
+  return candidates.filter(candidate => isComparableOptimStreamObservation(candidate) &&
+    (maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond))
+}
+
+function rankedMeasuredFrontier(eligible: MeasuredCandidate[]): MeasuredCandidate[] {
+  return measuredTradeoffFrontier(eligible, true).sort(measuredCandidateOrder(eligible))
+}
+
 export function getNonDominatedMeasuredCandidates(
   _profile: OptimizationQualityProfile,
   candidates: MeasuredCandidate[],
   maximumOutputBytesPerSecond?: number,
 ): MeasuredCandidate[] {
-  if (candidates.some(candidate => candidate.metricBasis && candidate.metricBasis.qualityContract === 'uncalibrated')) return []
-  const eligible = candidates.filter(candidate => isComparableOptimStreamObservation(candidate) &&
-    (maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond))
-  return measuredTradeoffFrontier(eligible, true).sort(compareMeasuredCandidateQualityThenSize)
+  return rankedMeasuredFrontier(eligibleMeasuredFinalists(candidates, maximumOutputBytesPerSecond))
+}
+
+/** A tuning-frontier rejection does not rule out eligible observations on independent windows. */
+export function rankAlternativeMeasuredFinalists(candidates: MeasuredCandidate[], maximumOutputBytesPerSecond?: number): MeasuredCandidate[] {
+  const eligible = eligibleMeasuredFinalists(candidates, maximumOutputBytesPerSecond)
+  const frontier = rankedMeasuredFrontier(eligible)
+  const keys = new Set(frontier.map(candidateEncodingKey))
+  return [...frontier, ...eligible.filter(candidate => !keys.has(candidateEncodingKey(candidate))).sort(measuredCandidateOrder(eligible))]
 }
 
 function qualityChoiceCandidate(candidate: MeasuredCandidate) {

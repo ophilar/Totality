@@ -263,11 +263,14 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([8, 
       grainPolicy: 'remove' }
     const args = TranscodeCommandFactory.buildCommandTemplate('Intel', options, source, '.mkv')
     const surface = depth === 8 ? 'nv12' : 'p010le'
+    const upload = process.platform === 'win32' ? 'hwupload,hwmap=derive_device=qsv' : 'hwupload=extra_hw_frames=64'
+    expect(args[args.indexOf('-init_hw_device') + 1]).toBe(process.platform === 'win32'
+      ? 'd3d11va=selected:0' : 'qsv=selected:hw,child_device=/dev/dri/renderD128')
     expect(args).not.toContain('-hwaccel')
     expect(args[args.indexOf('-filter_hw_device') + 1]).toBe('selected')
-    expect(args[args.indexOf('-vf') + 1]).toBe(`${GRAIN_REMOVAL_FILTER},format=${surface},hwupload=extra_hw_frames=64,format=qsv`)
+    expect(args[args.indexOf('-vf') + 1]).toBe(`${GRAIN_REMOVAL_FILTER},format=${surface},${upload},format=qsv`)
     const sample = buildMeasuredCandidateArgs(args, path.resolve('source.mkv'), path.resolve('sample.mkv'), { startSeconds: 0, durationSeconds: 1 })
-    expect(sample[sample.indexOf('-vf') + 1]).toBe(`trim=duration=1,setpts=PTS-STARTPTS,${GRAIN_REMOVAL_FILTER},format=${surface},hwupload=extra_hw_frames=64,format=qsv`)
+    expect(sample[sample.indexOf('-vf') + 1]).toBe(`trim=duration=1,setpts=PTS-STARTPTS,${GRAIN_REMOVAL_FILTER},format=${surface},${upload},format=qsv`)
     const preserved = TranscodeCommandFactory.buildCommandTemplate('Intel', { ...options, grainPolicy: 'preserve' }, source, '.mkv')
     expect(preserved).toContain('-hwaccel')
     expect(preserved[ preserved.indexOf('-vf') + 1 ]).not.toContain(GRAIN_REMOVAL_FILTER)

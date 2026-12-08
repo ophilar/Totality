@@ -1,10 +1,8 @@
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { independentValidationPlan, isAbortFrom, createFinalistAudit, finalistValidationReserveMs as validationReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
+import { independentValidationPlan, isAbortFrom, createFinalistAudit, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { link, lstat, mkdtemp, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function optimStreamReportBinding(report, trace) {
   const complete = record => /^[a-f0-9]{64}$/.test(record?.sourceIdentity?.sha256 ?? '') &&
@@ -17,27 +15,6 @@ export function optimStreamReportBinding(report, trace) {
   return 'exact'
 }
 
-/** Only explicit research captures pay the full content-read cost. */
-export async function hashBenchmarkSourceContent(sourcePath, expected, signal) {
-  const before = expected ?? await lstat(sourcePath, { bigint: true })
-  if (!sameOptimStreamSourceStat(before, await lstat(sourcePath, { bigint: true }))) {
-    throw new Error('Capture source changed before content hashing')
-  }
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(sourcePath, { signal })) hash.update(chunk)
-  if (!sameOptimStreamSourceStat(before, await lstat(sourcePath, { bigint: true }))) {
-    throw new Error('Capture source changed during content hashing')
-  }
-  return hash.digest('hex')
-}
-
-export async function hashOptimStreamSourceIdentity(sourcePath, expected) {
-  const before = expected ?? await lstat(sourcePath, { bigint: true })
-  if (!before.isFile()) throw new Error('OptimStream source identity requires a regular file')
-  const current = await lstat(sourcePath, { bigint: true })
-  if (!sameOptimStreamSourceStat(before, current)) throw new Error('Source changed before identity capture')
-  return optimStreamSourceIdentity(sourcePath, before)
-}
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
 export function resolveBenchmarkCapturePoints(policy, catalogue, points, nativeBitDepth) {
@@ -273,7 +250,7 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
     ] : ['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12']
     await run('ffmpeg', ['-v', 'error', ...inputArgs, '-t', '4', '-c:v', 'ffv1', '-threads', '1', inputPath])
     const durationMs = 4000, samplePositions = [0.25, 0.75], sampleDurationSeconds = 1
-    const sourceSha256 = createHash('sha256').update(await readFile(inputPath)).digest('hex')
+    const { sha256: sourceSha256 } = await hashOptimStreamSourceIdentity(inputPath, undefined, signal)
     const qualityProfile = 'balanced'
     const maximumOutputBytesPerSecond = (await stat(inputPath)).size / 4
     const ladder = policy.buildCandidateLadder('hevc', 'software')
@@ -419,7 +396,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Completed-output assessment input changed during measurement')
       return { ...result, grainPolicy: outputGrainPolicy,
-        sourceIdentity: optimStreamSourceIdentity(reference, identities[0]), encodedIdentity: optimStreamSourceIdentity(distorted, identities[1]),
+        sourceIdentity: await hashOptimStreamSourceIdentity(reference, identities[0], signal), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal),
         sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
     }
     if (grain) {
@@ -446,7 +423,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       const measurementFingerprint = await service.getMeasurementFingerprint(signal)
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Grain assessment input changed during measurement')
-      return { ...result, measurementFingerprint, sourceIdentity: optimStreamSourceIdentity(reference, identities[0]), encodedIdentity: optimStreamSourceIdentity(distorted, identities[1]),
+      return { ...result, measurementFingerprint, sourceIdentity: await hashOptimStreamSourceIdentity(reference, identities[0], signal), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal),
         sourceBytes: Number(identities[0].size), encodedBytes: Number(identities[1].size) }
     }
     if (hdr) {
@@ -466,7 +443,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       if (!hdrGrainRemoval) return result
       const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
       if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('HDR grain assessment input changed during measurement')
-      return { ...result, sourceIdentity: optimStreamSourceIdentity(reference, identities[0]), encodedIdentity: optimStreamSourceIdentity(distorted, identities[1]) }
+      return { ...result, sourceIdentity: await hashOptimStreamSourceIdentity(reference, identities[0], signal), encodedIdentity: await hashOptimStreamSourceIdentity(distorted, identities[1], signal) }
     }
     return await service.compareSdrVmafModels(modules.ffmpeg, reference, distorted, dir, start, signal)
   } finally {
@@ -504,8 +481,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   })
   if (!input.isFile()) throw new Error('The input must be an existing regular file, not a link or directory')
   const sourceUnchanged = async () => sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true }))
-  trace?.('preflight', { stage: 'source-identity' })
-  const sourceIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
   const output = modules.options.encodeTo
   const outputExtension = output ? path.extname(output).toLowerCase() : '.mkv'
   if (output) {
@@ -516,6 +491,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const existing = await lstat(output).catch(error => { if (error.code !== 'ENOENT') throw error })
     if (existing) throw new Error('Output already exists; refusing to overwrite')
   }
+  trace?.('preflight', { stage: 'source-identity' })
+  const sourceIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
   let signal = AbortSignal.timeout(10_000)
   const formats = 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
   const localInput = ['-protocol_whitelist', 'file', '-format_whitelist', formats]
@@ -619,12 +596,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const maximumOutputBytesPerSecond = Number(input.size) * 1000 / analysis.durationMs -
     (output && retainedBytesPerSecond !== undefined ? retainedBytesPerSecond : 0)
   const searchBudgetMs = modules.options.timeoutSeconds === undefined ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : modules.options.timeoutSeconds * 1_000
+  const captureBudget = capture ? createOptimizationTimeBudget(searchBudgetMs, { reserveFinalist: false }) : undefined
+  signal = captureBudget?.validationSignal ?? AbortSignal.timeout(10_000)
   const contentSha256 = capture && !legacyCapture
-    ? await hashBenchmarkSourceContent(sourcePath, input, AbortSignal.timeout(searchBudgetMs))
+    ? sourceIdentity.sha256
     : undefined
-  const finalistValidationReserveMs = capture ? 0 : validationReserve(searchBudgetMs)
-  let deadline = performance.now() + searchBudgetMs - finalistValidationReserveMs
-  signal = AbortSignal.timeout(capture ? searchBudgetMs : 10_000)
   const samplePositions = capture?.positions ?? modules.config.transcoding.samplePositions
   const sampleDurationSeconds = capture?.durationSeconds ?? modules.config.transcoding.searchSampleDurationSeconds
   const sourcePreparation = { samples: [] }
@@ -767,7 +743,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const attempted = new Set()
     const probeFailures = []
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
-    if (measurementKey && !explicitFirstProbe) {
+    if (measurementKey && !explicitFirstProbe && !modules.options.solverKind) {
       const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
       const observations = await modules.observationStore.read(measurementKey).catch(error => {
         throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
@@ -798,12 +774,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length })
     }
     if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
-    let searchSignal = signal
-    if (!capture) {
-      deadline = performance.now() + searchBudgetMs - finalistValidationReserveMs
-      searchSignal = AbortSignal.timeout(Math.max(1, searchBudgetMs - finalistValidationReserveMs))
-      signal = AbortSignal.timeout(searchBudgetMs)
-    }
+    else if (modules.options.solverKind) trace?.('measurement-cache', { readsSkipped: 'isolated-solver-comparison' })
+    const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs)
+    const { tuningDeadline: deadline, reserveMs: finalistValidationReserveMs, searchSignal } = budget
+    signal = budget.validationSignal
     const startedAt = performance.now()
     trace?.('search-start', { searchBudgetMs, finalistValidationReserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
@@ -838,7 +812,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       controlPreflight.push(row)
       trace?.('control-preflight', row)
     })
-    const search = modules.engine.createOptimizationEngine(deadline)
+    const search = modules.engine.createOptimizationEngine(deadline, modules.options.solverKind)
     await search.run({
       deviceScheduler: modules.deviceScheduler,
       catalogue, measurements: measured, attempted, admission: probeAdmission,
@@ -896,7 +870,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       searchTimedOut = true
     })
     // Cached observations and a tuning deadline may leave a qualified frontier without a live search round.
-    if (audit) await audit.visit(currentFrontier())
+    if (audit && !approvalUnavailable) await audit.visit(policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond))
     const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections)
     searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= deadline
     const partialSearch = searchTimedOut || resolvedCount !== catalogue.length
@@ -1033,6 +1007,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       maximumOutputBytesPerSecond,
       ...(sampledSavingsRejections.length ? { sampledSavingsRejections } : {}),
       observedFrontier,
+      grainRankingBasis: policy.optimStreamGrainRankingBasis(approvalUnavailable ? [] : policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond)),
       bestInBudgetSample,
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
       ...(auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),
@@ -1050,6 +1025,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       }),
       algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs, probeFailures, measurementCache,
+      ...(capture ? {} : { solverKind: search.solverKind }),
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
       sampledSavingsPruning: !capture && !approvalUnavailable && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {

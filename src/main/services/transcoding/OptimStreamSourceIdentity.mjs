@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import path from 'node:path'
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
 
 const sourceStatFields = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']
 
@@ -14,17 +15,24 @@ export function sameOptimStreamSourceStat(a, b) {
   return b?.isFile?.() === true && sourceStatFields.every(field => a[field] === b[field])
 }
 
-export function optimStreamSourceIdentity(sourcePath, fileStat) {
-  requireSourceStat(fileStat)
-  const absolute = path.resolve(sourcePath)
-  const normalized = process.platform === 'win32' ? absolute.toLowerCase() : absolute
-  const identity = [normalized, ...sourceStatFields.map(field => String(fileStat[field]))]
-  return { sha256: createHash('sha256').update(JSON.stringify(identity)).digest('hex'), bytes: String(fileStat.size) }
+export async function sha256File(filePath, signal) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(filePath, { signal })) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+/** Content identity for exact measurement reuse; stat only guards the read. */
+export async function hashOptimStreamSourceIdentity(sourcePath, expected, signal) {
+  const before = await stat(sourcePath, { bigint: true })
+  if (!sameOptimStreamSourceStat(expected ?? before, before)) throw new Error('Source changed before content hashing')
+  const sha256 = await sha256File(sourcePath, signal)
+  if (!sameOptimStreamSourceStat(before, await stat(sourcePath, { bigint: true }))) throw new Error('Source changed during content hashing')
+  return { sha256, bytes: String(before.size) }
 }
 
 // Search order and other available candidates are not measurement inputs.
 export const optimStreamMeasurementKey = scope =>
-  createHash('sha256').update(JSON.stringify(['optimstream-measurement-v2', ...scope])).digest('hex')
+  createHash('sha256').update(JSON.stringify(['optimstream-measurement-v3-content', ...scope])).digest('hex')
 
 /** Canonical exact observation scope for desktop and standalone measurement.
  * The actual candidate command is checked separately on every reuse. */

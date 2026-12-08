@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
 import { applyMeasuredEncoderControl } from '@main/services/transcoding/OptimizationEncoderPolicy'
-import { summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
+import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
-import { createOptimizationSolver, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
+import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
@@ -25,22 +25,35 @@ describe('OptimStream search catalogue', () => {
       .toEqual([{ ...native, measuredBitDepth: undefined }])
   })
 
-  it('honors an explicit first probe and delegates subsequent choices to the live adaptive solver', async () => {
+  it.each(optimizationSolverKinds)('honors an explicit first probe and delegates subsequent choices to the live %s solver', async solverKind => {
     const first: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20 }
     const second = { ...first, quality: 24 }
     const catalogue = [first, second]
     const attempted = new Set<string>()
     const measurements: MeasuredCandidate[] = []
     const context = { catalogue, measurements, attempted, profile: 'balanced' as const }
-    const search = createOptimizationEngine(Infinity)
+    const search = createOptimizationEngine(Infinity, solverKind)
     expect(await search.nextRound(undefined, context, second)).toEqual([second])
     attempted.add(candidateEncodingKey(second))
     measurements.push({ ...second, outputBytes: 75, sampledDurationSeconds: 1,
       encodingDurationMs: 100, vmafMean: 95, vmafP5: 90, cambiMean: 0 })
-    const expected = await createOptimizationSolver('current-adaptive').nextProbe(undefined, context)
+    const expected = await createOptimizationSolver(solverKind).nextProbe(undefined, context)
     expect(await search.nextRound(undefined, context, second)).toEqual(expected ? [expected] : [])
     expect(search.checkDispatch(0)).toBe('deadline')
     expect(search.noProbeFits).toBe(true)
+    expect(await search.nextRound(undefined, context)).toEqual([])
+  })
+
+  it('continues Lexicographic search after a size-rejected hardware seed with no score', async () => {
+    const qsv = { encoder: 'qsv_h265', gpuId: 'intel', preset: 'medium', quality: 16 }
+    const nvenc = { encoder: 'nvenc_h265', gpuId: 'nvidia', preset: 'p4', quality: 10 }
+    const search = createOptimizationEngine(Infinity, 'lexicographic')
+    const attempted = new Set<string>()
+    const context = { catalogue: [qsv, nvenc], measurements: [], attempted, profile: 'balanced' as const }
+    expect(await search.nextRound(undefined, context)).toEqual([qsv])
+    attempted.add(candidateEncodingKey(qsv))
+    expect(await search.nextRound(undefined, context)).toEqual([nvenc])
+    attempted.add(candidateEncodingKey(nvenc))
     expect(await search.nextRound(undefined, context)).toEqual([])
   })
 
@@ -456,6 +469,34 @@ describe('selectMeasuredCandidate', () => {
       .toEqual([higherFidelity, smaller])
   })
 
+  it('uses symmetric VMAF only for comparable native source grain and keeps raw rejection', () => {
+    const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+      qualityContract: 'calibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
+    const window = (vmafP5: number, signalledFrames: number) => ({
+      sampleIndex: 0,
+      source: { status: 'measured' as const, signalledFrames, sourceRemoved: { frames: 24, bitDepth: 8 as const,
+        normalizedRms: { y: .01, u: .005, v: .005 } } },
+      structural: { frames: 24, vmafP5, vmafMean: vmafP5, cambiMean: 0 },
+      acceptanceEvaluated: false as const,
+    })
+    const raw = candidate({ metricBasis: basis, quality: 20, vmafP5: 97, grainDiagnostics: [window(92, 2)] })
+    const filtered = candidate({ metricBasis: basis, quality: 22, vmafP5: 94, grainDiagnostics: [window(96, 2)] })
+    const ambiguous = { ...filtered, grainDiagnostics: [window(96, 0)] }
+    expect(optimStreamGrainRankingBasis([raw, filtered]).mode).toBe('symmetric-filtered')
+    expect(selectMeasuredCandidate('balanced', [raw, filtered])).toBe(filtered)
+    expect(optimStreamGrainRankingBasis([raw, ambiguous]).mode).toBe('primary-reference')
+    expect(selectMeasuredCandidate('balanced', [raw, ambiguous])).toBe(raw)
+    expect(selectMeasuredCandidate('balanced', [raw, { ...filtered, qualityRejectedReason: 'Raw reference rejected' }])).toBe(raw)
+  })
+
+  it('keeps a dominated but eligible tuning point available for independent finalist audit', () => {
+    const front = candidate({ quality: 20, outputBytes: 70, vmafMean: 98, vmafP5: 95, encodingDurationMs: 100 })
+    const alternate = candidate({ quality: 22, outputBytes: 80, vmafMean: 96, vmafP5: 93, encodingDurationMs: 200 })
+    const oversized = candidate({ quality: 10, outputBytes: 100, vmafMean: 99, vmafP5: 98, encodingDurationMs: 100 })
+    expect(getNonDominatedMeasuredCandidates('balanced', [alternate, oversized, front], 3)).toEqual([front])
+    expect(rankAlternativeMeasuredFinalists([alternate, oversized, front], 3)).toEqual([front, alternate])
+  })
+
   it('starts at the configured middle quality, then expands to endpoints and refines the selected profile boundary', () => {
     const domain: CandidateEncodingParameters[] = [18, 22, 26].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
     expect(nextCandidateSearch(domain, [], 'balanced')).toEqual([domain[1]])
@@ -629,7 +670,7 @@ describe('selectMeasuredCandidate', () => {
 
   it.each([
     ['qsv_h265', 6],
-    ['nvenc_h265', 10],
+    ['nvenc_h265', 1],
   ] as const)('tests a stronger HEVC setting for %s when the first sample misses quality', (encoder, strongestQuality) => {
     const domain = buildCandidateLadder('hevc', 'automatic', undefined, [{ encoder, gpuId: 'device' }])
     const [initial] = nextCandidateSearch(domain, [], 'balanced')
