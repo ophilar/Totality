@@ -5,11 +5,12 @@ import { isMeasuredSoftwareEncoder, isNativeGrainControl, optimStreamUsesNvenc }
 export const GRAIN_POLICIES = ['preserve', 'remove'] as const
 export type GrainPolicy = typeof GRAIN_POLICIES[number]
 
-/** Spatial-only upstream FFT Wiener filter. The initial strength is explicit,
+/** Spatial-only upstream wavelet soft-threshold denoiser. The strength is explicit,
  * fixed across candidate and reference, and independent of seek history.
  * It is a creative transform, not an estimate of source noise or a guarantee
  * that every grain particle has been removed. */
-export const GRAIN_REMOVAL_FILTER = 'fftdnoiz=sigma=3:prev=0:next=0'
+export const GRAIN_REMOVAL_FILTER_NAME = 'vaguedenoiser'
+export const GRAIN_REMOVAL_FILTER = `${GRAIN_REMOVAL_FILTER_NAME}=threshold=4:method=soft:nsteps=4`
 
 export function grainPolicy(options: Pick<TranscodeOptions, 'grainPolicy'>): GrainPolicy {
   return options.grainPolicy ?? 'preserve'

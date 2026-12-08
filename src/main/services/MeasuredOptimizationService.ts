@@ -16,6 +16,7 @@ import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MO
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
+import { GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 export { CandidateMeasurementError }
 
 export interface MeasurementProcessRunner {
@@ -606,7 +607,7 @@ export class MeasuredOptimizationService {
       throw new Error('Unscored savings-proof observations cannot populate a scored sample cache')
     }
     const filterListing = await this.getFilterListing(binary, request.signal)
-    const requiredFilters = ['libvmaf', ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []), ...(request.referenceFilter?.includes('fftdnoiz') ? ['fftdnoiz'] : [])]
+    const requiredFilters = ['libvmaf', ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []), ...(request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : [])]
     requireFfmpegFilters(filterListing, requiredFilters)
     request.signal?.throwIfAborted()
     const samplePositions = request.samplePositions ?? APP_CONFIG.transcoding.samplePositions
