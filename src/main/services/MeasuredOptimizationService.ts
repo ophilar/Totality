@@ -225,6 +225,8 @@ export interface SampleTimingEvidence {
 }
 
 export interface MeasurementSourcePreparation {
+  /** Exact source, executable, reference transform and sampling-plan identity. */
+  identity?: string
   metricBasis?: OptimizationMetricBasis
   samples: Array<{
     source: SampleTimingEvidence & { durationSeconds: number }
@@ -232,6 +234,13 @@ export interface MeasurementSourcePreparation {
     sourceSelfVmaf: number
     sourceCambiMean: number
   }>
+}
+
+export function matchesMeasurementSourcePreparation(
+  preparation: MeasurementSourcePreparation | undefined, identity: string | undefined, windowCount: number, legacyAudit: boolean,
+): preparation is MeasurementSourcePreparation & { metricBasis: OptimizationMetricBasis } {
+  return Boolean(identity && preparation?.identity === identity && preparation.samples.length === windowCount &&
+    preparation.metricBasis && (preparation.metricBasis.qualityContract === 'legacy-audit') === legacyAudit)
 }
 
 export function verifyQsvQualityMode(diagnostics: string, expectedQuality: number): void {
@@ -493,6 +502,7 @@ export class MeasuredOptimizationService {
     referenceInputArgs: string[] = [],
     metric: { model: typeof VMAF_MODEL_VERSION | typeof SDR_VMAF_V1_MODEL_VERSION | typeof HDR_VMAF_MODEL_VERSION; preprocessing?: 'format=yuv420p10le'; scaling?: string; threads?: 1 } = { model: VMAF_MODEL_VERSION },
     distortedInputArgs: readonly string[] = [],
+    distortedFilter?: string,
   ): Promise<{ vmafScores: number[]; cambiScores: number[] }> {
     // Native libvmaf is constrained by Windows MAX_PATH even for a relative
     // name in the final cache directory. Score in an exclusively owned short
@@ -511,7 +521,7 @@ export class MeasuredOptimizationService {
     const hdrModel = metric.model === HDR_VMAF_MODEL_VERSION
     // Native HDR model owns its PQ-aware CAMBI feature; do not add an SDR one.
     const cambiFeature = hdrModel ? '' : ':feature=name=cambi'
-    const graph = `[0:v]${prefix}${scaling}${normalize}${limit}settb=AVTB,setpts=N[d];[1:v]${prefix}${referenceFilter ? `${referenceFilter},` : ''}${scaling}${normalize}${limit}settb=AVTB,setpts=N[r];[d][r]libvmaf=model=version=${metric.model}${threads}:shortest=1:repeatlast=0${cambiFeature}:log_fmt=json:log_path='${escapedPath}'`
+    const graph = `[0:v]${prefix}${distortedFilter ? `${distortedFilter},` : ''}${scaling}${normalize}${limit}settb=AVTB,setpts=N[d];[1:v]${prefix}${referenceFilter ? `${referenceFilter},` : ''}${scaling}${normalize}${limit}settb=AVTB,setpts=N[r];[d][r]libvmaf=model=version=${metric.model}${threads}:shortest=1:repeatlast=0${cambiFeature}:log_fmt=json:log_path='${escapedPath}'`
     let terminationUnconfirmed = false
     try {
       if (process.platform === 'win32' && metricLogPath.length >= 260) throw new Error('FFmpeg metric log requires a shorter Windows temporary directory')
@@ -761,7 +771,7 @@ export class MeasuredOptimizationService {
     const length = windows[0].durationSeconds
     const starts = windows.map(window => window.startSeconds)
     await fs.mkdir(request.outputDirectory, { recursive: true })
-    const sourcePreparationKey = request.sourceSha256 && JSON.stringify({
+    const sourcePreparationKey = request.sourceSha256 && createHash('sha256').update(JSON.stringify({
       sourceSha256: request.sourceSha256,
       measurement: await this.fingerprintBinary(binary, request.signal),
       metricMode: request.metricMode ?? 'automatic',
@@ -770,7 +780,7 @@ export class MeasuredOptimizationService {
       referenceInputArgs: request.referenceInputArgs,
       samplePositions,
       sampleDurationSeconds: request.sampleDurationSeconds ?? APP_CONFIG.transcoding.sampleDurationSeconds,
-    })
+    })).digest('hex')
     const sourceSamples: Awaited<ReturnType<MeasuredOptimizationService['inspectWindow']>>[] = []
     const referenceSamples: Awaited<ReturnType<MeasuredOptimizationService['inspectWindow']>>[] = []
     const sdrV1Diagnostics: NonNullable<MeasuredSampleResult['sdrV1Diagnostics']> = []
@@ -783,11 +793,12 @@ export class MeasuredOptimizationService {
     let cleanupFailure: Error | undefined
     try {
       const preparationStartedAt = performance.now()
-      const providedSourcePreparation = Boolean(request.sourcePreparation?.samples.length)
-      const cachedSourcePreparation = request.sourcePreparation?.samples.length
+      const providedSourcePreparation = matchesMeasurementSourcePreparation(request.sourcePreparation, sourcePreparationKey, windows.length, legacyAudit)
+      const cachedSourcePreparation = providedSourcePreparation
         ? request.sourcePreparation
         : sourcePreparationKey ? this.sourcePreparations.get(sourcePreparationKey) : undefined
-      const compatiblePreparation = cachedSourcePreparation?.samples.length && cachedSourcePreparation.metricBasis && (cachedSourcePreparation.metricBasis.qualityContract === 'legacy-audit') === legacyAudit ? cachedSourcePreparation : undefined
+      const compatiblePreparation = matchesMeasurementSourcePreparation(cachedSourcePreparation, sourcePreparationKey, windows.length, legacyAudit)
+        ? cachedSourcePreparation : undefined
       const reusedSources = Boolean(compatiblePreparation)
       if (compatiblePreparation) {
         for (const sample of compatiblePreparation.samples) {
@@ -812,13 +823,20 @@ export class MeasuredOptimizationService {
         referenceSamples.push(reference)
         const sourceControlLogPath = path.join(request.outputDirectory, `source-${index}-self-control.json`)
         ownedPaths.add(sourceControlLogPath)
-        const control = await this.measureFrameMetrics(binary, request.inputPath, request.inputPath, sourceControlLogPath, source.frames, window, request.signal, undefined, start, undefined, [], scorerForBasis(metricBasis!))
+        // Explicit reduction measures the intended reference against itself,
+        // rather than mixing an original-grain CAMBI baseline with a denoised target.
+        const controlFilter = request.referenceFilter === GRAIN_REMOVAL_FILTER ? request.referenceFilter : undefined
+        const controlInputArgs = controlFilter ? request.referenceInputArgs ?? [] : []
+        const control = await this.measureFrameMetrics(binary, request.inputPath, request.inputPath, sourceControlLogPath,
+          reference.frames, window, request.signal, undefined, start, controlFilter, controlInputArgs,
+          controlFilter ? fullWindowScorer(metricBasis!, reference) : scorerForBasis(metricBasis!), controlInputArgs, controlFilter)
         sourceSelfVmafs.push(control.vmafScores.reduce((sum, score) => sum + score, 0) / control.vmafScores.length)
         sourceCambiMeans.push(control.cambiScores.reduce((sum, score) => sum + score, 0) / control.cambiScores.length)
         this.environment.log?.debug('[MeasuredOptimization]', 'Source sample control', { sampleIndex: index, window, source: sampleTimingSummary(source), reference: sampleTimingSummary(reference), selfVmaf: sourceSelfVmafs[index], cambiMean: sourceCambiMeans[index] })
         await fs.unlink(sourceControlLogPath)
       }
       if (request.sourcePreparation) {
+        request.sourcePreparation.identity = sourcePreparationKey
         request.sourcePreparation.metricBasis = metricBasis
         request.sourcePreparation.samples = sourceSamples.map((source, index) => ({
           source,
@@ -828,7 +846,7 @@ export class MeasuredOptimizationService {
         }))
         if (sourcePreparationKey) {
           this.sourcePreparations.delete(sourcePreparationKey)
-          this.sourcePreparations.set(sourcePreparationKey, request.sourcePreparation)
+          this.sourcePreparations.set(sourcePreparationKey, structuredClone(request.sourcePreparation))
           if (this.sourcePreparations.size > MeasuredOptimizationService.MAX_SOURCE_PREPARATIONS) {
             this.sourcePreparations.delete(this.sourcePreparations.keys().next().value!)
           }
@@ -841,7 +859,7 @@ export class MeasuredOptimizationService {
       const plannedSampleDurationSeconds = sourceSamples.length === windows.length &&
         sourceSamples.every(sample => Number.isFinite(sample.durationSeconds) && sample.durationSeconds > 0)
         ? sourceSamples.reduce((total, sample) => total + sample.durationSeconds, 0) : Number.NaN
-      const measuredSamples = (request.previouslyMeasuredSamples ?? []).filter(sample => sample.metricBasis?.model === metricBasis?.model)
+      const measuredSamples = (providedSourcePreparation ? request.previouslyMeasuredSamples ?? [] : []).filter(sample => sample.metricBasis?.model === metricBasis?.model)
       for (const candidate of request.candidates) {
         const candidateSamples: MeasuredCandidateSample[] = []
         const playbackBlockers = new Set<string>()
