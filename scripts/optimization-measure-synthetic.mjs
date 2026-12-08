@@ -721,7 +721,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
           },
         })
-        if (metricBasis && ['model', 'domain', 'vmafMaximum', 'qualityContract'].some(field => result.metricBasis?.[field] !== metricBasis[field])) {
+        if (metricBasis && !policy.sameOptimizationMetricContract(metricBasis, result.metricBasis)) {
           throw new Error('Decoded sample measurement basis differs from the expected scoring route')
         }
         return result
@@ -773,7 +773,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const key = policy.candidateEncodingKey(candidate)
         const point = byKey.get(key)
         if (!point || attempted.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
-          ['model', 'domain', 'vmafMaximum', 'qualityContract'].some(field => candidate.metricBasis?.[field] !== metricBasis[field])) continue
+          !policy.sameOptimizationMetricContract(metricBasis, candidate.metricBasis)) continue
         measured.push({ ...candidate, playbackBlockers: [] })
         attempted.add(key)
         probeWallMsByCandidate.set(key, probeWallMs)

@@ -16,7 +16,7 @@ import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
-export { isOptimizationMetricBasis } from './OptimizationMetricBasis'
+export { isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricBasis'
 export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'

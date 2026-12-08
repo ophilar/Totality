@@ -6,6 +6,7 @@ import path from 'node:path'
 import { candidateEncodingKey, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
+import { isOptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
  * run-local implementation details and must never become a cache identity. */
@@ -66,14 +67,6 @@ function assertIdentity(identity: string): void {
   if (!SHA256.test(identity)) throw new Error('OptimStream observation identity must be a lowercase SHA-256 digest')
 }
 
-function validMetricBasis(value: unknown): boolean {
-  if (value === undefined) return true
-  if (!value || typeof value !== 'object') return false
-  const basis = value as Record<string, unknown>
-  return isString(basis.model) && isString(basis.domain) && isFinitePositive(basis.vmafMaximum) &&
-    isString(basis.qualityContract)
-}
-
 function validateCandidate(value: unknown): value is CachedOptimStreamCandidate {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const candidate = value as Record<string, unknown>
@@ -83,9 +76,9 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
       (candidate.gpuId !== undefined && !isString(candidate.gpuId)) ||
       !isString(candidate.preset) || !candidate.preset || !Number.isFinite(candidate.quality) ||
       !isFinitePositive(candidate.outputBytes) || !isFinitePositive(candidate.sampledDurationSeconds) ||
-      !isFiniteNonnegative(candidate.vmafMean) || candidate.vmafMean > 100 ||
-      !isFiniteNonnegative(candidate.vmafP5) || candidate.vmafP5 > 100 ||
-      !isFiniteNonnegative(candidate.cambiMean) || !validMetricBasis(candidate.metricBasis)) return false
+      !isFiniteNonnegative(candidate.vmafMean) || candidate.vmafMean > VMAF_SCORE_MAXIMUM ||
+      !isFiniteNonnegative(candidate.vmafP5) || candidate.vmafP5 > VMAF_SCORE_MAXIMUM ||
+      !isFiniteNonnegative(candidate.cambiMean) || (candidate.metricBasis !== undefined && !isOptimizationMetricBasis(candidate.metricBasis))) return false
   if (candidate.measuredBitDepth !== undefined && candidate.measuredBitDepth !== 8 && candidate.measuredBitDepth !== 10) return false
   if (candidate.measuredRateControlMode !== undefined && candidate.measuredRateControlMode !== 'nvenc-hevc-constqp') return false
   if (candidate.measuredEncoderControl !== undefined) {
@@ -93,7 +86,7 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
     try { parseMeasuredEncoderControl(candidate.measuredEncoderControl, candidate.encoder) } catch { return false }
   }
   if (candidate.encodingDurationMs !== undefined && !isFiniteNonnegative(candidate.encodingDurationMs)) return false
-  if (candidate.sourceSelfVmaf !== undefined && (!isFiniteNonnegative(candidate.sourceSelfVmaf) || candidate.sourceSelfVmaf > 100)) return false
+  if (candidate.sourceSelfVmaf !== undefined && (!isFiniteNonnegative(candidate.sourceSelfVmaf) || candidate.sourceSelfVmaf > VMAF_SCORE_MAXIMUM)) return false
   if (candidate.sourceCambiMean !== undefined && !isFiniteNonnegative(candidate.sourceCambiMean)) return false
   if (candidate.playbackBlockers !== undefined && (!Array.isArray(candidate.playbackBlockers) || candidate.playbackBlockers.length !== 0)) return false
   if (candidate.qualityRejectedReason !== undefined || candidate.incompleteMeasurement !== false) return false
