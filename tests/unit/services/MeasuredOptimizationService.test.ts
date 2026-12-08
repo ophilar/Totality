@@ -333,7 +333,7 @@ it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance
     expect(result.scores.at(-1)?.comparison).toBe('denoised-vs-denoised')
     expect(score.mock.calls[3][13]).toBe(GRAIN_REMOVAL_FILTER)
     expect(inspect.mock.calls[4][4]).toBe(GRAIN_REMOVAL_FILTER)
-    expect(result.residualEnergy.synthesized.normalizedRms).toEqual({ y: 2 / 255, u: 0, v: 1 / 255 })
+    expect(result.residualEnergy.synthesized?.normalizedRms).toEqual({ y: 2 / 255, u: 0, v: 1 / 255 })
     expect(run).toHaveBeenCalledTimes(4)
     expect(run.mock.calls[1][1]).toContain('-noauto_conversion_filters')
     expect(run.mock.calls[1][1]).toContain('[0:v]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[a];[1:v]trim=duration=1,settb=AVTB,setpts=N,format=pix_fmts=yuv420p[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1')
