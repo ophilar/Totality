@@ -750,16 +750,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let searchTimedOut = false
     const probeWallMsByCandidate = new Map()
     const attempted = new Set()
-    const familyRoot = point => JSON.stringify([point.encoder, point.gpuId ?? null, point.preset])
-    const nativeSearchCatalogue = catalogue.filter(point =>
-      point.measuredEncoderControl === undefined && point.measuredBitDepth === nativeBitDepth)
-    const activeSearchCatalogue = () => {
-      if (capture || !nativeSearchCatalogue.length) return catalogue
-      const activatedRoots = new Set(measured.map(familyRoot))
-      return catalogue.filter(point =>
-        point.measuredEncoderControl === undefined && point.measuredBitDepth === nativeBitDepth ||
-        activatedRoots.has(familyRoot(point)))
-    }
+    const activeSearchCatalogue = () => capture
+      ? catalogue : policy.activeOptimStreamSearchCatalogue(catalogue, measured, nativeBitDepth)
     const probeFailures = []
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
     if (measurementKey && !explicitFirstProbe) {

@@ -32,7 +32,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, activeOptimStreamSearchCatalogue, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
@@ -2659,17 +2659,8 @@ export class TranscodingService {
         automaticPresetSelection: options.encoderPolicy === 'automatic' && !searchContext?.calibration ? candidateDomain.map(device => ({ encoder: device.encoder, gpuId: device.gpuId, presets: device.presets })) : undefined,
       })
       const attempted = new Set(measuredCandidates.map(candidateEncodingKey))
-      const familyRoot = (candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'preset'>) =>
-        JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
-      const nativeSearchCatalogue = ladder.filter(candidate =>
-        candidate.measuredEncoderControl === undefined &&
-        (measurementDepth === undefined || candidate.measuredBitDepth === measurementDepth))
-      const activeSearchCatalogue = () => {
-        if (searchContext?.calibration || !nativeSearchCatalogue.length) return ladder
-        const activatedRoots = new Set(measuredCandidates.map(familyRoot))
-        return ladder.filter(candidate => !candidate.measuredEncoderControl && candidate.measuredBitDepth === measurementDepth ||
-          activatedRoots.has(familyRoot(candidate)))
-      }
+      const activeSearchCatalogue = () => searchContext?.calibration
+        ? ladder : activeOptimStreamSearchCatalogue(ladder, measuredCandidates, measurementDepth)
       const probeWallMs = new Map<string, number>()
       let failedProbes = 0
       function optionsForCandidate(candidate: CandidateEncodingParameters): TranscodeOptions {

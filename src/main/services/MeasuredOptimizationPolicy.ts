@@ -371,6 +371,21 @@ export function candidateDeviceKey(candidate: Pick<CandidateEncodingParameters, 
   return JSON.stringify([candidate.encoder, candidate.gpuId ?? null])
 }
 
+/** Activate depth and encoder-control variants only after measuring their encoder/device/preset root. */
+export function activeOptimStreamSearchCatalogue(
+  catalogue: CandidateEncodingParameters[], measured: readonly CandidateEncodingParameters[], nativeBitDepth: 8 | 10 | undefined,
+): CandidateEncodingParameters[] {
+  const familyRoot = (candidate: CandidateEncodingParameters) =>
+    JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
+  const hasNativeLane = catalogue.some(candidate => candidate.measuredEncoderControl === undefined &&
+    (nativeBitDepth === undefined || candidate.measuredBitDepth === nativeBitDepth))
+  if (!hasNativeLane) return catalogue
+  const activatedRoots = new Set(measured.map(familyRoot))
+  return catalogue.filter(candidate =>
+    candidate.measuredEncoderControl === undefined && candidate.measuredBitDepth === nativeBitDepth ||
+    activatedRoots.has(familyRoot(candidate)))
+}
+
 export function candidateFamilyKey(candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'preset' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>): string {
   return JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset, ...(candidate.measuredRateControlMode ? [candidate.measuredRateControlMode] : []), ...(candidate.measuredBitDepth === undefined ? [] : [candidate.measuredBitDepth]), ...(candidate.measuredEncoderControl ? [candidate.measuredEncoderControl] : [])])
 }
