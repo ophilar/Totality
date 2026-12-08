@@ -1043,15 +1043,15 @@ export class MeasuredOptimizationService {
             const screeningFrames = Math.min(referenceSamples[index].frames, Math.floor(totalFrames * VMAF_LOW_PERCENTILE) + 1)
             let screeningOnly = false
             let metrics: { vmafScores: number[]; cambiScores: number[] } | undefined
-            const nativeInferredSdr = metricBasis?.domain === 'sdr' && metricBasis.colorEvidence === 'inferred' &&
-              (referenceSamples[index].height ?? 1080) < 1080
+            // Only the legacy audit has a qualified preliminary rejection rule.
+            // Native low-resolution scores cannot reject an upscaled scoring contract.
             if (!this.experiment.skipPreliminaryScoring && request.qualityProfile &&
-                ((legacyAudit && screeningFrames < referenceSamples[index].frames) || nativeInferredSdr)) {
+                legacyAudit && screeningFrames < referenceSamples[index].frames) {
               await request.onProgress?.(`Screening sample ${index + 1} of ${starts.length} for impossible quality`)
               const screeningLogPath = path.join(request.outputDirectory, `${stem}.screening.json`)
               ownedPaths.add(screeningLogPath)
               const screeningStartedAt = performance.now()
-              const screening = await this.measureFrameMetrics(binary, outputPath, request.inputPath, screeningLogPath, nativeInferredSdr ? referenceSamples[index].frames : screeningFrames, { startSeconds: starts[index], durationSeconds: length }, request.signal, nativeInferredSdr ? undefined : screeningFrames, undefined, request.referenceFilter, request.referenceInputArgs, scorerForBasis(metricBasis!))
+              const screening = await this.measureFrameMetrics(binary, outputPath, request.inputPath, screeningLogPath, screeningFrames, { startSeconds: starts[index], durationSeconds: length }, request.signal, screeningFrames, undefined, request.referenceFilter, request.referenceInputArgs, scorerForBasis(metricBasis!))
               const reason = getImpossibleQualityReason(request.qualityProfile, [...candidateSamples.flatMap(sample => sample.vmafScores), ...screening.vmafScores], [...candidateSamples.flatMap(sample => sample.cambiScores), ...screening.cambiScores], totalFrames)
               this.environment.log?.info('[MeasuredOptimization]', `stage=preliminary-scoring encoder=${candidate.encoder} quality=${candidate.quality} sample=${index} frames=${screeningFrames} durationMs=${Math.round(performance.now() - screeningStartedAt)} rejected=${Boolean(reason)}`)
               await fs.unlink(screeningLogPath)
@@ -1069,9 +1069,6 @@ export class MeasuredOptimizationService {
             const scoringStartedAt = performance.now()
             const validationFilter = request.referenceFilter
             const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, request.inputPath, logPath, referenceSamples[index].frames, { startSeconds: starts[index], durationSeconds: length }, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, fullWindowScorer(metricBasis!, referenceSamples[index]))
-            if (!screeningOnly && metricBasis?.domain === 'sdr' && metricBasis.qualityContract === 'uncalibrated') {
-              metricBasis = { ...metricBasis, qualityContract: 'calibrated' }
-            }
             this.environment.log?.debug('[MeasuredOptimization]', 'Candidate sample evidence', { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality, sampleIndex: index, sourcePath: request.inputPath, samplePath: outputPath, startSeconds: starts[index], durationSeconds: length, reference: sampleTimingSummary(referenceSamples[index]), output: sampleTimingSummary(outputSample), sourceSelfVmaf: sourceSelfVmafs[index], scoredFrames: vmafScores.length, vmafFirst: vmafScores.slice(0, 5), vmafLast: vmafScores.slice(-5), referenceFilter: request.referenceFilter, referenceInputArgs: request.referenceInputArgs, ffmpegArgs: args })
             this.environment.log?.info('[MeasuredOptimization]', 'Candidate quality window evidence', {
               encoder: candidate.encoder,

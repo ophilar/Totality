@@ -923,3 +923,6 @@ Only successful path-free observations with known source hashes can inform
 the warm start. Legacy rows without those descriptors remain exact-source
 evidence only. Warm starts neither count as current-source measurements nor
 alter the objective, size, quality, or approval rules after a live result.
+### Measurement contract integrity (v25)
+
+Completing a VMAF scoring pass is not calibration. The shared measurement service retains the reference metric's declared quality contract; a low-resolution uncalibrated SDR measurement remains observational, including when an explicit full-window scaling route is used. Native low-resolution preliminary quality rejection is removed because it cannot prove failure of a different full-window scoring route. The existing explicit holdout-calibration procedure, supported native SDR gates and publication safeguards remain unchanged. Measurement version 25 prevents earlier implicitly promoted observations from being reused under the corrected contract. Native CLI regression coverage is opt-in with `TOTALITY_FFMPEG_SMOKE=1`.
