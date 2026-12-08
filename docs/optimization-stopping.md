@@ -24,7 +24,7 @@ may provide the bound without changing the search or GPU-first capability
 selection.
 
 
-The CLI and desktop share one monotonic clock per live measurement search. The CLI can override the total; otherwise both use the same default. Finalist validation draws from the reserved portion of that total, not a second allowance. Clip-identification/tool preflight and subprocess inactivity watchdogs protect different operations. The byte ceiling is an acceptance criterion, not a clock.
+The CLI and desktop share a cancellable search without a default wall-clock deadline. An explicitly bounded CLI run reserves finalist validation time within its total budget. Benchmark captures retain their finite budgets. Clip-identification/tool preflight and subprocess inactivity watchdogs protect different operations. The byte ceiling is an acceptance criterion, not a clock.
 ## Offline replay evidence
 
 The existing Paris observations can compare stopping policies using
@@ -167,3 +167,5 @@ Normal desktop and standalone searches have no automatic wall-clock deadline. Ex
 The live Lexicographic solver covers encoder/device/depth lanes before refinement and is not subject to the historical five-probe replay limit. Both bit-depth lanes are exposed immediately where supported, and attempted roots activate encoder controls. The adaptive objective maximizes bounded expected quality improvement per predicted wall-second, weighted by size feasibility and completion probability. It uses a common structural P5 only with comparable native-grain evidence; raw acceptance remains unchanged. This is an acquisition heuristic, not a calibrated optimality certificate. Pareto reporting is independent of the acquisition heuristic.
 
 The hierarchical solver restricts proposals to the least-explored family without restricting the shared coordinate evidence, and tries the next family if the first cannot fit. Structural quality training excludes incompatible quality scores while retaining their measured size and timing evidence. The tuning stop and elapsed-time receipt are recorded before independent audit; incomplete desktop searches cannot become completed-cache receipts.
+
+The constrained-Pareto solver treats the observed frontier as a proposal preference, not a pruning proof, and retains shared evidence across all legal families. Complete untimed measurements establish the acquisition incumbent without supplying invented costs; forecast support refers to actual quality training coordinates.

@@ -32,6 +32,30 @@ describe('objective-driven OptimStream proposals', () => {
     expect(onDecision).toHaveBeenCalledTimes(1)
     expect(onDecision).toHaveBeenLastCalledWith(expect.objectContaining({ point: second }))
   })
+  it('continues constrained-Pareto search into non-frontier software families', async () => {
+    const gpu = point('gpu', 20)
+    const software = { ...point('software', 20), encoder: 'x265', gpuId: undefined }
+    const onDecision = vi.fn()
+    const solver = createOptimizationSolver('constrained-pareto')
+    const context = { catalogue: [gpu, software], measurements: [measured(gpu)],
+      attempted: new Set([candidateEncodingKey(gpu)]), profile: 'balanced' as const,
+      maximumOutputBytesPerSecond: 100, probeOptions: { onDecision } }
+    expect(await solver.nextProbe(undefined, context)).toEqual(software)
+    expect(onDecision).toHaveBeenCalledTimes(1)
+    const nextGpu = { ...gpu, quality: 21 }
+    expect(await solver.nextProbe(undefined, { ...context, catalogue: [gpu, nextGpu, software],
+      probeOptions: { timeBudget: { remainingMs: 1000, candidateMs: row => row.gpuId ? 0 : 1000 } },
+    })).toEqual(software)
+  })
+  it('retains a higher-quality untimed incumbent instead of treating it as unobserved', () => {
+    const a = point('p', 20), b = point('p', 21), best = point('p', 22)
+    const result = solveOptimStreamProbe([a, b, best], [b], [a, best], [
+      { point: measured(a), probeMs: 1000 },
+      { point: measured(best, { vmafP5: 100, vmafMean: 100 }) },
+    ], 100)
+    expect(result?.point).toBe(b)
+    expect(result?.gainPerSecond).toBe(0)
+  })
   it('uses a common structural score in the proposal model without changing raw scores', () => {
     const a = point('p', 20), b = point('p', 21)
     const raw = measured(a)

@@ -60,20 +60,40 @@ export class CurrentAdaptiveOptimizationSolver implements OptimizationSolver {
 export class ConstrainedParetoOptimizationSolver implements OptimizationSolver {
   readonly kind = 'constrained-pareto' as const
 
-  nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+    signal?.throwIfAborted()
+    const options = { ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond }
+    const propose = (probeOptions: OptimStreamProbeOptions) =>
+      nextOptimStreamProbeAsync(signal, context.catalogue, context.measurements, context.attempted, probeOptions)
     const frontier = getNonDominatedMeasuredCandidates(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
-    const frontierFamilies = new Set(frontier.map(candidate => JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])))
-    const constrainedCatalogue = context.catalogue.filter(candidate =>
-      frontierFamilies.size === 0 || frontierFamilies.has(JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])) || candidate.gpuId !== undefined)
-    return nextOptimStreamProbeAsync(signal, constrainedCatalogue, context.measurements, context.attempted, {
-      ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
+    if (!frontier.length || options.reserveSoftwareProbe || options.firstProbe) return propose(options)
+    const frontierFamilies = new Set(frontier.map(candidateFamilyKey))
+    // Prefer promising families, but never discard unresolved coordinates based on
+    // a measured frontier. Keep all measurements and coordinate ranges in the model.
+    const preferred = new Set<string>()
+    const remaining = new Set<string>()
+    for (const candidate of context.catalogue) {
+      const key = candidateEncodingKey(candidate)
+      if (context.attempted.has(key) || options.candidateKeys && !options.candidateKeys.has(key)) continue
+      const group = candidate.gpuId !== undefined || frontierFamilies.has(candidateFamilyKey(candidate)) ? preferred : remaining
+      group.add(key)
+    }
+    if (!preferred.size || !remaining.size) return propose(options)
+    const startedAt = performance.now()
+    let decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
+    const point = await propose({ ...options, candidateKeys: preferred, onDecision: value => { decision = value } })
+    if (point) {
+      if (decision) options.onDecision?.(decision)
+      return point
+    }
+    const budget = options.timeBudget
+    return propose({ ...options, candidateKeys: remaining,
+      timeBudget: budget && { ...budget, remainingMs: Math.max(0, budget.remainingMs - (performance.now() - startedAt)) },
     })
   }
 
   selectFinal(context: OptimizationSolverContext) {
-    const frontier = getNonDominatedMeasuredCandidates(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
-    if (!frontier.length) return selectMeasuredCandidate(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
-    return frontier[0]
+    return selectMeasuredCandidate(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
   }
 }
 
