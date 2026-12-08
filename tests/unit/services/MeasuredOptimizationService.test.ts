@@ -327,7 +327,7 @@ it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance
     .mockResolvedValueOnce({ vmafScores: [94, 96], cambiScores: [1, 2] })
     .mockResolvedValueOnce({ vmafScores: [98, 100], cambiScores: [1, 2] })
   try {
-    const result = await service.compareAv1GrainVmaf('ffmpeg', 'source.mkv', 'av1.mkv', directory, 2)
+    const result = await service.compareGrainVmaf('ffmpeg', 'source.mkv', 'av1.mkv', directory, 2)
     expect(result).toMatchObject({ acceptanceEvaluated: false, matchedGrain: false, grainSimilarityEvaluated: false })
     expect(result.scores.map(row => row.vmafMean)).toEqual([91, 92, 95, 99])
     expect(result.scores.at(-1)?.comparison).toBe('denoised-vs-denoised')
@@ -453,7 +453,7 @@ it('measures symmetric filtered structure for a non-AV1 encode without inventing
   const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
   const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValue({ vmafScores: [98, 100], cambiScores: [1, 2] })
   try {
-    const result = await service.compareAv1GrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false)
+    const result = await service.compareGrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false)
     expect(result.evidenceKind).toBe('grain-vmaf-diagnostic')
     expect(result.acceptanceEvaluated).toBe(false)
     expect(result.grainEvidence).toBeUndefined()
@@ -465,7 +465,7 @@ it('measures symmetric filtered structure for a non-AV1 encode without inventing
     inspect.mockReset().mockResolvedValueOnce(video).mockResolvedValueOnce(video).mockResolvedValueOnce(video)
       .mockResolvedValueOnce({ ...video, timestamps: [0, 0.75] })
     score.mockClear()
-    await expect(service.compareAv1GrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false))
+    await expect(service.compareGrainVmaf('ffmpeg', 'source.mkv', 'hevc.mkv', directory, 0, undefined, false))
       .rejects.toThrow('frame timing')
     expect(score).not.toHaveBeenCalled()
   } finally { await rm(directory, { recursive: true, force: true }) }
@@ -476,8 +476,8 @@ it('pools disjoint grain windows by frame count and retains the worst window per
   const result = (frames: number, vmafMean: number, vmafP5: number) => ({
     evidenceKind: 'grain-vmaf-diagnostic', model: 'vmaf_v1.0.16_3d0h', frames,
     scores: [{ comparison: 'denoised-vs-denoised', vmafMean, vmafP5, cambiMean: 1 }],
-  }) as Awaited<ReturnType<typeof service.compareAv1GrainVmaf>>
-  const measure = vi.spyOn(service, 'compareAv1GrainVmaf')
+  }) as Awaited<ReturnType<typeof service.compareGrainVmaf>>
+  const measure = vi.spyOn(service, 'compareGrainVmaf')
     .mockResolvedValueOnce(result(2, 90, 80)).mockResolvedValueOnce(result(4, 99, 98))
   const report = await service.assessGrainWindows('ffmpeg', 'source.mkv', 'output.mkv', 'scratch', 10000, undefined, false, [.2, .8])
   expect(report).toMatchObject({ frames: 6, sampleCount: 2, windowCoverage: 'disjoint-samples', acceptanceEvaluated: false })

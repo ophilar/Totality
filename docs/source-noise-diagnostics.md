@@ -77,3 +77,7 @@ Native reproducibility check (PowerShell): `$env:TOTALITY_FFMPEG_SMOKE='1'; node
 ### Multi-scene title assessment
 
 Use `node scripts/optimization-replay.mjs --assess-grain <absolute-original> <absolute-encoded> auto` to measure the configured 10%, 50%, and 90% positions with the existing disjoint one-second sample planner (or a single short-clip window within the same budget). The result contains each scene's raw and symmetric VMAF, residual measurements, frame-weighted score means, and worst per-window P5 (not an average of percentiles). This mode reports sampled evidence, not full-title coverage. The numeric start mode remains available for targeted scene experiments.
+
+### Ownership
+
+The existing `optimization-replay.mjs` CLI is a client, not a second optimizer. Both live desktop and CLI searches use `OptimizationEngine.ts`, the shared solver, and `MeasuredOptimizationService.ts`. The read-only grain assessment uses the same measurement service, native filter constant, VMAF scorer, configured search sample duration and disjoint-window planner. Grain assessment is intentionally outside adaptive search until its quality contract is calibrated.
