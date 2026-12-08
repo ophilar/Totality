@@ -6,6 +6,8 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createCandidatePacketCollisionObserver } from '@main/services/CandidatePacketCollisionObserver'
 import * as searchPolicy from '@main/services/MeasuredOptimizationPolicy'
+import * as noiseDetector from '@main/services/SourceNoiseDetector'
+import { finalistValidationReserveMs } from '@main/services/OptimizationFinalistValidation.mjs'
 import type { MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 
 function sample(patch: Partial<MeasuredCandidateSample> = {}): MeasuredCandidateSample {
@@ -63,6 +65,10 @@ it.each([{ complete: false, deadline: false, noFit: false }, { complete: true, d
   const { getMediaFileAnalyzer } = await import('@main/services/MediaFileAnalyzer')
   const directory = await mkdtemp(path.join(tmpdir(), 'totality-packet-observer-test-'))
   const service = new TranscodingService()
+  const fingerprint = vi.spyOn(service['measuredOptimizationService'], 'getMeasurementFingerprint').mockResolvedValue('fixture-measurement')
+  const noise = vi.spyOn(noiseDetector, 'detectSourceNoise').mockResolvedValue({
+    classification: 'clean', confidence: 'high', residualVariance: 0, temporalCorrelation: 0, flatRegionCoverage: 1,
+  })
   const probe = vi.spyOn(getMediaFileAnalyzer(), 'getGeneratedSampleVideoPacketIdentity')
     .mockResolvedValue({ digest: 'fixture-packets', packetCount: 2 })
   const fixture = 'synthetic optimization sample; no video is opened'
@@ -72,7 +78,7 @@ it.each([{ complete: false, deadline: false, noFit: false }, { complete: true, d
   const timer = new AbortController()
   const originalTimeout = AbortSignal.timeout.bind(AbortSignal)
   const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => deadline &&
-    ms === searchPolicy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS ? timer.signal : originalTimeout(ms))
+    ms === searchPolicy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS - finalistValidationReserveMs(searchPolicy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS) ? timer.signal : originalTimeout(ms))
   // Select exact legal coordinates to exercise packet evidence, independently of optimizer preference.
   const choose = vi.spyOn(searchPolicy, 'nextOptimStreamProbeAsync').mockImplementation(async (_, catalogue, measured, attempted, options) => {
     if (noFit && attempted.size) {
@@ -123,7 +129,7 @@ it.each([{ complete: false, deadline: false, noFit: false }, { complete: true, d
       targetCodec: 'hevc', qualityProfile: 'balanced', encoderPolicy: 'automatic', measurementCandidateBudget: 2,
     }, output, undefined, undefined, checkpoint, [], false, [], persisted, undefined, undefined, {
       preflightId: 'preflight_fixture', batchId: 'batch_fixture', mediaItemId: 1, activeCalibration: [],
-    }, createHash('sha256').update('synthetic metadata fixture; no video is opened').digest('hex'))).rejects.toMatchObject({ decisionStatus: 'quality_threshold_unmet' })
+    }, createHash('sha256').update('synthetic metadata fixture; no video is opened').digest('hex'))).rejects.toMatchObject({ decisionStatus: 'no_positive_savings' })
     expect(measure).toHaveBeenCalledTimes(noFit ? 1 : 2)
     if (deadline || noFit) {
       expect(checkpoint).toHaveBeenCalledTimes(1)
@@ -141,6 +147,8 @@ it.each([{ complete: false, deadline: false, noFit: false }, { complete: true, d
     expect(fullPlanLogs).toHaveLength(complete ? 1 : 0)
     if (complete) expect(fullPlanLogs[0][2]).toMatchObject({ packetsPerWindow: [2, 2, 2], scope: 'all-planned-sample-windows' })
   } finally {
+    fingerprint.mockRestore()
+    noise.mockRestore()
     timeout.mockRestore()
     choose.mockRestore()
     probe.mockRestore()

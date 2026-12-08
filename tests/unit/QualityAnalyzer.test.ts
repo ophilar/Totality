@@ -82,7 +82,8 @@ describe('QualityAnalyzer', () => {
     measurement.qualityProfile = 'transparent'
     item.deep_analysis = trustedAnalysis()
     saveReview()
-    expect((await analyzer.analyzeMediaItem(item)).estimated_savings_bytes).toBeNull()
+    // The dynamic Pareto policy ranks calibrated evidence identically for each legacy UI profile.
+    expect((await analyzer.analyzeMediaItem(item)).estimated_savings_bytes).toBe(100)
     measurement.qualityProfile = 'balanced'
     item.deep_analysis = trustedAnalysis()
 
