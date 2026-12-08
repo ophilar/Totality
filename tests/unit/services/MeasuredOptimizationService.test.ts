@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
-import { MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { inspectGrainShowinfo, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 describe('control preflight real input', () => {
   it('keeps hardware input and filter options on the bounded measured sample', async () => {
@@ -316,7 +316,9 @@ it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance
     measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
   }
   vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V')
-  const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
+  const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValueOnce(video).mockResolvedValueOnce(video)
+    .mockResolvedValueOnce({ ...video, grainObservation: { frameChecksums: ['AABBCCDD', '11223344'], observedAv1GrainSideDataRecords: 0 } } as typeof video)
+    .mockResolvedValueOnce({ ...video, grainObservation: { frameChecksums: ['AABBCCDD', '44332211'], observedAv1GrainSideDataRecords: 2 } } as typeof video)
   const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValueOnce({ vmafScores: [90, 92], cambiScores: [1, 2] })
     .mockResolvedValueOnce({ vmafScores: [91, 93], cambiScores: [1, 2] })
     .mockResolvedValueOnce({ vmafScores: [94, 96], cambiScores: [1, 2] })
@@ -324,11 +326,24 @@ it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance
     const result = await service.compareAv1GrainVmaf('ffmpeg', 'source.mkv', 'av1.mkv', directory, 2)
     expect(result).toMatchObject({ acceptanceEvaluated: false, matchedGrain: false, grainSimilarityEvaluated: false })
     expect(result.scores.map(row => row.vmafMean)).toEqual([91, 92, 95])
-    expect(inspect.mock.calls[3][5]).toEqual(['-c:v', 'libdav1d', '-filmgrain', '0'])
+    expect(result.grainEvidence).toEqual({ observedAv1GrainSideDataRecords: 2, differingDecodedFrameChecksums: 1, frames: 2 })
+    expect(inspect.mock.calls[3][5]).toEqual(['-c:v', 'libdav1d', '-export_side_data', '+film_grain'])
     expect(score.mock.calls.map(args => [args[9], args[12]])).toEqual([
-      [undefined, ['-c:v', 'libdav1d', '-filmgrain', '1']],
-      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-filmgrain', '1']],
-      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-filmgrain', '0']],
+      [undefined, ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']],
+      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']],
+      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-export_side_data', '+film_grain']],
     ])
   } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('counts only explicit native AV1 grain side data and requires decoded-frame checksums', () => {
+  const first = '[Parsed_showinfo_0] n: 0 pts: 0 checksum:abcd1234'
+  const second = '[Parsed_showinfo_0] n: 1 pts: 42 checksum:1234ABCD'
+  const grain = '[Parsed_showinfo_0] side data - Film grain parameters: type av1; seed=123'
+  expect(inspectGrainShowinfo([first, grain, second].join('\n'), [first, second])).toEqual({
+    frameChecksums: ['ABCD1234', '1234ABCD'], observedAv1GrainSideDataRecords: 1,
+  })
+  expect(inspectGrainShowinfo([first, second].join('\n'), [first, second]).observedAv1GrainSideDataRecords).toBe(0)
+  expect(() => inspectGrainShowinfo('n: 0', ['n: 0'])).toThrow('checksums')
+  expect(() => inspectGrainShowinfo([grain, grain, grain].join('\n'), [first, second])).toThrow('ambiguous')
 })

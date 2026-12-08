@@ -245,6 +245,11 @@ it.runIf(process.env.TOTALITY_FFMPEG_SMOKE === '1').each(grainCases.flatMap(row 
       })
       expect(trace.status, trace.stderr).toBe(0)
       expect(trace.stderr).toMatch(/apply_grain\s+1\s+=\s+1/)
+      const decode = (flag: string) => ffmpeg(['-v', 'error', '-c:v', 'libdav1d', '-export_side_data', flag, '-i', output, '-map', '0:v', '-threads:v', '1', '-f', 'framemd5', '-']).split(/\r?\n/).filter(line => line && !line.startsWith('#')).map(line => line.split(',').at(-1)?.trim())
+      const displayed = decode('-film_grain'), base = decode('+film_grain')
+      expect(displayed).toHaveLength(24)
+      expect(base).toHaveLength(displayed.length)
+      expect(displayed).not.toEqual(base)
     } finally { rmSync(directory, { recursive: true, force: true }) }
   }, 65000,
 )
