@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
 import { applyMeasuredEncoderControl } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
-import { createOptimizationSolver, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
+import { createAdaptiveOptimizationSearch, createOptimizationSolver, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { classifySourceNoise, parseSourceNoiseMetadata } from '@main/services/SourceNoiseDetector'
 import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -35,6 +35,25 @@ describe('OptimStream search catalogue', () => {
     expect(parseSourceNoiseMetadata('[Parsed_signalstats_0 @ 1] lavfi.signalstats.YDIF=210\n[Parsed_signalstats_0 @ 1] lavfi.signalstats.YLOW=10\n[Parsed_signalstats_0 @ 1] lavfi.signalstats.YHIGH=30\n[Parsed_signalstats_0 @ 1] lavfi.signalstats.YAVG=20')).toEqual([
       { residualVariance: 20, temporalCorrelation: 0, flatRegionCoverage: 0.2 },
     ])
+  })
+
+  it('honors an explicit first probe and delegates subsequent choices to the live adaptive solver', async () => {
+    const first: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20 }
+    const second = { ...first, quality: 24 }
+    const catalogue = [first, second]
+    const attempted = new Set<string>()
+    const measurements: MeasuredCandidate[] = []
+    const context = { catalogue, measurements, attempted, profile: 'balanced' as const }
+    const search = createAdaptiveOptimizationSearch(Infinity)
+    expect(await search.nextRound(undefined, context, second)).toEqual([second])
+    attempted.add(candidateEncodingKey(second))
+    measurements.push({ ...second, outputBytes: 75, sampledDurationSeconds: 1,
+      encodingDurationMs: 100, vmafMean: 95, vmafP5: 90, cambiMean: 0 })
+    const expected = await createOptimizationSolver('current-adaptive').nextProbe(undefined, context)
+    expect(await search.nextRound(undefined, context, second)).toEqual(expected ? [expected] : [])
+    expect(search.checkDispatch(0)).toBe('deadline')
+    expect(search.noProbeFits).toBe(true)
+    expect(await search.nextRound(undefined, context)).toEqual([])
   })
 
   it('exposes interchangeable lexicographic, adaptive, and constrained Pareto solvers', async () => {
