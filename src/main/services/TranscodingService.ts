@@ -32,7 +32,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, nextOptimStreamProbeAsync, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
@@ -46,6 +46,7 @@ import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projec
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { createOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
+import { optimStreamSourceIdentity } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
@@ -58,6 +59,7 @@ import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREF
 import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
+import { createOptimizationSolver } from './OptimizationSolver'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
@@ -2612,8 +2614,9 @@ export class TranscodingService {
           eligibleSeeds: calibrationSeeds,
         })
       }
+      const optimSourceIdentity = optimStreamSourceIdentity(filePath, stat)
       const warmSource = !searchContext?.calibration && !options.targetConversion && !options.customArgs?.length &&
-        metricEligibility.status === 'supported' ? optimStreamWarmSource(sourceSha256, analysis.video,
+        metricEligibility.status === 'supported' ? optimStreamWarmSource(optimSourceIdentity.sha256, analysis.video,
           [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension],
           maximumOutputBytesPerSecond) : undefined
       const warmStore = warmSource ? createOptimStreamObservationStore(app.getPath('userData')) : undefined
@@ -2656,6 +2659,17 @@ export class TranscodingService {
         automaticPresetSelection: options.encoderPolicy === 'automatic' && !searchContext?.calibration ? candidateDomain.map(device => ({ encoder: device.encoder, gpuId: device.gpuId, presets: device.presets })) : undefined,
       })
       const attempted = new Set(measuredCandidates.map(candidateEncodingKey))
+      const familyRoot = (candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'preset'>) =>
+        JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
+      const nativeSearchCatalogue = ladder.filter(candidate =>
+        candidate.measuredEncoderControl === undefined &&
+        (measurementDepth === undefined || candidate.measuredBitDepth === measurementDepth))
+      const activeSearchCatalogue = () => {
+        if (searchContext?.calibration || !nativeSearchCatalogue.length) return ladder
+        const activatedRoots = new Set(measuredCandidates.map(familyRoot))
+        return ladder.filter(candidate => !candidate.measuredEncoderControl && candidate.measuredBitDepth === measurementDepth ||
+          activatedRoots.has(familyRoot(candidate)))
+      }
       const probeWallMs = new Map<string, number>()
       let failedProbes = 0
       function optionsForCandidate(candidate: CandidateEncodingParameters): TranscodeOptions {
@@ -2689,8 +2703,10 @@ export class TranscodingService {
         if (searchContext?.calibration) return ladder.filter(candidate => !attempted.has(candidateEncodingKey(candidate))).slice(0, 1)
         if (noProbeFits) return []
         if (!admission.hasMeasurementSlot(maximumCandidates)) return []
-        const point = await nextOptimStreamProbeAsync(searchSignal, ladder, measuredCandidates, attempted,
-          { maximumOutputBytesPerSecond, firstProbe: admission.firstProbe, probeWallMs, warmStarts,
+        const catalogue = activeSearchCatalogue()
+        const point = await createOptimizationSolver('current-adaptive').nextProbe(searchSignal, {
+          catalogue, measurements: measuredCandidates, attempted, profile: options.qualityProfile!,
+          maximumOutputBytesPerSecond, probeOptions: { firstProbe: admission.firstProbe, probeWallMs, warmStarts,
             timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
             onDecision: decision => {
               noProbeFits = decision.reason === 'objective-no-time-fit'
@@ -2699,7 +2715,8 @@ export class TranscodingService {
                 'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
               if (decision.reason === 'objective-warm-start') getLoggingService().info('[TVOptimization]',
                 'Probing a prior winner from compatible media', { event: 'candidate-search.warm-start', point: decision.point })
-            } })
+            } },
+        })
         return point ? [point] : []
       }
       const validateSample = async (samplePath: string): Promise<string[]> => {
