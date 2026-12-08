@@ -314,6 +314,21 @@ describe('selectMeasuredCandidate', () => {
     expect(selectMeasuredCandidate('balanced', [candidate({ outputBytes: 80, playbackBlockers: ['Target cannot play this output'] }), compatible])).toBe(compatible)
   })
 
+  it('distinguishes incompatibility and quality rejection from a proven size miss', () => {
+    const blocked = candidate({ playbackBlockers: ['Target cannot play this output'] })
+    const incomplete = candidate({ incompleteMeasurement: true })
+    const rejected = candidate({ qualityRejectedReason: 'Measured quality rejected' })
+    const oversized = candidate({ outputBytes: 120, sampledDurationSeconds: 30 })
+    for (const [rows, decisionStatus] of [
+      [[blocked], 'incompatible'],
+      [[incomplete], 'incompatible'],
+      [[blocked, rejected], 'quality_threshold_unmet'],
+      [[blocked, oversized], 'no_positive_savings'],
+    ] as const) {
+      expect(() => selectMeasuredCandidate('balanced', [...rows], 3)).toThrowError(expect.objectContaining({ decisionStatus }))
+    }
+  })
+
   it('allows equal size, rejects larger outputs, and breaks quality ties by size', () => {
     const positiveSaving = candidate({ outputBytes: 89, sampledDurationSeconds: 30 })
     const equalSize = candidate({ outputBytes: 90, sampledDurationSeconds: 30 })

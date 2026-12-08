@@ -129,7 +129,7 @@ it.each([{ complete: false, deadline: false, noFit: false }, { complete: true, d
       targetCodec: 'hevc', qualityProfile: 'balanced', encoderPolicy: 'automatic', measurementCandidateBudget: 2,
     }, output, undefined, undefined, checkpoint, [], false, [], persisted, undefined, undefined, {
       preflightId: 'preflight_fixture', batchId: 'batch_fixture', mediaItemId: 1, activeCalibration: [],
-    }, createHash('sha256').update('synthetic metadata fixture; no video is opened').digest('hex'))).rejects.toMatchObject({ decisionStatus: 'no_positive_savings' })
+    }, createHash('sha256').update('synthetic metadata fixture; no video is opened').digest('hex'))).rejects.toMatchObject({ decisionStatus: 'quality_threshold_unmet' })
     expect(measure).toHaveBeenCalledTimes(noFit ? 1 : 2)
     if (deadline || noFit) {
       expect(checkpoint).toHaveBeenCalledTimes(1)

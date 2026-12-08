@@ -1006,14 +1006,22 @@ export function selectMeasuredCandidate(
   if (candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) {
     throw new MeasuredQualityError('Measured evidence has no calibrated quality contract; evidence cannot authorize output.', 'incompatible')
   }
-  const eligible = candidates.filter(candidate => isComparableOptimStreamObservation(candidate) &&
-    (maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond))
+  const comparable = candidates.filter(isComparableOptimStreamObservation)
+  if (!comparable.length) {
+    const qualityRejected = candidates.some(candidate => !candidate.playbackBlockers?.length && candidate.qualityRejectedReason)
+    throw new MeasuredQualityError(
+      'No complete, calibrated measured candidate is available.',
+      qualityRejected ? 'quality_threshold_unmet' : 'incompatible',
+    )
+  }
+  const eligible = comparable.filter(candidate =>
+    maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond)
   const selected = measuredTradeoffFrontier(eligible, true).sort(compareMeasuredCandidateQualityThenSize)[0]
   if (!selected) {
-    const reason = maximumOutputBytesPerSecond === undefined
-      ? 'No complete, calibrated measured candidate is available.'
-      : `No complete, calibrated measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`
-    throw new MeasuredQualityError(reason, maximumOutputBytesPerSecond === undefined ? 'incompatible' : 'no_positive_savings')
+    throw new MeasuredQualityError(
+      `No complete, calibrated measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`,
+      'no_positive_savings',
+    )
   }
   return selected
 }
