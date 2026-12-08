@@ -18,12 +18,32 @@ describe('objective-driven OptimStream proposals', () => {
     expect(boundedQualityImprovement(.9, 1.2, 0)).toBeCloseTo(.1)
     expect(boundedQualityImprovement(.9, .8, 0)).toBe(0)
   })
+  it('computes the normal expected improvement truncated at the upper metric bound', () => {
+    expect(boundedQualityImprovement(.9, .9, .1)).toBeCloseTo(.0315627, 6)
+  })
+  it('continues hierarchical coverage when the first family has no eligible time allocation', async () => {
+    const first = point('a', 20), second = point('b', 20)
+    const onDecision = vi.fn()
+    const result = await createOptimizationSolver('hierarchical-family').nextProbe(undefined, {
+      catalogue: [first, second], measurements: [], attempted: new Set(), profile: 'balanced',
+      probeOptions: { timeBudget: { remainingMs: 1000, candidateMs: row => row.preset === 'a' ? 0 : 1000 }, onDecision },
+    })
+    expect(result).toEqual(second)
+    expect(onDecision).toHaveBeenCalledTimes(1)
+    expect(onDecision).toHaveBeenLastCalledWith(expect.objectContaining({ point: second }))
+  })
   it('uses a common structural score in the proposal model without changing raw scores', () => {
     const a = point('p', 20), b = point('p', 21)
     const raw = measured(a)
     const result = solveOptimStreamProbe([a,b], [b], [a], [{ point: raw, rankingP5: 98, probeMs: 1000 }], 100)
     expect(result?.prediction).toMatchObject({ p5: 98, qualityBasis: 'symmetric-filtered' })
     expect(raw.vmafP5).toBe(90)
+    const oversized = point('other', 20)
+    const withOversized = solveOptimStreamProbe([a, b, oversized], [b], [a, oversized], [
+      { point: raw, rankingP5: 98, probeMs: 1000 },
+      { point: measured(oversized, { outputBytes: 200, vmafP5: 80 }), probeMs: 1000 },
+    ], 100)
+    expect(withOversized?.prediction).toMatchObject({ p5: 98, qualityBasis: 'symmetric-filtered' })
   })
   it('exposes uncalibrated forecasts and distinguishes unseen category combinations', () => {
     const trained = point('known', 20), same = point('known', 21), unseen = point('unseen', 21)

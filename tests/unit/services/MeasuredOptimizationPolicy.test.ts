@@ -517,6 +517,14 @@ describe('selectMeasuredCandidate', () => {
     expect(rankAlternativeMeasuredFinalists([alternate, oversized, front], 3)).toEqual([front, alternate])
   })
 
+  it('does not index incomplete observations as pass/fail bracket endpoints', () => {
+    const domain = [18, 22, 26].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
+    const complete = candidate({ ...domain[0], vmafMean: 99, vmafP5: 98 })
+    const incomplete = candidate({ ...domain[1], incompleteMeasurement: true })
+    const attempted = new Set([candidateEncodingKey(complete), candidateEncodingKey(incomplete)])
+    expect(nextCandidateSearch(domain, [complete, incomplete], 'balanced', Infinity, undefined, attempted)).toEqual([domain[2]])
+  })
+
   it('starts at the configured middle quality, then expands to endpoints and refines the selected profile boundary', () => {
     const domain: CandidateEncodingParameters[] = [18, 22, 26].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
     expect(nextCandidateSearch(domain, [], 'balanced')).toEqual([domain[1]])

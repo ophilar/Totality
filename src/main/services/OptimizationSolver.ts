@@ -83,31 +83,34 @@ export class HierarchicalFamilyOptimizationSolver implements OptimizationSolver 
 
   async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     signal?.throwIfAborted()
-    const pending = context.catalogue.filter(candidate => !context.attempted.has(candidateEncodingKey(candidate)))
-    const measurementsByFamily = new Map<string, MeasuredCandidate[]>()
-    for (const measurement of context.measurements) {
-      const key = candidateFamilyKey(measurement)
-      const family = measurementsByFamily.get(key) ?? []
-      family.push(measurement)
-      measurementsByFamily.set(key, family)
+    const pending = context.catalogue.filter(candidate => !context.attempted.has(candidateEncodingKey(candidate)) &&
+      (!context.probeOptions?.candidateKeys || context.probeOptions.candidateKeys.has(candidateEncodingKey(candidate))))
+    const hardwareFirst = (context.probeOptions?.firstProbe ?? context.attempted.size === 0) &&
+      pending.some(candidate => candidate.gpuId !== undefined)
+    const groups = new Map<string, Set<string>>()
+    const counts = new Map<string, number>()
+    for (const candidate of context.catalogue) if (context.attempted.has(candidateEncodingKey(candidate))) {
+      const family = candidateFamilyKey(candidate)
+      counts.set(family, (counts.get(family) ?? 0) + 1)
     }
-    const families = [...new Set(pending.map(candidateFamilyKey))]
-      .map(key => {
-        const evidence = measurementsByFamily.get(key) ?? []
-        const points = pending.filter(candidate => candidateFamilyKey(candidate) === key)
-        const bestMean = evidence.reduce((best, point) => Math.max(best, point.vmafMean), 0)
-        const uncertainty = 1 / (1 + evidence.length)
-        return { key, points, priority: uncertainty * (1 + bestMean / 100) }
-      })
-      .sort((left, right) => right.priority - left.priority || left.key.localeCompare(right.key))
+    for (const candidate of pending) {
+      if (hardwareFirst && candidate.gpuId === undefined) continue
+      const key = candidateFamilyKey(candidate)
+      const keys = groups.get(key) ?? new Set<string>()
+      keys.add(candidateEncodingKey(candidate))
+      groups.set(key, keys)
+    }
+    // Give the least-explored family the next opportunity. The shared objective
+    // still chooses the coordinate using evidence from the entire catalogue.
+    const families = [...groups].sort(([a], [b]) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0))
     // Preserve the full coordinate domain and evidence. A failed family must not stop the whole search.
     let lastDecision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
     const started = performance.now()
-    for (const family of families) {
+    for (const [, candidateKeys] of families) {
       const budget = context.probeOptions?.timeBudget
-      const point = await nextOptimStreamProbeAsync(signal, context.catalogue.filter(row => candidateFamilyKey(row) === family.key),
+      const point = await nextOptimStreamProbeAsync(signal, context.catalogue,
         context.measurements, context.attempted, {
-          ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
+          ...context.probeOptions, candidateKeys, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
           timeBudget: budget && { ...budget, remainingMs: Math.max(0, budget.remainingMs - (performance.now() - started)) },
           onDecision: decision => { lastDecision = decision },
         })

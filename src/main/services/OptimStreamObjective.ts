@@ -153,7 +153,9 @@ export function* optimStreamObjectiveSteps(
     Number.isFinite(probeMs) && probeMs! > 0)
   const gap = (point: Coordinate) => explored.length ? explored.reduce((min, x) => Math.min(min, squaredDistance(point, x)), Infinity)
     : 1 - Math.abs(point.numeric - 0.5)
-  if (!timed.length || byteRateCap === undefined || !Number.isFinite(byteRateCap) || byteRateCap <= 0) {
+  const filtered = measured.some(row => row.rankingP5 !== undefined)
+  const qualityRows = filtered ? timed.filter(row => row.rankingP5 !== undefined) : timed
+  if (!qualityRows.length || byteRateCap === undefined || !Number.isFinite(byteRateCap) || byteRateCap <= 0) {
     let best: Coordinate | undefined, priority = -Infinity
     for (const candidate of candidates) {
       yield
@@ -165,23 +167,28 @@ export function* optimStreamObjectiveSteps(
     }
     return best ? { point: best.point } : undefined
   }
-  const filtered = timed.every(row => row.rankingP5 !== undefined)
-  const quality = timed.map(({ point, rankingP5 }) => (filtered ? rankingP5! : point.vmafP5) / 100)
+  const quality = qualityRows.map(({ point, rankingP5 }) => (filtered ? rankingP5! : point.vmafP5) / 100)
   const savings = timed.map(({ point }) =>
     1 - point.outputBytes / point.sampledDurationSeconds / byteRateCap)
   const trainingCoordinates = timed.map(row => coordinate(row.point))
   const categoryKey = (row: Coordinate) => JSON.stringify([...row.categorical, [...row.controls].sort()])
   const observedCategories = new Set(trainingCoordinates.map(categoryKey))
-  const predict = yield* fitPosterior(trainingCoordinates, [
-    quality, savings,
-  ], timed.map(row => Math.log(row.probeMs! / 1000)))
-  const incumbent = Math.max(0, ...quality.filter((_, index) => savings[index] >= 0))
+  const jointQuality = qualityRows.length === timed.length
+  // Size and time retain all compatible measurements even if an oversized row
+  // lacks a comparable structural quality score.
+  const predict = yield* fitPosterior(trainingCoordinates, jointQuality ? [quality, savings] : [savings],
+    timed.map(row => Math.log(row.probeMs! / 1000)))
+  const predictQuality = jointQuality ? undefined : yield* fitPosterior(qualityRows.map(row => coordinate(row.point)),
+    [quality], qualityRows.map(row => Math.log(row.probeMs! / 1000)))
+  const incumbent = Math.max(0, ...quality.filter((_, index) =>
+    qualityRows[index].point.outputBytes / qualityRows[index].point.sampledDurationSeconds <= byteRateCap))
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
   let prediction: OptimStreamProbePrediction | undefined
   for (const candidate of candidates) {
     yield
     const point = coordinate(candidate)
-    const [q, size, cost] = predict(point)
+    const channels = predict(point)
+    const [q, size, cost] = predictQuality ? [predictQuality(point)[0], ...channels] : channels
     const feasible = size.sd < Number.EPSILON ? Number(size.mean >= 0) : normalCdf(size.mean / size.sd)
     const seconds = Math.exp(cost.mean + cost.sd ** 2 / 2)
     // Integrate only through the metric maximum; the surrogate itself is unbounded.
