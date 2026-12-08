@@ -118,3 +118,16 @@ it('requires complete upstream update evidence, including flat-block counts, not
   for (const statuses of [[0], [0, 2, 0, 0], [0, 4, 0, 0]]) expect(parseLibaomNoiseUpdates(output(statuses), 4).complete).toBe(false)
   expect(parseLibaomNoiseUpdates('', 4).complete).toBe(false)
 })
+
+it('uses the shared measurement window and first-video mapping without inventing an absolute stream index', async () => {
+  const run = vi.fn(async (_binary: string, _args: string[], _signal?: AbortSignal) => metadata(8, 4))
+  const video = { width: 128, height: 128, durationMs: 10000, pixelFormat: 'yuv420p' }
+  const result = await detectSourceNoise({ run }, 'ffmpeg', 'movie.mkv', video, undefined, undefined,
+    { startsMs: [734, 5125], primaryVideo: true })
+  expect(result.status).toBe('complete')
+  expect(result.windows.map(window => window.startMs)).toEqual([734, 5125])
+  expect(run.mock.calls.map(([, args]) => args[args.indexOf('-ss') + 1])).toEqual(['0.734', '5.125'])
+  expect(run.mock.calls.every(([, args]) => args[args.indexOf('-map') + 1] === '0:v:0')).toBe(true)
+  await expect(detectSourceNoise({ run }, 'ffmpeg', 'movie.mkv', video, undefined, undefined,
+    { startsMs: [10000], primaryVideo: true })).rejects.toThrow('Invalid source noise sampling plan')
+})

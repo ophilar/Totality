@@ -7,6 +7,7 @@ import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplie
 
 import { APP_CONFIG } from '@main/config'
 import type { GrainPolicy } from './transcoding/GrainPolicy'
+import type { SourceNoiseEvidence } from './SourceNoiseDetector'
 import { getOptimizationVideoCodec, isSameVideoCodec, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import type { MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import type { MediaItem } from '@main/types/database'
@@ -21,7 +22,7 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-export const MEASUREMENT_VERSION = 28
+export const MEASUREMENT_VERSION = 29
 export const OPTIMIZATION_SEARCH_VERSION = 42
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
@@ -312,9 +313,9 @@ export interface CachedMeasurement {
 
 /** Observational grain evidence shares the measured sample's identity and frame domain.
  * A spatial residual does not establish film-grain provenance. */
-export type GrainSourceEvidence =
+export type GrainSourceEvidence = ({ nativeNoise?: SourceNoiseEvidence }) & (
   | { status: 'measured'; sourceRemoved: { frames: number; bitDepth: 8 | 10; normalizedRms: { y: number; u: number; v: number } } }
-  | { status: 'unavailable'; reason: 'unsupported-filter' | 'unsupported-reference-transform' | 'unsupported-metric' }
+  | { status: 'unavailable'; reason: 'unsupported-filter' | 'unsupported-reference-transform' | 'unsupported-metric' })
 
 export type GrainWindowEvidence =
   | { sampleIndex: number; source: Extract<GrainSourceEvidence, { status: 'measured' }>; structural: { frames: number; vmafMean: number; vmafP5: number; cambiMean: number }; acceptanceEvaluated: false }
