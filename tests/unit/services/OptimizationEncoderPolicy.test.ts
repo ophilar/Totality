@@ -3,7 +3,7 @@ import { TranscodeOptionsSchema } from '@main/validation/schemas'
 import { assertLiveOptimizationEncoderPolicy } from '../../../src/shared/optimizationEncoderPolicies'
 import { applyMeasuredEncoderControl, availableOptimizationEncoders, canonicalMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, parseMeasuredEncoderControl, supportedOptimizationCodecs, supportsMeasuredOptimizationEncoder, unsupportedOptimizationCodecReason, verifiedOptimizationDevices } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { chooseOptimizationVideoCodec } from '@main/services/transcoding/OptimizationCodecPolicy'
-import { buildCandidateLadder } from '@main/services/MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildOptimStreamControlCatalogue } from '@main/services/MeasuredOptimizationPolicy'
 import { ENCODER_PROBES, getHardwareEncoder } from '@main/services/TranscodingCapabilities'
 
 describe('measured optimization encoder eligibility', () => {
@@ -134,11 +134,22 @@ it('adds conditional NVENC knobs without scoring conflicting or unverified combi
 
 it('uses native AV1 grain controls as distinct, mutually exclusive measured settings', () => {
   const svt = ['-svtav1-params', 'tune=0', 'sample.mkv']
-  applyMeasuredEncoderControl(svt, 'svt_av1', 'svt-grain-8-denoise')
+  applyMeasuredEncoderControl(svt, 'svt_av1', 'svt-grain-8')
   expect(svt).toEqual(['-svtav1-params', 'tune=0:film-grain=8:film-grain-denoise=1', 'sample.mkv'])
   const aom = ['-c:v', 'libaom-av1', 'sample.mkv']
   applyMeasuredEncoderControl(aom, 'libaom_av1', 'aom-grain-8')
   expect(aom).toEqual(['-c:v', 'libaom-av1', '-denoise-noise-level', '8', 'sample.mkv'])
   expect(() => parseMeasuredEncoderControl('aom-grain-4+aom-grain-8', 'libaom_av1')).toThrow('Conflicting')
   expect(() => parseMeasuredEncoderControl('aom-grain-8', 'svt_av1')).toThrow('incompatible')
+})
+
+it('includes each available software AV1 encoder and its own grain family', () => {
+  const devices = verifiedOptimizationDevices('av1', {
+    gpus: [], deviceEncoders: { software: ['svt_av1', 'libaom_av1', 'x265'] },
+  })
+  expect(devices).toEqual([{ encoder: 'svt_av1' }, { encoder: 'libaom_av1' }])
+  const catalogue = buildOptimStreamControlCatalogue(buildJointComparisonLadder('av1', devices), 8, true)
+  expect(catalogue).toContainEqual(expect.objectContaining({ encoder: 'libaom_av1', measuredEncoderControl: 'aom-grain-8', measuredBitDepth: 10 }))
+  expect(catalogue).toContainEqual(expect.objectContaining({ encoder: 'svt_av1', measuredEncoderControl: 'svt-grain-8-no-denoise', measuredBitDepth: 8 }))
+  expect(catalogue).not.toContainEqual(expect.objectContaining({ encoder: 'libaom_av1', measuredEncoderControl: 'svt-grain-8' }))
 })
