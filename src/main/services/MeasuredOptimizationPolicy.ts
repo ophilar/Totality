@@ -3,9 +3,10 @@ import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
-import { isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
+import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
 
 import { APP_CONFIG } from '@main/config'
+import type { GrainPolicy } from './transcoding/GrainPolicy'
 import { getOptimizationVideoCodec, isSameVideoCodec, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import type { MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import type { MediaItem } from '@main/types/database'
@@ -19,7 +20,7 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 23
-export const OPTIMIZATION_SEARCH_VERSION = 36
+export const OPTIMIZATION_SEARCH_VERSION = 37
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -598,6 +599,7 @@ export function buildOptimStreamControlCatalogue(
   catalogue: readonly CandidateEncodingParameters[],
   nativeBitDepth: 8 | 10,
   allowSdrDepthChange: boolean,
+  grain: GrainPolicy = 'preserve',
 ): CandidateEncodingParameters[] {
   const controlsByEncoder = new Map<string, MeasuredEncoderControl[]>()
   const result: CandidateEncodingParameters[] = []
@@ -607,7 +609,7 @@ export function buildOptimStreamControlCatalogue(
     const encoder = point.encoder
     let controls = controlsByEncoder.get(encoder)
     if (!controls) {
-      const singles = candidateControlApplies(encoder)
+      const singles = candidateControlApplies(encoder).filter(control => grain === 'preserve' || !isNativeGrainControl(control))
       const multiAxisLimit = Math.max(2, singles.filter(control => !measuredEncoderControlNeedsProbe(control)).length)
       controls = enumerateMeasuredEncoderControlCombinations(encoder, singles, multiAxisLimit)
       controlsByEncoder.set(encoder, controls)

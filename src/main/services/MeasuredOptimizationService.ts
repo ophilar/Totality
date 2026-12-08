@@ -606,7 +606,7 @@ export class MeasuredOptimizationService {
       throw new Error('Unscored savings-proof observations cannot populate a scored sample cache')
     }
     const filterListing = await this.getFilterListing(binary, request.signal)
-    const requiredFilters = ['libvmaf', ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : [])]
+    const requiredFilters = ['libvmaf', ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []), ...(request.referenceFilter?.includes('fftdnoiz') ? ['fftdnoiz'] : [])]
     requireFfmpegFilters(filterListing, requiredFilters)
     request.signal?.throwIfAborted()
     const samplePositions = request.samplePositions ?? APP_CONFIG.transcoding.samplePositions

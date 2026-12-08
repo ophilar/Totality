@@ -459,8 +459,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
   const qualityProfile = 'balanced'
+  const grainPolicy = modules.grain.grainPolicy(modules.options)
+  const referenceFilter = modules.grain.grainReferenceFilter({ grainPolicy })
+  modules.grain.assertGrainPolicySource({ grainPolicy }, analysis.video)
   const capture = modules.options.capture
   const legacyCapture = capture?.metric === 'legacy-audit'
+  if (legacyCapture && grainPolicy === 'remove') throw new Error('Legacy capture cannot change the original grain reference')
   const metricMode = legacyCapture ? 'legacy-audit' : 'automatic'
   const nativeBitDepth = video.pix_fmt === 'yuv420p' ? 8 : 10
   if (!Number.isFinite(analysis.durationMs) || analysis.durationMs < 2000 || !analysis.video?.frameRate ||
@@ -517,12 +521,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   // current policy. Only those durable inputs and actual probes need persistence.
   let catalogue = targetCodecs.flatMap(codec => {
     const devices = modules.eligibility.verifiedOptimizationDevices(codec, snapshot)
+      .filter(device => modules.grain.supportsGrainPolicyEncoder(device.encoder, grainPolicy))
     const eligible = policy.buildJointComparisonLadder(codec, modules.options.software ? devices.filter(row => !row.gpuId) : devices, true)
     return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
   })
   if (!catalogue.length) throw new Error('No verified encoder supports a legal target codec for this source')
   if (!legacyCapture) {
-    catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr')
+    catalogue = policy.buildOptimStreamControlCatalogue(catalogue, nativeBitDepth, metricBasis?.domain === 'sdr', grainPolicy)
   }
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
   const explicitFirstProbe = chooseOptimStreamFirstProbe(policy, catalogue, modules.options.firstProbe, nativeBitDepth)
@@ -565,7 +570,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const device = snapshot.gpus.find(gpu => gpu.id === row.gpuId)
       if (row.gpuId && !device?.encoderDeviceSelector) throw new Error('Verified encoder is missing its physical-device selector')
       return {
-        targetCodec: modules.registry.ENCODER_PROBES[row.encoder].codec, encoder: row.encoder, preset: row.preset,
+        targetCodec: modules.registry.ENCODER_PROBES[row.encoder].codec, encoder: row.encoder, preset: row.preset, grainPolicy,
         crf: row.quality, measuredRateControlMode: row.measuredRateControlMode, measuredEncoderControl: row.measuredEncoderControl,
         measuredBitDepth: row.measuredBitDepth, useGpu: Boolean(device), gpuId: device?.id, gpuDeviceSelector: device?.encoderDeviceSelector,
         targetContainer: outputExtension.slice(1), optimizationMode: 'transcode',
@@ -604,7 +609,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const checks = []
       try {
         const result = await service.measure({
-          metricMode,
+          metricMode, referenceFilter,
           inputPath: sourcePath, outputDirectory: directory, durationMs: analysis.durationMs,
           outputExtension, sourcePreparation: preparation, signal: requestSignal, onSourcePrepared,
           onProgress: trace && (stage => trace('probe-stage', { phase, point: policy.candidateEncodingKey(rows[0]), stage })),
@@ -655,16 +660,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const searchWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
     const measurementScope = optimStreamMeasurementKey([
       sourceIdentity.sha256, policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint,
-      metricBasis, searchWindows, outputExtension,
+      metricBasis, searchWindows, outputExtension, ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : []),
     ])
     // Cached metrics may inform diagnostics only, never approve an output.
     if (!capture && !output && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
         if (!await sourceUnchanged()) throw new Error('source changed after hashing')
-        warmSource = modules.optimStreamWarmSource(sourceIdentity.sha256, analysis.video,
+        warmSource = grainPolicy === 'preserve' ? modules.optimStreamWarmSource(sourceIdentity.sha256, analysis.video,
           [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension],
-          maximumOutputBytesPerSecond)
+          maximumOutputBytesPerSecond) : undefined
         measurementKey = measurementScope
         measurementCache.status = 'ready'
       } catch (error) {
@@ -895,7 +900,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const validationPositions = heldOut ? heldOutPositions : samplePositions
           const quality = await service.verifyOutputQuality({
             sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch,
-            durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal,
+            durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
           })
           const finalSource = await lstat(sourcePath, { bigint: true })
           if (!sameOptimStreamSourceStat(input, finalSource)) throw new Error('The input changed during encoding; verification was discarded')
@@ -912,7 +917,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
-      sourceIdentity, ...(sourceNoise ? { sourceNoise } : {}), measurementScope,
+      sourceIdentity, grainPolicy, ...(referenceFilter ? { referenceFilter } : {}), ...(sourceNoise ? { sourceNoise } : {}), measurementScope,
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint,
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],

@@ -88,6 +88,11 @@ export function parseMeasuredEncoderControl(control: string, encoder?: string): 
   return sorted
 }
 
+/** Registry-derived classification; do not infer grain behavior from quality or filenames. */
+export function isNativeGrainControl(control: string): boolean {
+  return parseMeasuredEncoderControl(control).some(part => ['aom-grain', 'svt-grain'].includes(measuredControlSpec(part).conflictGroup ?? ''))
+}
+
 export function candidateControlApplies(encoder: string): SingleMeasuredEncoderControl[]
 export function candidateControlApplies(encoder: string, control: string): boolean
 export function candidateControlApplies(encoder: string, control?: string): SingleMeasuredEncoderControl[] | boolean {

@@ -16,6 +16,7 @@ import { getLoggingService } from '@main/services/LoggingService'
 import { getMediaFileAnalyzer } from '@main/services/MediaFileAnalyzer'
 import { PathUtils } from '@main/services/utils/PathUtils'
 import { TranscodeCommandFactory } from './transcoding/TranscodeCommandFactory'
+import { assertGrainPolicySource, grainPolicy, grainReferenceFilter, supportsGrainPolicyEncoder } from './transcoding/GrainPolicy'
 import type { TranscodeOptions } from './transcoding/types'
 import { validateHdrTranscode } from './transcoding/HdrTranscodingPolicy'
 import { verifyPlannedStreams, verifyPlannedVideo } from './transcoding/VerifyPlannedStreams'
@@ -213,6 +214,7 @@ function getPreflightSamplingProfileKey(episode: MediaItem, options: TranscodeOp
     options.targetCodec,
     options.encoderPolicy,
     options.gpuId ?? null,
+    ...(grainPolicy(options) === 'remove' ? ['remove', grainReferenceFilter(options)] : []),
     options.targetConversion && {
       width: options.targetConversion.width,
       height: options.targetConversion.height,
@@ -273,6 +275,7 @@ export type PlannedOptimizationOperation = 'video_transcode' | 'audio_transcode'
 export type { OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
 
 function getVideoTransformation(options: TranscodeOptions) {
+  if (grainPolicy(options) === 'remove') return { grainPolicy: 'remove', videoFilter: grainReferenceFilter(options) }
   const plan = options.targetConversion
   return plan && {
     width: plan.width,
@@ -974,7 +977,12 @@ export class TranscodingService {
         const playbackCompatible = isCompatibleWithPlaybackPolicy(request.options.playbackPolicy ?? 'allow-transcoding', sourceCompatibility)
         const preserveDynamicHdr = ['Dolby Vision', 'HDR10+'].includes(analysis.video.hdrFormat ?? '')
         const preserveSameCodec = isSameVideoCodec(analysis.video.codec, request.options.targetCodec)
-        const shouldEncode = !preserveSameCodec && (request.options.optimizationMode === 'transcode' || (request.options.optimizationMode === 'smart' && !preserveDynamicHdr && (advice.action === 'video_transcode' || !playbackCompatible && request.options.playbackPolicy === 'direct-play')))
+        const removeGrain = grainPolicy(request.options) === 'remove'
+        if (removeGrain) {
+          assertGrainPolicySource(request.options, analysis.video)
+          if (preserveSameCodec) throw new Error('Grain removal requires a different target codec under the current recompression policy')
+        }
+        const shouldEncode = !preserveSameCodec && (removeGrain || request.options.optimizationMode === 'transcode' || (request.options.optimizationMode === 'smart' && !preserveDynamicHdr && (advice.action === 'video_transcode' || !playbackCompatible && request.options.playbackPolicy === 'direct-play')))
         const options: TranscodeOptions = { ...request.options, targetProfileId: targetProfile?.id, targetContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv', optimizationMode: shouldEncode ? 'transcode' : 'remux_only', audioConversions: shouldEncode && targetProfile ? undefined : plannedAudioConversions, encoderPolicy: request.options.encoderPolicy, useGpu: shouldEncode && request.options.encoderPolicy !== 'software', gpuId: shouldEncode && request.options.encoderPolicy !== 'software' ? resolvedGpuId : undefined }
         if (!shouldEncode && !streamsChanged && !containerChanged && plannedAudioConversions.length === 0) {
           const compatible = playbackCompatible
@@ -1037,6 +1045,7 @@ export class TranscodingService {
         const measurementOptions = {
           targetCodec: options.targetCodec,
           qualityProfile: options.qualityProfile,
+          ...(grainPolicy(options) === 'remove' ? { grainPolicy: 'remove' } : {}),
           targetProfileId: options.targetProfileId,
           playbackPolicy: options.playbackPolicy,
           maxOutputBytes: options.maxOutputBytes,
@@ -1346,7 +1355,7 @@ export class TranscodingService {
           samplingRole: shouldEncode ? reusableRepresentativePlan ? 'projected' : 'measured' : undefined,
           sampleRepresentativeMediaItemId: reusableRepresentativePlan?.mediaItemId,
           sampleRepresentativeLabel: reusableRepresentativePlan?.label,
-          samplePaths, sampleHashes: verifiedSampleHashes, changes: [...(options.targetConversion?.changes ?? []), ...audioConversions.map(track => `Convert audio stream ${track.sourceIndex} to ${track.codec.toUpperCase()} at ${track.bitrateKbps} kbps`), ...(removedSubtitleTracks.length ? [`Remove ${removedSubtitleTracks.length} subtitle stream${removedSubtitleTracks.length === 1 ? '' : 's'} excluded by the selected language policy`] : [])],
+          samplePaths, sampleHashes: verifiedSampleHashes, changes: [...(grainPolicy(options) === 'remove' ? ['Apply explicit spatial grain reduction'] : []), ...(options.targetConversion?.changes ?? []), ...audioConversions.map(track => `Convert audio stream ${track.sourceIndex} to ${track.codec.toUpperCase()} at ${track.bitrateKbps} kbps`), ...(removedSubtitleTracks.length ? [`Remove ${removedSubtitleTracks.length} subtitle stream${removedSubtitleTracks.length === 1 ? '' : 's'} excluded by the selected language policy`] : [])],
           measuredParameters: { encoder: params.encoder, crf: params.crf, preset: params.preset, gpuId: options.gpuId, measuredRateControlMode: options.measuredRateControlMode,
             measuredBitDepth: options.measuredBitDepth, measuredEncoderControl: options.measuredEncoderControl },
         }
@@ -2319,7 +2328,7 @@ export class TranscodingService {
           outputDirectory: verificationDirectory,
           durationMs: sourceVideo.durationMs,
           qualityProfile: options.qualityProfile,
-          referenceFilter: options.targetConversion?.videoFilter,
+          referenceFilter: grainReferenceFilter(options),
           referenceInputArgs: options.targetConversion?.inputArgs,
           signal: controller.signal,
           onProgress: phase => {
@@ -2496,6 +2505,7 @@ export class TranscodingService {
     const analysis = await this.getPlanningAnalysis(filePath, reviewedAnalysis)
     if (!analysis.success || !analysis.video || !analysis.durationMs) throw new Error(analysis.error || 'Complete media analysis is required for measurement')
     const durationMs = analysis.durationMs
+    assertGrainPolicySource(options, analysis.video)
     assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
     if (!analysis.video.frameRate) throw new Error('A source frame rate is required for measured quality analysis')
     const activeCalibration = searchContext?.activeCalibration ?? await this.loadOptimizationCalibration()
@@ -2505,6 +2515,7 @@ export class TranscodingService {
     const mediaType = searchContext?.mediaType ?? media?.type
     const capabilities = await this.getCapabilities()
     const devices = verifiedOptimizationDevices(options.targetCodec, capabilities)
+      .filter(device => supportsGrainPolicyEncoder(device.encoder, grainPolicy(options)))
     const software = devices.find(device => device.gpuId === undefined)
     const hardware = devices.filter((device): device is { encoder: string; gpuId: string } => device.gpuId !== undefined)
     const selectedHardware = hardware.find(device => device.gpuId === (options.gpuId || capabilities.selectedGpuId))
@@ -2574,7 +2585,8 @@ export class TranscodingService {
         outputExtension,
         targetHdrFormat: options.targetHdrFormat,
         customArgs: options.customArgs,
-        videoFilter: options.targetConversion?.videoFilter,
+        videoFilter: grainReferenceFilter(options),
+        ...(grainPolicy(options) === 'remove' ? { grainPolicy: 'remove' } : {}),
         inputArgs: options.targetConversion?.inputArgs,
         rateControl: plannedBitrate === undefined ? 'encoder-source-dependent' : 'target-bounded',
         targetWidth: options.targetConversion?.width,
@@ -2608,7 +2620,7 @@ export class TranscodingService {
       const metricEligibility = assessOptimizationMetricBasis(analysis.video)
       const ladder = searchContext?.calibration || !measurementDepth || options.targetConversion || !baseLadder.length || metricEligibility.status !== 'supported'
         ? baseLadder
-        : buildOptimStreamControlCatalogue(baseLadder, measurementDepth, metricEligibility.metricBasis.domain === 'sdr')
+        : buildOptimStreamControlCatalogue(baseLadder, measurementDepth, metricEligibility.metricBasis.domain === 'sdr', grainPolicy(options))
       const calibrationSeeds = eligibleCalibrationSeeds(ladder, calibrationPrior.entries, options.qualityProfile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, measurementDepth, metricEligibility.status === 'supported' ? metricEligibility.metricBasis : undefined)
       if (!ladder.length) throw new Error('No verified optimization candidates are available')
       if (!searchContext?.calibration && searchContext?.onCalibrationApplicability) {
@@ -2622,7 +2634,7 @@ export class TranscodingService {
         })
       }
       const optimSourceIdentity = optimStreamSourceIdentity(filePath, sourceStat)
-      const warmSource = !searchContext?.calibration && !options.targetConversion && !options.customArgs?.length &&
+      const warmSource = !searchContext?.calibration && grainPolicy(options) === 'preserve' && !options.targetConversion && !options.customArgs?.length &&
         metricEligibility.status === 'supported' ? optimStreamWarmSource(optimSourceIdentity.sha256, analysis.video,
           [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension],
           maximumOutputBytesPerSecond) : undefined
@@ -2744,7 +2756,7 @@ export class TranscodingService {
         const result = await this.measuredOptimizationService.measure({
           inputPath: filePath, sourceSha256, durationMs, outputExtension,
           outputDirectory: path.join(outputDirectory, 'finalist-validation'),
-          referenceFilter: options.targetConversion?.videoFilter,
+          referenceFilter: grainReferenceFilter(options),
           referenceInputArgs: options.targetConversion?.inputArgs,
           sourcePreparation: auditPreparation,
           candidates: buildCandidates([candidate]),
@@ -2807,7 +2819,7 @@ export class TranscodingService {
             outputDirectory,
             durationMs,
             outputExtension,
-            referenceFilter: options.targetConversion?.videoFilter,
+            referenceFilter: grainReferenceFilter(options),
             referenceInputArgs: options.targetConversion?.inputArgs,
             sourcePreparation,
             onSourcePrepared: async preparation => {

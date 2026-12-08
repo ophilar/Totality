@@ -10,6 +10,7 @@ import { StreamRemuxCommandBuilder } from './StreamRemuxCommandBuilder'
 import { assertVideoCodecConversion, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
 import { ENCODER_PROBES } from '../TranscodingCapabilities'
 import { applyMeasuredEncoderControl } from './OptimizationEncoderPolicy'
+import { applyGrainPolicy, assertGrainPolicySource } from './GrainPolicy'
 
 export class TranscodeCommandFactory {
   private static readonly GPU_BUILDERS: Record<string, () => ITranscodeCommandBuilder> = {
@@ -47,11 +48,13 @@ export class TranscodeCommandFactory {
     if (options.measuredEncoderControl && (remux || options.measuredRateControlMode || options.targetConversion)) {
       throw new Error('Measured encoder controls require an unconverted VBR/CRF probe')
     }
+    assertGrainPolicySource(options, analysis.video)
     if (!remux) assertVideoCodecConversion(analysis.video?.codec, options.targetCodec)
     const output = `<output>${outputExtension}`
     const args = this.getBuilder(vendor, options).buildFFmpegArgs('<input>', output, options, analysis)
     if (args[args.length - 1] !== output) throw new Error('Transcode command did not identify its output')
     applyMeasuredEncoderControl(args, options.encoder, options.measuredEncoderControl)
+    applyGrainPolicy(args, options, analysis.video)
     args[args.length - 1] = '<output>'
     const customArgs = options.customArgs?.trim()
     if (customArgs) {
