@@ -689,7 +689,7 @@ export class MeasuredOptimizationService {
           throw new Error('Final output windows do not share one reference metric basis')
         }
         basis = current
-        verifySampleFrameAlignment(reference, output, current.domain === 'sdr' && !request.referenceFilter)
+        verifySampleFrameAlignment(reference, output, current.domain === 'sdr' && (!request.referenceFilter || request.referenceFilter === GRAIN_REMOVAL_FILTER))
         const scores = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `window-${index}.json`),
           reference.frames, window, request.signal, undefined, window.startSeconds, request.referenceFilter, request.referenceInputArgs,
           fullWindowScorer(current, reference))
