@@ -23,6 +23,8 @@ by source-size-constrained savings and encode effort. A later calibrated model
 may provide the bound without changing the search or GPU-first capability
 selection.
 
+
+The CLI and desktop share one monotonic clock per live measurement search. The CLI can override the total; otherwise both use the same default. Finalist validation draws from the reserved portion of that total, not a second allowance. Clip-identification/tool preflight and subprocess inactivity watchdogs protect different operations. The byte ceiling is an acceptance criterion, not a clock.
 ## Offline replay evidence
 
 The existing Paris observations can compare stopping policies using
@@ -126,7 +128,7 @@ Run `node scripts/optimstream-forecast-replay.mjs --held-out <manifest.json>` wi
 
 ### Finite-sample upper-envelope calibration
 
-`node scripts/optimstream-forecast-replay.mjs --calibrate-bound manifest.json` accepts `{captures, trainingTitles, alpha}`; captures have the held-out manifest format above. Fix the training split and risk tolerance before examining calibration results. Explicit v1 benchmark capture now streams a full content digest separately from the cheap normal-search filesystem identity and binds it to the report and trace. The evaluator fits on the fixed training titles and takes one maximum positive P5 underprediction over every pinned coordinate and both scenes of each independent calibration title. The one-sided split-conformal order statistic `ceil((n+1)*(1-alpha))` provides a finite simultaneous upper envelope under exchangeability of independent title-level experiments; for 5% risk at least 19 calibration titles are required. Incomplete pinned coverage, duplicate content, unavailable forecasts or inadequate sample counts cannot produce a finite bound. Cross-validation MAE is still diagnostic. The scope is only the pinned experiment, not the full production catalogue, adaptive posterior or perceptual quality. No production stopping certificate is activated. Research: https://proceedings.nips.cc/paper_files/paper/2024/hash/b204de7078301292a8876a762eed3dcb-Abstract-Conference.html ; https://proceedings.mlr.press/v306/xie26c.html ; https://doi.org/10.1145/3736575.
+`node scripts/optimstream-forecast-replay.mjs --calibrate-bound manifest.json` accepts `{captures, trainingTitles, alpha}`; captures have the held-out manifest format above. Fix the training split and risk tolerance before examining calibration results. Desktop, standalone search, and benchmark capture bind the source to the same streamed content SHA-256. File stat is only a stability guard. Earlier filesystem-key observations remain stored, but cannot be exact hits under the new scope or be relabeled as content evidence. The evaluator fits on the fixed training titles and takes one maximum positive P5 underprediction over every pinned coordinate and both scenes of each independent calibration title. The one-sided split-conformal order statistic `ceil((n+1)*(1-alpha))` provides a finite simultaneous upper envelope under exchangeability of independent title-level experiments; for 5% risk at least 19 calibration titles are required. Incomplete pinned coverage, duplicate content, unavailable forecasts or inadequate sample counts cannot produce a finite bound. Cross-validation MAE is still diagnostic. The scope is only the pinned experiment, not the full production catalogue, adaptive posterior or perceptual quality. No production stopping certificate is activated. Research: https://proceedings.nips.cc/paper_files/paper/2024/hash/b204de7078301292a8876a762eed3dcb-Abstract-Conference.html ; https://proceedings.mlr.press/v306/xie26c.html ; https://doi.org/10.1145/3736575.
 
 ### Device scheduling and isolated throughput experiments
 
@@ -145,6 +147,10 @@ The shared SQLite store retains distinct coordinate/command/timing observations 
 ### Ephemeral native reference reuse
 
 Normal standalone and desktop searches now prepare lossless FFV1 scoring references once per exact source/window scope within a file operation. Each clip must preserve the complete native frame count, decoded timing and color/geometry evidence, and the full per-frame SHA-256 sequence from FFmpeg's native framehash muxer. A mismatch uses the original source explicitly. Raw and symmetric denoised scoring reuse the verified clip; encoder candidate inputs remain the original file, so hardware decode and encoder admission are unchanged. Private clip files are released at operation end, never serialized into the durable observation store; unconfirmed process termination preserves files. Fixed benchmark captures and calibration continue to use their original input route. Native FFmpeg 7.1.5 control checks on 8/10-bit CFR/VFR sources yielded identical frame hashes (41 CFR or 35 VFR frames per sampled window). Integration coverage exercises the shared service and memoized clip reuse; full VMAF equivalence and measurement host throughput are still required. The extra lossless preparation cost is not a measured speedup.
+
+### Rejected seeds and finalist alternatives (search v44)
+
+Lexicographic excludes attempted coordinates before proposing a probe. A rejection without a score consumes a probe in its family, but is not a quality observation or proof about other coordinates. On independent validation, the existing frontier remains first; after definitive rejections, other eligible measured candidates may be audited in the remaining budget. Insufficient or rejected evidence still cannot authorize output.
 
 ### Target FFmpeg release verification
 

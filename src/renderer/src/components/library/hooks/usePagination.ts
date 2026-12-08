@@ -8,7 +8,7 @@ interface UsePaginationOptions<T, C> {
   fetchItems: (filters: Record<string, unknown>) => Promise<T[]>
   fetchCount: (filters: Record<string, unknown>) => Promise<C>
   buildFilters: () => Record<string, unknown>
-  deps: unknown[]
+  deps: readonly (string | number | null)[]
 }
 
 interface UsePaginationReturn<T, C> {
@@ -41,10 +41,10 @@ export function usePagination<T, C extends number | { totalCount: number } = num
   const [loading, setLoading] = useState(false)
   const [currentStartOffset, setCurrentStartOffset] = useState(0)
   const loadingRef = useRef(false)
-  const cursorRef = useRef<{ scope: unknown[]; nextOffset: number } | null>(null)
-  // Callers supply the filter dependency tuple, as for the existing load callback.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const scope = useMemo(() => [pageSize, ...deps], [pageSize, ...deps])
+  const scopeKey = JSON.stringify([pageSize, ...deps])
+  // New ownership even when filters go A to B to A: a cursor from old A is stale.
+  const scope = useMemo(() => ({ key: scopeKey }), [scopeKey])
+  const cursorRef = useRef<{ scope: typeof scope; nextOffset: number } | null>(null)
   const beginRequest = useScopedRequests<'page'>(scope)
 
   useEffect(() => {

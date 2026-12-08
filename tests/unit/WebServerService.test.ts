@@ -471,54 +471,21 @@ describe('protected settings at the production RPC boundary', () => {
 // Port & timeout configuration
 // ============================================================================
 
-describe('configuration helpers', () => {
-  const DEFAULT_PORT = 9470
-  const DEFAULT_SESSION_TIMEOUT_MS = 24 * 60 * 60 * 1000
-
-  function parsePort(setting: string | null): number {
-    const parsed = setting ? parseInt(setting, 10) : NaN
-    return parsed > 0 && parsed < 65536 ? parsed : DEFAULT_PORT
-  }
-
-  function parseSessionTimeout(setting: string | null): number {
-    const parsed = setting ? parseInt(setting, 10) : NaN
-    return parsed > 0 ? parsed : DEFAULT_SESSION_TIMEOUT_MS
-  }
-
-  describe('port parsing', () => {
-    it('returns default for null', () => {
-      expect(parsePort(null)).toBe(DEFAULT_PORT)
-    })
-
-    it('returns default for invalid values', () => {
-      expect(parsePort('abc')).toBe(DEFAULT_PORT)
-      expect(parsePort('0')).toBe(DEFAULT_PORT)
-      expect(parsePort('-1')).toBe(DEFAULT_PORT)
-      expect(parsePort('99999')).toBe(DEFAULT_PORT)
-    })
-
-    it('returns valid port numbers', () => {
-      expect(parsePort('8080')).toBe(8080)
-      expect(parsePort('443')).toBe(443)
-      expect(parsePort('65535')).toBe(65535)
-    })
+describe('stored web configuration', () => {
+  it('uses the configured port only when it is valid', async () => {
+    const service = new WebServerService(new Map()) as unknown as { getConfiguredPort: () => Promise<number> }
+    for (const [setting, expected] of [[null, 9470], ['abc', 9470], ['0', 9470], ['-1', 9470], ['99999', 9470], ['8080', 8080], ['443', 443], ['65535', 65535]] as const) {
+      mockGetSetting.mockReturnValueOnce(setting)
+      await expect(service.getConfiguredPort()).resolves.toBe(expected)
+    }
   })
 
-  describe('session timeout parsing', () => {
-    it('returns default for null', () => {
-      expect(parseSessionTimeout(null)).toBe(DEFAULT_SESSION_TIMEOUT_MS)
-    })
-
-    it('returns default for invalid values', () => {
-      expect(parseSessionTimeout('abc')).toBe(DEFAULT_SESSION_TIMEOUT_MS)
-      expect(parseSessionTimeout('0')).toBe(DEFAULT_SESSION_TIMEOUT_MS)
-      expect(parseSessionTimeout('-1')).toBe(DEFAULT_SESSION_TIMEOUT_MS)
-    })
-
-    it('returns valid timeout values', () => {
-      expect(parseSessionTimeout('3600000')).toBe(3600000)
-      expect(parseSessionTimeout('86400000')).toBe(86400000)
-    })
+  it('uses a positive stored session timeout or the production default', async () => {
+    const service = new WebServerService(new Map()) as unknown as { getSessionTimeout: () => Promise<number> }
+    for (const [setting, expected] of [[null, 86_400_000], ['abc', 86_400_000], ['0', 86_400_000], ['-1', 86_400_000], ['3600000', 3_600_000], ['86400000', 86_400_000]] as const) {
+      mockGetSetting.mockReturnValueOnce(setting)
+      await expect(service.getSessionTimeout()).resolves.toBe(expected)
+    }
   })
 })
 

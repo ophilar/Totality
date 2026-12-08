@@ -8,7 +8,7 @@ import { existsSync } from 'fs'
 import { app } from 'electron'
 import { APP_CONFIG } from '@main/config'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, type Stats } from 'node:fs'
+import type { Stats } from 'node:fs'
 import * as path from 'node:path'
 import { getDatabase } from '@main/database/getDatabase'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
@@ -33,7 +33,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, getNonDominatedMeasuredCandidates, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, getNonDominatedMeasuredCandidates, rankAlternativeMeasuredFinalists, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
@@ -47,7 +47,7 @@ import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projec
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { createOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
-import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, sha256File, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
@@ -61,7 +61,7 @@ import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
-import { createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from './OptimizationFinalistValidation.mjs'
+import { createFinalistAudit, independentValidationPlan, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from './OptimizationFinalistValidation.mjs'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
@@ -77,13 +77,6 @@ export type { TranscodeOptions } from './transcoding/types'
 function resolveOutputExtension(filePath: string, options: TranscodeOptions): string {
   const container = options.targetConversion?.container ?? options.targetContainer
   return container === 'mp4' ? '.mp4' : container === 'mkv' ? '.mkv' : path.extname(filePath)
-}
-
-async function sha256File(filePath: string): Promise<string> {
-  const hash = createHash('sha256')
-  const stream = createReadStream(filePath)
-  for await (const chunk of stream) hash.update(chunk as Buffer)
-  return hash.digest('hex')
 }
 
 export interface QueuedTranscodePayload {
@@ -2639,7 +2632,7 @@ export class TranscodingService {
           eligibleSeeds: calibrationSeeds,
         })
       }
-      const optimSourceIdentity = optimStreamSourceIdentity(filePath, sourceStat)
+      const optimSourceIdentity = await hashOptimStreamSourceIdentity(filePath, sourceStat, signal)
       const observationScope = !searchContext?.calibration && !options.targetConversion && !options.customArgs?.length &&
         metricEligibility.status === 'supported' ? optimStreamMeasurementScope({
           sourceSha256: optimSourceIdentity.sha256, measurementVersion: MEASUREMENT_VERSION,
@@ -2660,13 +2653,10 @@ export class TranscodingService {
       const attemptLimit = options.measurementCandidateBudget
       if (attemptLimit !== undefined && (!Number.isInteger(attemptLimit) || attemptLimit <= 0)) throw new Error('Measured candidate budget must be a positive integer')
       const maximumCandidates = searchContext?.calibration ? ladder.length : Math.min(ladder.length, attemptLimit ?? ladder.length)
-      const reserve = searchContext?.calibration ? 0 : finalistValidationReserveMs(OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS)
-      const tuningBudget = OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS - reserve
-      const deadline = performance.now() + tuningBudget
-      const timeout = searchContext?.calibration ? undefined : AbortSignal.timeout(tuningBudget)
-      const searchSignal = signal && timeout ? AbortSignal.any([signal, timeout]) : timeout ?? signal
-      const validationTimeout = AbortSignal.timeout(OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS)
-      const validationSignal = signal ? AbortSignal.any([signal, validationTimeout]) : validationTimeout
+      const { tuningDeadline: deadline, tuningTimeout: timeout, searchSignal, validationSignal } =
+        createOptimizationTimeBudget(OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, {
+          reserveFinalist: !searchContext?.calibration, enforceTuning: !searchContext?.calibration, parentSignal: signal,
+        })
       const search = createOptimizationEngine(deadline)
       const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
         const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
@@ -2972,7 +2962,7 @@ export class TranscodingService {
       let selected = selectMeasuredCandidate(options.qualityProfile, candidatesForSelection, maximumOutputBytesPerSecond)
       if (!searchContext?.calibration) {
         if (!audit || !auditPlan?.independent) throw new MeasuredQualityError('Independent finalist validation windows overlap tuning evidence.', 'incompatible')
-        await audit.visit(currentFrontier())
+        await audit.visit(rankAlternativeMeasuredFinalists(selectionCandidates(), maximumOutputBytesPerSecond))
         signal?.throwIfAborted()
         const outcome = audit.outcome()
         getLoggingService().info('[TVOptimization]', 'Independent finalist validation completed', { event: 'candidate-search.finalist-validation', plan: auditPlan, ...outcome })
@@ -2982,7 +2972,8 @@ export class TranscodingService {
         selected = { ...tuningCandidate, finalistValidation: { plan: auditPlan, measurement: outcome.winner } }
       }
       const reachedBudget = budgetReached()
-      selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: reachedBudget }
+      selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: reachedBudget,
+        grainRankingBasis: optimStreamGrainRankingBasis(rankAlternativeMeasuredFinalists(selectionCandidates(), maximumOutputBytesPerSecond)) }
       await onProgress?.(reachedBudget
         ? `Search budget reached: recommending the best of ${measuredCandidates.length} measured candidates`
         : `Quality search completed: compared ${measuredCandidates.length} candidates`)

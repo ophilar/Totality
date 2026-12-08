@@ -75,6 +75,7 @@ describe('normalizeVideoCodec', () => {
 
   it('should normalize VC-1', () => {
     expect(normalizeVideoCodec('vc1')).toBe('VC-1')
+    expect(normalizeVideoCodec('wmv')).toBe('VC-1')
     expect(normalizeVideoCodec('vc-1')).toBe('VC-1')
     expect(normalizeVideoCodec('wmv3')).toBe('VC-1')
     expect(normalizeVideoCodec('wvc1')).toBe('VC-1')

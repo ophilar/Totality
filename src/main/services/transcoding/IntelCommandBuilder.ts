@@ -20,17 +20,25 @@ export class IntelCommandBuilder implements ITranscodeCommandBuilder {
     const surfaceFormat = bitDepth === 10 ? 'p010le' : 'nv12'
     const windowsHardwareDecode = process.platform === 'win32'
     const removeGrain = grainPolicy(options) === 'remove'
+    const windowsGrainUpload = windowsHardwareDecode && removeGrain
+    const adapterIndex = options.gpuDeviceSelector?.kind === 'directx' ? options.gpuDeviceSelector.index : ''
+    const renderPath = options.gpuDeviceSelector?.kind === 'drm' ? options.gpuDeviceSelector.path : ''
+    // Windows D3D11 can reject a fixed upload texture array. Upload dynamically
+    // on the selected physical adapter and derive QSV from those same frames.
+    const removeGrainFilter = windowsGrainUpload
+      ? `format=${surfaceFormat},hwupload,hwmap=derive_device=qsv,format=qsv`
+      : `format=${surfaceFormat},hwupload=extra_hw_frames=64,format=qsv`
 
     const args: string[] = [
       '-y',
-      '-init_hw_device', process.platform === 'win32'
-        ? `qsv=selected:hw,child_device=${options.gpuDeviceSelector?.kind === 'directx' ? options.gpuDeviceSelector.index : ''},child_device_type=d3d11va`
-        : `qsv=selected:hw,child_device=${options.gpuDeviceSelector?.kind === 'drm' ? options.gpuDeviceSelector.path : ''}`,
+      '-init_hw_device', windowsGrainUpload ? `d3d11va=selected:${adapterIndex}` : windowsHardwareDecode
+        ? `qsv=selected:hw,child_device=${adapterIndex},child_device_type=d3d11va`
+        : `qsv=selected:hw,child_device=${renderPath}`,
       '-filter_hw_device', 'selected',
       ...(removeGrain ? [] : windowsHardwareDecode ? ['-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11'] : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
       '-i', input,
       '-fps_mode', 'passthrough',
-      '-vf', removeGrain ? `format=${surfaceFormat},hwupload=extra_hw_frames=64,format=qsv`
+      '-vf', removeGrain ? removeGrainFilter
         : windowsHardwareDecode ? 'hwmap=derive_device=qsv,format=qsv' : `vpp_qsv=format=${surfaceFormat}`,
       '-c:v', codec,
       '-preset', options.preset || APP_CONFIG.transcoding.defaultIntelPreset,

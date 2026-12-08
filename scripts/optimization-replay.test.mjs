@@ -1,8 +1,8 @@
 import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
-import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, optimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { hashOptimStreamSourceIdentity, optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
+import { auditRankedFinalists, createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync } from 'node:fs'
 import os from 'node:os'
@@ -13,25 +13,23 @@ import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStrea
 
 const fixtureResult = await replayOptimizationFixture()
 
-test('file identity binds the validated filesystem identity without reading full bytes', async () => {
+test('content SHA-256 binds exact bytes across identical copies and rejects stale stat', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-source-bytes-'))
   try {
     const a = path.join(directory, 'one.bin'), b = path.join(directory, 'different.bin'), c = path.join(directory, 'copy.bin')
     writeFileSync(a, 'abc123'); writeFileSync(b, 'abc124'); writeFileSync(c, 'abc123')
     const [first, different, copied] = await Promise.all([a, b, c].map(file => hashOptimStreamSourceIdentity(file)))
     const stat = statSync(a, { bigint: true })
-    assert.deepEqual(optimStreamSourceIdentity(a, stat), first)
-    assert.throws(() => optimStreamSourceIdentity(a, statSync(a)), /nanosecond stat evidence/)
+    assert.deepEqual(await hashOptimStreamSourceIdentity(a, stat), first)
+    assert.equal(first.sha256, '6ca13d52ca70c883e0f0bb101e425a89e8624de51db2d2392593af6a84118090')
+    await assert.rejects(hashOptimStreamSourceIdentity(a, { ...stat, isFile: () => true, mtimeNs: stat.mtimeNs + 1n }), /Source changed/)
     assert.equal(sameOptimStreamSourceStat(stat, statSync(a, { bigint: true })), true)
     assert.equal(sameOptimStreamSourceStat(stat, { ...stat, isFile: () => true, mtimeNs: stat.mtimeNs + 1n }), false)
     assert.equal(first.bytes, different.bytes)
     assert.notEqual(first.sha256, different.sha256)
-    assert.notDeepEqual(first, copied)
-    const { hashBenchmarkSourceContent } = await import('./optimization-measure-synthetic.mjs')
-    assert.equal(await hashBenchmarkSourceContent(a), await hashBenchmarkSourceContent(c))
-    assert.notEqual(await hashBenchmarkSourceContent(a), await hashBenchmarkSourceContent(b))
+    assert.deepEqual(first, copied)
     const report = { sourceIdentity: first, measurementScope: optimStreamMeasurementKey([first.sha256, 'scope']) }
-    assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: copied }), 'mismatch')
+    assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: copied }), 'exact')
     assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: different }), 'mismatch')
     assert.equal(optimStreamReportBinding(report, { sourcePath: a, sourceSize: 6, measurementScope: report.measurementScope }), 'unbound')
   } finally {
@@ -103,10 +101,10 @@ test('quality-first replay reports a better candidate at the same capped probe c
   assert.equal(result.baseline.decision, 'qualified-in-replay')
   assert.equal(result.calibrated.decision, 'qualified-in-replay')
   assert.deepEqual(result.baseline.sequence.map(point => point.quality), [18, 30, 24, 27, 25])
-  assert.deepEqual(result.calibrated.sequence.map(point => point.quality), [24, 30, 27, 25, 10])
+  assert.deepEqual(result.calibrated.sequence.map(point => point.quality), [24, 30, 27, 25, 1])
   assert.deepEqual(result.comparison, { candidateCountChange: 0, sameSelectedCandidate: false })
   assert.equal(result.baseline.selected.quality, 18)
-  assert.equal(result.calibrated.selected.quality, 10)
+  assert.equal(result.calibrated.selected.quality, 1)
   assert.ok(result.calibrated.selected.vmafP5 > result.baseline.selected.vmafP5)
 })
 
@@ -130,7 +128,7 @@ test('a missing requested observation stops the arm instead of implicitly droppi
 })
 
 test('canonical playback and positive savings gates still reject nonqualifying outputs', async () => {
-  const values = [10, 14, 18, 24, 30]
+  const values = Array.from({ length: 30 }, (_, index) => index + 1)
   const blocked = await replayOptimizationEvidence(input(values.map(quality =>
     measurement(quality, { playbackBlockers: ['fixture: incompatible playback'] }))))
   assert.equal(blocked.baseline.decision, 'incompatible')
@@ -145,7 +143,7 @@ test('old or duplicate evidence is rejected rather than silently reused', async 
 
 const allEncoderDevices = [
   { encoder: 'x265', preset: 'slow', seed: 22, low: 18, high: 26 },
-  { encoder: 'nvenc_h265', gpuId: 'nvidia', preset: 'p6', seed: 18, low: 10, high: 30 },
+  { encoder: 'nvenc_h265', gpuId: 'nvidia', preset: 'p6', seed: 18, low: 1, high: 30 },
   { encoder: 'qsv_h265', gpuId: 'intel', preset: 'slow', seed: 14, low: 6, high: 26 },
   { encoder: 'hevc_amf', gpuId: 'amd', preset: 'balanced', seed: 24, low: 18, high: 30 },
 ]
@@ -406,10 +404,10 @@ test('public file CLI scans and samples its explicit input without writing media
   const skipFile = path.join(temp, 'readme.txt')
   const nested = path.join(temp, 'nested')
   try {
-    const generated = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x1080:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+    const generated = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
       '-t', '2', '-c:v', 'ffv1', '-threads', '1', fixture], { encoding: 'utf8', timeout: 30000 })
     assert.equal(generated.status, 0, generated.stderr)
-    const second = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'smptebars=size=320x1080:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+    const second = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'smptebars=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
       '-t', '2', '-c:v', 'ffv1', '-threads', '1', good2], { encoding: 'utf8', timeout: 30000 })
     assert.equal(second.status, 0, second.stderr)
     const original = readFileSync(fixture)
@@ -569,6 +567,17 @@ test('sample projection prefix proof matches the inclusive source-size ceiling, 
 
 test('shared finalist budget reserves time and classifies only comparable evidence', () => {
   assert.deepEqual([0, 29999, 30000, 300000, 600000].map(finalistValidationReserveMs), [0, 0, 6000, 60000, 60000])
+  const parent = new AbortController()
+  const shared = createOptimizationTimeBudget(180_000, { parentSignal: parent.signal })
+  assert.equal(shared.totalDeadline - shared.tuningDeadline, shared.reserveMs)
+  assert.equal(shared.reserveMs, 36_000)
+  assert.notEqual(shared.searchSignal, shared.validationSignal)
+  parent.abort()
+  assert.equal(shared.searchSignal.aborted, true)
+  assert.equal(shared.validationSignal.aborted, true)
+  const capture = createOptimizationTimeBudget(180_000, { reserveFinalist: false })
+  assert.equal(capture.tuningDeadline, capture.totalDeadline)
+  assert.equal(capture.searchSignal, capture.validationSignal)
   class MeasuredQualityError extends Error { decisionStatus = 'no_positive_savings' }
   const policy = { MeasuredQualityError, selectMeasuredCandidate: () => { throw new MeasuredQualityError() } }
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, undefined).status, 'insufficient')

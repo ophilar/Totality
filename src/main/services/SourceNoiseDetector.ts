@@ -148,6 +148,7 @@ export async function detectSourceNoise(
     throw new Error('Invalid source noise sampling plan')
   }
   const filters = [
+    `trim=end_frame=${FRAMES}`,
     `format=pix_fmts=${pixelFormat}`,
     ...Array.from({ length: bitDepth }, (_, i) => `bitplanenoise=bitplane=${i + 1}:filter=0`),
     'metadata=print:file=-:direct=1',

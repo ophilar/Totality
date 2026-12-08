@@ -87,6 +87,9 @@ async function withPolicy(run, measure = false, localFile = null) {
       return { snapshot, fingerprint: probe.getCapabilitySnapshotFingerprint(snapshot) }
     })()
     const solver = await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts')
+    if (localFile?.solverKind && !solver.optimizationSolverKinds.includes(localFile.solverKind)) {
+      throw new Error('Unknown solver; choose ' + solver.optimizationSolverKinds.join(', '))
+    }
     return await run(await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationPolicy.ts'), measure
       ? await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts') : undefined,
       await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationEncoderPolicy.ts'), localFile ? {
@@ -125,7 +128,7 @@ function hardwareFixture(policy) {
     outputBytes: 30000 - quality * 450, sampledDurationSeconds: 30,
     encodingDurationMs: 2500 - quality * 10, incompleteMeasurement: false, playbackBlockers: [],
   })
-  const measurements = [point(10, 99, 98), point(18, 98, 97), point(24, 96, 94), point(25, 94, 91), point(27, 92, 89), point(30, 90, 87)]
+  const measurements = [point(1, 99, 98), point(18, 98, 97), point(24, 96, 94), point(25, 94, 91), point(27, 92, 89), point(30, 90, 87)]
   return {
     evidenceKind: 'synthetic-fixture', measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
     scopeKey, measuredAt: '2026-12-03T00:00:00Z', targetCodec: 'hevc', qualityProfile: 'balanced',
@@ -297,7 +300,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -331,6 +334,7 @@ async function main() {
     const options = {}
     for (let index = 2; index < args.length; index++) {
       if (args[index] === '--software' && !options.software) options.software = true
+      else if (args[index] === '--solver' && !options.solverKind && args[index + 1] && !args[index + 1].startsWith('--')) options.solverKind = args[++index]
       else if (args[0] === '--measure-folder' && args[index] === '--parallel-devices' && !options.parallelDevices) options.parallelDevices = true
       else if (args[0] === '--measure-folder' && args[index] === '--file-limit' && options.fileLimit === undefined) {
         const value = args[++index]
@@ -372,11 +376,12 @@ async function main() {
       else if (args[index] === '--refresh-capabilities' && !options.refreshCapabilities) options.refreshCapabilities = true
       else if (args[0] === '--measure-file' && args[index] === '--encode-to' && !options.encodeTo && args[index + 1]) options.encodeTo = args[++index]
       else if (args[index] === '--codec' && !options.codec && ['hevc', 'av1'].includes(args[index + 1])) options.codec = args[++index]
-      else throw new Error('Expected optional --software, --codec hevc|av1, --refresh-capabilities, --trace-search, --noise-diagnostics, --grain-policy, or --encode-to <new-output> on file mode')
+      else throw new Error('Expected optional --software, --codec hevc|av1, --refresh-capabilities, --trace-search, --solver, --noise-diagnostics, --grain-policy, or --encode-to <new-output> on file mode')
     }
     if (options.throughputCapture && options.capture.metric !== 'v1') throw new Error('Throughput capture requires v1 measurement')
     if (options.libaomNoiseModel) options.noiseDiagnostics = true
     if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')
+    if (options.solverKind && (options.capture || options.encodeTo)) throw new Error('--solver is for live search comparisons only; omit --benchmark-capture and --encode-to')
     if (options.firstProbe && (options.capture || options.encodeTo || options.software)) {
       throw new Error('--first-probe is hardware-first adaptive measurement only; omit --software, --benchmark-capture and --encode-to')
     }

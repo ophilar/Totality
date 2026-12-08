@@ -1,6 +1,6 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
 import { runMeasuredSearchRounds } from './MeasuredOptimizationService'
-import { createOptimizationSolver, type OptimizationSolverContext } from './OptimizationSolver'
+import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
 import { optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
@@ -86,11 +86,12 @@ export interface OptimizationEngineRun {
 }
 
 /** One adaptive proposal and dispatch-budget authority for live optimization. */
-export function createOptimizationEngine(deadline: number) {
-  const solver = createOptimizationSolver('current-adaptive')
+export function createOptimizationEngine(deadline: number, solverKind: OptimizationSolverKind = 'current-adaptive') {
+  const solver = createOptimizationSolver(solverKind)
   let noProbeFits = false
   let dispatchEstimateMs: number | undefined
   const engine = {
+    solverKind: solver.kind,
     get noProbeFits() { return noProbeFits },
     get dispatchEstimateMs() { return dispatchEstimateMs },
     async nextRound(

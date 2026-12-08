@@ -277,7 +277,7 @@ export function MediaBrowser({
       }
       return f
     },
-    deps: [activeSourceId, activeLibraryId, searchQuery, albumSortColumn, albumSortDirection, selectedArtist],
+    deps: [activeSourceId, activeLibraryId, searchQuery, albumSortColumn, albumSortDirection, selectedArtist?.id ?? null, selectedArtist?.name ?? null],
   })
 
   const [collectionsOnly, setCollectionsOnly] = useState(false)

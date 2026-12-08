@@ -36,6 +36,10 @@ export function createFinalistAudit(options: {
 export const FINALIST_VALIDATION_POSITIONS: readonly number[]
 export const FINALIST_VALIDATION_WINDOW_SECONDS: number
 export function finalistValidationReserveMs(searchBudgetMs: number): number
+export function createOptimizationTimeBudget(totalMs: number, options?: { reserveFinalist?: boolean; parentSignal?: AbortSignal; enforceTuning?: boolean }): {
+  reserveMs: number; tuningDeadline: number; totalDeadline: number; tuningTimeout: AbortSignal | undefined;
+  searchSignal: AbortSignal | undefined; validationSignal: AbortSignal;
+}
 export function evaluateFinalistMeasurement(
   policy: Pick<typeof import('./MeasuredOptimizationPolicy'), 'selectMeasuredCandidate' | 'MeasuredQualityError'>,
   profile: import('./MeasuredOptimizationPolicy').OptimizationQualityProfile, maximumOutputBytesPerSecond: number,

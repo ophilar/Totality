@@ -9,7 +9,6 @@ vi.mock('../../src/main/database/getDatabase', () => ({
 import {
   parseHdrType,
   normalizeResolution,
-  normalizeVideoCodec,
   normalizeAudioCodec,
   convertKodiPathToLocal,
   convertKodiImageUrl,
@@ -96,54 +95,6 @@ describe('KodiDatabaseSchema', () => {
 
     it('uses width alone when height is null', () => {
       expect(normalizeResolution(3840, null)).toBe('4K')
-    })
-  })
-
-  // ==========================================================================
-  // normalizeVideoCodec
-  // ==========================================================================
-  describe('normalizeVideoCodec', () => {
-    it('returns empty string for null', () => {
-      expect(normalizeVideoCodec(null)).toBe('')
-    })
-
-    it('normalizes HEVC variants', () => {
-      expect(normalizeVideoCodec('hevc')).toBe('HEVC')
-      expect(normalizeVideoCodec('h265')).toBe('HEVC')
-      expect(normalizeVideoCodec('x265')).toBe('HEVC')
-    })
-
-    it('normalizes H.264 variants', () => {
-      expect(normalizeVideoCodec('avc')).toBe('H.264')
-      expect(normalizeVideoCodec('h264')).toBe('H.264')
-      expect(normalizeVideoCodec('x264')).toBe('H.264')
-    })
-
-    it('normalizes AV1', () => {
-      expect(normalizeVideoCodec('av1')).toBe('AV1')
-    })
-
-    it('normalizes VP9', () => {
-      expect(normalizeVideoCodec('vp9')).toBe('VP9')
-    })
-
-    it('normalizes MPEG-4 variants', () => {
-      expect(normalizeVideoCodec('mpeg4')).toBe('MPEG-4')
-      expect(normalizeVideoCodec('xvid')).toBe('MPEG-4')
-      expect(normalizeVideoCodec('divx')).toBe('MPEG-4')
-    })
-
-    it('normalizes MPEG-2', () => {
-      expect(normalizeVideoCodec('mpeg2')).toBe('MPEG-2')
-    })
-
-    it('normalizes VC-1', () => {
-      expect(normalizeVideoCodec('vc1')).toBe('VC-1')
-      expect(normalizeVideoCodec('wmv')).toBe('VC-1')
-    })
-
-    it('uppercases unknown codecs', () => {
-      expect(normalizeVideoCodec('somecodec')).toBe('SOMECODEC')
     })
   })
 
