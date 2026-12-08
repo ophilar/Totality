@@ -24,6 +24,7 @@ export interface SourceNoiseEvidence {
   bitDepth: 8 | 10 | null
   windows: SourceNoiseWindow[]
   reason?: string
+  failure?: { startMs: number; exitCode?: number | null; detail?: string }
 }
 
 const FRAMES = 4
@@ -77,10 +78,12 @@ export async function detectSourceNoise(
   const { pixelFormat, index, durationMs, width, height } = video
   const bitDepth = pixelFormat === 'yuv420p' ? 8 : pixelFormat === 'yuv420p10le' ? 10 : null
   const windows: SourceNoiseWindow[] = []
-  const evidence = (reason?: string): SourceNoiseEvidence => ({
+  let activeStartMs = 0
+  const evidence = (reason?: string, failure?: SourceNoiseEvidence['failure']): SourceNoiseEvidence => ({
     version: 3, estimator: 'ffmpeg-bitplanenoise', bitDepth, windows,
     status: !reason && windows.length === POSITIONS.length && windows.every(window => window.frames.length === FRAMES) ? 'complete' : windows.length ? 'partial' : 'unavailable',
     ...(reason ? { reason } : {}),
+    ...(failure ? { failure } : {}),
   })
   if (!bitDepth) return evidence('unsupported-native-pixel-format')
   if (!Number.isSafeInteger(index) || index! < 0 || !Number.isFinite(durationMs) || durationMs! <= 0 ||
@@ -97,7 +100,7 @@ export async function detectSourceNoise(
   try {
     for (const position of POSITIONS) {
       lifetime.throwIfAborted()
-      const startMs = durationMs! * position
+      const startMs = activeStartMs = durationMs! * position
       const output = await process.run(binary, [
         '-v', 'error', '-nostdin', '-ss', String(startMs / 1000), '-noautorotate',
         '-protocol_whitelist', 'file', '-i', sourcePath, '-noauto_conversion_filters',
@@ -106,19 +109,21 @@ export async function detectSourceNoise(
       ], lifetime)
       lifetime.throwIfAborted()
       const frames = parseSourceNoiseMetadata(output, bitDepth)
-      if (!frames) return evidence('incomplete-native-noise-metadata')
+      if (!frames) return evidence('incomplete-native-noise-metadata', { startMs, detail: 'Native frame/plane records missing or invalid' })
       windows.push({ startMs, frames })
     }
     return evidence(windows.every(window => window.frames.length === FRAMES) ? undefined : 'short-native-noise-window')
   } catch (error) {
     signal?.throwIfAborted()
     if (timeout.aborted && (error === timeout.reason || error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))) {
-      return evidence('noise-diagnostic-timeout')
+      return evidence('noise-diagnostic-timeout', { startMs: activeStartMs })
     }
     if (error instanceof MediaProcessExitError && error.code !== null &&
         !/no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr)) {
       return evidence(/no such filter.*bitplanenoise|filter not found/i.test(error.stderr)
-        ? 'ffmpeg-bitplanenoise-unavailable' : 'noise-diagnostic-decode-failed')
+        ? 'ffmpeg-bitplanenoise-unavailable' : 'noise-diagnostic-decode-failed', {
+          startMs: activeStartMs, exitCode: error.code, detail: error.stderr.trim().slice(-2048),
+        })
     }
     throw error
   }
