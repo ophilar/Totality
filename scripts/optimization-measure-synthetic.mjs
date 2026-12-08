@@ -594,7 +594,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   let deadline = performance.now() + searchBudgetMs - finalistValidationReserveMs
   signal = AbortSignal.timeout(capture ? searchBudgetMs : 10_000)
   const samplePositions = capture?.positions ?? modules.config.transcoding.samplePositions
-  const sampleDurationSeconds = capture?.durationSeconds ?? 1
+  const sampleDurationSeconds = capture?.durationSeconds ?? modules.config.transcoding.searchSampleDurationSeconds
   const sourcePreparation = { samples: [] }
   const directory = await mkdtemp(path.join(os.tmpdir(), 'totality-synthetic-'))
   let terminationUnconfirmed = false

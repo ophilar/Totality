@@ -9,6 +9,7 @@ import { TranscodingService } from '@main/services/TranscodingService'
 import { measuredSampleStem } from '@main/services/MeasuredOptimizationService'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, type CachedMeasurement } from '@main/services/MeasuredOptimizationPolicy'
 import { resolveOptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
+import { hasQualifiedCachedCandidate } from '@main/services/transcoding/MeasuredCacheEvidence'
 
 vi.mock('@main/database/getDatabase')
 vi.mock('@main/services/LoggingService', () => ({ getLoggingService: () => ({ warn: vi.fn(), info: vi.fn() }) }))
@@ -52,6 +53,19 @@ describe('desktop completed measurement cache', () => {
   it('reuses a matching current-model full row with verified on-disk sample bytes', async () => {
     await expect(read()).resolves.toEqual(cached)
     expect(deleteSetting).not.toHaveBeenCalled()
+  })
+
+  it('qualifies a complete audited candidate from a partial search without marking the search complete', () => {
+    cached.complete = false
+    const row = cached.candidates[0]
+    const selected = { ...row, finalistValidation: { plan: { independent: true, overlaps: [], positions: [.25], windows: [{ startSeconds: 4, durationSeconds: 1 }] }, measurement: { ...row, samplePaths: undefined } } }
+    expect(hasQualifiedCachedCandidate(cached, 0, selected, row.samplePaths!)).toBe(true)
+    expect(hasQualifiedCachedCandidate(cached, 0, row, row.samplePaths!)).toBe(false)
+    expect(hasQualifiedCachedCandidate(cached, 0, { ...selected, finalistValidation: { ...selected.finalistValidation, measurement: { ...row, incompleteMeasurement: true } } }, row.samplePaths!)).toBe(false)
+    expect(hasQualifiedCachedCandidate(cached, 0, selected, row.samplePaths!.slice(0, 1))).toBe(false)
+    row.incompleteMeasurement = true
+    expect(hasQualifiedCachedCandidate(cached, 0, selected, row.samplePaths!)).toBe(false)
+    expect(cached.complete).toBe(false)
   })
 
   it('preserves explicitly incomplete candidate evidence without inventing coverage', async () => {

@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { measuredSampleStem } from '../MeasuredOptimizationService'
-import { candidateEncodingKey, type CachedMeasurement, type CandidateEncodingParameters } from '../MeasuredOptimizationPolicy'
+import { candidateEncodingKey, type CachedMeasurement, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
 import { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from '../OptimizationMetricBasis'
 
 const sameBasis = (left: OptimizationMetricBasis | undefined, right: OptimizationMetricBasis) =>
@@ -59,4 +59,30 @@ export function assertCurrentMeasurementCacheEvidence(cached: CachedMeasurement,
     }
     seenPartial.add(key)
   }
+}
+
+/** Search completion is catalogue coverage, not completeness of a candidate.
+ * A bounded search can retain a reviewed candidate with independent validation.
+ * Representative reuse still requires a completed catalogue at its own boundary.
+ * The caller separately verifies current sample bytes against these hashes. */
+export function hasQualifiedCachedCandidate(
+  cached: CachedMeasurement | undefined, index: number, selected: MeasuredCandidate, paths: readonly string[],
+): boolean {
+  const row = cached?.candidates[index]
+  if (!row || !paths.length || cached?.sampleHashes[index]?.length !== paths.length ||
+      row.incompleteMeasurement === true || row.qualityRejectedReason || row.playbackBlockers?.length ||
+      candidateEncodingKey(row) !== candidateEncodingKey(selected) ||
+      JSON.stringify(row.samplePaths) !== JSON.stringify(paths)) return false
+  if (cached?.complete) return true
+  const audit = selected.finalistValidation
+  return Boolean(row.incompleteMeasurement === false && isDigest(row.sampleResponseFingerprint) &&
+    row.sampleResponseFingerprint === selected.sampleResponseFingerprint &&
+    cached?.sourcePreparation?.samples.length === paths.length &&
+    cached?.sampleHashes[index].every(isDigest) && audit?.plan.independent &&
+    audit.plan.windows.length > 0 && audit.plan.overlaps.length === 0 &&
+    audit.measurement.incompleteMeasurement === false && !audit.measurement.qualityRejectedReason &&
+    !audit.measurement.playbackBlockers?.length &&
+    isDigest(audit.measurement.sampleResponseFingerprint) &&
+    candidateEncodingKey(audit.measurement) === candidateEncodingKey(selected) &&
+    row.metricBasis && sameBasis(audit.measurement.metricBasis, row.metricBasis))
 }
