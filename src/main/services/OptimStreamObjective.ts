@@ -172,7 +172,7 @@ export function* optimStreamObjectiveSteps(
     1 - point.outputBytes / point.sampledDurationSeconds / byteRateCap)
   const trainingCoordinates = timed.map(row => coordinate(row.point))
   const categoryKey = (row: Coordinate) => JSON.stringify([...row.categorical, [...row.controls].sort()])
-  const observedCategories = new Set(trainingCoordinates.map(categoryKey))
+  const observedCategories = new Set(qualityRows.map(row => categoryKey(coordinate(row.point))))
   const jointQuality = qualityRows.length === timed.length
   // Size and time retain all compatible measurements even if an oversized row
   // lacks a comparable structural quality score.
@@ -180,8 +180,14 @@ export function* optimStreamObjectiveSteps(
     timed.map(row => Math.log(row.probeMs! / 1000)))
   const predictQuality = jointQuality ? undefined : yield* fitPosterior(qualityRows.map(row => coordinate(row.point)),
     [quality], qualityRows.map(row => Math.log(row.probeMs! / 1000)))
-  const incumbent = Math.max(0, ...quality.filter((_, index) =>
-    qualityRows[index].point.outputBytes / qualityRows[index].point.sampledDurationSeconds <= byteRateCap))
+  // Cached measurements without comparable timing still establish quality
+  // incumbents; timing affects training, not the measured improvement target.
+  const incumbent = measured.reduce((best, { point, rankingP5 }) => {
+    const score = filtered ? rankingP5 : point.vmafP5
+    return score !== undefined && Number.isFinite(score) &&
+      point.outputBytes / point.sampledDurationSeconds <= byteRateCap
+      ? Math.max(best, Math.min(1, score / 100)) : best
+  }, 0)
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
   let prediction: OptimStreamProbePrediction | undefined
   for (const candidate of candidates) {
