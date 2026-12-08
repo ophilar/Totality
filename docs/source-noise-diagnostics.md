@@ -1,12 +1,15 @@
-# Source noise diagnostics (v2)
+# Source noise diagnostics (v3)
 
-The shared CLI/desktop estimator uses native YUV 4:2:0 samples (8 or 10-bit LE), three temporal windows and up to three non-overlapping-by-design spatial positions per window (small-frame crops can overlap). No eight-bit quantization or tone mapping is performed. Values are normalized by bit-depth scaling to eight-bit-equivalent code values; PQ/SDR values are not perceptually interchangeable.
+OptimStream uses the already configured FFmpeg executable's native `bitplanenoise` video filter. Both desktop and standalone CLI call `detectSourceNoise`; no second estimator, Python environment, Rust toolchain, native addon, or new executable is required.
 
-For adjacent frames, the residual is (current - previous) / sqrt(2). MAD divided by 0.67448975 estimates the standard deviation for independent additive Gaussian noise. Relative patch rejection uses mean shift, low-frequency residual power, persistent spatial variance and periodic correlation. It is deliberately conservative; it is not motion compensation, an AV1 AR fit, or a film-grain provenance classifier. Correlated noise can have lower temporal difference power than total noise. Chroma is estimated at its native subsampled grid; correlations are not cross-plane coefficients. Intensity-binned medians describe within-plane code values. Coverage and patch quantiles describe sampled evidence; confidence is a heuristic support label, not a confidence interval. Class labels are indicative only. Unsupported formats and insufficient evidence are reported explicitly.
+Three positions (10%, 50%, 90%) each sample up to four original full-resolution frames. FFmpeg measures each native bit plane of Y, U and V. A format constraint with automatic filter conversions disabled rejects incompatible frames instead of silently changing bit depth. The output is the filter's unmodified per-frame scores (0–1), including zero, with bit depth, sample positions and explicit availability. There is no media output, denoising or scratch file.
+
+`bitplanenoise` measures spatial bit-plane randomness, not Gaussian sigma, temporal correlations or film-grain provenance. These are not inferred. The diagnostic does not change quality acceptance or encoder selection. A missing filter, unsupported pixel format, timeout or malformed evidence is explicitly reported; cancellation and fatal infrastructure errors propagate. The native filter's capabilities are determined by executing it, not a parallel cache or installer.
 
 References:
-- Liu, Tanaka, Okutomi, *Single-image noise level estimation for blind denoising*, IEEE TIP 2013, https://pubmed.ncbi.nlm.nih.gov/24108465/
-- scikit-image MAD noise estimation reference, https://scikit-image.org/docs/stable/api/skimage.restoration.html#skimage.restoration.estimate_sigma
-- SVT-AV1 film grain synthesis, https://github.com/AOMediaCodec/SVT-AV1/blob/main/Docs/Appendix-Film-Grain-Synthesis.md
+- FFmpeg filter documentation: https://ffmpeg.org/ffmpeg-filters.html#bitplanenoise
+- FFmpeg implementation: https://ffmpeg.org/doxygen/trunk/vf__bitplanenoise_8c_source.html
+- libaom film-grain model example (separate source/denoised analysis executable, not a public FFmpeg noise-estimation API): https://aomedia.googlesource.com/aom/+/refs/heads/main/examples/noise_model.c
+- grav1synth (external grain modeling tool): https://github.com/rust-av/grav1synth
 
-The public methods are methodological references; the implementation does not claim numerical equivalence or link their private estimator APIs. This diagnostic is not a quality gate or a denoising command. Do not use it for encoder selection until independent real-media benchmarks establish benefit on quality/size/time and calibration by source domain. Benchmark synthetic independent and correlated noise, fixed patterns, moving edges, scene cuts, chroma-only noise, clipped samples, HDR, animation and compression artifacts against established estimators. Report error, abstention rate, runtime and held-out improvement.
+Use dedicated upstream grain-model tools only if a future encoding feature requires their richer output. This diagnostic requires integration verification, not fitting custom noise thresholds. Any future search use requires measured quality/size/time benefit.

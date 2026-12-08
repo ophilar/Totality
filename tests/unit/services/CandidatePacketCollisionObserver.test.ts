@@ -7,7 +7,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { createCandidatePacketCollisionObserver } from '@main/services/CandidatePacketCollisionObserver'
 import * as searchPolicy from '@main/services/MeasuredOptimizationPolicy'
 import * as noiseDetector from '@main/services/SourceNoiseDetector'
-import { classifySourceNoise } from '@main/services/SourceNoiseEstimation.mjs'
 import { finalistValidationReserveMs } from '@main/services/OptimizationFinalistValidation.mjs'
 import type { MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -67,7 +66,9 @@ it.each([{ complete: false, deadline: false, noFit: false }, { complete: true, d
   const directory = await mkdtemp(path.join(tmpdir(), 'totality-packet-observer-test-'))
   const service = new TranscodingService()
   const fingerprint = vi.spyOn(service['measuredOptimizationService'], 'getMeasurementFingerprint').mockResolvedValue('fixture-measurement')
-  const noise = vi.spyOn(noiseDetector, 'detectSourceNoise').mockResolvedValue(classifySourceNoise([], 'fixture'))
+  const noise = vi.spyOn(noiseDetector, 'detectSourceNoise').mockResolvedValue({
+    version: 3, estimator: 'ffmpeg-bitplanenoise', status: 'unavailable', bitDepth: null, windows: [], reason: 'fixture',
+  })
   const probe = vi.spyOn(getMediaFileAnalyzer(), 'getGeneratedSampleVideoPacketIdentity')
     .mockResolvedValue({ digest: 'fixture-packets', packetCount: 2 })
   const fixture = 'synthetic optimization sample; no video is opened'
