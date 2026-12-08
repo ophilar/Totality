@@ -22,6 +22,13 @@ export function isOptimizationMetricBasis(value: unknown): value is Optimization
     ['embedded', 'measured', 'unknown'].includes(m.rangeEvidence as string)
 }
 
+/** Compare the scoring contract, not the route by which color tags were established. */
+export function sameOptimizationMetricContract(expected: OptimizationMetricBasis, observed: unknown): boolean {
+  return isOptimizationMetricBasis(expected) && isOptimizationMetricBasis(observed) &&
+    expected.model === observed.model && expected.domain === observed.domain &&
+    expected.vmafMaximum === observed.vmafMaximum && expected.qualityContract === observed.qualityContract
+}
+
 interface MetricFrameEvidence {
   width?: number
   height?: number

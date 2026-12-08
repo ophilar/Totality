@@ -5,13 +5,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createOptimStreamObservationStore, type OptimStreamObservation } from '@main/services/transcoding/OptimStreamObservationStore'
+import { SDR_VMAF_V1_MODEL, sameOptimizationMetricContract, type OptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
 
 const identity = 'a'.repeat(64)
 const candidate = {
   encoder: 'nvenc_h265', gpuId: 'gpu-0', preset: 'p6', quality: 18,
   measuredBitDepth: 10 as const,
   measuredEncoderControl: 'temporal-aq-off+spatial-aq-on' as const,
-  metricBasis: { model: 'vmaf_v1', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated' },
+  metricBasis: { model: SDR_VMAF_V1_MODEL, domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const,
   outputBytes: 1234, sampledDurationSeconds: 3, vmafMean: 97, vmafP5: 94, cambiMean: 2,
   encodingDurationMs: 40, sourceSelfVmaf: 100, sourceCambiMean: 0,
   playbackBlockers: [], incompleteMeasurement: false, sampleResponseFingerprint: 'b'.repeat(64),
@@ -58,6 +59,9 @@ describe('OptimStreamObservationStore', () => {
     await expect(store.upsert(identity, { ...observation, probeWallMs: 0 })).rejects.toThrow()
     await expect(store.upsert(identity, { ...observation, candidate: { ...candidate, measuredBitDepth: 12 } } as never)).rejects.toThrow()
     await expect(store.read('not-a-sha256')).rejects.toThrow()
+    for (const invalid of [{ ...candidate.metricBasis, model: 'unknown' }, { ...candidate.metricBasis, domain: 'hdr10' }, { ...candidate.metricBasis, vmafMaximum: 200 }, { ...candidate.metricBasis, qualityContract: 'invented' }]) {
+      await expect(store.upsert(identity, { ...observation, candidate: { ...candidate, metricBasis: invalid } } as never)).rejects.toThrow()
+    }
   })
 
   it('imports valid historical evidence once without relying on the old JSON afterward', async () => {
@@ -130,3 +134,11 @@ describe('OptimStreamObservationStore', () => {
 
 })
 
+
+it('uses the same metric contract for measured and persisted observations', () => {
+  const expected: OptimizationMetricBasis = candidate.metricBasis
+  expect(sameOptimizationMetricContract(expected, { ...expected, colorEvidence: 'inferred', rangeEvidence: 'unknown' })).toBe(true)
+  expect(sameOptimizationMetricContract(expected, { ...expected, qualityContract: 'calibrated' })).toBe(false)
+  expect(sameOptimizationMetricContract(expected, { ...expected, model: 'unknown' })).toBe(false)
+  expect(sameOptimizationMetricContract(expected, undefined)).toBe(false)
+})
