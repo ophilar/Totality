@@ -1987,7 +1987,7 @@ export class TranscodingService {
     } else {
       const requested = measuredParameters.encoder
       const defaultEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
-      expectedEncoder = isMeasuredSoftwareEncoder(requested) && ENCODER_PROBES[requested].codec === targetCodec ? requested : defaultEncoder
+      expectedEncoder = requested && isMeasuredSoftwareEncoder(requested) && ENCODER_PROBES[requested].codec === targetCodec ? requested : defaultEncoder
       if (expectedEncoder !== defaultEncoder && !(await this.getCapabilities()).deviceEncoders.software?.includes(expectedEncoder)) {
         throw new Error('The selected software encoder is unavailable')
       }
