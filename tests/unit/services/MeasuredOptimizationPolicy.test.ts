@@ -22,6 +22,10 @@ describe('OptimStream search catalogue', () => {
     expect(activeOptimStreamSearchCatalogue(catalogue, [], 10)).toEqual([native, depth, otherDevice, otherDepth, otherPreset])
     expect(activeOptimStreamSearchCatalogue(catalogue, [], 8, new Set([candidateEncodingKey(native)]))).toContain(control)
     expect(activeOptimStreamSearchCatalogue([control], [], 8)).toEqual([control])
+    expect(activeOptimStreamSearchCatalogue([depth], [], undefined)).toEqual([depth])
+    expect(activeOptimStreamSearchCatalogue([native, otherControl], [], 8)).toEqual([native, otherControl])
+    expect(activeOptimStreamSearchCatalogue([{ ...native, measuredBitDepth: undefined }, otherDepth], [], undefined))
+      .toEqual([{ ...native, measuredBitDepth: undefined }, otherDepth])
     expect(activeOptimStreamSearchCatalogue([{ ...native, measuredBitDepth: undefined }, depth], [], undefined))
       .toEqual([{ ...native, measuredBitDepth: undefined }])
   })
@@ -936,6 +940,9 @@ describe('VMAF v1 model-qualified evidence', () => {
     expect(() => selectMeasuredCandidate('balanced', [old, sdr])).toThrow('different VMAF models')
     expect(() => selectMeasuredCandidate('balanced', [sdr, hdr])).toThrow('different VMAF models')
     expect(getNonDominatedMeasuredCandidates('balanced', [old, sdr])).toEqual([])
+    const calibratedSdr: MeasuredCandidate = { ...sdr, metricBasis: { ...sdr.metricBasis!, qualityContract: 'calibrated' } }
+    expect(getNonDominatedMeasuredCandidates('balanced', [old, calibratedSdr])).toEqual([])
+    expect(rankAlternativeMeasuredFinalists([old, calibratedSdr])).toEqual([])
     expect(isMeasuredCandidateValidForCalibration(sdr)).toBe(false)
   })
 
@@ -960,6 +967,25 @@ describe('VMAF v1 model-qualified evidence', () => {
       expect(buildValidatedCalibrationEntries(observations.slice(0, 2), '2026-12-05')).toEqual([])
     }
     expect(buildValidatedCalibrationEntries([...collect(sdr).slice(0, 2), collect(hdr)[2]], '2026-12-05')).toEqual([])
+  })
+
+  it('uses comparable uncalibrated structural scores for proposals but never for output authorization', async () => {
+    const grain = { ...sdr, vmafP5: 90, grainDiagnostics: [{
+      sampleIndex: 0, source: { status: 'measured' as const, signalledFrames: 2, sourceRemoved: {
+        frames: 24, bitDepth: 8 as const, normalizedRms: { y: .01, u: .005, v: .005 } } },
+      structural: { frames: 24, vmafP5: 98, vmafMean: 98, cambiMean: 0 }, acceptanceEvaluated: false as const,
+    }] }
+    const next = { ...sdr, quality: 24 }
+    const key = candidateEncodingKey(grain)
+    let basis: string | undefined
+    let predictedP5: number | undefined
+    expect(await nextOptimStreamProbeAsync(undefined, [grain, next], [grain], new Set([key]), {
+      maximumOutputBytesPerSecond: 200, probeWallMs: new Map([[key, 1000]]),
+      onDecision: decision => { basis = decision.prediction?.qualityBasis; predictedP5 = decision.prediction?.p5 },
+    })).toEqual(next)
+    expect(basis).toBe('symmetric-filtered')
+    expect(predictedP5).toBeCloseTo(98)
+    expect(() => selectMeasuredCandidate('balanced', [grain])).toThrow('no calibrated quality contract')
   })
 
   it('does not hide conflicting model or duplicate evidence for attempted settings', async () => {
