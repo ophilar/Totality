@@ -57,7 +57,7 @@ export async function detectSourceNoise(
         '-v', 'error', '-nostdin', '-ss', String(durationMs! * position / 1000), '-noautorotate',
         '-protocol_whitelist', 'file', '-i', sourcePath,
         '-filter_complex', graph, '-map', '[sample]', '-an', '-sn', '-dn',
-        '-frames:v', String(FRAMES), '-pix_fmt', pixelFormat, '-c:v', 'rawvideo', '-f', 'rawvideo', '-y', output,
+        '-frames:v', String(FRAMES), '-fps_mode', 'passthrough', '-pix_fmt', '+' + pixelFormat, '-c:v', 'rawvideo', '-f', 'rawvideo', '-y', output,
       ], lifetime)
       const maxBytes = width * tiles * height * 3 / 2 * (pixelFormat === 'yuv420p' ? 1 : 2) * FRAMES
       if ((await stat(output)).size > maxBytes) throw new Error('Source noise sample exceeded its frame limit')
