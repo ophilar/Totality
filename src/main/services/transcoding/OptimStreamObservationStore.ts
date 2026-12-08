@@ -162,9 +162,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       // atomically, preserving every existing payload and sequence number.
       if (db.pragma('user_version', { simple: true }) === 0) db.transaction(() => {
         if (db.pragma('user_version', { simple: true }) !== 0) return
-        const rows = db.prepare<[], { seq: number; payload: string }>('SELECT seq, payload FROM observations').iterate()
+        const rows = db.prepare<[], { seq: number; payload: string }>('SELECT seq, payload FROM observations').all()
         const update = db.prepare('UPDATE observations SET candidate_key = ? WHERE seq = ?')
-        for (const row of [...rows]) {
+        for (const row of rows) {
           const observation: unknown = JSON.parse(row.payload)
           if (!validateObservation(observation)) throw new Error('Invalid stored OptimStream observation')
           update.run(observationKey(observation), row.seq)
