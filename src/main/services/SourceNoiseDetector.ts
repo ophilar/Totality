@@ -1,4 +1,8 @@
-import { MediaProcessExitError } from './transcoding/OptimStreamMediaProcess'
+import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
+import { lstat, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { GRAIN_REMOVAL_FILTER } from './transcoding/GrainPolicy'
 
 export interface SourceNoiseProcess {
   run(binary: string, args: string[], signal?: AbortSignal, cwd?: string): Promise<string>
@@ -15,6 +19,7 @@ export interface SourceNoiseFrame {
 export interface SourceNoiseWindow {
   startMs: number
   frames: SourceNoiseFrame[]
+  libaom?: { estimator: 'libaom-noise-model'; updateStatuses: number[]; flatBlocks: number[]; status: 'complete' | 'unavailable'; grainTable?: string; reason?: string }
 }
 
 export interface SourceNoiseEvidence {
@@ -66,13 +71,60 @@ export function parseSourceNoiseMetadata(output: string, bitDepth: 8 | 10): Sour
   return frames.length ? frames : undefined
 }
 
-/** Source-only diagnostic using the installed FFmpeg filter, without custom
- * estimation, resampling, pixel conversion, denoising, or temporary media.
- * A bit-plane score is not a film-grain model or a noise standard deviation.
- */
+/** Upstream example emits a table even if updates fail. Retain the native
+ * statuses and accept a table only when every update succeeds. Never infer absence. */
+export function parseLibaomNoiseUpdates(output: string, frameCount: number) {
+  const updateStatuses = [...output.matchAll(/^Done noise model update, status = (\d+)\s*$/gm)].map(match => Number(match[1]))
+  const flatBlocks = [...output.matchAll(/^Num flat blocks (\d+)\s*$/gm)].map(match => Number(match[1]))
+  return { updateStatuses, flatBlocks, complete: updateStatuses.length === frameCount &&
+    flatBlocks.length === frameCount && updateStatuses.every(status => status === 0 || status === 3) }
+}
+
+type LibaomComparison = { executable: string; fps: string }
+async function compareLibaomWindow(process: SourceNoiseProcess, ffmpeg: string, model: LibaomComparison,
+  original: string, directory: string, width: number, height: number, bitDepth: 8 | 10,
+  pixelFormat: string, frameCount: number, signal: AbortSignal): Promise<NonNullable<SourceNoiseWindow['libaom']>> {
+  const estimator = 'libaom-noise-model' as const
+  const filtered = path.join(directory, 'denoised.yuv')
+  const table = path.join(directory, 'grain.tbl')
+  const bytes = width * height * 3 / 2 * (bitDepth === 8 ? 1 : 2) * frameCount
+  if ((await stat(original)).size !== bytes) throw new Error('Native noise comparison frame size mismatch')
+  await process.run(ffmpeg, ['-v', 'error', '-nostdin', '-f', 'rawvideo', '-pixel_format', pixelFormat,
+    '-video_size', width + 'x' + height, '-framerate', model.fps, '-i', original,
+    '-noauto_conversion_filters', '-vf', GRAIN_REMOVAL_FILTER, '-frames:v', String(frameCount),
+    '-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', pixelFormat, '-f', 'rawvideo', filtered], signal)
+  if ((await stat(filtered)).size !== bytes) throw new Error('Denoised noise comparison frame size mismatch')
+  let output: string
+  try {
+    const { stdout, stderr } = await runOptimStreamMediaProcess(model.executable, [
+      '--width=' + width, '--height=' + height, '--fps=' + model.fps, '--bit-depth=' + bitDepth,
+      '--i420', '--skip-frames=1', '--input=' + original, '--input-denoised=' + filtered, '--output-grain-table=' + table,
+    ], signal, directory)
+    output = stdout + '\n' + stderr
+  } catch (error) {
+    signal.throwIfAborted()
+    if (!(error instanceof MediaProcessExitError) || error.code === null ||
+        /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr)) throw error
+    return { estimator, updateStatuses: [], flatBlocks: [], status: 'unavailable', reason: error.message.slice(-2048) }
+  }
+  const { complete, ...updates } = parseLibaomNoiseUpdates(output, frameCount)
+  if (!complete) return { estimator, ...updates, status: 'unavailable', reason: 'incomplete-upstream-model-updates' }
+  const tableStat = await lstat(table).catch(error => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  })
+  if (!tableStat?.isFile() || tableStat.size > 65536) return { estimator, ...updates, status: 'unavailable', reason: 'missing-or-oversized-upstream-table' }
+  const grainTable = await readFile(table, 'utf8')
+  if (!/^filmgrn1\r?\nE\s/.test(grainTable)) return { estimator, ...updates, status: 'unavailable', reason: 'invalid-upstream-table-header' }
+  return { estimator, ...updates, status: 'complete', grainTable }
+}
+
+/** Native bit-plane measurement with an optional upstream model comparison
+ * on precisely the same original frames. No custom grain estimation. */
 export async function detectSourceNoise(
   process: SourceNoiseProcess, binary: string, sourcePath: string,
   video: { width?: number; height?: number; durationMs?: number; pixelFormat?: string; index?: number }, signal?: AbortSignal,
+  libaom?: LibaomComparison,
 ): Promise<SourceNoiseEvidence> {
   signal?.throwIfAborted()
   const { pixelFormat, index, durationMs, width, height } = video
@@ -95,22 +147,40 @@ export async function detectSourceNoise(
     ...Array.from({ length: bitDepth }, (_, i) => `bitplanenoise=bitplane=${i + 1}:filter=0`),
     'metadata=print:file=-:direct=1',
   ].join(',')
-  const timeout = AbortSignal.timeout(10_000)
+  if (libaom && (!path.isAbsolute(libaom.executable) || !/^[1-9]\d*\/[1-9]\d*$/.test(libaom.fps) ||
+      !(await lstat(libaom.executable)).isFile() || width! % 2 || height! % 2)) {
+    throw new Error('Libaom comparison requires an absolute local executable, rational frame rate and even native geometry')
+  }
+  const timeout = AbortSignal.timeout(libaom ? 120_000 : 10_000)
   const lifetime = signal ? AbortSignal.any([signal, timeout]) : timeout
   try {
     for (const position of POSITIONS) {
       lifetime.throwIfAborted()
       const startMs = activeStartMs = durationMs! * position
-      const output = await process.run(binary, [
-        '-v', 'error', '-nostdin', '-ss', String(startMs / 1000), '-noautorotate',
-        '-protocol_whitelist', 'file', '-i', sourcePath, '-noauto_conversion_filters',
-        '-map', `0:${index}`, '-an', '-sn', '-dn', '-vf', filters,
-        '-frames:v', String(FRAMES), '-fps_mode', 'passthrough', '-f', 'null', '-',
-      ], lifetime)
-      lifetime.throwIfAborted()
-      const frames = parseSourceNoiseMetadata(output, bitDepth)
-      if (!frames) return evidence('incomplete-native-noise-metadata', { startMs, detail: 'Native frame/plane records missing or invalid' })
-      windows.push({ startMs, frames })
+      const directory = libaom ? await mkdtemp(path.join(tmpdir(), 'optimstream-grain-model-')) : undefined
+      let terminationUnconfirmed = false
+      try {
+        const original = directory && path.join(directory, 'original.yuv')
+        const output = await process.run(binary, [
+          '-v', 'error', '-nostdin', '-ss', String(startMs / 1000), '-noautorotate',
+          '-protocol_whitelist', 'file', '-i', sourcePath, '-noauto_conversion_filters',
+          '-map', `0:${index}`, '-an', '-sn', '-dn', '-vf', filters,
+          '-frames:v', String(FRAMES), '-fps_mode', 'passthrough',
+          ...(original ? ['-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', pixelFormat!, '-f', 'rawvideo', original] : ['-f', 'null', '-']),
+        ], lifetime)
+        lifetime.throwIfAborted()
+        const frames = parseSourceNoiseMetadata(output, bitDepth)
+        if (!frames) return evidence('incomplete-native-noise-metadata', { startMs, detail: 'Native frame/plane records missing or invalid' })
+        const window: SourceNoiseWindow = { startMs, frames }
+        windows.push(window)
+        if (libaom && original && directory) window.libaom = await compareLibaomWindow(
+          process, binary, libaom, original, directory, width!, height!, bitDepth, pixelFormat!, frames.length, lifetime)
+      } catch (error) {
+        terminationUnconfirmed = error instanceof OptimStreamTerminationError
+        throw error
+      } finally {
+        if (directory && !terminationUnconfirmed) await rm(directory, { recursive: true, force: true })
+      }
     }
     return evidence(windows.every(window => window.frames.length === FRAMES) ? undefined : 'short-native-noise-window')
   } catch (error) {

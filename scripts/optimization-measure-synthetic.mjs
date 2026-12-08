@@ -554,7 +554,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const sourceNoise = modules.options.noiseDiagnostics
     ? await modules.noise.detectSourceNoise(ffmpegRunner, modules.ffmpeg, sourcePath,
       { width: video.width, height: video.height, durationMs: analysis.durationMs,
-        pixelFormat: video.pix_fmt, index: video.index })
+        pixelFormat: video.pix_fmt, index: video.index }, undefined, modules.options.libaomNoiseModel ? {
+        executable: modules.options.libaomNoiseModel, fps: video.avg_frame_rate,
+      } : undefined)
     : undefined
   let metricBasis
   if (!legacyCapture) {
