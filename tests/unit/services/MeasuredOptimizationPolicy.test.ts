@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
 import { applyMeasuredEncoderControl } from '@main/services/transcoding/OptimizationEncoderPolicy'
 import { summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
-import { createAdaptiveOptimizationSearch, createOptimizationSolver, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
+import { createOptimizationEngine } from '@main/services/OptimizationEngine'
+import { createOptimizationSolver, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { classifySourceNoise, parseSourceNoiseMetadata } from '@main/services/SourceNoiseDetector'
 import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -44,7 +45,7 @@ describe('OptimStream search catalogue', () => {
     const attempted = new Set<string>()
     const measurements: MeasuredCandidate[] = []
     const context = { catalogue, measurements, attempted, profile: 'balanced' as const }
-    const search = createAdaptiveOptimizationSearch(Infinity)
+    const search = createOptimizationEngine(Infinity)
     expect(await search.nextRound(undefined, context, second)).toEqual([second])
     attempted.add(candidateEncodingKey(second))
     measurements.push({ ...second, outputBytes: 75, sampledDurationSeconds: 1,
@@ -54,6 +55,33 @@ describe('OptimStream search catalogue', () => {
     expect(search.checkDispatch(0)).toBe('deadline')
     expect(search.noProbeFits).toBe(true)
     expect(await search.nextRound(undefined, context)).toEqual([])
+  })
+
+  it('runs the same ordered and adaptive dispatch lifecycle through the production engine', async () => {
+    const first: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20, measuredBitDepth: 8 }
+    const second = { ...first, quality: 24 }
+    const catalogue = [first, second]
+    const run = async (ordered: boolean) => {
+      const attempted = new Set<string>()
+      const measurements: MeasuredCandidate[] = []
+      const events: string[] = []
+      const admission = createOptimStreamControlVerification(async () => { throw new Error('native controls need no smoke probe') }, [], 8, () => undefined)
+      await createOptimizationEngine(Infinity).run({
+        catalogue, measurements, attempted, admission, profile: 'balanced', nativeBitDepth: 8,
+        ordered, enforceBudget: true, probeWallMs: new Map(),
+        explicitFirstProbe: ordered ? undefined : first,
+        async measure(point) {
+          events.push(`measure-${point.quality}`)
+          measurements.push({ ...point, outputBytes: 75, sampledDurationSeconds: 1, encodingDurationMs: 100, vmafMean: 95, vmafP5: 90, cambiMean: 0 })
+        },
+        afterMeasurement: async () => { events.push('audit') },
+        onExhausted: async () => { events.push('exhausted') },
+      })
+      expect(attempted.size).toBe(2)
+      expect(admission.liveProbeCount).toBe(2)
+      return events
+    }
+    expect(await run(false)).toEqual(await run(true))
   })
 
   it('exposes interchangeable lexicographic, adaptive, and constrained Pareto solvers', async () => {

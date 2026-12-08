@@ -90,7 +90,7 @@ async function withPolicy(run, measure = false, localFile = null) {
     return await run(await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationPolicy.ts'), measure
       ? await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts') : undefined,
       await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationEncoderPolicy.ts'), localFile ? {
-        solver: await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts'),
+        engine: await vite.ssrLoadModule('/src/main/services/OptimizationEngine.ts'),
         noise: await vite.ssrLoadModule('/src/main/services/SourceNoiseDetector.ts'),
         parser: await vite.ssrLoadModule('/src/main/services/utils/ffprobeParser.ts'),
         packetScanner: await vite.ssrLoadModule('/src/main/services/utils/ffprobePacketScanner.ts'),
