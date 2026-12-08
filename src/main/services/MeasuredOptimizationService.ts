@@ -631,53 +631,56 @@ export class MeasuredOptimizationService {
     return parseNativeResidualMse(output, timing.frames, bitDepth)
   }
 
-  /** Research-only AV1 comparison. Explicit decoder settings distinguish displayed
-   * grain from underlying coded structure; neither comparison proves grain fidelity.
-   * This is NOT Netflix's matched-grain method, which synthesizes identical grain
-   * on both inputs. Never use these scores to approve a candidate or publication. */
-  async compareAv1GrainVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal) {
+  /** Research-only grain assessment. Symmetric denoising measures structure;
+   * native residuals are separate evidence. Neither certifies perceptual grain fidelity. */
+  async compareAv1GrainVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal, av1 = true) {
     if (!Number.isFinite(start) || start < 0) throw new Error('Grain assessment requires a non-negative finite sample start')
     signal?.throwIfAborted()
     requireFfmpegFilters(await this.getFilterListing(binary, signal), ['libvmaf', GRAIN_REMOVAL_FILTER_NAME, 'psnr', 'metadata'])
     const window = { startSeconds: start, durationSeconds: 1 }
     const original = await this.inspectWindow(binary, reference, window, signal)
     const denoised = await this.inspectWindow(binary, reference, window, signal, GRAIN_REMOVAL_FILTER)
-    const displayedArgs = ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']
+    const displayedArgs = av1 ? ['-c:v', 'libdav1d', '-export_side_data', '-film_grain'] : []
     const baseArgs = ['-c:v', 'libdav1d', '-export_side_data', '+film_grain']
-    const displayed = await this.inspectWindow(binary, distorted, window, signal, undefined, displayedArgs, true)
-    const base = await this.inspectWindow(binary, distorted, window, signal, undefined, baseArgs, true)
-    for (const video of [original, denoised, displayed, base]) {
+    const displayed = await this.inspectWindow(binary, distorted, window, signal, undefined, displayedArgs, av1)
+    const base = av1 ? await this.inspectWindow(binary, distorted, window, signal, undefined, baseArgs, true) : undefined
+    const filtered = await this.inspectWindow(binary, distorted, window, signal, GRAIN_REMOVAL_FILTER, displayedArgs)
+    for (const video of [original, denoised, displayed, filtered, ...(base ? [base] : [])]) {
       assertSdrV1Domain(video)
       if (resolveOptimizationMetricBasis(video).model !== SDR_VMAF_V1_MODEL) throw new Error('Grain assessment requires native SDR VMAF v1 inputs')
     }
     verifySampleFrameAlignment(original, denoised)
     verifySampleFrameAlignment(original, displayed, true)
-    verifySampleFrameAlignment(displayed, base)
-    if (!displayed.grainObservation || !base.grainObservation ||
-        displayed.grainObservation.frameChecksums.length !== displayed.frames || base.grainObservation.frameChecksums.length !== base.frames) {
-      throw new Error('Grain diagnostic requires complete decoded-frame evidence')
+    verifySampleFrameAlignment(displayed, filtered)
+    verifySampleFrameAlignment(denoised, filtered, true)
+    let grainEvidence
+    if (base) {
+      verifySampleFrameAlignment(displayed, base)
+      if (!displayed.grainObservation || !base.grainObservation ||
+          displayed.grainObservation.frameChecksums.length !== displayed.frames || base.grainObservation.frameChecksums.length !== base.frames) {
+        throw new Error('Grain diagnostic requires complete decoded-frame evidence')
+      }
+      grainEvidence = {
+        observedAv1GrainSideDataRecords: base.grainObservation.observedAv1GrainSideDataRecords,
+        differingDecodedFrameChecksums: displayed.grainObservation.frameChecksums.filter((checksum, index) => checksum !== base.grainObservation!.frameChecksums[index]).length,
+        frames: base.frames,
+      }
     }
-    const grainEvidence = {
-      observedAv1GrainSideDataRecords: base.grainObservation.observedAv1GrainSideDataRecords,
-      differingDecodedFrameChecksums: displayed.grainObservation.frameChecksums.filter((checksum, index) => checksum !== base.grainObservation!.frameChecksums[index]).length,
-      frames: base.frames,
-    }
+    const comparisons = [
+      { kind: 'displayed-vs-original', inputArgs: displayedArgs, referenceFilter: undefined, distortedFilter: undefined },
+      { kind: 'displayed-vs-denoised-reference', inputArgs: displayedArgs, referenceFilter: GRAIN_REMOVAL_FILTER, distortedFilter: undefined },
+      ...(base ? [{ kind: 'grain-disabled-vs-denoised-reference', inputArgs: baseArgs, referenceFilter: GRAIN_REMOVAL_FILTER, distortedFilter: undefined }] : []),
+      { kind: 'denoised-vs-denoised', inputArgs: displayedArgs, referenceFilter: GRAIN_REMOVAL_FILTER, distortedFilter: GRAIN_REMOVAL_FILTER },
+    ]
     const scores = []
-    for (const comparison of [
-      { kind: 'displayed-vs-original', inputArgs: displayedArgs, referenceFilter: undefined },
-      { kind: 'displayed-vs-denoised-reference', inputArgs: displayedArgs, referenceFilter: GRAIN_REMOVAL_FILTER },
-      { kind: 'grain-disabled-vs-denoised-reference', inputArgs: baseArgs, referenceFilter: GRAIN_REMOVAL_FILTER },
-    ] as const) {
+    for (const comparison of comparisons) {
       signal?.throwIfAborted()
       const logPath = path.join(directory, 'grain-' + comparison.kind + '.json')
       try {
         const { vmafScores, cambiScores } = await this.measureFrameMetrics(binary, distorted, reference, logPath,
           original.frames, window, signal, undefined, start, comparison.referenceFilter, [],
-          { model: SDR_VMAF_V1_MODEL, preprocessing: 'format=yuv420p10le', threads: 1 }, comparison.inputArgs)
-        const average = (values: number[]) => values.reduce((sum, score) => sum + score, 0) / values.length
-        scores.push({ comparison: comparison.kind, vmafMean: average(vmafScores),
-          vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
-          cambiMean: average(cambiScores) })
+          { model: SDR_VMAF_V1_MODEL, preprocessing: 'format=yuv420p10le', threads: 1 }, comparison.inputArgs, comparison.distortedFilter)
+        scores.push({ comparison: comparison.kind, ...summarizeOutputScores(vmafScores, cambiScores) })
       } finally {
         await fs.rm(logPath, { force: true })
       }
@@ -685,11 +688,16 @@ export class MeasuredOptimizationService {
     const residualEnergy = {
       estimator: 'ffmpeg-psnr-native-plane-mse' as const,
       sourceRemoved: await this.measureNativeResidual(binary, reference, window, original, [], [], GRAIN_REMOVAL_FILTER, signal),
-      synthesized: await this.measureNativeResidual(binary, distorted, window, displayed, displayedArgs, baseArgs, undefined, signal),
-      baseRemoved: await this.measureNativeResidual(binary, distorted, window, base, baseArgs, baseArgs, GRAIN_REMOVAL_FILTER, signal),
+      ...(base ? {
+        synthesized: await this.measureNativeResidual(binary, distorted, window, displayed, displayedArgs, baseArgs, undefined, signal),
+        baseRemoved: await this.measureNativeResidual(binary, distorted, window, base, baseArgs, baseArgs, GRAIN_REMOVAL_FILTER, signal),
+      } : {}),
+      displayedRemoved: await this.measureNativeResidual(binary, distorted, window, displayed, displayedArgs, displayedArgs, GRAIN_REMOVAL_FILTER, signal),
     }
-    return { evidenceKind: 'av1-grain-vmaf-diagnostic', model: SDR_VMAF_V1_MODEL, decoder: 'libdav1d', residualEnergy,
-      referenceFilter: GRAIN_REMOVAL_FILTER, frames: original.frames, startSeconds: start, durationSeconds: window.durationSeconds,
+    return { evidenceKind: av1 ? 'av1-grain-vmaf-diagnostic' : 'grain-vmaf-diagnostic', model: SDR_VMAF_V1_MODEL,
+      ...(av1 ? { decoder: 'libdav1d' } : {}), residualEnergy,
+      referenceFilter: GRAIN_REMOVAL_FILTER, structuralFilter: GRAIN_REMOVAL_FILTER,
+      frames: original.frames, startSeconds: start, durationSeconds: window.durationSeconds,
       width: original.width, height: original.height, scores, grainEvidence, acceptanceEvaluated: false as const,
       matchedGrain: false as const, grainSimilarityEvaluated: false as const }
   }
