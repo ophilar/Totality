@@ -16,7 +16,7 @@ import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MO
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
-import { GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
+import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 export { CandidateMeasurementError }
 
 export interface MeasurementProcessRunner {
@@ -462,6 +462,7 @@ export class MeasuredOptimizationService {
     referenceFilter?: string,
     referenceInputArgs: string[] = [],
     metric: { model: typeof VMAF_MODEL_VERSION | typeof SDR_VMAF_V1_MODEL_VERSION | typeof HDR_VMAF_MODEL_VERSION; preprocessing?: 'format=yuv420p10le'; scaling?: string; threads?: 1 } = { model: VMAF_MODEL_VERSION },
+    distortedInputArgs: readonly string[] = [],
   ): Promise<{ vmafScores: number[]; cambiScores: number[] }> {
     // Native libvmaf is constrained by Windows MAX_PATH even for a relative
     // name in the final cache directory. Score in an exclusively owned short
@@ -485,7 +486,7 @@ export class MeasuredOptimizationService {
     try {
       if (process.platform === 'win32' && metricLogPath.length >= 260) throw new Error('FFmpeg metric log requires a shorter Windows temporary directory')
       await this.processRunner.run(binary, [
-        '-v', 'error',
+        '-v', 'error', ...distortedInputArgs,
         ...(distortedStartSeconds === undefined ? [] : ['-ss', String(distortedStartSeconds)]),
         '-i', PathUtils.sanitizeAbsolutePath(distortedPath),
         ...referenceInputArgs,
@@ -540,6 +541,54 @@ export class MeasuredOptimizationService {
         cambiMean: average(cambiScores) })
     }
     return { frames: source.frames, width: source.width, height: source.height, startSeconds: start, durationSeconds: window.durationSeconds, scores, acceptanceEvaluated: false }
+  }
+
+  /** Research-only AV1 comparison. Explicit decoder settings distinguish displayed
+   * grain from underlying coded structure; neither comparison proves grain fidelity.
+   * This is NOT Netflix's matched-grain method, which synthesizes identical grain
+   * on both inputs. Never use these scores to approve a candidate or publication. */
+  async compareAv1GrainVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal) {
+    if (!Number.isFinite(start) || start < 0) throw new Error('Grain assessment requires a non-negative finite sample start')
+    signal?.throwIfAborted()
+    requireFfmpegFilters(await this.getFilterListing(binary, signal), ['libvmaf', GRAIN_REMOVAL_FILTER_NAME])
+    const window = { startSeconds: start, durationSeconds: 1 }
+    const original = await this.inspectWindow(binary, reference, window, signal)
+    const denoised = await this.inspectWindow(binary, reference, window, signal, GRAIN_REMOVAL_FILTER)
+    const displayedArgs = ['-c:v', 'libdav1d', '-filmgrain', '1']
+    const baseArgs = ['-c:v', 'libdav1d', '-filmgrain', '0']
+    const displayed = await this.inspectWindow(binary, distorted, window, signal, undefined, displayedArgs)
+    const base = await this.inspectWindow(binary, distorted, window, signal, undefined, baseArgs)
+    for (const video of [original, denoised, displayed, base]) {
+      assertSdrV1Domain(video)
+      if (resolveOptimizationMetricBasis(video).model !== SDR_VMAF_V1_MODEL) throw new Error('Grain assessment requires native SDR VMAF v1 inputs')
+    }
+    verifySampleFrameAlignment(original, denoised)
+    verifySampleFrameAlignment(original, displayed, true)
+    verifySampleFrameAlignment(displayed, base)
+    const scores = []
+    for (const comparison of [
+      { kind: 'displayed-vs-original', inputArgs: displayedArgs, referenceFilter: undefined },
+      { kind: 'displayed-vs-denoised-reference', inputArgs: displayedArgs, referenceFilter: GRAIN_REMOVAL_FILTER },
+      { kind: 'grain-disabled-vs-denoised-reference', inputArgs: baseArgs, referenceFilter: GRAIN_REMOVAL_FILTER },
+    ] as const) {
+      signal?.throwIfAborted()
+      const logPath = path.join(directory, 'grain-' + comparison.kind + '.json')
+      try {
+        const { vmafScores, cambiScores } = await this.measureFrameMetrics(binary, distorted, reference, logPath,
+          original.frames, window, signal, undefined, start, comparison.referenceFilter, [],
+          { model: SDR_VMAF_V1_MODEL, preprocessing: 'format=yuv420p10le', threads: 1 }, comparison.inputArgs)
+        const average = (values: number[]) => values.reduce((sum, score) => sum + score, 0) / values.length
+        scores.push({ comparison: comparison.kind, vmafMean: average(vmafScores),
+          vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
+          cambiMean: average(cambiScores) })
+      } finally {
+        await fs.rm(logPath, { force: true })
+      }
+    }
+    return { evidenceKind: 'av1-grain-vmaf-diagnostic', model: SDR_VMAF_V1_MODEL, decoder: 'libdav1d',
+      referenceFilter: GRAIN_REMOVAL_FILTER, frames: original.frames, startSeconds: start, durationSeconds: window.durationSeconds,
+      width: original.width, height: original.height, scores, acceptanceEvaluated: false as const,
+      matchedGrain: false as const, grainSimilarityEvaluated: false as const }
   }
 
   /** HDR10 diagnostic only. Upstream model owns PQ/BT.2020/ICtCp 16-bit conversion; no SDR fallback. */

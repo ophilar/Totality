@@ -297,7 +297,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--grain-policy preserve|remove] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr|--assess-grain <reference> <encoded> [start-seconds] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--grain-policy preserve|remove] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -309,9 +309,9 @@ async function main() {
   else if (args.length === 1 && args[0] === '--measure-synthetic') result = await withPolicy((policy, measurement) => measureSyntheticCatalogue(policy, measurement), true)
   else if (args.length === 1 && args[0] === '--measure-mixed') result = await withPolicy((policy, measurement) => measureSyntheticCatalogue(policy, measurement, 'mixed'), true)
   else if (args.length === 1 && args[0] === '--benchmark-prefix') result = await withPolicy((policy, measurement) => benchmarkPrefixScoring(policy, measurement), true)
-  else if (['--calibrate-vmaf', '--calibrate-vmaf-hdr'].includes(args[0]) && (args.length === 3 || args.length === 4)) {
+  else if (['--calibrate-vmaf', '--calibrate-vmaf-hdr', '--assess-grain'].includes(args[0]) && (args.length === 3 || args.length === 4)) {
     result = await withPolicy((_, measurement, _encoderPolicy, modules) =>
-      calibrateLocalVmaf(measurement, modules, args[1], args[2], args[3] === undefined ? 0 : Number(args[3]), args[0] === '--calibrate-vmaf-hdr'), true, { software: true })
+      calibrateLocalVmaf(measurement, modules, args[1], args[2], args[3] === undefined ? 0 : Number(args[3]), args[0] === '--calibrate-vmaf-hdr', args[0] === '--assess-grain'), true, { software: true })
   }
   else if (args[0] === '--capabilities' && (args.length === 1 || args.length === 2 && args[1] === '--refresh-capabilities')) {
     result = await withPolicy(async (_policy, _measurement, _encoderPolicy, modules) => {
