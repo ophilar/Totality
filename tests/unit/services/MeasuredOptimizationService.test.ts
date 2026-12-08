@@ -280,6 +280,12 @@ describe('SDR classification evidence', () => {
     }
   })
 
+  it('allows metadata-free 1080p SDR into calibrated finalist validation', () => {
+    expect(resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p' })).toMatchObject({
+      domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'calibrated',
+    })
+  })
+
   it.each(['smpte2084', 'arib-std-b67'])('rejects explicit HDR transfer %s', colorTransfer => {
     expect(() => resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p10le', colorRange: 'tv', colorTransfer, colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' })).toThrow('outside the SDR')
   })

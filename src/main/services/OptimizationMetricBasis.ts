@@ -76,7 +76,7 @@ export function assessOptimizationMetricBasis(frame: MetricFrameEvidence): Optim
   const colorEvidence = explicitSdr ? 'embedded' : 'inferred'
   const rangeEvidence = colorRange === 'tv' || colorRange === 'pc' ? 'embedded' : 'unknown'
   return { status: 'supported', metricBasis: { model: SDR_VMAF_V1_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM,
-    qualityContract: explicitSdr && height === 1080 && width <= 1920 ? 'calibrated' : 'uncalibrated', colorEvidence, rangeEvidence } }
+    qualityContract: height >= 1080 && width <= 1920 ? 'calibrated' : 'uncalibrated', colorEvidence, rangeEvidence } }
 }
 
 export function resolveOptimizationMetricBasis(frame: MetricFrameEvidence): OptimizationMetricBasis {
