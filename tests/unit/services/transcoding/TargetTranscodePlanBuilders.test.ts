@@ -192,6 +192,7 @@ describe('target conversion command parity', () => {
 
 const grainCases = [
   { encoder: 'libaom_av1', ffmpegEncoder: 'libaom-av1', measuredEncoderControl: 'aom-grain-8' as const },
+  { encoder: 'libaom_av1', ffmpegEncoder: 'libaom-av1', measuredEncoderControl: 'aom-grain-8-no-denoise' as const },
   { encoder: 'svt_av1', ffmpegEncoder: 'libsvtav1', measuredEncoderControl: 'svt-grain-8' as const },
 ]
 const grainAnalysis: FileAnalysisResult = {
@@ -212,6 +213,10 @@ it.each(grainCases)('preserves native $encoder grain parameters in measured and 
   expect(args[args.indexOf(row.encoder === 'libaom_av1' ? '-cpu-used' : '-preset') + 1]).toBe('8')
   const sampleArgs = buildMeasuredCandidateArgs(args, path.resolve('source.mkv'), path.resolve('sample.mkv'), { startSeconds: 0, durationSeconds: 1 })
   expect(sampleArgs[sampleArgs.indexOf(control) + 1]).toBe(value)
+  if (row.measuredEncoderControl === 'aom-grain-8-no-denoise') {
+    expect(args[args.indexOf('-aom-params') + 1]).toBe('enable-dnl-denoising=0')
+    expect(sampleArgs[sampleArgs.indexOf('-aom-params') + 1]).toBe('enable-dnl-denoising=0')
+  }
 })
 // Explicit opt-in: require actual upstream encoders and trace_headers, not mocked
 // success or a command that merely accepts a film-grain option.

@@ -313,6 +313,7 @@ test('standalone help does not require a switch to explore encoder controls', ()
   const result = runStandalone(['--help'])
   assert.equal(result.status, 0, result.stderr)
   assert.doesNotMatch(result.stdout, /--explore-controls/)
+  assert.match(result.stdout, /--noise-diagnostics/)
 })
 
 test('standalone --encode-to does not overwrite an existing path even before probing', () => {
@@ -417,6 +418,7 @@ test('public file CLI scans and samples its explicit input without writing media
     const measured = JSON.parse(file.stdout)
     assert.equal(measured.evidenceKind, 'local-file-sample')
     assert.equal(measured.hardwareMeasured, false)
+    assert.equal(Object.hasOwn(measured, 'sourceNoise'), false)
     assert.ok(['observed-no-qualification', 'insufficient-validation', 'search-incomplete-no-sample-qualifier'].includes(measured.decision))
     assert.equal(measured.scoringEvidence.model, 'vmaf_v1.0.16_3d0h')
     assert.equal(measured.qualityAcceptance.evaluated, false)

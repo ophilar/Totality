@@ -91,7 +91,7 @@ async function withPolicy(run, measure = false, localFile = null) {
       ? await vite.ssrLoadModule('/src/main/services/MeasuredOptimizationService.ts') : undefined,
       await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationEncoderPolicy.ts'), localFile ? {
         engine: await vite.ssrLoadModule('/src/main/services/OptimizationEngine.ts'),
-        noise: await vite.ssrLoadModule('/src/main/services/SourceNoiseDetector.ts'),
+        noise: localFile.noiseDiagnostics ? await vite.ssrLoadModule('/src/main/services/SourceNoiseDetector.ts') : undefined,
         parser: await vite.ssrLoadModule('/src/main/services/utils/ffprobeParser.ts'),
         packetScanner: await vite.ssrLoadModule('/src/main/services/utils/ffprobePacketScanner.ts'),
         codec: await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationCodecPolicy.ts'),
@@ -296,7 +296,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--noise-diagnostics] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -322,6 +322,7 @@ async function main() {
     const options = {}
     for (let index = 2; index < args.length; index++) {
       if (args[index] === '--software' && !options.software) options.software = true
+      else if (args[index] === '--noise-diagnostics' && !options.noiseDiagnostics) options.noiseDiagnostics = true
       else if (args[index] === '--trace-search' && !options.trace) options.trace = event => {
         process.stderr.write(JSON.stringify({ trace: 'optimstream', ...event }) + '\n')
       }
@@ -353,7 +354,7 @@ async function main() {
       else if (args[index] === '--refresh-capabilities' && !options.refreshCapabilities) options.refreshCapabilities = true
       else if (args[0] === '--measure-file' && args[index] === '--encode-to' && !options.encodeTo && args[index + 1]) options.encodeTo = args[++index]
       else if (args[index] === '--codec' && !options.codec && ['hevc', 'av1'].includes(args[index + 1])) options.codec = args[++index]
-      else throw new Error('Expected optional --software, --codec hevc|av1, --refresh-capabilities, --trace-search, or --encode-to <new-output> on file mode')
+      else throw new Error('Expected optional --software, --codec hevc|av1, --refresh-capabilities, --trace-search, --noise-diagnostics, or --encode-to <new-output> on file mode')
     }
     if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')
     if (options.firstProbe && (options.capture || options.encodeTo || options.software)) {
