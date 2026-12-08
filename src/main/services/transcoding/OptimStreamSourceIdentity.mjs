@@ -1,9 +1,33 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
+const sourceStatFields = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']
+
+function requireSourceStat(stat) {
+  if (!stat?.isFile?.() || sourceStatFields.some(field => typeof stat[field] !== 'bigint')) {
+    throw new Error('OptimStream source identity requires a regular file with nanosecond stat evidence')
+  }
+}
+
+export function sameOptimStreamSourceStat(a, b) {
+  requireSourceStat(a)
+  return b?.isFile?.() === true && sourceStatFields.every(field => a[field] === b[field])
+}
+
 export function optimStreamSourceIdentity(sourcePath, fileStat) {
-  if (!fileStat?.isFile?.()) throw new Error('OptimStream source identity requires a regular file')
-  const fields = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']
-  const identity = [path.resolve(sourcePath).toLowerCase(), ...fields.map(field => String(fileStat[field]))]
+  requireSourceStat(fileStat)
+  const absolute = path.resolve(sourcePath)
+  const normalized = process.platform === 'win32' ? absolute.toLowerCase() : absolute
+  const identity = [normalized, ...sourceStatFields.map(field => String(fileStat[field]))]
   return { sha256: createHash('sha256').update(JSON.stringify(identity)).digest('hex'), bytes: String(fileStat.size) }
 }
+
+// Search order and other available candidates are not measurement inputs.
+export const optimStreamMeasurementKey = scope =>
+  createHash('sha256').update(JSON.stringify(['optimstream-measurement-v2', ...scope])).digest('hex')
+
+export const optimStreamCommandFingerprint = command =>
+  createHash('sha256').update(JSON.stringify(command)).digest('hex')
+
+export const optimStreamObservationMatches = (fingerprint, command) =>
+  typeof fingerprint === 'string' && fingerprint === optimStreamCommandFingerprint(command)

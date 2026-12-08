@@ -1,9 +1,10 @@
-import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
+import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
+import { optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, optimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { hashOptimStreamSourceIdentity, optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -18,6 +19,11 @@ test('file identity binds the validated filesystem identity without reading full
     const a = path.join(directory, 'one.bin'), b = path.join(directory, 'different.bin'), c = path.join(directory, 'copy.bin')
     writeFileSync(a, 'abc123'); writeFileSync(b, 'abc124'); writeFileSync(c, 'abc123')
     const [first, different, copied] = await Promise.all([a, b, c].map(file => hashOptimStreamSourceIdentity(file)))
+    const stat = statSync(a, { bigint: true })
+    assert.deepEqual(optimStreamSourceIdentity(a, stat), first)
+    assert.throws(() => optimStreamSourceIdentity(a, statSync(a)), /nanosecond stat evidence/)
+    assert.equal(sameOptimStreamSourceStat(stat, statSync(a, { bigint: true })), true)
+    assert.equal(sameOptimStreamSourceStat(stat, { ...stat, isFile: () => true, mtimeNs: stat.mtimeNs + 1n }), false)
     assert.equal(first.bytes, different.bytes)
     assert.notEqual(first.sha256, different.sha256)
     assert.notDeepEqual(first, copied)
