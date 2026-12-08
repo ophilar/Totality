@@ -146,6 +146,7 @@ export class EncoderCapabilityService {
     ).then(({ stdout, stderr }) => stdout + stderr) : 'unavailable'
     const environment = JSON.stringify({
       ffmpegAvailable,
+      encoderRegistry: ENCODER_PROBES,
       platform: process.platform,
       systemRelease: os.release(),
       ffmpegPath: ffmpegPath ? PathUtils.resolveExecutablePath(ffmpegPath) : null,

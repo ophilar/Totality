@@ -19,7 +19,7 @@ import { TranscodeCommandFactory } from './transcoding/TranscodeCommandFactory'
 import type { TranscodeOptions } from './transcoding/types'
 import { validateHdrTranscode } from './transcoding/HdrTranscodingPolicy'
 import { verifyPlannedStreams, verifyPlannedVideo } from './transcoding/VerifyPlannedStreams'
-import { getHardwareEncoder, type TranscodingCapabilities } from './TranscodingCapabilities'
+import { ENCODER_PROBES, getHardwareEncoder, type TranscodingCapabilities } from './TranscodingCapabilities'
 import type { FileAnalysisResult } from './MediaFileAnalyzer'
 import type { StreamSelectionPolicy } from './transcoding/StreamSelectionPlan'
 import { buildStreamSelectionPlan, getPlannedAudioStreams, type PlannedAudioStream } from './transcoding/StreamSelectionPlan'
@@ -1985,7 +1985,12 @@ export class TranscodingService {
       expectedEncoder = getHardwareEncoder(selectedVendor, targetCodec) ?? ''
       if (!expectedEncoder) throw new Error(`${selectedVendor} hardware encoding does not support ${targetCodec.toUpperCase()} in this workflow.`)
     } else {
-      expectedEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
+      const requested = measuredParameters.encoder
+      const defaultEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
+      expectedEncoder = isMeasuredSoftwareEncoder(requested) && ENCODER_PROBES[requested].codec === targetCodec ? requested : defaultEncoder
+      if (expectedEncoder !== defaultEncoder && !(await this.getCapabilities()).deviceEncoders.software?.includes(expectedEncoder)) {
+        throw new Error('The selected software encoder is unavailable')
+      }
     }
     if (capabilitiesForOptions && !capabilitiesForOptions.deviceEncoders[selectedGpuIdForOptions ?? '']?.includes(expectedEncoder)) {
       throw new Error(`The selected device does not support ${targetCodec.toUpperCase()} encoding.`)

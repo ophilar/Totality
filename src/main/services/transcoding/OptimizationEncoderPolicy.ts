@@ -2,7 +2,7 @@ import type { OptimizationEncoderPolicy } from '../../../shared/optimizationEnco
 import type { APP_CONFIG } from '@main/config'
 import type { GpuInfo } from '../utils/GpuDetector'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
-import { getHardwareEncoder } from '../TranscodingCapabilities'
+import { ENCODER_PROBES, getHardwareEncoder } from '../TranscodingCapabilities'
 import { OPTIMIZATION_VIDEO_CODECS, getOptimizationVideoCodec, playbackProfileSupportsOptimizationCodec, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
 
 export const OPTIMSTREAM_ENCODER_CONTROLS = {
@@ -30,7 +30,12 @@ export const OPTIMSTREAM_ENCODER_CONTROLS = {
   'qsv-lookahead-32': { encoders: ['qsv_h265', 'qsv_av1'], flag: '-look_ahead_depth', value: '32', conflictGroup: 'qsv-lookahead', probeOnDemand: true, paired: ['-extbrc', '1'] },
   'qsv-adaptive-b-on': { encoders: ['qsv_h265', 'qsv_av1'], flag: '-adaptive_b', value: '1', conflictGroup: undefined, probeOnDemand: true },
   'qsv-rdo-on': { encoders: ['qsv_h265'], flag: '-rdo', value: '1', conflictGroup: undefined, probeOnDemand: true },
-  'svt-grain-8': { encoders: ['svt_av1'], flag: '-svtav1-params', value: 'tune=0:film-grain=8', conflictGroup: undefined },
+  'svt-grain-8': { encoders: ['svt_av1'], flag: '-svtav1-params', value: 'tune=0:film-grain=8', conflictGroup: 'svt-grain', probeOnDemand: true },
+  'svt-grain-4-denoise': { encoders: ['svt_av1'], flag: '-svtav1-params', value: 'tune=0:film-grain=4:film-grain-denoise=1', conflictGroup: 'svt-grain', probeOnDemand: true },
+  'svt-grain-8-denoise': { encoders: ['svt_av1'], flag: '-svtav1-params', value: 'tune=0:film-grain=8:film-grain-denoise=1', conflictGroup: 'svt-grain', probeOnDemand: true },
+  'svt-grain-8-no-denoise': { encoders: ['svt_av1'], flag: '-svtav1-params', value: 'tune=0:film-grain=8:film-grain-denoise=0', conflictGroup: 'svt-grain', probeOnDemand: true },
+  'aom-grain-4': { encoders: ['libaom_av1'], flag: '-denoise-noise-level', value: '4', conflictGroup: 'aom-grain', probeOnDemand: true },
+  'aom-grain-8': { encoders: ['libaom_av1'], flag: '-denoise-noise-level', value: '8', conflictGroup: 'aom-grain', probeOnDemand: true },
 } as const
 export type SingleMeasuredEncoderControl = keyof typeof OPTIMSTREAM_ENCODER_CONTROLS
 export type MeasuredEncoderControl = SingleMeasuredEncoderControl | `${SingleMeasuredEncoderControl}+${string}`
@@ -190,6 +195,7 @@ export function measuredOptimizationEncoderSpec(encoder: string, codec: Optimiza
 } {
   const software = getOptimizationVideoCodec(codec).softwareEncoder
   if (encoder === software) return { qualityDomain: software, presets: MEASURED_SOFTWARE_PRESETS[codec] }
+  if (codec === 'av1' && encoder === 'libaom_av1') return { qualityDomain: 'libaom_av1', presets: ['8', '6', '4'] }
   for (const vendor of ['NVIDIA', 'Intel', 'AMD'] as const) {
     if (encoder === getHardwareEncoder(vendor, codec)) return MEASURED_HARDWARE[vendor][codec]
   }
@@ -197,7 +203,8 @@ export function measuredOptimizationEncoderSpec(encoder: string, codec: Optimiza
 }
 
 export function isMeasuredSoftwareEncoder(encoder: string): boolean {
-  return OPTIMIZATION_VIDEO_CODECS.some(codec => codec.softwareEncoder === encoder)
+  const probe = ENCODER_PROBES[encoder]
+  return Boolean(probe && !probe.vendor && OPTIMIZATION_VIDEO_CODECS.some(codec => codec.value === probe.codec) && supportsMeasuredOptimizationEncoder(encoder))
 }
 
 export function supportsMeasuredOptimizationEncoder(encoder: string): boolean {
@@ -222,9 +229,10 @@ export interface OptimizationEncoderAvailability {
 
 /** One capability-filtered device catalogue for UI, production search and calibration. */
 export function verifiedOptimizationDevices(codec: OptimizationVideoCodec, input: OptimizationEncoderAvailability): Array<{ encoder: string; gpuId?: string }> {
-  const softwareEncoder = getOptimizationVideoCodec(codec).softwareEncoder
   const devices: Array<{ encoder: string; gpuId?: string }> = []
-  if (input.deviceEncoders.software?.includes(softwareEncoder)) devices.push({ encoder: softwareEncoder })
+  for (const encoder of input.deviceEncoders.software ?? []) {
+    if (isMeasuredSoftwareEncoder(encoder) && ENCODER_PROBES[encoder].codec === codec) devices.push({ encoder })
+  }
   for (const gpu of input.gpus) {
     const encoder = getHardwareEncoder(gpu.vendor, codec)
     if (encoder && supportsMeasuredOptimizationEncoder(encoder) && input.deviceEncoders[gpu.id]?.includes(encoder)) devices.push({ encoder, gpuId: gpu.id })

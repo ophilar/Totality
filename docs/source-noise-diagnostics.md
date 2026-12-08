@@ -13,3 +13,7 @@ References:
 - grav1synth (external grain modeling tool): https://github.com/rust-av/grav1synth
 
 Use dedicated upstream grain-model tools only if a future encoding feature requires their richer output. This diagnostic requires integration verification, not fitting custom noise thresholds. Any future search use requires measured quality/size/time benefit.
+
+## Native AV1 grain analysis during encoding
+
+Verified software encoders include the independently probed libaom AV1 and SVT-AV1 FFmpeg wrappers. Their own grain estimation and synthesis run inside the candidate encodes, not a separate reimplementation. Native candidate controls exercise libaom denoise-noise-level 4/8 and SVT grain strengths 4/8 with explicit denoising on/off at strength 8. The strengths are encoder parameters, not estimates of input sigma. Control identity is retained in measured observations and commands; live admission and existing quality/size/time selection remain authoritative. No synthetic grain test preset is substituted for source-derived grain estimation. The native estimator internals do not expose a standalone grain model through these wrappers.
