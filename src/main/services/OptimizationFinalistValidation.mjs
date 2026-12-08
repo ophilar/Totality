@@ -5,8 +5,13 @@ export function finalistValidationReserveMs(searchBudgetMs) {
   return searchBudgetMs >= 30_000 ? Math.min(60_000, Math.floor(searchBudgetMs * 0.2)) : 0
 }
 
-/** One search deadline; the finalist reserve is part of it, not extra runtime. */
+/** An explicit operational deadline splits tuning and held-out validation. Default search is cancellable and unbounded. */
 export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, parentSignal, enforceTuning = true } = {}) {
+  if (totalMs === undefined) {
+    const signal = parentSignal ?? new AbortController().signal
+    return { reserveMs: 0, tuningDeadline: Infinity, totalDeadline: Infinity, tuningTimeout: undefined,
+      searchSignal: signal, validationSignal: signal }
+  }
   if (!Number.isSafeInteger(totalMs) || totalMs < 1) throw new RangeError('Optimization time budget must be positive integer milliseconds')
   const startedAt = performance.now()
   const reserveMs = reserveFinalist ? finalistValidationReserveMs(totalMs) : 0
@@ -77,30 +82,3 @@ export async function auditRankedFinalists(ranked, signal, measureOne) {
   }
   return { status: 'no-audited-qualifier', observations }
 }
-
-/** Interleave the same audit panel with search, without retrying an audited coordinate. */
-export function createFinalistAudit({ signal, keyOf, measureOne, pickWinner }) {
-  const evidence = new Map()
-  let winner
-  let latest
-  return {
-    async visit(ranked) {
-      if (!ranked.length) return
-      latest = await auditRankedFinalists(ranked, signal, async candidate => {
-        const key = keyOf(candidate)
-        if (evidence.has(key)) return evidence.get(key).result
-        const result = await measureOne(candidate)
-        signal.throwIfAborted()
-        evidence.set(key, { candidate: auditCoordinate(candidate), result })
-        return result
-      })
-      if (latest.winner) winner = winner ? pickWinner(winner, latest.winner) : latest.winner
-    },
-    outcome() {
-      const observations = [...evidence.values()].map(({ candidate, result }) => ({ candidate, ...result }))
-      if (winner) return { status: 'validated', winner, observations }
-      return latest ? { ...latest, observations } : { status: 'not-started-no-observed-qualifier', observations }
-    },
-  }
-}
-

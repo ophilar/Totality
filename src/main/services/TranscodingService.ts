@@ -33,7 +33,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, getNonDominatedMeasuredCandidates, rankAlternativeMeasuredFinalists, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
@@ -61,7 +61,7 @@ import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
-import { createFinalistAudit, independentValidationPlan, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from './OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentValidationPlan, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from './OptimizationFinalistValidation.mjs'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
@@ -2653,10 +2653,8 @@ export class TranscodingService {
       const attemptLimit = options.measurementCandidateBudget
       if (attemptLimit !== undefined && (!Number.isInteger(attemptLimit) || attemptLimit <= 0)) throw new Error('Measured candidate budget must be a positive integer')
       const maximumCandidates = searchContext?.calibration ? ladder.length : Math.min(ladder.length, attemptLimit ?? ladder.length)
-      const { tuningDeadline: deadline, tuningTimeout: timeout, searchSignal, validationSignal } =
-        createOptimizationTimeBudget(OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, {
-          reserveFinalist: !searchContext?.calibration, enforceTuning: !searchContext?.calibration, parentSignal: signal,
-        })
+      const { tuningDeadline: deadline, searchSignal, validationSignal } =
+        createOptimizationTimeBudget(undefined, { parentSignal: signal })
       const search = createOptimizationEngine(deadline)
       const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
         const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
@@ -2706,8 +2704,7 @@ export class TranscodingService {
       const admission = probeAdmission = createOptimStreamControlVerification(smoke, previouslyMeasured, measurementDepth, outcome => {
         getLoggingService().info('[TVOptimization]', 'Encoder combination verification', { event: 'candidate-search.combination-preflight', ...outcome })
       })
-      const budgetReached = () => !searchContext?.calibration && (search.noProbeFits || Boolean(timeout?.aborted) ||
-        performance.now() >= deadline || !admission.hasMeasurementSlot(maximumCandidates) && attempted.size < ladder.length)
+      const budgetReached = () => !searchContext?.calibration && (search.noProbeFits || !admission.hasMeasurementSlot(maximumCandidates) && attempted.size < ladder.length)
       const buildCandidates = (parameters: CandidateEncodingParameters[]) => parameters.map(candidate => {
         const candidateOptions = optionsForCandidate(candidate)
         const gpu = capabilities.gpus.find(entry => entry.id === candidate.gpuId)
@@ -2739,22 +2736,11 @@ export class TranscodingService {
       const withCalibration = (candidate: MeasuredCandidate) => calibratedBasis && candidate.metricBasis?.model === calibratedBasis.model
         ? { ...candidate, metricBasis: calibratedBasis } : candidate
       const selectionCandidates = () => measuredCandidates.map(withCalibration)
-      const currentFrontier = () => getNonDominatedMeasuredCandidates(options.qualityProfile!, selectionCandidates(), maximumOutputBytesPerSecond)
       const auditPlan = searchContext?.calibration ? undefined : independentValidationPlan(
         { planMeasuredSampleWindows }, durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS,
         planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds).map((window, index) => ({ ...window, label: `tuning-${index + 1}` })),
       )
       const auditPreparation: MeasurementSourcePreparation = { samples: [] }
-      const audit = auditPlan?.independent ? createFinalistAudit({
-        signal: validationSignal,
-        keyOf: candidateEncodingKey,
-        pickWinner: (previous, next) => selectMeasuredCandidate(options.qualityProfile!, [previous, next], maximumOutputBytesPerSecond),
-        async measureOne(candidate) {
-          const result = await measureFinalist(candidate)
-          return evaluateFinalistMeasurement({ selectMeasuredCandidate, MeasuredQualityError }, options.qualityProfile!, maximumOutputBytesPerSecond,
-            result && { ...result, candidates: result.candidates.map(withCalibration) })
-        },
-      }) : undefined
       const measureFinalist = async (candidate: MeasuredCandidate) => {
         const result = await this.optimizationDeviceScheduler.run(candidate.gpuId, validationSignal, () => this.measuredOptimizationService.measure({
           inputPath: filePath, sourceSha256, durationMs, outputExtension,
@@ -2791,7 +2777,7 @@ export class TranscodingService {
         deviceScheduler: this.optimizationDeviceScheduler,
         catalogue: ladder, measurements: measuredCandidates, attempted, admission,
         profile: options.qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth: measurementDepth,
-        signal: searchSignal, ordered: Boolean(searchContext?.calibration), enforceBudget: !searchContext?.calibration,
+        signal: searchSignal, ordered: Boolean(searchContext?.calibration), enforceBudget: false,
         maximumCandidates: searchContext?.calibration ? undefined : maximumCandidates, probeWallMs, warmStarts,
         onDecision: decision => {
           if (decision.prediction) getLoggingService().info('[TVOptimization]',
@@ -2940,12 +2926,7 @@ export class TranscodingService {
             measuredCandidateCount: measuredCandidates.length,
           })
         },
-        afterMeasurement: audit ? () => audit.visit(currentFrontier()) : undefined,
         onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0),
-      }).catch(async error => {
-        if (signal?.aborted || !timeout?.aborted || !(error instanceof Error) || !['AbortError', 'TimeoutError'].includes(error.name)) throw error
-        getLoggingService().info('[TVOptimization]', 'Measured candidate search deadline reached', { event: 'candidate-search.deadline', measured: measuredCandidates.length })
-        if (!measurementComplete) await finishMeasurement(false)
       })
       signal?.throwIfAborted()
       if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
@@ -2961,10 +2942,13 @@ export class TranscodingService {
       const candidatesForSelection = selectionCandidates()
       let selected = selectMeasuredCandidate(options.qualityProfile, candidatesForSelection, maximumOutputBytesPerSecond)
       if (!searchContext?.calibration) {
-        if (!audit || !auditPlan?.independent) throw new MeasuredQualityError('Independent finalist validation windows overlap tuning evidence.', 'incompatible')
-        await audit.visit(rankAlternativeMeasuredFinalists(selectionCandidates(), maximumOutputBytesPerSecond))
+        if (!auditPlan?.independent) throw new MeasuredQualityError('Independent finalist validation windows overlap tuning evidence.', 'incompatible')
+        const outcome = await auditRankedFinalists(rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond), validationSignal, async candidate => {
+          const result = await measureFinalist(candidate)
+          return evaluateFinalistMeasurement({ selectMeasuredCandidate, MeasuredQualityError }, options.qualityProfile!, maximumOutputBytesPerSecond,
+            result && { ...result, candidates: result.candidates.map(withCalibration) })
+        })
         signal?.throwIfAborted()
-        const outcome = audit.outcome()
         getLoggingService().info('[TVOptimization]', 'Independent finalist validation completed', { event: 'candidate-search.finalist-validation', plan: auditPlan, ...outcome })
         if (outcome.status !== 'validated') throw new MeasuredQualityError(`Independent finalist validation did not qualify a candidate: ${outcome.status}`, 'incompatible')
         const tuningCandidate = candidatesForSelection.find(candidate => candidateEncodingKey(candidate) === candidateEncodingKey(outcome.winner))

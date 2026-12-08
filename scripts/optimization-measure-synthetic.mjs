@@ -1,4 +1,4 @@
-import { independentValidationPlan, isAbortFrom, createFinalistAudit, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentValidationPlan, isAbortFrom, auditRankedFinalists, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -595,7 +595,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   // Encode-to output remains responsible for exact final-container accounting.
   const maximumOutputBytesPerSecond = Number(input.size) * 1000 / analysis.durationMs -
     (output && retainedBytesPerSecond !== undefined ? retainedBytesPerSecond : 0)
-  const searchBudgetMs = modules.options.timeoutSeconds === undefined ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : modules.options.timeoutSeconds * 1_000
+  const searchBudgetMs = modules.options.timeoutSeconds === undefined
+    ? capture ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : undefined
+    : modules.options.timeoutSeconds * 1_000
   const captureBudget = capture ? createOptimizationTimeBudget(searchBudgetMs, { reserveFinalist: false }) : undefined
   signal = captureBudget?.validationSignal ?? AbortSignal.timeout(10_000)
   const contentSha256 = capture && !legacyCapture
@@ -779,7 +781,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const { tuningDeadline: deadline, reserveMs: finalistValidationReserveMs, searchSignal } = budget
     signal = budget.validationSignal
     const startedAt = performance.now()
-    trace?.('search-start', { searchBudgetMs, finalistValidationReserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
+    trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     const requiresIndependentValidation = !capture && !approvalUnavailable
@@ -789,10 +791,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     ) : undefined
     const currentFrontier = () => approvalUnavailable ? [] : policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
-    const audit = auditPlan?.independent && maximumOutputBytesPerSecond !== undefined ? createFinalistAudit({
-      signal, keyOf: policy.candidateEncodingKey,
-      pickWinner: (previous, next) => policy.selectMeasuredCandidate(qualityProfile, [previous, next], maximumOutputBytesPerSecond),
-      async measureOne(candidate) {
+    const audit = auditPlan?.independent && maximumOutputBytesPerSecond !== undefined ? async ranked => auditRankedFinalists(ranked, signal, async candidate => {
           const measure = () => measureRows([candidate], {
           positions: auditPlan.positions, durationSeconds: FINALIST_VALIDATION_WINDOW_SECONDS, preparation: auditPreparation, requestSignal: signal, phase: 'audit',
           maximumSampleRate: maximumOutputBytesPerSecond,
@@ -805,7 +804,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         })
         if (result) traceScores('audit', candidate, result)
         return evaluateFinalistMeasurement(policy, qualityProfile, maximumOutputBytesPerSecond, result)
-      },
     }) : undefined
     const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
       const row = { ...point, ...outcome }
@@ -817,7 +815,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       deviceScheduler: modules.deviceScheduler,
       catalogue, measurements: measured, attempted, admission: probeAdmission,
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
-      signal: searchSignal, ordered: Boolean(capture), enforceBudget: true,
+      signal: searchSignal, ordered: Boolean(capture), enforceBudget: searchBudgetMs !== undefined,
       explicitFirstProbe, probeWallMs: probeWallMsByCandidate, warmStarts,
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onExplicitFirstProbe: point => trace?.('search-choice', { reason: 'explicit-first-probe', point, attempted: 0, remainingMs: Math.max(0, deadline - performance.now()) }),
@@ -864,13 +862,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           trace?.('probe-end', { ...failure, outcome: 'candidate-unscored' })
         }
       },
-      afterMeasurement: audit ? () => audit.visit(currentFrontier()) : undefined,
     }).catch(error => {
       if (!isAbortFrom(error, searchSignal)) throw error
       searchTimedOut = true
     })
-    // Cached observations and a tuning deadline may leave a qualified frontier without a live search round.
-    if (audit && !approvalUnavailable) await audit.visit(policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond))
+    // Tune first, then spend the held-out reserve on the final canonical order only.
+    const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond) : []
+    const auditOutcome = ranked.length ? await audit(ranked) : undefined
     const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections)
     searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= deadline
     const partialSearch = searchTimedOut || resolvedCount !== catalogue.length
@@ -906,7 +904,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       validation = !observedBest ? { status: 'not-started-no-observed-qualifier', observations: [] }
         : !auditPlan.independent ? { status: 'insufficient-validation', reason: 'audit-windows-overlap', observations: [] }
         : !audit ? { status: 'insufficient-validation', reason: 'unknown-retained-stream-rate', observations: [] }
-        : audit.outcome()
+        : auditOutcome ?? { status: 'not-started-no-observed-qualifier', observations: [] }
       if (observedBest) {
         selected = validation.winner
         decision = selected ? 'audit-qualified-unverified-playback' : validation.status
@@ -1024,7 +1022,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           stop: tested.size + provenOversized.length === qualities.length ? 'configured-family-exhausted' : 'unscored-coordinates',
         }
       }),
-      algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs, probeFailures, measurementCache,
+      algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs: searchBudgetMs ?? null, probeFailures, measurementCache,
       ...(capture ? {} : { solverKind: search.solverKind }),
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
       sampledSavingsPruning: !capture && !approvalUnavailable && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
