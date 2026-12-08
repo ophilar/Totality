@@ -734,7 +734,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const measured = []
     const sampledSavingsRejections = []
-    const measurementCache = { status: 'disabled', reused: 0, saved: 0 }
+    const timingMode = modules.deviceScheduler ? 'parallel-devices' : 'isolated'
+    const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
     let measurementKey, warmSource
     let warmStarts = []
     const searchWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
@@ -768,17 +769,19 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       })
       // A miss must not build every FFmpeg command just to guess an older
       // catalogue-wide key. Exact-key JSON evidence still imports in the store.
-      for (const { candidate, probeWallMs, commandFingerprint } of observations) {
+      for (const { candidate, probeWallMs, commandFingerprint, timingMode: recordedMode = 'isolated' } of observations) {
         const key = policy.candidateEncodingKey(candidate)
         const point = byKey.get(key)
         if (!point || attempted.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
           !policy.sameOptimizationMetricContract(metricBasis, candidate.metricBasis)) continue
-        measured.push({ ...candidate, playbackBlockers: [] })
+        const compatibleTiming = recordedMode === timingMode
+        measured.push({ ...candidate, ...(compatibleTiming ? {} : { encodingDurationMs: undefined }), playbackBlockers: [] })
         attempted.add(key)
-        probeWallMsByCandidate.set(key, probeWallMs)
+        if (compatibleTiming) probeWallMsByCandidate.set(key, probeWallMs)
+        else measurementCache.reusedWithoutCompatibleTiming++
         measurementCache.reused++
       }
-      if (!measured.some(candidate => candidate.gpuId !== undefined) && warmSource) {
+      if (timingMode === 'isolated' && !measured.some(candidate => candidate.gpuId !== undefined) && warmSource) {
         warmStarts = await modules.observationStore.readWarmStarts(warmSource)
       }
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length })
@@ -861,7 +864,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           if (measurementKey) for (const candidate of result.candidates) {
             if (candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length) continue
             try {
-              await modules.observationStore.upsert(measurementKey, { candidate: observableCandidate(candidate), probeWallMs,
+              await modules.observationStore.upsert(measurementKey, { candidate: observableCandidate(candidate), probeWallMs, timingMode,
                 commandFingerprint: optimStreamCommandFingerprint(commandFor(candidate)), warmSource })
               measurementCache.saved++
             } catch (error) {
@@ -1109,7 +1112,7 @@ export async function measureLocalFolder(policy, measurement, modules, directory
   const results = []
   // Use the existing folder limit for normal searches. Explicit fixed-plan
   // throughput runs measure every supported file in the requested batch.
-  const fileLimit = modules.options.throughputCapture ? entries.length : 8
+  const fileLimit = modules.options.fileLimit ?? (modules.options.throughputCapture ? entries.length : 8)
   const snapshot = modules.options.parallelDevices && !modules.options.software ? (await modules.capabilities()).snapshot : undefined
   const verifiedGpuIds = snapshot ? [...new Set(
     (modules.options.codec ? [modules.options.codec] : modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value))

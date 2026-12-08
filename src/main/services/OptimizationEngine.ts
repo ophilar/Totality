@@ -13,7 +13,7 @@ export function createOptimizationDeviceScheduler() {
   const pump = () => {
     for (let index = 0; index < waiting.length;) {
       const job = waiting[index]
-      if (job.signal?.aborted) { job.cancel(); continue }
+      if (job.signal?.aborted) { waiting.splice(index, 1); job.cancel(); continue }
       const available = job.gpuId === undefined ? active.size === 0 :
         !active.has(undefined) && !active.has(job.gpuId)
       if (!available) {
@@ -36,6 +36,7 @@ export function createOptimizationDeviceScheduler() {
           if (index >= 0) waiting.splice(index, 1)
           signal?.removeEventListener('abort', cancel)
           reject(signal?.reason)
+          if (index >= 0) pump()
         }
         const job: Pending = { gpuId, signal, cancel, start: () => {
           signal?.removeEventListener('abort', cancel)

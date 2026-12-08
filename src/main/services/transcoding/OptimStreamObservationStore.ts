@@ -32,6 +32,8 @@ export interface OptimStreamObservation {
   candidate: CachedOptimStreamCandidate
   /** Wall time of the positive probe, for diagnostics only. */
   probeWallMs: number
+  /** Absent for historical isolated observations. Throughput times are not isolated costs. */
+  timingMode?: 'isolated' | 'parallel-devices'
   /** Measurement identity of the actual FFmpeg command, independent of the search catalogue. */
   commandFingerprint?: string
   warmSource?: OptimStreamWarmSource
@@ -108,6 +110,7 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
   if (source !== undefined && (!source || !isString(source.sourceSha256) || !SHA256.test(source.sourceSha256) ||
       !isString(source.compatibility) || !SHA256.test(source.compatibility) || !isFinitePositive(source.maximumVideoRate))) return false
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
+    (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices') &&
     (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
 }
 
@@ -236,6 +239,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         FROM observations
         WHERE json_extract(payload, '$.warmSource.compatibility') = @compatibility
           AND json_extract(payload, '$.candidate.gpuId') IS NOT NULL
+          AND coalesce(json_extract(payload, '$.timingMode'), 'isolated') = 'isolated'
       )
       SELECT payload FROM compatible WHERE measured_rate <= prior_rate
       ORDER BY max(prior_rate / @rate, @rate / prior_rate),
