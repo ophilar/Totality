@@ -254,6 +254,26 @@ it.runIf(process.env.TOTALITY_FFMPEG_SMOKE === '1').each(grainCases.flatMap(row 
   }, 65000,
 )
 
+it.runIf(process.platform === 'win32' || process.platform === 'linux').each([8, 10] as const)(
+  'uploads explicitly denoised software frames to the selected QSV device at %i bits', depth => {
+    const source: FileAnalysisResult = { ...analysis, video: { ...analysis.video!, hdrFormat: 'SDR', bitDepth: depth,
+      pixelFormat: depth === 8 ? 'yuv420p' : 'yuv420p10le' } }
+    const options: TranscodeOptions = { encoder: 'qsv_h265', targetCodec: 'hevc', useGpu: true,
+      gpuDeviceSelector: process.platform === 'win32' ? { kind: 'directx', index: 0 } : { kind: 'drm', path: '/dev/dri/renderD128' },
+      grainPolicy: 'remove' }
+    const args = TranscodeCommandFactory.buildCommandTemplate('Intel', options, source, '.mkv')
+    const surface = depth === 8 ? 'nv12' : 'p010le'
+    expect(args).not.toContain('-hwaccel')
+    expect(args[args.indexOf('-filter_hw_device') + 1]).toBe('selected')
+    expect(args[args.indexOf('-vf') + 1]).toBe(`${GRAIN_REMOVAL_FILTER},format=${surface},hwupload=extra_hw_frames=64,format=qsv`)
+    const sample = buildMeasuredCandidateArgs(args, path.resolve('source.mkv'), path.resolve('sample.mkv'), { startSeconds: 0, durationSeconds: 1 })
+    expect(sample[sample.indexOf('-vf') + 1]).toBe(`trim=duration=1,setpts=PTS-STARTPTS,${GRAIN_REMOVAL_FILTER},format=${surface},hwupload=extra_hw_frames=64,format=qsv`)
+    const preserved = TranscodeCommandFactory.buildCommandTemplate('Intel', { ...options, grainPolicy: 'preserve' }, source, '.mkv')
+    expect(preserved).toContain('-hwaccel')
+    expect(preserved[ preserved.indexOf('-vf') + 1 ]).not.toContain(GRAIN_REMOVAL_FILTER)
+  },
+)
+
 it('uses the same explicit grain-removal transform for the reference and the final and sampled encode', () => {
   const source: FileAnalysisResult = { ...analysis, video: { ...analysis.video!, hdrFormat: 'SDR', pixelFormat: 'yuv420p10le' } }
   const options: TranscodeOptions = { encoder: 'svt_av1', targetCodec: 'av1', preset: '8', crf: 24, grainPolicy: 'remove' }
