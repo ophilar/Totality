@@ -47,7 +47,7 @@ import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projec
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { createOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
-import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
@@ -60,7 +60,7 @@ import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREF
 import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
-import { createOptimizationEngine } from './OptimizationEngine'
+import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
 import { createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from './OptimizationFinalistValidation.mjs'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
@@ -418,6 +418,7 @@ export class TranscodingService {
       error: (...args) => getLoggingService().error(...args),
     },
   })
+  private readonly optimizationDeviceScheduler = createOptimizationDeviceScheduler()
   private optimizationCandidateService = new OptimizationCandidateService()
   private activePreflights = 0
   private sampleCacheLastPrunedAt = 0
@@ -2637,16 +2638,23 @@ export class TranscodingService {
         })
       }
       const optimSourceIdentity = optimStreamSourceIdentity(filePath, sourceStat)
-      const warmSource = !searchContext?.calibration && grainPolicy(options) === 'preserve' && !options.targetConversion && !options.customArgs?.length &&
-        metricEligibility.status === 'supported' ? optimStreamWarmSource(optimSourceIdentity.sha256, analysis.video,
+      const observationScope = !searchContext?.calibration && !options.targetConversion && !options.customArgs?.length &&
+        metricEligibility.status === 'supported' ? optimStreamMeasurementScope({
+          sourceSha256: optimSourceIdentity.sha256, measurementVersion: MEASUREMENT_VERSION,
+          capabilityFingerprint: legacyCapabilityFingerprint, measurementFingerprint,
+          metricBasis: metricEligibility.metricBasis,
+          windows: planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds),
+          outputExtension, grainPolicy: grainPolicy(options), referenceFilter: grainReferenceFilter(options),
+        }) : undefined
+      const warmSource = observationScope && grainPolicy(options) === 'preserve' && metricEligibility.status === 'supported'
+        ? optimStreamWarmSource(optimSourceIdentity.sha256, analysis.video,
           [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension],
           maximumOutputBytesPerSecond) : undefined
-      const warmStore = warmSource ? createOptimStreamObservationStore(app.getPath('userData')) : undefined
-      const warmIdentity = warmSource && optimStreamMeasurementKey([
-        'desktop-warm-source', warmSource, sampleDurationSeconds, samplePositions,
-      ])
-      const warmStarts = !measuredCandidates.some(candidate => candidate.gpuId !== undefined) && !measurementComplete && warmSource && warmStore
-        ? await warmStore.readWarmStarts(warmSource) : []
+      const observationStore = observationScope ? createOptimStreamObservationStore(app.getPath('userData')) : undefined
+      // Exact pathless metrics are shared with CLI, but never replace the
+      // review's verified sample artifacts or current playback evidence.
+      const warmStarts = !measuredCandidates.some(candidate => candidate.gpuId !== undefined) && !measurementComplete && warmSource && observationStore
+        ? await observationStore.readWarmStarts(warmSource, 'desktop-review') : []
       const attemptLimit = options.measurementCandidateBudget
       if (attemptLimit !== undefined && (!Number.isInteger(attemptLimit) || attemptLimit <= 0)) throw new Error('Measured candidate budget must be a positive integer')
       const maximumCandidates = searchContext?.calibration ? ladder.length : Math.min(ladder.length, attemptLimit ?? ladder.length)
@@ -2756,7 +2764,7 @@ export class TranscodingService {
         },
       }) : undefined
       const measureFinalist = async (candidate: MeasuredCandidate) => {
-        const result = await this.measuredOptimizationService.measure({
+        const result = await this.optimizationDeviceScheduler.run(candidate.gpuId, validationSignal, () => this.measuredOptimizationService.measure({
           inputPath: filePath, sourceSha256, durationMs, outputExtension,
           outputDirectory: path.join(outputDirectory, 'finalist-validation'),
           referenceFilter: grainReferenceFilter(options),
@@ -2772,7 +2780,7 @@ export class TranscodingService {
           samplePositions: auditPlan!.positions,
           sampleDurationSeconds: FINALIST_VALIDATION_WINDOW_SECONDS,
           maximumSampleOutputBytesPerSecond: maximumOutputBytesPerSecond,
-        }).catch(error => {
+        })).catch(error => {
           if (validationSignal.aborted || !(error instanceof CandidateMeasurementError)) throw error
           getLoggingService().warn('[TVOptimization]', 'Finalist left unscored', { event: 'candidate-search.finalist-unscored', coordinate: candidateEncodingKey(candidate), reason: error.message })
           return undefined
@@ -2788,6 +2796,7 @@ export class TranscodingService {
         await onMeasuredCandidates?.(measuredCandidates, complete, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
       }
       if (!measurementComplete) await search.run({
+        deviceScheduler: this.optimizationDeviceScheduler,
         catalogue: ladder, measurements: measuredCandidates, attempted, admission,
         profile: options.qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth: measurementDepth,
         signal: searchSignal, ordered: Boolean(searchContext?.calibration), enforceBudget: !searchContext?.calibration,
@@ -2862,12 +2871,13 @@ export class TranscodingService {
           if (!measured) return
           const probeDuration = performance.now() - probeStarted
           probeWallMs.set(coordinate, performance.now() - roundStartedAt)
-          if (warmStore && warmIdentity) {
+          if (observationStore && observationScope) {
             if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true }))) throw new Error('Source changed before storing OptimStream observations')
             for (const { samplePaths: _samplePaths, ...candidate } of measured.candidates) {
-              if (!candidate.gpuId || candidate.incompleteMeasurement || candidate.qualityRejectedReason ||
+              if (candidate.incompleteMeasurement !== false || candidate.qualityRejectedReason ||
                 candidate.playbackBlockers?.length || !candidate.metricBasis) continue
-              await warmStore.upsert(warmIdentity, { candidate, warmSource, probeWallMs: probeDuration })
+              await observationStore.upsert(observationScope, { candidate, warmSource, probeWallMs: probeDuration,
+                timingMode: 'desktop-review', commandFingerprint: optimStreamCommandFingerprint(candidates[0].ffmpegArgs) })
             }
           }
           measuredCandidates.push(...measured.candidates)

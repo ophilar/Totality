@@ -33,7 +33,7 @@ export interface OptimStreamObservation {
   /** Wall time of the positive probe, for diagnostics only. */
   probeWallMs: number
   /** Absent for historical isolated observations. Throughput times are not isolated costs. */
-  timingMode?: 'isolated' | 'parallel-devices'
+  timingMode?: 'isolated' | 'parallel-devices' | 'desktop-review'
   /** Measurement identity of the actual FFmpeg command, independent of the search catalogue. */
   commandFingerprint?: string
   warmSource?: OptimStreamWarmSource
@@ -110,7 +110,7 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
   if (source !== undefined && (!source || !isString(source.sourceSha256) || !SHA256.test(source.sourceSha256) ||
       !isString(source.compatibility) || !SHA256.test(source.compatibility) || !isFinitePositive(source.maximumVideoRate))) return false
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
-    (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices') &&
+    (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'desktop-review') &&
     (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
 }
 
@@ -228,8 +228,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     return withDatabase(db => merge(db, identity, previous, [observation]))
   }
 
-  const readWarmStarts = (source: OptimStreamWarmSource) => withDatabase(db => {
-    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number },
+  const readWarmStarts = (source: OptimStreamWarmSource, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => withDatabase(db => {
+    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
       { payload: string }>(`
       WITH compatible AS (
         SELECT seq, payload,
@@ -239,7 +239,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         FROM observations
         WHERE json_extract(payload, '$.warmSource.compatibility') = @compatibility
           AND json_extract(payload, '$.candidate.gpuId') IS NOT NULL
-          AND coalesce(json_extract(payload, '$.timingMode'), 'isolated') = 'isolated'
+          AND coalesce(json_extract(payload, '$.timingMode'), 'isolated') = @timingMode
       )
       SELECT payload FROM compatible WHERE measured_rate <= prior_rate
       ORDER BY max(prior_rate / @rate, @rate / prior_rate),
@@ -247,7 +247,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         json_extract(payload, '$.candidate.vmafMean') DESC,
         measured_rate, json_extract(payload, '$.probeWallMs'), seq DESC LIMIT @limit`)
       .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
-        rate: source.maximumVideoRate, limit: maxEntries })
+        rate: source.maximumVideoRate, limit: maxEntries, timingMode })
     const ranked = rows.map(({ payload }) => {
       const value: unknown = JSON.parse(payload)
       if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream warm-start evidence')

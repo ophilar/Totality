@@ -3,6 +3,12 @@ import type { BigIntStats } from 'node:fs'
 export function sameOptimStreamSourceStat(a: BigIntStats, b: BigIntStats): boolean
 export function optimStreamSourceIdentity(sourcePath: string, fileStat: BigIntStats): { sha256: string; bytes: string }
 export function optimStreamMeasurementKey(scope: readonly unknown[]): string
+export function optimStreamMeasurementScope(scope: {
+  sourceSha256: string; measurementVersion: number; capabilityFingerprint: string; measurementFingerprint: string
+  metricBasis?: import('../OptimizationMetricBasis').OptimizationMetricBasis
+  windows: readonly import('../MeasuredOptimizationService').SampleWindow[]; outputExtension: string
+  grainPolicy: import('./GrainPolicy').GrainPolicy; referenceFilter?: string
+}): string
 export function optimStreamCommandFingerprint(command: readonly string[]): string
 export function optimStreamObservationMatches(fingerprint: unknown, command: readonly string[]): boolean
 

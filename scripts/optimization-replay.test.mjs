@@ -1,5 +1,5 @@
 import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
-import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamCommandFingerprint, optimStreamObservationMatches, optimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, optimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { hashOptimStreamSourceIdentity, optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
@@ -868,4 +868,17 @@ test('real low-resolution SDR measurement does not manufacture a calibrated qual
     assert.ok(report.measurements.every(row => row.metricBasis?.qualityContract === 'uncalibrated'))
     assert.equal(report.selected, undefined)
   } finally { rmSync(temp, { recursive: true, force: true }) }
+})
+
+test('desktop and standalone use the same scope independently of client and solver', () => {
+  const input = { sourceSha256: 'a'.repeat(64), measurementVersion: 27, capabilityFingerprint: 'gpu',
+    measurementFingerprint: 'ffmpeg', windows: [{ startSeconds: 2, durationSeconds: 1 }], outputExtension: '.mkv',
+    grainPolicy: 'preserve', metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+      qualityContract: 'calibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
+  const key = optimStreamMeasurementScope(input)
+  assert.equal(key, optimStreamMeasurementKey([input.sourceSha256, input.measurementVersion, input.capabilityFingerprint,
+    input.measurementFingerprint, input.metricBasis, input.windows, input.outputExtension]))
+  assert.equal(key, optimStreamMeasurementScope({ ...input, client: 'desktop', solver: 'different' }))
+  assert.notEqual(key, optimStreamMeasurementScope({ ...input, grainPolicy: 'remove', referenceFilter: 'vaguedenoiser' }))
+  assert.notEqual(key, optimStreamMeasurementScope({ ...input, windows: [{ startSeconds: 3, durationSeconds: 1 }] }))
 })
