@@ -4,7 +4,7 @@ import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 import { PathUtils } from './utils/PathUtils'
 import { APP_CONFIG } from '@main/config'
-import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQualityReason, VMAF_LOW_PERCENTILE, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, type GrainSourceEvidence, type GrainWindowEvidence, type OptimizationQualityProfile } from './MeasuredOptimizationPolicy'
+import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQualityReason, VMAF_LOW_PERCENTILE, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, type GrainSourceEvidence, type GrainWindowEvidence, type Av1SynthesisEvidence, type OptimizationQualityProfile } from './MeasuredOptimizationPolicy'
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters, parseFfmpegFilterNames, ffmpegVersionEvidence } from './transcoding/FfmpegFilterCapabilities'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
@@ -19,6 +19,7 @@ import { CandidateMeasurementError } from './transcoding/CandidateMeasurementErr
 import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 import { detectSourceNoise } from './SourceNoiseDetector'
+import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan } from './OptimizationFinalistValidation.mjs'
 export { CandidateMeasurementError }
 
@@ -254,6 +255,28 @@ export function inspectGrainShowinfo(output: string, frameLines: readonly string
     /showinfo/i.test(line) && /side data\s*-\s*film grain parameters:\s*type av1\b/i.test(line)).length
   if (observedAv1GrainSideDataRecords > frameLines.length) throw new Error('Grain diagnostic returned ambiguous frame side data')
   return { frameChecksums, observedAv1GrainSideDataRecords }
+}
+
+const AV1_DISPLAYED_ARGS = ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']
+const AV1_BASE_ARGS = ['-c:v', 'libdav1d', '-export_side_data', '+film_grain']
+
+/** Identical timing is required before comparing native decoded-frame checksums.
+ * A count of zero side-data records does not prove absence of film grain. */
+export function compareAv1DecodedGrain(
+  displayed: SampleTimingEvidence & { grainObservation?: ReturnType<typeof inspectGrainShowinfo> },
+  base: SampleTimingEvidence & { grainObservation?: ReturnType<typeof inspectGrainShowinfo> },
+) {
+  verifySampleFrameAlignment(displayed, base)
+  if (!displayed.grainObservation || !base.grainObservation ||
+      displayed.grainObservation.frameChecksums.length !== displayed.frames ||
+      base.grainObservation.frameChecksums.length !== base.frames) {
+    throw new Error('Grain diagnostic requires complete decoded-frame evidence')
+  }
+  return {
+    observedAv1GrainSideDataRecords: base.grainObservation.observedAv1GrainSideDataRecords,
+    differingDecodedFrameChecksums: displayed.grainObservation.frameChecksums.filter((checksum, index) => checksum !== base.grainObservation!.frameChecksums[index]).length,
+    frames: base.frames,
+  }
 }
 
 /** FFmpeg-native pixel residual energy, not a perceptual grain metric. */
@@ -727,6 +750,23 @@ export class MeasuredOptimizationService {
     return parseNativeResidualMse(output, timing.frames, bitDepth)
   }
 
+  private async inspectNativeAv1Synthesis(binary: string, file: string, window: SampleWindow,
+    output: SampleTimingEvidence, signal?: AbortSignal): Promise<Av1SynthesisEvidence> {
+    try {
+      const displayed = await this.inspectWindow(binary, file, window, signal, undefined, AV1_DISPLAYED_ARGS, true)
+      verifySampleFrameAlignment(output, displayed)
+      const base = await this.inspectWindow(binary, file, window, signal, undefined, AV1_BASE_ARGS, true)
+      return { status: 'measured', ...compareAv1DecodedGrain(displayed, base) }
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof MediaProcessExitError && error.code !== null &&
+          /(?:unknown decoder|decoder not found).*libdav1d|libdav1d.*(?:decoder not found|not available)/i.test(error.stderr)) {
+        return { status: 'unavailable', reason: 'decoder-unavailable' }
+      }
+      throw error
+    }
+  }
+
   /** Multi-scene grain diagnostics share the completed-output disjoint window planner.
    * Per-scene P5 is retained rather than incorrectly averaging percentiles. */
   async assessGrainWindows(binary: string, reference: string, distorted: string, directory: string,
@@ -764,8 +804,8 @@ export class MeasuredOptimizationService {
     const window = { startSeconds: start, durationSeconds }
     const original = await this.inspectWindow(binary, reference, window, signal)
     const denoised = await this.inspectWindow(binary, reference, window, signal, GRAIN_REMOVAL_FILTER)
-    const displayedArgs = av1 ? ['-c:v', 'libdav1d', '-export_side_data', '-film_grain'] : []
-    const baseArgs = ['-c:v', 'libdav1d', '-export_side_data', '+film_grain']
+    const displayedArgs = av1 ? AV1_DISPLAYED_ARGS : []
+    const baseArgs = AV1_BASE_ARGS
     const displayed = await this.inspectWindow(binary, distorted, window, signal, undefined, displayedArgs, av1)
     const base = av1 ? await this.inspectWindow(binary, distorted, window, signal, undefined, baseArgs, true) : undefined
     const filtered = await this.inspectWindow(binary, distorted, window, signal, GRAIN_REMOVAL_FILTER, displayedArgs)
@@ -778,19 +818,7 @@ export class MeasuredOptimizationService {
     verifySampleFrameAlignment(original, displayed, true)
     verifySampleFrameAlignment(displayed, filtered)
     verifySampleFrameAlignment(denoised, filtered, true)
-    let grainEvidence
-    if (base) {
-      verifySampleFrameAlignment(displayed, base)
-      if (!displayed.grainObservation || !base.grainObservation ||
-          displayed.grainObservation.frameChecksums.length !== displayed.frames || base.grainObservation.frameChecksums.length !== base.frames) {
-        throw new Error('Grain diagnostic requires complete decoded-frame evidence')
-      }
-      grainEvidence = {
-        observedAv1GrainSideDataRecords: base.grainObservation.observedAv1GrainSideDataRecords,
-        differingDecodedFrameChecksums: displayed.grainObservation.frameChecksums.filter((checksum, index) => checksum !== base.grainObservation!.frameChecksums[index]).length,
-        frames: base.frames,
-      }
-    }
+    const grainEvidence = base ? compareAv1DecodedGrain(displayed, base) : undefined
     const comparisons = [
       { kind: 'displayed-vs-original', inputArgs: displayedArgs, referenceFilter: undefined, distortedFilter: undefined },
       { kind: 'displayed-vs-denoised-reference', inputArgs: displayedArgs, referenceFilter: GRAIN_REMOVAL_FILTER, distortedFilter: undefined },
@@ -1212,8 +1240,12 @@ export class MeasuredOptimizationService {
                 referenceSamples[index].frames, scoringWindow,
                 request.signal, undefined, 0, GRAIN_REMOVAL_FILTER, [],
                 fullWindowScorer(metricBasis!, referenceSamples[index]), [], GRAIN_REMOVAL_FILTER)
+              const synthesis = candidate.measuredEncoderControl && isNativeGrainControl(candidate.measuredEncoderControl)
+                ? await this.inspectNativeAv1Synthesis(binary, outputPath, { startSeconds: 0, durationSeconds: length }, outputSample, request.signal)
+                : undefined
               grainDiagnostic = { sampleIndex: index, source: grainSource,
                 structural: { frames: structural.vmafScores.length, ...summarizeFrameScores(structural.vmafScores, structural.cambiScores) },
+                ...(synthesis ? { synthesis } : {}),
                 acceptanceEvaluated: false }
               await fs.unlink(grainLog)
             }
