@@ -87,6 +87,7 @@ describe('canonical FFmpeg encoder registry', () => {
   it('preserves existing optimization encoder IDs and explicit FFmpeg names', () => {
     expect(ENCODER_PROBES.x265.ffmpegName).toBe('libx265')
     expect(ENCODER_PROBES.svt_av1.ffmpegName).toBe('libsvtav1')
+    expect(ENCODER_PROBES.libaom_av1.ffmpegName).toBe('libaom-av1')
     expect(ENCODER_PROBES.nvenc_h265.ffmpegName).toBe('hevc_nvenc')
     expect(ENCODER_PROBES.qsv_h265.ffmpegName).toBe('hevc_qsv')
     expect(getHardwareEncoder('Apple', 'av1')).toBeUndefined()
@@ -129,4 +130,15 @@ it('adds conditional NVENC knobs without scoring conflicting or unverified combi
   expect(() => parseMeasuredEncoderControl('weighted-prediction-on', 'svt_av1')).toThrow('incompatible')
   expect(enumerateMeasuredEncoderControlCombinations('nvenc_av1', ['aq-4','gop-120','weighted-prediction-on'], 3))
     .not.toContain('aq-4+gop-120+weighted-prediction-on')
+})
+
+it('uses native AV1 grain controls as distinct, mutually exclusive measured settings', () => {
+  const svt = ['-svtav1-params', 'tune=0', 'sample.mkv']
+  applyMeasuredEncoderControl(svt, 'svt_av1', 'svt-grain-8-denoise')
+  expect(svt).toEqual(['-svtav1-params', 'tune=0:film-grain=8:film-grain-denoise=1', 'sample.mkv'])
+  const aom = ['-c:v', 'libaom-av1', 'sample.mkv']
+  applyMeasuredEncoderControl(aom, 'libaom_av1', 'aom-grain-8')
+  expect(aom).toEqual(['-c:v', 'libaom-av1', '-denoise-noise-level', '8', 'sample.mkv'])
+  expect(() => parseMeasuredEncoderControl('aom-grain-4+aom-grain-8', 'libaom_av1')).toThrow('Conflicting')
+  expect(() => parseMeasuredEncoderControl('aom-grain-8', 'svt_av1')).toThrow('incompatible')
 })

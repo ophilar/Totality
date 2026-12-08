@@ -3,7 +3,7 @@ import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
-import { candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
+import { isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
 
 import { APP_CONFIG } from '@main/config'
 import { getOptimizationVideoCodec, isSameVideoCodec, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
@@ -19,7 +19,7 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 22
-export const OPTIMIZATION_SEARCH_VERSION = 34
+export const OPTIMIZATION_SEARCH_VERSION = 35
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -552,7 +552,7 @@ export function buildCandidateLadder(targetCodec: OptimizationVideoCodec, encode
   const softwareEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
   const hardware = hardwareEncoder ?? ''
   const encoders = encoderPolicy === 'hardware' ? [{ encoder: hardware, gpuId: undefined }]
-    : encoderPolicy === 'software' ? [{ encoder: softwareEncoder, gpuId: undefined }]
+    : encoderPolicy === 'software' ? [{ encoder: hardwareEncoder && isMeasuredSoftwareEncoder(hardwareEncoder) ? hardwareEncoder : softwareEncoder, gpuId: undefined }]
       : hardwareCandidates?.length ? hardwareCandidates : [{ encoder: hardware || softwareEncoder, gpuId: undefined }]
   if (encoders.some(candidate => !candidate.encoder)) throw new Error('A verified hardware encoder is required for hardware candidate measurement')
   return encoders.flatMap(({ encoder, gpuId }) => {
@@ -613,7 +613,7 @@ export function buildOptimStreamControlCatalogue(
       controlsByEncoder.set(encoder, controls)
     }
     for (const measuredEncoderControl of controls) result.push({ ...point, measuredBitDepth: nativeBitDepth, measuredEncoderControl })
-    if (allowSdrDepthChange && ['nvenc_h265', 'nvenc_av1', 'x265', 'svt_av1'].includes(encoder)) {
+    if (allowSdrDepthChange && (['nvenc_h265', 'nvenc_av1'].includes(encoder) || isMeasuredSoftwareEncoder(encoder))) {
       const measuredBitDepth = nativeBitDepth === 8 ? 10 : 8
       result.push({ ...point, measuredBitDepth })
       for (const measuredEncoderControl of controls) result.push({ ...point, measuredBitDepth, measuredEncoderControl })
@@ -820,17 +820,17 @@ export function buildAvailableCandidateLadder(
   selectedGpuId?: string | null,
   prior?: { entries: readonly OptimizationCalibrationEntry[]; profile: OptimizationQualityProfile; maximumOutputBytesPerSecond: number },
 ): CandidateEncodingParameters[] {
-  const software = devices.find(device => device.gpuId === undefined)
+  const software = devices.filter(device => device.gpuId === undefined)
   const hardware = devices.filter((device): device is { encoder: string; gpuId: string } => device.gpuId !== undefined)
   if (encoderPolicy === 'automatic') {
     if (hardware.length) return buildCandidateLadder(targetCodec, 'automatic', undefined, hardware, prior)
-    return software ? buildCandidateLadder(targetCodec, 'automatic', software.encoder, undefined, prior) : []
+    return software.flatMap(device => buildCandidateLadder(targetCodec, 'automatic', device.encoder, undefined, prior))
   }
+  if (encoderPolicy === 'software') return software.flatMap(device => buildCandidateLadder(targetCodec, 'software', device.encoder))
   const selectedHardware = hardware.find(device => device.gpuId === selectedGpuId)
-  if (encoderPolicy === 'software' && !software) return []
-  if (encoderPolicy === 'hardware' && !selectedHardware) return []
-  return buildCandidateLadder(targetCodec, encoderPolicy, selectedHardware?.encoder)
-    .map(candidate => ({ ...candidate, gpuId: candidate.encoder === software?.encoder ? undefined : selectedHardware?.gpuId }))
+  if (!selectedHardware) return []
+  return buildCandidateLadder(targetCodec, 'hardware', selectedHardware.encoder)
+    .map(candidate => ({ ...candidate, gpuId: selectedHardware.gpuId }))
 }
 interface QualityGates {
   vmafMean: number
