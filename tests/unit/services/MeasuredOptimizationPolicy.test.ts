@@ -77,6 +77,37 @@ describe('OptimStream search catalogue', () => {
     expect(await solver.nextProbe(undefined, context)).toBeUndefined()
   })
 
+  it('defers a predicted late dispatch without recording it as attempted or excluding cheaper candidates', async () => {
+    const a = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20 }
+    const b = { ...a, quality: 21 }
+    const attempted = new Set<string>()
+    const context = { catalogue: [a, b], measurements: [], attempted, profile: 'balanced' as const,
+      probeOptions: { warmStarts: [{ candidateKey: candidateEncodingKey(a), probeWallMs: 100 }] } }
+    const search = createOptimizationEngine(performance.now() + 10_000)
+    expect(await search.nextRound(undefined, context)).toEqual([a])
+    expect(search.checkDispatch(50, a)).toBe('predicted-no-fit')
+    expect(search.noProbeFits).toBe(false)
+    expect(attempted.size).toBe(0)
+    expect(await search.nextRound(undefined, context)).toEqual([b])
+    expect(search.dispatchEstimateMs).toBeUndefined()
+    attempted.add(candidateEncodingKey(b))
+    expect(await search.nextRound(undefined, context)).toEqual([])
+    expect(search.noProbeFits).toBe(true)
+  })
+
+  it('passes the size ceiling and candidate eligibility into live Lexicographic search', async () => {
+    const a = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20 }
+    const b = { ...a, quality: 18 }, c = { ...a, quality: 22 }
+    const solver = createOptimizationSolver('lexicographic')
+    const context = { catalogue: [b, a, c], measurements: [{ ...a, outputBytes: 120, sampledDurationSeconds: 1,
+      encodingDurationMs: 100, vmafMean: 99, vmafP5: 98, cambiMean: 0 }],
+      attempted: new Set([candidateEncodingKey(a)]), profile: 'balanced' as const, maximumOutputBytesPerSecond: 100 }
+    expect(await solver.nextProbe(undefined, context)).toEqual(b)
+    expect(await solver.nextProbe(undefined, { ...context, probeOptions: {
+      candidateKeys: new Set([candidateEncodingKey(c)]),
+    } })).toEqual(c)
+  })
+
   it('runs the same ordered and adaptive dispatch lifecycle through the production engine', async () => {
     const first: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20, measuredBitDepth: 8 }
     const second = { ...first, quality: 24 }

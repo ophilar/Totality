@@ -6,6 +6,7 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createCandidatePacketCollisionObserver } from '@main/services/CandidatePacketCollisionObserver'
 import * as searchPolicy from '@main/services/MeasuredOptimizationPolicy'
+import * as cpuBudget from '@main/services/transcoding/FfmpegCpuBudget'
 import type { MeasuredCandidateSample } from '@main/services/MeasuredOptimizationPolicy'
 
 function sample(patch: Partial<MeasuredCandidateSample> = {}): MeasuredCandidateSample {
@@ -65,6 +66,8 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ c
   const { getMediaFileAnalyzer } = await import('@main/services/MediaFileAnalyzer')
   const directory = await mkdtemp(path.join(tmpdir(), 'totality-packet-observer-test-'))
   const service = new TranscodingService()
+  // The media runner is synthetic: isolate the OS-wide affinity side effect, not the FFmpeg command policy.
+  const affinity = vi.spyOn(cpuBudget, 'ensureOptimStreamWindowsAffinity').mockResolvedValue(undefined)
   const fingerprint = vi.spyOn(service['measuredOptimizationService'], 'getMeasurementFingerprint').mockResolvedValue('fixture-measurement')
   const probe = vi.spyOn(getMediaFileAnalyzer(), 'getGeneratedSampleVideoPacketIdentity')
     .mockResolvedValue({ digest: 'fixture-packets', packetCount: 2 })
@@ -142,6 +145,7 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux').each([{ c
     expect(fullPlanLogs).toHaveLength(complete ? 1 : 0)
     if (complete) expect(fullPlanLogs[0][2]).toMatchObject({ packetsPerWindow: [2, 2, 2], scope: 'all-planned-sample-windows' })
   } finally {
+    affinity.mockRestore()
     fingerprint.mockRestore()
     choose.mockRestore()
     probe.mockRestore()

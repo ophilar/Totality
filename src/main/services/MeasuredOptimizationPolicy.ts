@@ -477,10 +477,13 @@ export function nextCandidateSearch(
   maxCandidatesPerPreset = MAX_MEASURED_CANDIDATES_PER_PRESET,
   calibrationPrior?: { entries: readonly OptimizationCalibrationEntry[]; targetCodec: OptimizationVideoCodec; maximumOutputBytesPerSecond: number },
   attempted?: ReadonlySet<string>,
+  maximumOutputBytesPerSecond = calibrationPrior?.maximumOutputBytesPerSecond,
+  candidateKeys?: ReadonlySet<string>,
 ): CandidateEncodingParameters[] {
   const presets = [...new Map(domainCatalogue.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
   const evaluation = (candidate: MeasuredCandidate) => evaluateMeasuredCandidates(profile, [candidate])[0]
-  const qualityPasses = (candidate: MeasuredCandidate) => !candidate.incompleteMeasurement && evaluation(candidate)?.qualityPassed === true
+  const qualityPasses = (candidate: MeasuredCandidate) => !candidate.incompleteMeasurement && evaluation(candidate)?.qualityPassed === true &&
+    (maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds < maximumOutputBytesPerSecond)
   const measuredFamilyKeys = new Set(measuredCandidates.map(candidateFamilyKey))
   for (const candidate of domainCatalogue) {
     if (attempted?.has(candidateEncodingKey(candidate))) measuredFamilyKeys.add(candidateFamilyKey(candidate))
@@ -525,8 +528,9 @@ export function nextCandidateSearch(
     for (const point of domain) {
       if (attempted?.has(candidateEncodingKey(point))) tested.add(point.quality)
     }
-    const untested = (values: number[]) => values.filter(quality => !tested.has(quality) && (!attempted || qualities.includes(quality))).map(quality => ({ ...presetCandidate, quality }))
-    if (tested.size >= maxCandidatesPerPreset || (attempted && qualities.every(quality => tested.has(quality)))) continue
+    const untested = (values: number[]) => values.filter(quality => !tested.has(quality) && (!attempted || qualities.includes(quality)))
+      .map(quality => ({ ...presetCandidate, quality })).filter(point => !candidateKeys || candidateKeys.has(candidateEncodingKey(point)))
+    if (tested.size >= maxCandidatesPerPreset || (attempted && !untested(qualities).length)) continue
     if (presetCandidate.measuredRateControlMode) {
       // Only documented native QPs, with the near-fit observed center first.
       // Seek a stronger setting after a miss, or a cheaper setting after a pass.
@@ -552,7 +556,10 @@ export function nextCandidateSearch(
     const ordered = [...measured].sort((a, b) => a.quality - b.quality)
     const gateObservations = ordered.filter(candidate => !candidate.incompleteMeasurement || candidate.qualityRejectedReason)
     const passFlags = gateObservations.map(qualityPasses)
-    if (!passFlags.some(Boolean) && !tested.has(qualities[0])) return untested([qualities[0]])
+    if (!passFlags.some(Boolean)) {
+      const strongest = untested([qualities[0]])
+      if (strongest.length) return strongest
+    }
     const passTransitions = passFlags.reduce((count, pass, index) => count + (index > 0 && pass !== passFlags[index - 1] ? 1 : 0), 0)
     // Partial windows do not measure the same population and cannot establish a numeric trend.
     const complete = ordered.filter(candidate => !candidate.incompleteMeasurement)
