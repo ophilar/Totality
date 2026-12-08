@@ -51,7 +51,7 @@ import { optimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasur
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
-import { assertCurrentMeasurementCacheEvidence } from './transcoding/MeasuredCacheEvidence'
+import { assertCurrentMeasurementCacheEvidence, hasQualifiedCachedCandidate } from './transcoding/MeasuredCacheEvidence'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { collectProtectedSampleKeys, pruneAbandonedCalibrationSamples, pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
@@ -851,7 +851,7 @@ export class TranscodingService {
     // Keep the original probe and reserve one extra for a conclusive hardware miss.
     const primaryCohortProbeBudget = 1
     const hardwareMissContinuationBudget = 1
-    const optionsFingerprint = createHash('sha256').update(JSON.stringify({ measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, calibrationFingerprint, primaryCohortProbeBudget, hardwareMissContinuationBudget, qualityGates: APP_CONFIG.transcoding.qualityGates, sampleQualityDomains: APP_CONFIG.transcoding.sampleQualityDomains, samplePositions: APP_CONFIG.transcoding.samplePositions, sampleDurationSeconds: APP_CONFIG.transcoding.sampleDurationSeconds, options: { ...request.options, gpuId: resolvedGpuId }, representativeMediaItemId: request.representativeMediaItemId, representativeMediaItemIds: request.representativeMediaItemIds, selectedMediaItemIds: request.selectedMediaItemIds })).digest('hex')
+    const optionsFingerprint = createHash('sha256').update(JSON.stringify({ measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, calibrationFingerprint, primaryCohortProbeBudget, hardwareMissContinuationBudget, qualityGates: APP_CONFIG.transcoding.qualityGates, sampleQualityDomains: APP_CONFIG.transcoding.sampleQualityDomains, samplePositions: APP_CONFIG.transcoding.samplePositions, sampleDurationSeconds: APP_CONFIG.transcoding.searchSampleDurationSeconds, options: { ...request.options, gpuId: resolvedGpuId }, representativeMediaItemId: request.representativeMediaItemId, representativeMediaItemIds: request.representativeMediaItemIds, selectedMediaItemIds: request.selectedMediaItemIds })).digest('hex')
 
     const samplingGroups = new Map<string, PreparedEpisode[]>()
     let unclassifiedSamplingProfiles = 0
@@ -1085,7 +1085,7 @@ export class TranscodingService {
               validationScaling: 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black',
               samplePlan: {
                 positions: options.measurementSamplePositions ?? APP_CONFIG.transcoding.samplePositions,
-                durationSeconds: options.measurementSampleDurationSeconds ?? APP_CONFIG.transcoding.sampleDurationSeconds,
+                durationSeconds: options.measurementSampleDurationSeconds ?? APP_CONFIG.transcoding.searchSampleDurationSeconds,
               },
               sampleQualityDomains: APP_CONFIG.transcoding.sampleQualityDomains,
               ...(request.remeasure ? { remeasurement: preflightId } : {}),
@@ -1241,7 +1241,7 @@ export class TranscodingService {
               : (options as TranscodeOptions & { measuredCandidate?: MeasuredCandidate }).measuredCandidate
             const samplePaths = reusableRepresentativePlan?.samplePaths ?? params.measuredCandidate!.samplePaths ?? []
             const cachedCandidateIndex = cachedMeasurement?.candidates.findIndex(candidate => candidateEncodingKey(candidate) === candidateEncodingKey(params.measuredCandidate!) && JSON.stringify(candidate.samplePaths) === JSON.stringify(samplePaths)) ?? -1
-            if (!operation?.calibration && (!cachedMeasurement?.complete || cachedCandidateIndex < 0 || !samplePaths.length || cachedMeasurement.sampleHashes[cachedCandidateIndex]?.length !== samplePaths.length)) {
+            if (!operation?.calibration && !hasQualifiedCachedCandidate(cachedMeasurement, cachedCandidateIndex, params.measuredCandidate!, samplePaths)) {
               throw new Error('Selected sample has no complete cached measurement identity')
             }
             if (samplePaths.length && !reusableRepresentativePlan) verifiedSampleHashes = []
@@ -2537,7 +2537,7 @@ export class TranscodingService {
       const sourceStat = await fs.stat(filePath, { bigint: true })
       const stat = await fs.stat(filePath)
       await fs.mkdir(outputDirectory, { recursive: true })
-      const sampleDurationSeconds = options.measurementSampleDurationSeconds ?? APP_CONFIG.transcoding.sampleDurationSeconds
+      const sampleDurationSeconds = options.measurementSampleDurationSeconds ?? APP_CONFIG.transcoding.searchSampleDurationSeconds
       const samplePositions = options.measurementSamplePositions ?? APP_CONFIG.transcoding.samplePositions
       const sampleSeconds = Math.min(analysis.durationMs / 1000, sampleDurationSeconds * samplePositions.length)
       const maximumOutputBytesPerSecond = Math.min(options.maxOutputBytes ?? stat.size, stat.size) / (durationMs / 1000) - plannedNonVideoBytesPerSecond(analysis, options)
