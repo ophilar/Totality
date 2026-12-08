@@ -60,6 +60,7 @@ import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine } from './OptimizationEngine'
+import { detectSourceNoise } from './SourceNoiseDetector'
 import { createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from './OptimizationFinalistValidation.mjs'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
@@ -2592,6 +2593,11 @@ export class TranscodingService {
           .filter(point => !point.measuredRateControlMode || !options.targetConversion)
           .map(point => ({ ...point, measuredBitDepth: measurementDepth }))
       const runner = new ChildProcessMeasurementRunner()
+      if (!searchContext?.calibration) {
+        const sourceNoise = await detectSourceNoise(runner, getMediaFileAnalyzer().getFFmpegPath(), filePath,
+          { width: analysis.video.width, height: analysis.video.height, durationMs }, signal)
+        getLoggingService().info('[TVOptimization]', 'Source noise diagnostic', { event: 'candidate-search.source-noise', ...sourceNoise })
+      }
       const controlWindow = planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds)[0]
       const smoke = (candidate: CandidateEncodingParameters, requestSignal: AbortSignal) => {
         const options = optionsForCandidate(candidate)

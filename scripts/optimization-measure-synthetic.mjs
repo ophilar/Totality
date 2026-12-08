@@ -458,7 +458,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     throw new Error('Standalone measurement requires one native 8-bit or 10-bit 4:2:0 video stream without attached artwork')
   }
   const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
-  const sourceNoise = await modules.noise.detectSourceNoise(ffmpegRunner, modules.ffmpeg, sourcePath, signal)
+  const sourceNoise = await modules.noise.detectSourceNoise(ffmpegRunner, modules.ffmpeg, sourcePath,
+    { width: video.width, height: video.height, durationMs: analysis.durationMs })
   const qualityProfile = 'balanced'
   const capture = modules.options.capture
   const legacyCapture = capture?.metric === 'legacy-audit'

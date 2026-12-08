@@ -4,7 +4,7 @@ import { applyMeasuredEncoderControl } from '@main/services/transcoding/Optimiza
 import { summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
-import { classifySourceNoise, parseSourceNoiseMetadata } from '@main/services/SourceNoiseDetector'
+import { classifySourceNoise, analyzeSourceNoiseFrames } from '@main/services/SourceNoiseDetector'
 import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
@@ -33,9 +33,22 @@ describe('OptimStream search catalogue', () => {
       { residualVariance: 200, temporalCorrelation: 0.7, flatRegionCoverage: 0.2 },
     ])).toMatchObject({ classification: 'heavy-grain-noise', confidence: 'high' })
     expect(classifySourceNoise([]).classification).toBe('uncertain')
-    expect(parseSourceNoiseMetadata('[Parsed_signalstats_0 @ 1] lavfi.signalstats.YDIF=210\n[Parsed_signalstats_0 @ 1] lavfi.signalstats.YLOW=10\n[Parsed_signalstats_0 @ 1] lavfi.signalstats.YHIGH=30\n[Parsed_signalstats_0 @ 1] lavfi.signalstats.YAVG=20')).toEqual([
-      { residualVariance: 20, temporalCorrelation: 0, flatRegionCoverage: 0.2 },
-    ])
+    const width = 16, height = 16
+    const clean = new Uint8Array(width * height * 4).fill(128)
+    const flat = analyzeSourceNoiseFrames(clean, width, height)
+    expect(flat).toHaveLength(3)
+    expect(classifySourceNoise(flat)).toMatchObject({ classification: 'clean', residualVariance: 0, temporalCorrelation: 0, flatRegionCoverage: 1 })
+    const textured = clean.map((_, index) => Math.floor(index % width / 2) % 2 ? 180 : 60)
+    expect(classifySourceNoise(analyzeSourceNoiseFrames(textured, width, height)).classification).toBe('uncertain')
+    const grain = clean.map((_, index) => {
+      const x = index % width, y = Math.floor(index / width) % height, frame = Math.floor(index / (width * height))
+      return 128 + ((x % 2 === y % 2 ? 1 : -1) * ((Math.floor(x / 2) + Math.floor(y / 2) + frame) % 2 ? -10 : 10))
+    })
+    expect(classifySourceNoise(analyzeSourceNoiseFrames(grain, width, height))).toMatchObject({
+      classification: 'heavy-grain-noise', temporalCorrelation: -1, flatRegionCoverage: 1,
+    })
+    expect(classifySourceNoise([{ residualVariance: 200, temporalCorrelation: 0, flatRegionCoverage: 0.2 },
+      { residualVariance: 200, temporalCorrelation: 0, flatRegionCoverage: 0.2 }]).classification).toBe('heavy-grain-noise')
   })
 
   it('honors an explicit first probe and delegates subsequent choices to the live adaptive solver', async () => {
