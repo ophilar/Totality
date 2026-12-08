@@ -1,10 +1,10 @@
 import path from 'node:path'
 import { measuredSampleStem } from '../MeasuredOptimizationService'
 import { candidateEncodingKey, type CachedMeasurement, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
-import { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from '../OptimizationMetricBasis'
+import { resolveOptimizationMetricBasis, sameOptimizationMetricContract } from '../OptimizationMetricBasis'
 
-const sameBasis = (left: OptimizationMetricBasis | undefined, right: OptimizationMetricBasis) =>
-  left?.model === right.model && left.domain === right.domain && left.vmafMaximum === right.vmafMaximum && left.qualityContract === right.qualityContract
+const sameBasis = (left: unknown, right: Parameters<typeof sameOptimizationMetricContract>[0]) =>
+  sameOptimizationMetricContract(right, left)
 const bounded = (value: number, maximum: number) => Number.isFinite(value) && value >= 0 && value <= maximum
 const nonnegative = (value: number) => Number.isFinite(value) && value >= 0
 const isDigest = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)

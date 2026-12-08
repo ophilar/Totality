@@ -149,3 +149,7 @@ Normal standalone and desktop searches now prepare lossless FFV1 scoring referen
 ### Target FFmpeg release verification
 
 For final measurement host evidence launch the existing CLI or desktop process with `TOTALITY_FFMPEG_REQUIRED_VERSION=9.1` (PowerShell: `$env:TOTALITY_FFMPEG_REQUIRED_VERSION='9.1'`). The shared measurement fingerprint probe checks the actual executable release before accepting measurement evidence; 9.1 patch and vendor builds are accepted, other releases and unidentified snapshots are rejected. CLI measurement reports include the exact FFmpeg build token alongside the existing binary fingerprint. Earlier FFmpeg 7.1.5 native controls remain preliminary. This guard does not install or replace FFmpeg and does not establish hardware throughput or publication calibration.
+
+### Reference scoring authority (v28)
+
+The transformed reference, not an encoded candidate's metadata, establishes the scoring basis across all tuning windows. Candidate validation checks the contract without replacing it; partial sample reuse additionally requires matching color and range provenance. Desktop receipt validation uses the shared metric-contract validator. Historical v27 observations remain stored. SQLite batch insertion uses the same atomic write path as single insertion, and the retention regression exercises over 256 coordinates in one transaction. Process cancellation tests publish the child PID atomically before attempting cancellation, eliminating the empty-file readiness race.
