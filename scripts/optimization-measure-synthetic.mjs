@@ -696,9 +696,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           allowSdrBitDepthChange: metricBasis?.domain === 'sdr',
           onSampleScored: trace && (sample => {
             const { sampleIndex, metricBasis, outputBytes, encodingDurationMs, screeningOnly, vmafScores, cambiScores,
-              sourceSelfVmaf, sourceCambiMean } = sample
+              sourceSelfVmaf, sourceCambiMean, grainDiagnostic } = sample
             trace('sample-scores', { phase, point: policy.candidateEncodingKey(rows[0]), sampleIndex, window: windows[sampleIndex],
-              model: metricBasis?.model, outputBytes, encodingDurationMs, screeningOnly, vmafScores, cambiScores, sourceSelfVmaf, sourceCambiMean })
+              model: metricBasis?.model, outputBytes, encodingDurationMs, screeningOnly, vmafScores, cambiScores, sourceSelfVmaf, sourceCambiMean, grainDiagnostic })
           }),
           samplePositions: positions, sampleDurationSeconds: durationSeconds, qualityProfile, retainSamples: false,
           maximumSampleOutputBytesPerSecond: maximumSampleRate,
