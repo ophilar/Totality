@@ -742,3 +742,30 @@ test('OptimStream retains measurements across catalogue edits, not measurement e
     assert.equal(evidence.get(optimStreamMeasurementKey(altered)), undefined)
   }
 })
+
+
+test('held-out forecast replay separates titles and rejects overlapping scene evidence', async () => {
+  const { readForecastEvidence, evaluateHeldOutTitles } = await import('./optimstream-forecast-replay.mjs')
+  const points = [20, 22].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
+  const make = (title, startSeconds) => {
+    const sourceIdentity = { sha256: title.repeat(64), bytes: '1000' }
+    const measurementScope = String(startSeconds + 1).repeat(64).slice(0, 64)
+    const report = { sourceIdentity, measurementScope, maximumOutputBytesPerSecond: 100,
+      measurementVersion: 24, measurementFingerprint: 'ffmpeg', hardwareSnapshotFingerprint: 'host',
+      grainPolicy: 'preserve', benchmarkCaptureMetric: 'v1', benchmarkCapture: points,
+      samplePlan: { sampleDurationSeconds: 1 } }
+    const events = [{ event: 'search-start', sourceIdentity, measurementScope,
+      model: 'vmaf-v1', windows: [{ startSeconds }] },
+      ...points.map(point => ({ event: 'probe-result', phase: 'tuning', probeWallMs: 1000,
+        scores: [{ ...point, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
+    return { title, ...readForecastEvidence(report, events) }
+  }
+  const captures = ['a', 'b', 'c'].flatMap(title => [make(title, 0), make(title, 2)])
+  const result = evaluateHeldOutTitles(captures)
+  assert.equal(result.calibration, 'unvalidated')
+  assert.equal(result.folds.length, 3)
+  assert.equal(result.folds[0].scenes[0].train, 8)
+  assert.equal(result.folds[0].scenes[0].test, 2)
+  assert.equal(result.folds[0].scenes[0].falseFeasible, 0)
+  assert.throws(() => evaluateHeldOutTitles([captures[0], captures[0], ...captures.slice(2)]), /disjoint/)
+})
