@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { MeasuredOptimizationService } from '@main/services/MeasuredOptimizationService'
+import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
 import { assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
@@ -299,4 +303,33 @@ it('refuses incomplete or non-finite timestamp evidence even when declared frame
   expect(() => verifySampleFrameAlignment(source, { ...source, timestamps: [0] })).toThrow(/timestamp evidence/)
   expect(() => verifySampleFrameAlignment(source, { ...source, timestamps: [0, Number.NaN] })).toThrow(/timestamp evidence/)
   expect(() => verifySampleFrameAlignment(source, { ...source, timestampPrecisionSeconds: Number.NaN })).toThrow(/timestamp evidence/)
+})
+
+it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-grain-vmaf-'))
+  const video = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
+    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
+    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
+  const internal = service as unknown as {
+    getFilterListing: () => Promise<string>
+    inspectWindow: (...args: unknown[]) => Promise<typeof video>
+    measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
+  }
+  vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V')
+  const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
+  const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValueOnce({ vmafScores: [90, 92], cambiScores: [1, 2] })
+    .mockResolvedValueOnce({ vmafScores: [91, 93], cambiScores: [1, 2] })
+    .mockResolvedValueOnce({ vmafScores: [94, 96], cambiScores: [1, 2] })
+  try {
+    const result = await service.compareAv1GrainVmaf('ffmpeg', 'source.mkv', 'av1.mkv', directory, 2)
+    expect(result).toMatchObject({ acceptanceEvaluated: false, matchedGrain: false, grainSimilarityEvaluated: false })
+    expect(result.scores.map(row => row.vmafMean)).toEqual([91, 92, 95])
+    expect(inspect.mock.calls[3][5]).toEqual(['-c:v', 'libdav1d', '-filmgrain', '0'])
+    expect(score.mock.calls.map(args => [args[8], args[11]])).toEqual([
+      [undefined, ['-c:v', 'libdav1d', '-filmgrain', '1']],
+      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-filmgrain', '1']],
+      [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-filmgrain', '0']],
+    ])
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })

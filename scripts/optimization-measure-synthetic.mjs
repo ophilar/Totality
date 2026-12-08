@@ -365,13 +365,14 @@ async function cleanMeasurementDirectory(directory) {
   await rmdir(directory)
 }
 
-export async function calibrateLocalVmaf(measurement, modules, reference, distorted, start, hdr = false) {
+export async function calibrateLocalVmaf(measurement, modules, reference, distorted, start, hdr = false, grain = false) {
   for (const input of [reference, distorted]) {
     if (!path.isAbsolute(input) || /^[/\\]{2}/.test(input) || !supportedFileExtensions.has(path.extname(input).toLowerCase()) || !(await lstat(input)).isFile()) {
       throw new Error('VMAF calibration requires two absolute local regular video paths')
     }
   }
   if (!Number.isFinite(start) || start < 0) throw new Error('Calibration start must be a nonnegative number of seconds')
+  const identities = grain ? await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true }))) : undefined
   const dir = await mkdtemp(path.join(os.tmpdir(), 'totality-vmaf-calibration-'))
   try {
     const worker = new measurement.ChildProcessMeasurementRunner()
@@ -382,6 +383,22 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
       },
     })
     const signal = AbortSignal.timeout(20_000)
+    if (grain) {
+      for (const input of new Set([reference, distorted])) {
+        const metadata = await readProbeMetadata(measurement, modules.ffprobe, [
+          '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2',
+          '-show_streams', '-show_format', '-of', 'json', input,
+        ], signal)
+        const streams = metadata.streams.filter(stream => stream.codec_type === 'video')
+        if (streams.length !== 1 || streams[0].disposition?.attached_pic || (input === distorted && streams[0].codec_name !== 'av1')) {
+          throw new Error('Grain assessment requires a single video stream and an AV1 encoded comparison input')
+        }
+      }
+      const result = await service.compareAv1GrainVmaf(modules.ffmpeg, reference, distorted, dir, start, signal)
+      const finalIdentities = await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true })))
+      if (identities.some((identity, index) => !sameOptimStreamSourceStat(identity, finalIdentities[index]))) throw new Error('Grain assessment input changed during measurement')
+      return result
+    }
     if (hdr) {
       for (const input of new Set([reference, distorted])) {
         const metadata = await readProbeMetadata(measurement, modules.ffprobe, [
