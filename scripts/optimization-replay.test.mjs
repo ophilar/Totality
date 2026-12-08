@@ -27,6 +27,9 @@ test('file identity binds the validated filesystem identity without reading full
     assert.equal(first.bytes, different.bytes)
     assert.notEqual(first.sha256, different.sha256)
     assert.notDeepEqual(first, copied)
+    const { hashBenchmarkSourceContent } = await import('./optimization-measure-synthetic.mjs')
+    assert.equal(await hashBenchmarkSourceContent(a), await hashBenchmarkSourceContent(c))
+    assert.notEqual(await hashBenchmarkSourceContent(a), await hashBenchmarkSourceContent(b))
     const report = { sourceIdentity: first, measurementScope: optimStreamMeasurementKey([first.sha256, 'scope']) }
     assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: copied }), 'mismatch')
     assert.equal(optimStreamReportBinding(report, { ...report, sourceIdentity: different }), 'mismatch')
@@ -745,16 +748,17 @@ test('OptimStream retains measurements across catalogue edits, not measurement e
 
 
 test('held-out forecast replay separates titles and rejects overlapping scene evidence', async () => {
-  const { readForecastEvidence, evaluateHeldOutTitles } = await import('./optimstream-forecast-replay.mjs')
+  const { readForecastEvidence, evaluateHeldOutTitles, calibratePinnedForecastBound } = await import('./optimstream-forecast-replay.mjs')
   const points = [20, 22].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
   const make = (title, startSeconds) => {
     const sourceIdentity = { sha256: title.repeat(64), bytes: '1000' }
     const measurementScope = String(startSeconds + 1).repeat(64).slice(0, 64)
-    const report = { sourceIdentity, measurementScope, maximumOutputBytesPerSecond: 100,
+    const contentSha256 = title.repeat(64)
+    const report = { sourceIdentity, contentSha256, measurementScope, maximumOutputBytesPerSecond: 100,
       measurementVersion: 24, measurementFingerprint: 'ffmpeg', hardwareSnapshotFingerprint: 'host',
       grainPolicy: 'preserve', benchmarkCaptureMetric: 'v1', benchmarkCapture: points,
       samplePlan: { sampleDurationSeconds: 1 } }
-    const events = [{ event: 'search-start', sourceIdentity, measurementScope,
+    const events = [{ event: 'search-start', sourceIdentity, contentSha256, measurementScope,
       model: 'vmaf-v1', windows: [{ startSeconds }] },
       ...points.map(point => ({ event: 'probe-result', phase: 'tuning', probeWallMs: 1000,
         scores: [{ ...point, vmafP5: 95, outputBytes: 80, sampledDurationSeconds: 1, encodingDurationMs: 500 }] }))]
@@ -768,4 +772,11 @@ test('held-out forecast replay separates titles and rejects overlapping scene ev
   assert.equal(result.folds[0].scenes[0].test, 2)
   assert.equal(result.folds[0].scenes[0].falseFeasible, 0)
   assert.throws(() => evaluateHeldOutTitles([captures[0], captures[0], ...captures.slice(2)]), /disjoint/)
+  const insufficient = calibratePinnedForecastBound(captures, ['a', 'b'], .05)
+  assert.equal(insufficient.status, 'insufficient-independent-titles')
+  assert.equal(insufficient.upperResidualP5, null)
+  const finite = calibratePinnedForecastBound(captures, ['a', 'b'], .5)
+  assert.equal(finite.upperResidualP5, 0)
+  assert.equal(finite.productionStoppingAuthorized, false)
+  assert.throws(() => calibratePinnedForecastBound(captures, ['a', 'a'], .05), /fixed training/)
 })

@@ -50,7 +50,7 @@ function evaluate(train, test, catalogue, cap) {
   return { train: train.length, test: test.length, unavailable, feasibilityMisses, falseFeasible, meanAbsoluteError: metrics }
 }
 
-export function evaluateHeldOutTitles(captures) {
+function validateTitleCaptures(captures) {
   const groups = Map.groupBy(captures, row => row.title)
   if (groups.size < 3 || [...groups.values()].some(rows => rows.length !== 2)) {
     throw new Error('Require at least three distinct title labels with two captures each')
@@ -86,6 +86,11 @@ export function evaluateHeldOutTitles(captures) {
       throw new Error('Each scene needs at least two complete observations from its pinned coordinate set: ' + title)
     }
   }
+  return groups
+}
+
+export function evaluateHeldOutTitles(captures) {
+  const groups = validateTitleCaptures(captures)
   return { scope: 'leave-one-title-out; recorded coordinates only', calibration: 'unvalidated',
     folds: [...groups].map(([title, scenes]) => {
       const other = captures.filter(row => row.title !== title)
@@ -103,6 +108,51 @@ export function evaluateHeldOutTitles(captures) {
     }) }
 }
 
+/** One score per independent calibration title, maximized over both scenes
+ * and every pinned coordinate. Fixed training data is never fitted on holdouts.
+ * This is a simultaneous P5 envelope on this pinned experiment only. */
+export function calibratePinnedForecastBound(captures, trainingTitles, alpha) {
+  if (!Number.isFinite(alpha) || alpha <= 0 || alpha >= 1) throw new Error('Explicit risk alpha must be between zero and one')
+  const groups = validateTitleCaptures(captures)
+  const training = new Set(trainingTitles)
+  if (training.size !== trainingTitles.length || training.size < 2 || [...training].some(title => !groups.has(title)) ||
+      training.size >= groups.size) throw new Error('Require at least two fixed training titles and independent calibration titles')
+  const content = new Set()
+  for (const [title, scenes] of groups) {
+    const digest = scenes[0].report.contentSha256
+    if (!/^[a-f0-9]{64}$/.test(digest ?? '') || content.has(digest) || scenes.some(row =>
+      row.report.contentSha256 !== digest || row.start?.contentSha256 !== digest ||
+      row.rows.length !== row.report.benchmarkCapture.length)) {
+      throw new Error('Conformal calibration requires distinct content hashes and complete pinned coverage: ' + title)
+    }
+    content.add(digest)
+  }
+  const fit = captures.filter(row => training.has(row.title))
+  if (fit.reduce((sum, row) => sum + row.rows.length, 0) > 256) throw new Error('Forecast training exceeds 256 observations')
+  const scores = []
+  for (const [title, scenes] of groups) {
+    if (training.has(title)) continue
+    let maxUnderprediction = 0
+    for (const scene of scenes) {
+      const train = fit.flatMap(row => row.rows.map(({ point, probeMs }) => ({
+        point: { ...point, outputBytes: point.outputBytes / row.cap * scene.cap }, probeMs,
+      })))
+      for (const { point } of scene.rows) {
+        const forecast = solveOptimStreamProbe(scene.report.benchmarkCapture, [point], [], train, scene.cap, undefined, false)?.prediction
+        if (!forecast) throw new Error('Unavailable forecast in calibration: ' + title)
+        maxUnderprediction = Math.max(maxUnderprediction, point.vmafP5 - forecast.p5)
+      }
+    }
+    scores.push({ title, maxUnderprediction })
+  }
+  const rank = Math.ceil((scores.length + 1) * (1 - alpha))
+  return { scope: 'fixed-training; simultaneous P5 upper envelope on pinned scenes and coordinates only',
+    trainingTitles, calibrationTitles: scores.length, alpha, rank, scores,
+    upperResidualP5: rank <= scores.length ? scores.map(row => row.maxUnderprediction).sort((a, b) => a - b)[rank - 1] : null,
+    status: rank <= scores.length ? 'finite-pinned-bound' : 'insufficient-independent-titles',
+    productionStoppingAuthorized: false }
+}
+
 async function loadCapture(resultPath, tracePath) {
   const report = JSON.parse(await readFile(resultPath, 'utf8'))
   const events = (await readFile(tracePath, 'utf8')).split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
@@ -112,13 +162,18 @@ async function loadCapture(resultPath, tracePath) {
 async function main(args) {
   const [first, second] = args
   if (!first || !second || args.length !== 2) throw new Error(
-    'Usage (Node 26): node scripts/optimstream-forecast-replay.mjs <result.json> <trace.jsonl> | --held-out <manifest.json>')
-  if (first === '--held-out') {
-    const entries = JSON.parse(await readFile(second, 'utf8'))
+    'Usage (Node 26): node scripts/optimstream-forecast-replay.mjs <result.json> <trace.jsonl> | --held-out <manifest.json> | --calibrate-bound <manifest.json>')
+  if (first === '--held-out' || first === '--calibrate-bound') {
+    const manifest = JSON.parse(await readFile(second, 'utf8'))
+    const entries = first === '--held-out' ? manifest : manifest.captures
     if (!Array.isArray(entries) || entries.some(row => typeof row.title !== 'string' || !row.title.trim() ||
       typeof row.report !== 'string' || typeof row.trace !== 'string')) throw new Error('Expected array of {title, report, trace} entries')
     const captures = await Promise.all(entries.map(async row => ({ title: row.title,
       ...await loadCapture(resolve(dirname(second), row.report), resolve(dirname(second), row.trace)) })))
+    if (first === '--calibrate-bound') {
+      if (!Array.isArray(manifest.trainingTitles)) throw new Error('Specify fixed trainingTitles and alpha in calibration manifest')
+      return calibratePinnedForecastBound(captures, manifest.trainingTitles, manifest.alpha)
+    }
     return evaluateHeldOutTitles(captures)
   }
   const { cap, rows, sourceBinding } = await loadCapture(first, second)

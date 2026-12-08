@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { independentValidationPlan, isAbortFrom, createFinalistAudit, finalistValidationReserveMs as validationReserve, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
@@ -14,6 +15,20 @@ export function optimStreamReportBinding(report, trace) {
       report.sourceIdentity.bytes !== trace.sourceIdentity.bytes ||
       report.measurementScope !== trace.measurementScope) return 'mismatch'
   return 'exact'
+}
+
+/** Only explicit research captures pay the full content-read cost. */
+export async function hashBenchmarkSourceContent(sourcePath, expected, signal) {
+  const before = expected ?? await lstat(sourcePath, { bigint: true })
+  if (!sameOptimStreamSourceStat(before, await lstat(sourcePath, { bigint: true }))) {
+    throw new Error('Capture source changed before content hashing')
+  }
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(sourcePath, { signal })) hash.update(chunk)
+  if (!sameOptimStreamSourceStat(before, await lstat(sourcePath, { bigint: true }))) {
+    throw new Error('Capture source changed during content hashing')
+  }
+  return hash.digest('hex')
 }
 
 export async function hashOptimStreamSourceIdentity(sourcePath, expected) {
@@ -594,6 +609,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const maximumOutputBytesPerSecond = Number(input.size) * 1000 / analysis.durationMs -
     (output && retainedBytesPerSecond !== undefined ? retainedBytesPerSecond : 0)
   const searchBudgetMs = modules.options.timeoutSeconds === undefined ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : modules.options.timeoutSeconds * 1_000
+  const contentSha256 = capture && !legacyCapture
+    ? await hashBenchmarkSourceContent(sourcePath, input, AbortSignal.timeout(searchBudgetMs))
+    : undefined
   const finalistValidationReserveMs = capture ? 0 : validationReserve(searchBudgetMs)
   let deadline = performance.now() + searchBudgetMs - finalistValidationReserveMs
   signal = AbortSignal.timeout(capture ? searchBudgetMs : 10_000)
@@ -764,7 +782,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const startedAt = performance.now()
     trace?.('search-start', { searchBudgetMs, finalistValidationReserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
-      sourceIdentity, measurementScope, qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
+      sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     const requiresIndependentValidation = !capture && !approvalUnavailable
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
@@ -965,11 +983,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       }
     }
+    if (contentSha256 && !await sourceUnchanged()) throw new Error('The input changed during benchmark capture')
     trace?.('file-result', { decision, qualityAcceptanceEvaluated: !approvalUnavailable,
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
-      sourceIdentity, grainPolicy, ...(referenceFilter ? { referenceFilter } : {}), ...(sourceNoise ? { sourceNoise } : {}), measurementScope,
+      sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), grainPolicy, ...(referenceFilter ? { referenceFilter } : {}), ...(sourceNoise ? { sourceNoise } : {}), measurementScope,
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint,
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
