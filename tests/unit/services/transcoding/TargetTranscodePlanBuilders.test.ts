@@ -256,10 +256,37 @@ it('uses the same explicit grain-removal transform for the reference and the fin
   expect(grainReferenceFilter(options)).toBe(GRAIN_REMOVAL_FILTER)
   expect(args[args.indexOf('-vf') + 1]).toBe(GRAIN_REMOVAL_FILTER)
   const sample = buildMeasuredCandidateArgs(args, path.resolve('source.mkv'), path.resolve('sample.mkv'), { startSeconds: 0, durationSeconds: 1 })
-  expect(sample[sample.indexOf('-vf') + 1]).toBe(GRAIN_REMOVAL_FILTER)
+  expect(sample[sample.indexOf('-vf') + 1]).toBe(`trim=duration=1,setpts=PTS-STARTPTS,${GRAIN_REMOVAL_FILTER}`)
   const preserved = TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, grainPolicy: 'preserve' }, source, '.mkv')
   expect(preserved).not.toContain(GRAIN_REMOVAL_FILTER)
   expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, measuredEncoderControl: 'svt-grain-8' }, source, '.mkv')).toThrow('cannot enable grain synthesis')
   expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, optimizationMode: 'remux_only' }, source, '.mkv')).toThrow('requires video transcoding')
   expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, options, { ...source, video: { ...source.video!, hdrFormat: 'HDR10' } }, '.mkv')).toThrow('SDR')
 })
+
+it.runIf(process.env.TOTALITY_FFMPEG_SMOKE === '1').each([8, 10] as const)(
+  'uses reproducible native-depth grain reduction in full and sought windows (%i bit)', depth => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'optimstream-grain-transform-'))
+    const source = path.join(directory, 'source.mkv')
+    const pixelFormat = depth === 8 ? 'yuv420p' : 'yuv420p10le'
+    const ffmpeg = (args: string[]) => execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-filter_threads', '2', ...args], {
+      encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+    })
+    const hashes = (filter: string, seek = false) => ffmpeg([
+      ...(seek ? ['-ss', '1'] : []), '-i', source, '-map', '0:v',
+      '-noauto_conversion_filters', '-vf', (seek ? 'trim=duration=1,setpts=PTS-STARTPTS,' : '') + filter,
+      '-pix_fmt', pixelFormat, '-threads:v', '1', '-f', 'framemd5', '-',
+    ]).split(/\r?\n/).filter(line => line && !line.startsWith('#')).map(line => line.split(',').at(-1)?.trim())
+    try {
+      for (const pattern of ['color=gray:size=128x128:rate=24:duration=3', 'testsrc2=size=128x128:rate=24:duration=3']) {
+        ffmpeg(['-y', '-f', 'lavfi', '-i', `${pattern},noise=alls=20:allf=t+u,format=${pixelFormat}`,
+          '-threads:v', '2', '-c:v', 'ffv1', source])
+        const full = hashes(GRAIN_REMOVAL_FILTER)
+        expect(full).toHaveLength(72)
+        expect(hashes(GRAIN_REMOVAL_FILTER)).toEqual(full)
+        expect(hashes(GRAIN_REMOVAL_FILTER, true)).toEqual(full.slice(24, 48))
+        expect(full).not.toEqual(hashes('null'))
+      }
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  }, 65000,
+)
