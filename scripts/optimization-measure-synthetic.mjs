@@ -459,7 +459,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
   const sourceNoise = await modules.noise.detectSourceNoise(ffmpegRunner, modules.ffmpeg, sourcePath,
-    { width: video.width, height: video.height, durationMs: analysis.durationMs })
+    { width: video.width, height: video.height, durationMs: analysis.durationMs,
+      pixelFormat: video.pix_fmt, index: video.index })
   const qualityProfile = 'balanced'
   const capture = modules.options.capture
   const legacyCapture = capture?.metric === 'legacy-audit'
