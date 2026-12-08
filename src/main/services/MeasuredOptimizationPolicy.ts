@@ -1,4 +1,5 @@
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
+import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -375,7 +376,7 @@ export interface MeasuredCandidate {
   /** Exact observed metric/size response, not encoded-packet identity or proof for unseen windows. */
   sampleResponseFingerprint?: string
   /** Bounded search selects the best tested candidate, not a proven global optimum. */
-  searchSummary?: { measuredCount: number; maximumCandidates: number; budgetReached: boolean; grainRankingBasis?: ReturnType<typeof optimStreamGrainRankingBasis> }
+  searchSummary?: { measuredCount: number; maximumCandidates: number; budgetReached: boolean; stopping?: OptimizationStoppingDecision; grainRankingBasis?: ReturnType<typeof optimStreamGrainRankingBasis> }
 }
 
 export interface CandidateEncodingParameters {
