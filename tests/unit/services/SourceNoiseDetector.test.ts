@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { detectSourceNoise, parseSourceNoiseMetadata } from '@main/services/SourceNoiseDetector'
+import { detectSourceNoise, parseSourceNoiseMetadata, parseLibaomNoiseUpdates } from '@main/services/SourceNoiseDetector'
 import { MediaProcessExitError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -108,3 +108,13 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reads native metadata from
     }
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 120_000)
+
+it('requires complete upstream update evidence, including flat-block counts, not just a table', () => {
+  const output = (statuses: number[]) => statuses.map(status =>
+    'Num flat blocks 12\nUpdating noise model...\nDone noise model update, status = ' + status).join('\n')
+  expect(parseLibaomNoiseUpdates(output([0, 3, 0, 0]), 4)).toEqual({
+    complete: true, updateStatuses: [0, 3, 0, 0], flatBlocks: [12, 12, 12, 12],
+  })
+  for (const statuses of [[0], [0, 2, 0, 0], [0, 4, 0, 0]]) expect(parseLibaomNoiseUpdates(output(statuses), 4).complete).toBe(false)
+  expect(parseLibaomNoiseUpdates('', 4).complete).toBe(false)
+})
