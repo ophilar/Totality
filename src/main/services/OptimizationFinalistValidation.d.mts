@@ -26,17 +26,10 @@ export function isAbortFrom(error: unknown, signal: AbortSignal): boolean
 export function auditRankedFinalists(
   ranked: readonly MeasuredCandidate[], signal: AbortSignal, measureOne: (candidate: MeasuredCandidate) => Promise<FinalistMeasurement>,
 ): Promise<FinalistOutcome>
-export function createFinalistAudit(options: {
-  signal: AbortSignal
-  keyOf: (candidate: MeasuredCandidate) => string
-  measureOne: (candidate: MeasuredCandidate) => Promise<FinalistMeasurement>
-  pickWinner: (previous: MeasuredCandidate, next: MeasuredCandidate) => MeasuredCandidate
-}): { visit(ranked: readonly MeasuredCandidate[]): Promise<void>; outcome(): FinalistOutcome }
-
 export const FINALIST_VALIDATION_POSITIONS: readonly number[]
 export const FINALIST_VALIDATION_WINDOW_SECONDS: number
 export function finalistValidationReserveMs(searchBudgetMs: number): number
-export function createOptimizationTimeBudget(totalMs: number, options?: { reserveFinalist?: boolean; parentSignal?: AbortSignal; enforceTuning?: boolean }): {
+export function createOptimizationTimeBudget(totalMs: number | undefined, options?: { reserveFinalist?: boolean; parentSignal?: AbortSignal; enforceTuning?: boolean }): {
   reserveMs: number; tuningDeadline: number; totalDeadline: number; tuningTimeout: AbortSignal | undefined;
   searchSignal: AbortSignal | undefined; validationSignal: AbortSignal;
 }

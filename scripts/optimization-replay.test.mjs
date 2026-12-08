@@ -1,7 +1,7 @@
 import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, createFinalistAudit, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync } from 'node:fs'
@@ -575,6 +575,12 @@ test('shared finalist budget reserves time and classifies only comparable eviden
   parent.abort()
   assert.equal(shared.searchSignal.aborted, true)
   assert.equal(shared.validationSignal.aborted, true)
+  const unlimited = createOptimizationTimeBudget(undefined, { parentSignal: parent.signal })
+  assert.equal(unlimited.tuningDeadline, Infinity)
+  assert.equal(unlimited.reserveMs, 0)
+  assert.equal(unlimited.searchSignal, parent.signal)
+  assert.equal(unlimited.validationSignal, parent.signal)
+  assert.equal(unlimited.validationSignal.aborted, true)
   const capture = createOptimizationTimeBudget(180_000, { reserveFinalist: false })
   assert.equal(capture.tuningDeadline, capture.totalDeadline)
   assert.equal(capture.searchSignal, capture.validationSignal)
@@ -642,43 +648,18 @@ test('only a definitive rejection allows the next ranked finalist; missing/deadl
   await assert.rejects(() => auditRankedFinalists(candidates, signal, async () => { throw failure }), error => error === failure)
 })
 
-test('audit runs when a large search first qualifies and survives a later deadline', async () => {
-  const deadline = new AbortController()
-  const catalogue = Array.from({ length: 200 }, (_, quality) => ({ encoder: 'libx265', preset: 'fast', quality }))
-  const events = []
-  const audit = createFinalistAudit({
-    signal: deadline.signal, keyOf: candidate => candidate.quality,
-    async measureOne(candidate) {
-      events.push(`audit-${candidate.quality}`)
-      return { status: 'passed', measurement: candidate }
-    },
-    pickWinner: (previous, next) => next.quality > previous.quality ? next : previous,
-  })
-  for (const point of catalogue) {
-    events.push(`tune-${point.quality}`)
-    if (point.quality === 3) deadline.abort()
-    await audit.visit(point.quality === 0 ? [] : point.quality === 1 || point.quality === 2 ? [catalogue[1]] : [point])
-    if (deadline.signal.aborted) break
-  }
-  assert.deepEqual(events, ['tune-0', 'tune-1', 'audit-1', 'tune-2', 'tune-3'])
-  const result = audit.outcome()
-  assert.equal(result.status, 'validated')
-  assert.equal(result.winner, catalogue[1])
-  assert.equal(result.observations.length, 1)
-})
-test('a frontier from cached tuning can be audited without a live search round and retains the complete control identity', async () => {
+test('finalist audit uses the final canonical order after tuning, including cached candidates', async () => {
   const candidate = { encoder: 'nvenc_av1', gpuId: 'gpu', preset: 'p7', quality: 20, measuredBitDepth: 10, measuredEncoderControl: 'spatial-aq-on' }
-  let calls = 0
-  const audit = createFinalistAudit({
-    signal: new AbortController().signal, keyOf: point => JSON.stringify(point),
-    async measureOne(point) { calls++; return { status: 'passed', measurement: point } },
-    pickWinner: (previous, _next) => previous,
+  const previousLeader = { ...candidate, quality: 18 }
+  const events = ['tune-18', 'tune-20']
+  const result = await auditRankedFinalists([candidate, previousLeader], new AbortController().signal, async point => {
+    events.push(`audit-${point.quality}`)
+    return { status: 'passed', measurement: point }
   })
-  await audit.visit([candidate])
-  await audit.visit([candidate])
-  assert.equal(calls, 1)
-  assert.equal(audit.outcome().status, 'validated')
-  assert.equal(audit.outcome().observations[0].candidate.measuredEncoderControl, 'spatial-aq-on')
+  assert.deepEqual(events, ['tune-18', 'tune-20', 'audit-20'])
+  assert.equal(result.status, 'validated')
+  assert.equal(result.winner, candidate)
+  assert.equal(result.observations[0].candidate.measuredEncoderControl, 'spatial-aq-on')
 })
 
 test('final output allows an independent winner from a partial search, not an unaudited or overlapping one', async () => {

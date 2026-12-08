@@ -105,7 +105,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
         ...context,
         probeOptions: {
           ...context.probeOptions,
-          timeBudget: { remainingMs: Math.max(0, deadline - performance.now()) },
+          timeBudget: Number.isFinite(deadline) ? { remainingMs: Math.max(0, deadline - performance.now()) } : undefined,
           onDecision: decision => {
             noProbeFits = decision.reason === 'objective-no-time-fit'
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
