@@ -81,7 +81,12 @@ export function createOptimizationEngine(deadline: number) {
           return engine.nextRound(signal, {
             catalogue: activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth),
             measurements, attempted, profile, maximumOutputBytesPerSecond,
-            probeOptions: { firstProbe: admission.firstProbe, probeWallMs, warmStarts, onDecision: options.onDecision },
+            probeOptions: {
+              firstProbe: admission.firstProbe,
+              reserveSoftwareProbe: maximumCandidates !== undefined &&
+                !admission.hasMeasurementSlot(maximumCandidates - 1),
+              probeWallMs, warmStarts, onDecision: options.onDecision,
+            },
           }, explicitFirstProbe)
         },
         async measureRound([point]) {
