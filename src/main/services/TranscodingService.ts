@@ -2595,7 +2595,8 @@ export class TranscodingService {
       const runner = new ChildProcessMeasurementRunner()
       if (!searchContext?.calibration) {
         const sourceNoise = await detectSourceNoise(runner, getMediaFileAnalyzer().getFFmpegPath(), filePath,
-          { width: analysis.video.width, height: analysis.video.height, durationMs }, signal)
+          { width: analysis.video.width, height: analysis.video.height, durationMs,
+            pixelFormat: analysis.video.pixelFormat, index: analysis.video.index }, signal)
         getLoggingService().info('[TVOptimization]', 'Source noise diagnostic', { event: 'candidate-search.source-noise', ...sourceNoise })
       }
       const controlWindow = planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds)[0]
