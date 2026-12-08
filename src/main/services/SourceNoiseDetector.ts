@@ -79,7 +79,7 @@ export async function detectSourceNoise(
   const windows: SourceNoiseWindow[] = []
   const evidence = (reason?: string): SourceNoiseEvidence => ({
     version: 3, estimator: 'ffmpeg-bitplanenoise', bitDepth, windows,
-    status: !reason && windows.length === POSITIONS.length ? 'complete' : windows.length ? 'partial' : 'unavailable',
+    status: !reason && windows.length === POSITIONS.length && windows.every(window => window.frames.length === FRAMES) ? 'complete' : windows.length ? 'partial' : 'unavailable',
     ...(reason ? { reason } : {}),
   })
   if (!bitDepth) return evidence('unsupported-native-pixel-format')
@@ -109,7 +109,7 @@ export async function detectSourceNoise(
       if (!frames) return evidence('incomplete-native-noise-metadata')
       windows.push({ startMs, frames })
     }
-    return evidence()
+    return evidence(windows.every(window => window.frames.length === FRAMES) ? undefined : 'short-native-noise-window')
   } catch (error) {
     signal?.throwIfAborted()
     if (timeout.aborted && (error === timeout.reason || error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))) {

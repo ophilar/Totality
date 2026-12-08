@@ -27,7 +27,7 @@ describe('native FFmpeg source noise adapter', () => {
   })
   const video = { width: 1920, height: 1080, durationMs: 10000, pixelFormat: 'yuv420p10le', index: 2 }
   it('uses the installed FFmpeg, native format, exact stream, and bounded full-frame samples', async () => {
-    const run = vi.fn(async (_binary: string, _args: string[], _signal?: AbortSignal) => metadata(10))
+    const run = vi.fn(async (_binary: string, _args: string[], _signal?: AbortSignal) => metadata(10, 4))
     const result = await detectSourceNoise({ run }, 'ffmpeg', 'movie.mkv', video)
     expect(result).toMatchObject({ estimator: 'ffmpeg-bitplanenoise', bitDepth: 10, status: 'complete' })
     expect(result.windows.map(window => window.startMs)).toEqual([1000, 5000, 9000])
@@ -62,4 +62,13 @@ describe('native FFmpeg source noise adapter', () => {
     })
     expect(run).not.toHaveBeenCalled()
   })
+})
+
+it('distinguishes short native windows from complete sampling', async () => {
+  const run = vi.fn(async () => metadata(8, 2))
+  const result = await detectSourceNoise({ run }, 'ffmpeg', 'short.mkv', {
+    width: 128, height: 128, durationMs: 1000, pixelFormat: 'yuv420p', index: 0,
+  })
+  expect(result).toMatchObject({ status: 'partial', reason: 'short-native-noise-window' })
+  expect(result.windows).toHaveLength(3)
 })

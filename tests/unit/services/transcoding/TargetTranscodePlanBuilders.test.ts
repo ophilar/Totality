@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import type { FileAnalysisResult } from '../../../../src/main/services/MediaFileAnalyzer'
 import { AmdCommandBuilder } from '../../../../src/main/services/transcoding/AmdCommandBuilder'
 import { AppleCommandBuilder } from '../../../../src/main/services/transcoding/AppleCommandBuilder'
@@ -83,7 +87,7 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux')('maps one
   expect(() => template({ measuredBitDepth: 8, targetConversion })).toThrow('conflicts')
   const svt = TranscodeCommandFactory.buildCommandTemplate(undefined, { encoder: 'svt_av1', targetCodec: 'av1',
     measuredEncoderControl: 'svt-grain-8', measuredBitDepth: 8 }, analysis, '.mkv')
-  expect(flag(svt, '-svtav1-params')).toBe('tune=0:film-grain=8')
+  expect(flag(svt, '-svtav1-params')).toBe('tune=0:film-grain=8:film-grain-denoise=1')
   expect(flag(svt, '-pix_fmt')).toBe('yuv420p')
 })
 
@@ -185,3 +189,56 @@ describe('target conversion command parity', () => {
     })).not.toThrow()
   })
 })
+
+const grainCases = [
+  { encoder: 'libaom_av1', ffmpegEncoder: 'libaom-av1', measuredEncoderControl: 'aom-grain-8' as const },
+  { encoder: 'svt_av1', ffmpegEncoder: 'libsvtav1', measuredEncoderControl: 'svt-grain-8' as const },
+]
+const grainAnalysis: FileAnalysisResult = {
+  ...analysis, duration: 1000, video: { index: 0, codec: 'h264', width: 256, height: 256, bitDepth: 8, bitrateKbps: 400, pixelFormat: 'yuv420p' },
+  audioTracks: [], subtitleTracks: [],
+}
+it.each(grainCases)('preserves native $encoder grain parameters in measured and final commands', row => {
+  const options: TranscodeOptions = {
+    targetCodec: 'av1', encoder: row.encoder, preset: '8', crf: 32, measuredBitDepth: 8, measuredEncoderControl: row.measuredEncoderControl,
+  }
+  const args = TranscodeCommandFactory.buildCommandTemplate(undefined, options, grainAnalysis, '.mkv')
+  TranscodeCommandFactory.assertEncodingCommand(args, row.encoder, 'av1')
+  expect(args[args.indexOf('-c:v') + 1]).toBe(row.ffmpegEncoder)
+  const control = row.encoder === 'libaom_av1' ? '-denoise-noise-level' : '-svtav1-params'
+  const value = row.encoder === 'libaom_av1' ? '8' : 'tune=0:film-grain=8:film-grain-denoise=1'
+  expect(args.filter(arg => arg === control)).toHaveLength(1)
+  expect(args[args.indexOf(control) + 1]).toBe(value)
+  expect(args[args.indexOf(row.encoder === 'libaom_av1' ? '-cpu-used' : '-preset') + 1]).toBe('8')
+  const sampleArgs = buildMeasuredCandidateArgs(args, path.resolve('source.mkv'), path.resolve('sample.mkv'), { startSeconds: 0, durationSeconds: 1 })
+  expect(sampleArgs[sampleArgs.indexOf(control) + 1]).toBe(value)
+})
+// Explicit opt-in: require actual upstream encoders and trace_headers, not mocked
+// success or a command that merely accepts a film-grain option.
+it.runIf(process.env.TOTALITY_FFMPEG_SMOKE === '1').each(grainCases.flatMap(row => ([8, 10] as const).map(depth => ({ ...row, depth }))))(
+  'writes native AV1 grain parameters using $encoder at $depth bits', ({ encoder, measuredEncoderControl, depth }) => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'optimstream-native-grain-'))
+    const source = path.join(directory, 'source.mkv'), output = path.join(directory, 'encoded.mkv')
+    const pixelFormat = depth === 8 ? 'yuv420p' : 'yuv420p10le'
+    const ffmpeg = (args: string[]) => execFileSync('ffmpeg', ['-hide_banner', '-nostdin', '-cpucount', '2', '-filter_threads', '1', '-filter_complex_threads', '1', ...args], {
+      timeout: 30000, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+    })
+    try {
+      ffmpeg(['-v', 'error', '-f', 'lavfi', '-i', `color=gray:size=256x256:rate=24:duration=1,noise=alls=20:allf=t+u,format=${pixelFormat}`,
+        '-threads:v', '2', '-c:v', 'ffv1', source])
+      const nativeAnalysis: FileAnalysisResult = { ...grainAnalysis, video: { ...grainAnalysis.video!, bitDepth: depth, pixelFormat } }
+      const template = TranscodeCommandFactory.buildCommandTemplate(undefined, {
+        encoder, targetCodec: 'av1', preset: '8', crf: 32, measuredBitDepth: depth, measuredEncoderControl,
+      }, nativeAnalysis, '.mkv')
+      const args = buildMeasuredCandidateArgs(template, source, output, { startSeconds: 0, durationSeconds: 1 })
+      ffmpeg(['-v', 'error', ...args])
+      // trace_headers writes to stderr. spawn synchronously with captured streams
+      // so evidence is asserted rather than inferred from an encoder exit code.
+      const trace = spawnSync('ffmpeg', ['-hide_banner', '-v', 'info', '-i', output, '-map', '0:v', '-c:v', 'copy', '-bsf:v', 'trace_headers', '-f', 'null', '-'], {
+        encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+      })
+      expect(trace.status, trace.stderr).toBe(0)
+      expect(trace.stderr).toMatch(/apply_grain\s+1\s+=\s+1/)
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  }, 65000,
+)
