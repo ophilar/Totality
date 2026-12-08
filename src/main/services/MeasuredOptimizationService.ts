@@ -210,6 +210,37 @@ export function inspectGrainShowinfo(output: string, frameLines: readonly string
   return { frameChecksums, observedAv1GrainSideDataRecords }
 }
 
+/** FFmpeg-native pixel residual energy, not a perceptual grain metric. */
+export function parseNativeResidualMse(output: string, expectedFrames: number, bitDepth: 8 | 10) {
+  const planes = ['y', 'u', 'v'] as const
+  const peakSquared = (2 ** bitDepth - 1) ** 2
+  const frames: Partial<Record<typeof planes[number], number>>[] = []
+  for (const line of output.split(/\r?\n/)) {
+    const header = /^frame:\s*(\d+)\s+pts:/.exec(line)
+    if (header) {
+      if (Number(header[1]) !== frames.length) throw new Error('Residual metric frame sequence is invalid')
+      frames.push({})
+      continue
+    }
+    const match = /^lavfi\.psnr\.mse\.([yuv])=(.+)$/.exec(line.trim())
+    if (!match) continue
+    const frame = frames.at(-1)
+    const plane = match[1] as typeof planes[number]
+    const value = Number(match[2])
+    if (!frame || frame[plane] !== undefined || !match[2].trim() || !Number.isFinite(value) || value < 0 || value > peakSquared) {
+      throw new Error('Residual metric contains invalid native MSE')
+    }
+    frame[plane] = value
+  }
+  if (frames.length !== expectedFrames || expectedFrames <= 0 ||
+      frames.some(frame => planes.some(plane => frame[plane] === undefined))) {
+    throw new Error('Residual metric requires complete native frame and plane evidence')
+  }
+  const rms = (plane: typeof planes[number]) =>
+    Math.sqrt(frames.reduce((sum, frame) => sum + frame[plane]!, 0) / expectedFrames / peakSquared)
+  return { frames: expectedFrames, bitDepth, normalizedRms: { y: rms('y'), u: rms('u'), v: rms('v') } }
+}
+
 export interface SampleTimingEvidence {
   frames: number
   timestamps: number[]
@@ -583,6 +614,23 @@ export class MeasuredOptimizationService {
     return { frames: source.frames, width: source.width, height: source.height, startSeconds: start, durationSeconds: window.durationSeconds, scores, acceptanceEvaluated: false }
   }
 
+  private async measureNativeResidual(
+    binary: string, file: string, window: SampleWindow, timing: SampleTimingEvidence,
+    leftArgs: string[], rightArgs: string[], rightFilter?: string, signal?: AbortSignal,
+  ) {
+    const bitDepth = timing.pixelFormat === 'yuv420p' ? 8 : timing.pixelFormat === 'yuv420p10le' ? 10 : undefined
+    if (!bitDepth) throw new Error('Residual measurement requires native 8/10-bit 4:2:0')
+    const prefix = `trim=duration=${window.durationSeconds},settb=AVTB,setpts=N,`
+    const graph = `[0:v]${prefix}format=pix_fmts=${timing.pixelFormat}[a];[1:v]${prefix}${rightFilter ? rightFilter + ',' : ''}format=pix_fmts=${timing.pixelFormat}[b];[a][b]psnr=shortest=1:repeatlast=0,metadata=print:file=-:direct=1`
+    const input = (args: string[]) => [...args, '-ss', String(window.startSeconds), '-noautorotate', '-i', PathUtils.sanitizeAbsolutePath(file)]
+    const output = await this.processRunner.run(binary, [
+      '-v', 'error', ...input(leftArgs), ...input(rightArgs), '-noauto_conversion_filters',
+      '-filter_complex', graph, '-fps_mode', 'passthrough', '-an', '-sn', '-f', 'null', '-',
+    ], signal)
+    signal?.throwIfAborted()
+    return parseNativeResidualMse(output, timing.frames, bitDepth)
+  }
+
   /** Research-only AV1 comparison. Explicit decoder settings distinguish displayed
    * grain from underlying coded structure; neither comparison proves grain fidelity.
    * This is NOT Netflix's matched-grain method, which synthesizes identical grain
@@ -590,7 +638,7 @@ export class MeasuredOptimizationService {
   async compareAv1GrainVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal) {
     if (!Number.isFinite(start) || start < 0) throw new Error('Grain assessment requires a non-negative finite sample start')
     signal?.throwIfAborted()
-    requireFfmpegFilters(await this.getFilterListing(binary, signal), ['libvmaf', GRAIN_REMOVAL_FILTER_NAME])
+    requireFfmpegFilters(await this.getFilterListing(binary, signal), ['libvmaf', GRAIN_REMOVAL_FILTER_NAME, 'psnr', 'metadata'])
     const window = { startSeconds: start, durationSeconds: 1 }
     const original = await this.inspectWindow(binary, reference, window, signal)
     const denoised = await this.inspectWindow(binary, reference, window, signal, GRAIN_REMOVAL_FILTER)
@@ -634,7 +682,13 @@ export class MeasuredOptimizationService {
         await fs.rm(logPath, { force: true })
       }
     }
-    return { evidenceKind: 'av1-grain-vmaf-diagnostic', model: SDR_VMAF_V1_MODEL, decoder: 'libdav1d',
+    const residualEnergy = {
+      estimator: 'ffmpeg-psnr-native-plane-mse' as const,
+      sourceRemoved: await this.measureNativeResidual(binary, reference, window, original, [], [], GRAIN_REMOVAL_FILTER, signal),
+      synthesized: await this.measureNativeResidual(binary, distorted, window, displayed, displayedArgs, baseArgs, undefined, signal),
+      baseRemoved: await this.measureNativeResidual(binary, distorted, window, base, baseArgs, baseArgs, GRAIN_REMOVAL_FILTER, signal),
+    }
+    return { evidenceKind: 'av1-grain-vmaf-diagnostic', model: SDR_VMAF_V1_MODEL, decoder: 'libdav1d', residualEnergy,
       referenceFilter: GRAIN_REMOVAL_FILTER, frames: original.frames, startSeconds: start, durationSeconds: window.durationSeconds,
       width: original.width, height: original.height, scores, grainEvidence, acceptanceEvaluated: false as const,
       matchedGrain: false as const, grainSimilarityEvaluated: false as const }
