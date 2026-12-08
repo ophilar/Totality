@@ -233,20 +233,23 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     })
   }
 
-  const upsert = async (identity: string, observation: OptimStreamObservation): Promise<void> => {
+  const upsertMany = async (identity: string, observations: readonly OptimStreamObservation[]): Promise<void> => {
     assertIdentity(identity)
+    if (!observations.length) return
     // The normal write touches only this exact coordinate/command/timing key,
     // not the entire source's measurement history.
     const migrated = await withDatabase(db => {
       if (!db.prepare('SELECT 1 FROM observations WHERE identity = ? LIMIT 1').get(identity)) return false
-      merge(db, identity, [], [observation])
+      merge(db, identity, [], observations)
       return true
     })
     if (!migrated) {
       const previous = await readPrevious(identity)
-      await withDatabase(db => merge(db, identity, previous, [observation]))
+      await withDatabase(db => merge(db, identity, previous, observations))
     }
   }
+
+  const upsert = (identity: string, observation: OptimStreamObservation) => upsertMany(identity, [observation])
 
   const readWarmStarts = (source: OptimStreamWarmSource, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => withDatabase(db => {
     const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
@@ -282,5 +285,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     })
   })
 
-  return { read, upsert, readWarmStarts }
+  return { read, upsert, upsertMany, readWarmStarts }
 }

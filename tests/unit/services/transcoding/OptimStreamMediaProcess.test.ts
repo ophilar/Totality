@@ -28,14 +28,18 @@ it('honors cancellation, reaps an actual child that ignores SIGTERM, and does no
   const signal = AbortSignal.any([request.signal, hardStop])
   let didReject = false
   const failed = node(
-    'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)',
+    'process.on("SIGTERM", () => {}); const fs = require("node:fs"); const file = process.argv[1]; fs.writeFileSync(file + ".tmp", String(process.pid)); fs.renameSync(file + ".tmp", file); setInterval(() => {}, 1000)',
     [ready], signal,
   ).catch((error: unknown) => { didReject = true; return error })
   try {
     let pid: number
     for (;;) {
       hardStop.throwIfAborted()
-      try { pid = Number(await readFile(ready, 'utf8')); break }
+      try {
+        pid = Number(await readFile(ready, 'utf8'))
+        if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid child readiness PID')
+        break
+      }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         await delay(10, undefined, { signal: hardStop })

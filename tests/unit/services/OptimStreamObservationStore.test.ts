@@ -159,11 +159,21 @@ it('retains exact parallel observations without using their cost as an isolated 
 
 it('retains more than 256 distinct observations and distinguishes command identities', async () => {
   const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-full-history-')))
-  for (let quality = 0; quality < 260; quality++) {
-    await store.upsert(identity, { ...observation, candidate: { ...candidate, quality } })
-  }
+  await store.upsertMany(identity, Array.from({ length: 260 }, (_, quality) => ({
+    ...observation, candidate: { ...candidate, quality },
+  })))
   await store.upsert(identity, { ...observation, candidate: { ...candidate, quality: 0 }, commandFingerprint: 'c'.repeat(64) })
   const rows = await store.read(identity)
   expect(rows).toHaveLength(261)
   expect(rows.filter(row => row.candidate.quality === 0)).toHaveLength(2)
+})
+
+it('rolls back a batch with invalid evidence', async () => {
+  const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-batch-')))
+  await store.upsert(identity, observation)
+  await expect(store.upsertMany(identity, [
+    { ...observation, candidate: { ...candidate, quality: 20 } },
+    { ...observation, probeWallMs: 0 },
+  ])).rejects.toThrow('Invalid or oversized')
+  expect(await store.read(identity)).toEqual([observation])
 })

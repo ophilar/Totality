@@ -12,7 +12,7 @@ import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMedia
 export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
 export { OptimStreamTerminationError }
-import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
@@ -936,14 +936,21 @@ export class MeasuredOptimizationService {
     const binary = await this.environment.getFFmpegPath()
     const legacyAudit = request.metricMode === 'legacy-audit'
     let metricBasis: OptimizationMetricBasis | undefined
-    const validateBasis = (...frames: SampleTimingEvidence[]) => {
-      if (legacyAudit) { assertLegacySdrQualityBasis(...frames); return metricBasis = LEGACY_VMAF_AUDIT }
-      for (const frame of frames) {
-        const observed = resolveOptimizationMetricBasis(frame)
-        if (metricBasis !== undefined && metricBasis.model !== observed.model) throw new Error('Optimization samples must share one VMAF domain and model')
-        metricBasis = observed
+    const establishReferenceBasis = (source: SampleTimingEvidence, reference: SampleTimingEvidence) => {
+      if (legacyAudit) { assertLegacySdrQualityBasis(source, reference); metricBasis = LEGACY_VMAF_AUDIT; return }
+      const native = resolveOptimizationMetricBasis(source)
+      const observed = resolveOptimizationMetricBasis(reference)
+      if (native.model !== observed.model || (metricBasis && JSON.stringify(metricBasis) !== JSON.stringify(observed))) {
+        throw new Error('Optimization windows must share one reference scoring basis')
       }
-      return metricBasis!
+      metricBasis = observed
+    }
+    const validateOutputBasis = (output: SampleTimingEvidence) => {
+      if (legacyAudit) { assertLegacySdrQualityBasis(output); return }
+      if (!metricBasis || !sameOptimizationMetricContract(metricBasis, resolveOptimizationMetricBasis(output))) {
+        throw new Error('Encoded sample differs from its reference scoring contract')
+      }
+      // Candidate metadata never replaces the reference scoring basis.
     }
     if (!request.candidates.length) throw new Error('At least one measured encoder candidate is required')
     if (request.maximumSampleOutputBytesPerSecond !== undefined &&
@@ -994,7 +1001,7 @@ export class MeasuredOptimizationService {
       const reusedSources = Boolean(compatiblePreparation)
       if (compatiblePreparation) {
         for (const sample of compatiblePreparation.samples) {
-          validateBasis(sample.source, sample.reference)
+          establishReferenceBasis(sample.source, sample.reference)
           if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(sample.reference)
           sourceSamples.push(sample.source)
           referenceSamples.push(sample.reference)
@@ -1010,7 +1017,7 @@ export class MeasuredOptimizationService {
         const reference = request.referenceFilter
           ? await this.inspectWindow(binary, request.inputPath, window, request.signal, request.referenceFilter, request.referenceInputArgs)
           : source
-        validateBasis(source, reference)
+        establishReferenceBasis(source, reference)
         if (legacyAudit && request.includeSdrV1Diagnostic) assertSdrV1Domain(reference)
         if (reference.frames !== source.frames) throw new Error('Reference transform changed the source frame count')
         sourceSamples.push(source)
@@ -1075,7 +1082,8 @@ export class MeasuredOptimizationService {
       const plannedSampleDurationSeconds = sourceSamples.length === windows.length &&
         sourceSamples.every(sample => Number.isFinite(sample.durationSeconds) && sample.durationSeconds > 0)
         ? sourceSamples.reduce((total, sample) => total + sample.durationSeconds, 0) : Number.NaN
-      const measuredSamples = (providedSourcePreparation ? request.previouslyMeasuredSamples ?? [] : []).filter(sample => sample.metricBasis?.model === metricBasis?.model)
+      const measuredSamples = (providedSourcePreparation ? request.previouslyMeasuredSamples ?? [] : []).filter(sample => metricBasis && sameOptimizationMetricContract(metricBasis, sample.metricBasis) &&
+        sample.metricBasis?.colorEvidence === metricBasis.colorEvidence && sample.metricBasis?.rangeEvidence === metricBasis.rangeEvidence)
       for (const candidate of request.candidates) {
         const candidateSamples: MeasuredCandidateSample[] = []
         const playbackBlockers = new Set<string>()
@@ -1120,7 +1128,7 @@ export class MeasuredOptimizationService {
               // HDR signaling if the encoder produced it.
               if (allowSdrBitDepthChange) {
                 if (outputSample.unsupportedHdrMetadata) throw new Error('Cross-depth SDR candidate produced HDR signaling')
-              } else validateBasis(outputSample)
+              } else validateOutputBasis(outputSample)
               if (candidate.measuredBitDepth !== undefined && !normalizeSamplePixelFormat(outputSample.pixelFormat)?.endsWith(String(candidate.measuredBitDepth))) {
                 throw new Error('Encoded sample did not prove the requested native bit depth')
               }
