@@ -18,6 +18,7 @@ export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
+import { detectSourceNoise } from './SourceNoiseDetector'
 import { independentValidationPlan } from './OptimizationFinalistValidation.mjs'
 export { CandidateMeasurementError }
 
@@ -972,7 +973,7 @@ export class MeasuredOptimizationService {
       sourceSha256: request.sourceSha256,
       measurement: await this.fingerprintBinary(binary, request.signal),
       metricMode: request.metricMode ?? 'automatic',
-      grainDiagnosticVersion: 1,
+      grainDiagnosticVersion: 2,
       durationMs: request.durationMs,
       referenceFilter: request.referenceFilter,
       referenceInputArgs: request.referenceInputArgs,
@@ -1032,6 +1033,14 @@ export class MeasuredOptimizationService {
             ? { status: 'unavailable', reason: 'unsupported-reference-transform' }
             : !grainFiltersAvailable ? { status: 'unavailable', reason: 'unsupported-filter' }
               : { status: 'measured', sourceRemoved: await this.measureNativeResidual(binary, request.inputPath, window, source, [], [], GRAIN_REMOVAL_FILTER, request.signal) }
+        // Use the same first-video stream and seek as the measured window.
+        // The independent native probe is source evidence, never a removal
+        // threshold; cache it with the existing preparation and observations.
+        if (!legacyAudit && metricBasis?.domain === 'sdr' && !request.referenceFilter && !request.referenceInputArgs?.length) {
+          grainSource.nativeNoise = await detectSourceNoise(this.processRunner, binary, request.inputPath, {
+            width: source.width, height: source.height, pixelFormat: source.pixelFormat, durationMs: request.durationMs,
+          }, request.signal, undefined, { startsMs: [window.startSeconds * 1000], primaryVideo: true })
+        }
         grainSources.push(grainSource)
         const sourceControlLogPath = path.join(request.outputDirectory, `source-${index}-self-control.json`)
         ownedPaths.add(sourceControlLogPath)

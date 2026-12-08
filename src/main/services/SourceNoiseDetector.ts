@@ -125,22 +125,27 @@ export async function detectSourceNoise(
   process: SourceNoiseProcess, binary: string, sourcePath: string,
   video: { width?: number; height?: number; durationMs?: number; pixelFormat?: string; index?: number }, signal?: AbortSignal,
   libaom?: LibaomComparison,
+  plan?: { startsMs: readonly number[]; primaryVideo?: boolean },
 ): Promise<SourceNoiseEvidence> {
   signal?.throwIfAborted()
   const { pixelFormat, index, durationMs, width, height } = video
   const bitDepth = pixelFormat === 'yuv420p' ? 8 : pixelFormat === 'yuv420p10le' ? 10 : null
   const windows: SourceNoiseWindow[] = []
+  const starts = plan?.startsMs ?? POSITIONS.map(position => durationMs! * position)
   let activeStartMs = 0
   const evidence = (reason?: string, failure?: SourceNoiseEvidence['failure']): SourceNoiseEvidence => ({
     version: 3, estimator: 'ffmpeg-bitplanenoise', bitDepth, windows,
-    status: !reason && windows.length === POSITIONS.length && windows.every(window => window.frames.length === FRAMES) ? 'complete' : windows.length ? 'partial' : 'unavailable',
+    status: !reason && windows.length === starts.length && windows.every(window => window.frames.length === FRAMES) ? 'complete' : windows.length ? 'partial' : 'unavailable',
     ...(reason ? { reason } : {}),
     ...(failure ? { failure } : {}),
   })
   if (!bitDepth) return evidence('unsupported-native-pixel-format')
-  if (!Number.isSafeInteger(index) || index! < 0 || !Number.isFinite(durationMs) || durationMs! <= 0 ||
+  if ((!plan?.primaryVideo && (!Number.isSafeInteger(index) || index! < 0)) || !Number.isFinite(durationMs) || durationMs! <= 0 ||
       !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width! < 4 || height! < 4) {
     return evidence('missing-source-geometry')
+  }
+  if (!starts.length || starts.some(start => !Number.isFinite(start) || start < 0 || start >= durationMs!)) {
+    throw new Error('Invalid source noise sampling plan')
   }
   const filters = [
     `format=pix_fmts=${pixelFormat}`,
@@ -154,9 +159,9 @@ export async function detectSourceNoise(
   const timeout = AbortSignal.timeout(libaom ? 120_000 : 10_000)
   const lifetime = signal ? AbortSignal.any([signal, timeout]) : timeout
   try {
-    for (const position of POSITIONS) {
+    for (const startMs of starts) {
       lifetime.throwIfAborted()
-      const startMs = activeStartMs = durationMs! * position
+      activeStartMs = startMs
       const directory = libaom ? await mkdtemp(path.join(tmpdir(), 'optimstream-grain-model-')) : undefined
       let terminationUnconfirmed = false
       try {
@@ -164,7 +169,7 @@ export async function detectSourceNoise(
         const output = await process.run(binary, [
           '-v', 'error', '-nostdin', '-ss', String(startMs / 1000), '-noautorotate',
           '-protocol_whitelist', 'file', '-i', sourcePath, '-noauto_conversion_filters',
-          '-map', `0:${index}`, '-an', '-sn', '-dn', '-vf', filters,
+          '-map', plan?.primaryVideo ? '0:v:0' : `0:${index}`, '-an', '-sn', '-dn', '-vf', filters,
           '-frames:v', String(FRAMES), '-fps_mode', 'passthrough',
           ...(original ? ['-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', pixelFormat!, '-f', 'rawvideo', original] : ['-f', 'null', '-']),
         ], lifetime)
