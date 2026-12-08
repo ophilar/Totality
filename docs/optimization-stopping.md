@@ -115,3 +115,7 @@ On measurement host the first pinned B5 capture found no verified hardware. A di
 When mapped GPUs exist, the app and CLI now neither persist nor reuse a snapshot with zero verified hardware encoders. Nonempty verified snapshots still reuse the same environment fingerprint; hardware changes do not rewrite previous scored observations. The in-process lifetime and explicit refresh controls are unchanged. This handles recovery from all-device unavailability; it does not reinterpret a failed QSV admission as success.
 
 Offline regression covers an all-device failure, a matching old software-only record, subsequent NVENC recovery, and reuse of the repaired snapshot. This is separate from calibrated stopping: no capture profile is activated and no cutoff or readiness marker is inferred.
+
+## Shared live solver (2026-12-08)
+
+Desktop and CLI use the same adaptive engine and forward the source-constrained output byte-rate ceiling to the objective. This enables cost-aware proposal forecasts when comparable timed evidence exists; it is not a calibrated stopping certificate. Bounded searches retain GPU-first execution and reserve the final measurement slot for an eligible unobserved software candidate after hardware measurement, subject to the existing time budget. If that software proposal cannot fit, the ordinary objective can still consider hardware. Unbounded catalogue coverage and explicit single-device modes retain their existing contracts.
