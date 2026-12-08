@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { MeasuredOptimizationService } from '@main/services/MeasuredOptimizationService'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
-import { assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 describe('control preflight real input', () => {
   it('keeps hardware input and filter options on the bounded measured sample', async () => {
@@ -326,7 +325,7 @@ it('keeps displayed and grain-disabled VMAF diagnostics separate from acceptance
     expect(result).toMatchObject({ acceptanceEvaluated: false, matchedGrain: false, grainSimilarityEvaluated: false })
     expect(result.scores.map(row => row.vmafMean)).toEqual([91, 92, 95])
     expect(inspect.mock.calls[3][5]).toEqual(['-c:v', 'libdav1d', '-filmgrain', '0'])
-    expect(score.mock.calls.map(args => [args[8], args[11]])).toEqual([
+    expect(score.mock.calls.map(args => [args[9], args[12]])).toEqual([
       [undefined, ['-c:v', 'libdav1d', '-filmgrain', '1']],
       [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-filmgrain', '1']],
       [GRAIN_REMOVAL_FILTER, ['-c:v', 'libdav1d', '-filmgrain', '0']],
