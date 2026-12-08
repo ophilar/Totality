@@ -695,12 +695,22 @@ export class MeasuredOptimizationService {
   }
 
   /** HDR10 diagnostic only. Upstream model owns PQ/BT.2020/ICtCp 16-bit conversion; no SDR fallback. */
-  async measureHdrVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal) {
+  async measureHdrVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal, removeGrain = false) {
     if (!Number.isFinite(start) || start < 0) throw new Error('HDR VMAF requires a non-negative finite sample start')
     const window = { startSeconds: start, durationSeconds: 1 }
     const source = await this.inspectWindow(binary, reference, window, signal)
     const sample = await this.inspectWindow(binary, distorted, window, signal)
-    for (const video of [source, sample]) {
+    const referenceFilter = removeGrain ? GRAIN_REMOVAL_FILTER : undefined
+    if (removeGrain) {
+      if (source.pixelFormat !== 'yuv420p10le' || sample.pixelFormat !== 'yuv420p10le') {
+        throw new Error('HDR grain reduction diagnostic requires native 10-bit 4:2:0')
+      }
+      requireFfmpegFilters(await this.getFilterListing(binary, signal), [GRAIN_REMOVAL_FILTER_NAME])
+    }
+    const transformed = removeGrain
+      ? await this.inspectWindow(binary, reference, window, signal, referenceFilter)
+      : source
+    for (const video of [source, sample, transformed]) {
       try {
         if (video.colorTransfer !== 'smpte2084' || video.colorPrimaries !== 'bt2020' || video.colorSpace !== 'bt2020nc' ||
             !/^yuv420p(?:10|12|16)le$/.test(video.pixelFormat ?? '') || !['tv', 'pc'].includes(video.colorRange ?? '')) throw new Error('Non-HDR domain')
@@ -709,15 +719,17 @@ export class MeasuredOptimizationService {
       }
     }
     verifySampleFrameAlignment(source, sample)
+    if (removeGrain) verifySampleFrameAlignment(source, transformed)
     const logPath = path.join(directory, HDR_VMAF_MODEL_VERSION + '.json')
     try {
       const { vmafScores, cambiScores } = await this.measureFrameMetrics(
-        binary, distorted, reference, logPath, source.frames, window, signal, undefined, start, undefined, [],
+        binary, distorted, reference, logPath, source.frames, window, signal, undefined, start, referenceFilter, [],
         { model: HDR_VMAF_MODEL_VERSION, threads: 1 },
       )
       const average = (values: number[]) => values.reduce((sum, score) => sum + score, 0) / values.length
       return {
         model: HDR_VMAF_MODEL_VERSION, vmafMaximum: VMAF_MAXIMUM, preprocessing: 'native-pq-bt2020-ictcp-16bit' as const,
+        ...(referenceFilter ? { referenceFilter, grainPolicy: 'remove' as const } : {}),
         width: source.width, height: source.height, frames: source.frames, startSeconds: start, durationSeconds: window.durationSeconds,
         vmafMean: average(vmafScores), vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
         cambiMean: average(cambiScores), acceptanceEvaluated: false as const,

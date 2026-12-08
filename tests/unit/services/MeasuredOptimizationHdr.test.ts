@@ -45,6 +45,33 @@ describe('native HDR VMAF diagnostic contract', () => {
     }
   })
 
+  it('uses the native denoised HDR reference for read-only grain reduction assessment', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'ttl-hdr-grain-'))
+    const graphs: string[] = []
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
+      async run(_binary, args, _signal, cwd) {
+        if (args.includes('-filters')) return ' T.. vaguedenoiser V->V'
+        if (args.includes('-vf')) {
+          graphs.push(args[args.indexOf('-vf') + 1])
+          return showinfo()
+        }
+        graphs.push(args[args.indexOf('-filter_complex') + 1])
+        await writeFile(path.join(cwd!, HDR_VMAF_MODEL_VERSION + '.json'), JSON.stringify({
+          pooled_metrics: { vmaf: { mean: 98 }, cambi_hdr: { mean: 1 } },
+          frames: [{ metrics: { vmaf: 97, cambi_hdr: 1 } }, { metrics: { vmaf: 99, cambi_hdr: 1 } }],
+        }))
+        return ''
+      },
+    })
+    try {
+      const result = await service.measureHdrVmaf('ffmpeg', path.resolve('reference.mkv'), path.resolve('sample.mkv'), directory, 0, undefined, true)
+      expect(result).toMatchObject({ model: HDR_VMAF_MODEL_VERSION, grainPolicy: 'remove', acceptanceEvaluated: false })
+      expect(graphs[2]).toContain('vaguedenoiser=threshold=4:method=soft:nsteps=4')
+      expect(graphs[3]).toContain('vaguedenoiser=threshold=4:method=soft:nsteps=4')
+      expect(graphs[3]).toContain('libvmaf=model=version=' + HDR_VMAF_MODEL_VERSION)
+    } finally { await rm(directory, { recursive: true, force: true }) }
+  })
+
   it.runIf(process.platform === 'win32')('keeps native metric output below MAX_PATH and preserves deep-path evidence', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'ttl-deep-metric-'))
     const directory = path.join(root, 'a'.repeat(110), 'b'.repeat(125))

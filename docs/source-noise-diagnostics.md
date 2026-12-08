@@ -59,3 +59,7 @@ Desktop and CLI live tuning now share `transcoding.searchSampleDurationSeconds` 
 ### Native residual-energy evidence
 
 The AV1 grain diagnostic also measures native per-plane MSE via FFmpeg `psnr` metadata, pooled as normalized RMS in each pair's native 8/10-bit code range. `sourceRemoved` compares original to the configured denoiser; `synthesized` compares displayed AV1 to grain-disabled decode; `baseRemoved` measures the grain-disabled decode against the same denoiser. The samples reuse the existing aligned window and reject missing frame/plane evidence or implicit format conversion. Denoiser residual includes textures and detail, and matching residual amplitudes do not prove grain similarity. No diagnostic changes acceptance. Reference: https://ffmpeg.org/ffmpeg-filters.html#psnr.
+
+### HDR10 grain-reduction qualification
+
+Run `node scripts/optimization-replay.mjs --assess-hdr-grain-removal <absolute-original> <absolute-encoded> [start-seconds]` for read-only native HDR VMAF on a denoised reference. Require one tagged HDR10 video stream, native 10-bit 4:2:0 input and output, preserved frame alignment and coherent PQ/BT.2020/range evidence after filtering. No SDR model fallback or output approval. The production HDR grain removal gate remains unchanged pending real device/metric and perceptual qualification.
