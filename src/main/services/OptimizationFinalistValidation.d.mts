@@ -32,3 +32,12 @@ export function createFinalistAudit(options: {
   measureOne: (candidate: MeasuredCandidate) => Promise<FinalistMeasurement>
   pickWinner: (previous: MeasuredCandidate, next: MeasuredCandidate) => MeasuredCandidate
 }): { visit(ranked: readonly MeasuredCandidate[]): Promise<void>; outcome(): FinalistOutcome }
+
+export const FINALIST_VALIDATION_POSITIONS: readonly number[]
+export const FINALIST_VALIDATION_WINDOW_SECONDS: number
+export function finalistValidationReserveMs(searchBudgetMs: number): number
+export function evaluateFinalistMeasurement(
+  policy: Pick<typeof import('./MeasuredOptimizationPolicy'), 'selectMeasuredCandidate' | 'MeasuredQualityError'>,
+  profile: import('./MeasuredOptimizationPolicy').OptimizationQualityProfile, maximumOutputBytesPerSecond: number,
+  result: import('./MeasuredOptimizationService').MeasuredSampleResult | undefined,
+): FinalistMeasurement

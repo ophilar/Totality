@@ -1,3 +1,28 @@
+/** Held-out panel and budget are identical in both live entry points. */
+export const FINALIST_VALIDATION_POSITIONS = Object.freeze([0.25, 0.65, 0.75])
+export const FINALIST_VALIDATION_WINDOW_SECONDS = 1
+export function finalistValidationReserveMs(searchBudgetMs) {
+  return searchBudgetMs >= 30_000 ? Math.min(60_000, Math.floor(searchBudgetMs * 0.2)) : 0
+}
+
+/** Translate measured evidence using the same acceptance policy as search. */
+export function evaluateFinalistMeasurement(policy, profile, maximumOutputBytesPerSecond, result) {
+  if (!result) return { status: 'insufficient', reason: 'finalist-could-not-be-measured' }
+  if (result.sampledSavingsRejections?.length) return { status: 'rejected', reason: 'sampled-projection-proven-no-savings',
+    sampledSavingsRejection: result.sampledSavingsRejections[0] }
+  const row = result.candidates[0]
+  if (!row || row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length) {
+    return { status: 'insufficient', reason: 'no-comparable-audit-measurement' }
+  }
+  try {
+    policy.selectMeasuredCandidate(profile, [row], maximumOutputBytesPerSecond)
+    return { status: 'passed', measurement: row }
+  } catch (error) {
+    if (!(error instanceof policy.MeasuredQualityError)) throw error
+    return { status: 'rejected', reason: error.decisionStatus, measurement: row }
+  }
+}
+
 /** Predeclared evidence windows must not overlap tuning, previous audits, or each other. */
 export function independentValidationPlan(measurement, durationMs, positions, windowSeconds, excluded) {
   const windows = measurement.planMeasuredSampleWindows(durationMs, positions, windowSeconds)
