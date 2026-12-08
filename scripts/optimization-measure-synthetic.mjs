@@ -881,19 +881,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     })
     // Cached observations and a tuning deadline may leave a qualified frontier without a live search round.
     if (audit) await audit.visit(currentFrontier())
-    const resolved = new Set(measured.filter(row => !row.incompleteMeasurement || row.qualityRejectedReason || row.playbackBlockers.length)
-      .map(policy.candidateEncodingKey))
-    for (const rejection of sampledSavingsRejections) resolved.add(policy.candidateEncodingKey(rejection))
-    searchTimedOut ||= resolved.size < catalogue.length && performance.now() >= deadline
-    const partialSearch = searchTimedOut || resolved.size !== catalogue.length
+    const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections)
+    searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= deadline
+    const partialSearch = searchTimedOut || resolvedCount !== catalogue.length
     const stopping = policy.decideOptimizationStopping({
-      catalogueSize: catalogue.length, resolvedCount: resolved.size,
+      catalogueSize: catalogue.length, resolvedCount: resolvedCount,
       searchTimedOut, noProbeFitsRemainingBudget: search.noProbeFits,
     })
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     const elapsedMs = Math.round(performance.now() - startedAt)
-    trace?.('search-stop', { reason: searchStop, searchElapsedMs: elapsedMs, attempted: attempted.size, resolved: resolved.size,
+    trace?.('search-stop', { reason: searchStop, searchElapsedMs: elapsedMs, attempted: attempted.size, resolved: resolvedCount,
       measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping })
     const after = await lstat(sourcePath, { bigint: true })
     if (!sameOptimStreamSourceStat(input, after)) {
@@ -1038,8 +1036,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
       sampledSavingsPruning: !capture && !approvalUnavailable && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {
-        total: catalogue.length, attempted: attempted.size, resolved: resolved.size,
-        unscoredCount: catalogue.length - resolved.size,
+        total: catalogue.length, attempted: attempted.size, resolved: resolvedCount,
+        unscoredCount: catalogue.length - resolvedCount,
         unavailableCodecs: targetCodecs.filter(codec => !catalogue.some(point => codecOf(point) === codec)),
         stop: searchStop,
         stopping,

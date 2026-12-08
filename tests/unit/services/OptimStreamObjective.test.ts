@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { nextOptimStreamProbeAsync, candidateEncodingKey } from '@main/services/MeasuredOptimizationPolicy'
+import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
 import { solveOptimStreamProbe } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
@@ -200,4 +200,14 @@ describe('objective-driven probe deadlines', () => {
     })).toBeUndefined()
   })
 
+})
+
+it('counts only unique resolved coordinates within the active catalogue', () => {
+  const catalogue = [20, 21, 22, 23, 24, 25].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
+  const complete = { ...catalogue[0], incompleteMeasurement: false, playbackBlockers: [] }
+  const incomplete = { ...catalogue[1], incompleteMeasurement: true, playbackBlockers: [] }
+  const playbackRejected = { ...catalogue[2], incompleteMeasurement: true, playbackBlockers: ['decode failed'] }
+  const stale = { ...complete, quality: 99 }
+  expect(countResolvedOptimizationCoordinates(catalogue, [complete, complete, incomplete, playbackRejected, stale], [catalogue[3], catalogue[3], stale])).toBe(3)
+  expect(countResolvedOptimizationCoordinates(catalogue, [])).toBe(0)
 })
