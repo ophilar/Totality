@@ -33,7 +33,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, getNonDominatedMeasuredCandidates, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, getNonDominatedMeasuredCandidates, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
@@ -2947,12 +2947,9 @@ export class TranscodingService {
       })
       signal?.throwIfAborted()
       if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
-      const resolvedCoordinates = new Set(measuredCandidates.filter(candidate =>
-        !candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length)
-        .map(candidateEncodingKey))
       const stopping = decideOptimizationStopping({
         catalogueSize: ladder.length,
-        resolvedCount: ladder.filter(candidate => resolvedCoordinates.has(candidateEncodingKey(candidate))).length,
+        resolvedCount: countResolvedOptimizationCoordinates(ladder, measuredCandidates),
         searchTimedOut: budgetReached() && !search.noProbeFits,
         noProbeFitsRemainingBudget: search.noProbeFits,
       })

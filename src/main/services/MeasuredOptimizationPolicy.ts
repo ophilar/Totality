@@ -371,6 +371,20 @@ export interface CandidateEncodingParameters {
   quality: number
 }
 
+/** One catalogue-completion rule for all clients. A rejected candidate is
+ * resolved only by actual quality/playback evidence or an exact savings proof.
+ * Cache rows outside the current catalogue never count toward completion. */
+export function countResolvedOptimizationCoordinates(
+  catalogue: readonly CandidateEncodingParameters[],
+  measurements: readonly (CandidateEncodingParameters & Pick<MeasuredCandidate, 'incompleteMeasurement' | 'qualityRejectedReason' | 'playbackBlockers'>)[],
+  provenSavingsRejections: readonly CandidateEncodingParameters[] = [],
+): number {
+  const resolved = new Set(measurements.filter(candidate =>
+    !candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length).map(candidateEncodingKey))
+  for (const rejection of provenSavingsRejections) resolved.add(candidateEncodingKey(rejection))
+  return new Set(catalogue.map(candidateEncodingKey).filter(key => resolved.has(key))).size
+}
+
 /** Activate depth and encoder-control variants only after measuring their encoder/device/preset root. */
 export function activeOptimStreamSearchCatalogue(
   catalogue: CandidateEncodingParameters[], measured: readonly CandidateEncodingParameters[], nativeBitDepth: 8 | 10 | undefined,
