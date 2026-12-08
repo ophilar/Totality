@@ -52,3 +52,9 @@ it('accepts metadata-free 8-bit SDR with unknown range as probable SDR only', ()
     domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'uncalibrated',
   })
 })
+
+it('allows metadata-free 1080p SDR into calibrated finalist validation', () => {
+  expect(resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p' })).toMatchObject({
+    domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'calibrated',
+  })
+})

@@ -731,12 +731,18 @@ export class MeasuredOptimizationService {
             }
             const outputSample = await this.inspectWindow(binary, outputPath, { startSeconds: 0, durationSeconds: length }, request.signal)
             try {
-              validateBasis(outputSample)
+              const allowSdrBitDepthChange = request.allowSdrBitDepthChange === true && metricBasis?.domain === 'sdr' && candidate.measuredBitDepth !== undefined
+              // A cross-depth SDR candidate is still evaluated against the
+              // source's established color domain. Do not reclassify its
+              // encoded sample as an independent source, but reject explicit
+              // HDR signaling if the encoder produced it.
+              if (allowSdrBitDepthChange) {
+                if (outputSample.unsupportedHdrMetadata) throw new Error('Cross-depth SDR candidate produced HDR signaling')
+              } else validateBasis(outputSample)
               if (candidate.measuredBitDepth !== undefined && !normalizeSamplePixelFormat(outputSample.pixelFormat)?.endsWith(String(candidate.measuredBitDepth))) {
                 throw new Error('Encoded sample did not prove the requested native bit depth')
               }
-              verifySampleFrameAlignment(referenceSamples[index], outputSample,
-                request.allowSdrBitDepthChange === true && metricBasis?.domain === 'sdr' && candidate.measuredBitDepth !== undefined)
+              verifySampleFrameAlignment(referenceSamples[index], outputSample, allowSdrBitDepthChange)
             } catch (error) {
               this.environment.log?.error('[MeasuredOptimization]', 'Encoded candidate sample alignment failed', {
                 encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality,
