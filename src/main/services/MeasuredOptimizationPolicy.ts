@@ -22,7 +22,7 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-export const MEASUREMENT_VERSION = 29
+export const MEASUREMENT_VERSION = 30
 export const OPTIMIZATION_SEARCH_VERSION = 42
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
@@ -317,8 +317,12 @@ export type GrainSourceEvidence = ({ nativeNoise?: SourceNoiseEvidence }) & (
   | { status: 'measured'; sourceRemoved: { frames: number; bitDepth: 8 | 10; normalizedRms: { y: number; u: number; v: number } } }
   | { status: 'unavailable'; reason: 'unsupported-filter' | 'unsupported-reference-transform' | 'unsupported-metric' })
 
+export type Av1SynthesisEvidence =
+  | { status: 'measured'; frames: number; observedAv1GrainSideDataRecords: number; differingDecodedFrameChecksums: number }
+  | { status: 'unavailable'; reason: 'decoder-unavailable' }
+
 export type GrainWindowEvidence =
-  | { sampleIndex: number; source: Extract<GrainSourceEvidence, { status: 'measured' }>; structural: { frames: number; vmafMean: number; vmafP5: number; cambiMean: number }; acceptanceEvaluated: false }
+  | { sampleIndex: number; source: Extract<GrainSourceEvidence, { status: 'measured' }>; structural: { frames: number; vmafMean: number; vmafP5: number; cambiMean: number }; synthesis?: Av1SynthesisEvidence; acceptanceEvaluated: false }
   | { sampleIndex: number; source: Extract<GrainSourceEvidence, { status: 'unavailable' }>; acceptanceEvaluated: false }
 
 export interface MeasuredCandidateSample {

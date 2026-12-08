@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
-import { matchesMeasurementSourcePreparation, inspectGrainShowinfo, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 describe('control preflight real input', () => {
   it('keeps hardware input and filter options on the bounded measured sample', async () => {
@@ -506,4 +506,16 @@ it('uses one score aggregation rule for full, partial and diagnostic frame evide
   for (const [vmaf, cambi] of [[[], []], [[90], []], [[101], [0]], [[90], [-1]], [[NaN], [0]]]) {
     expect(() => summarizeFrameScores(vmaf, cambi)).toThrow('outside the model range')
   }
+})
+
+it('distinguishes observed AV1 synthesis from no observed pixel change and rejects incomplete evidence', () => {
+  const video = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001, durationSeconds: 1,
+    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
+    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const displayed = { ...video, grainObservation: { frameChecksums: ['AABBCCDD', '11223344'], observedAv1GrainSideDataRecords: 0 } }
+  const base = { ...video, grainObservation: { frameChecksums: ['AABBCCDD', '44332211'], observedAv1GrainSideDataRecords: 2 } }
+  expect(compareAv1DecodedGrain(displayed, base)).toEqual({ frames: 2, observedAv1GrainSideDataRecords: 2, differingDecodedFrameChecksums: 1 })
+  expect(compareAv1DecodedGrain(displayed, displayed)).toEqual({ frames: 2, observedAv1GrainSideDataRecords: 0, differingDecodedFrameChecksums: 0 })
+  expect(() => compareAv1DecodedGrain(displayed, { ...base, timestamps: [0, .75] })).toThrow('frame timing')
+  expect(() => compareAv1DecodedGrain(displayed, video)).toThrow('complete decoded-frame evidence')
 })
