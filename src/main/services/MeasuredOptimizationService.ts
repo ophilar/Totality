@@ -187,6 +187,17 @@ export function buildMeasuredCandidateArgs(template: string[], inputPath: string
   return args
 }
 
+/** Native showinfo evidence only: an absent printed record does not establish
+ * absence of grain parameters on a build that does not print that side data. */
+export function inspectGrainShowinfo(output: string, frameLines: readonly string[]): { frameChecksums: string[]; observedAv1GrainSideDataRecords: number } {
+  const frameChecksums = frameLines.map(line => line.match(/\bchecksum:([0-9a-f]{8})\b/i)?.[1]?.toUpperCase() ?? '')
+  if (frameChecksums.some(checksum => !checksum)) throw new Error('Grain diagnostic requires native decoded-frame checksums')
+  const observedAv1GrainSideDataRecords = output.split(/\r?\n/).filter(line =>
+    /showinfo/i.test(line) && /side data\s*-\s*film grain parameters:\s*type av1\b/i.test(line)).length
+  if (observedAv1GrainSideDataRecords > frameLines.length) throw new Error('Grain diagnostic returned ambiguous frame side data')
+  return { frameChecksums, observedAv1GrainSideDataRecords }
+}
+
 export interface SampleTimingEvidence {
   frames: number
   timestamps: number[]
@@ -400,7 +411,8 @@ export class MeasuredOptimizationService {
     signal?: AbortSignal,
     videoFilter?: string,
     inputArgs: string[] = [],
-  ): Promise<SampleTimingEvidence & { durationSeconds: number }> {
+    grainDiagnostic = false,
+  ): Promise<SampleTimingEvidence & { durationSeconds: number; grainObservation?: { frameChecksums: string[]; observedAv1GrainSideDataRecords: number } }> {
     const filter = `trim=duration=${window.durationSeconds},setpts=PTS-STARTPTS,${videoFilter ? `${videoFilter},` : ''}showinfo`
     const output = await this.processRunner.run(binary, [
       '-hide_banner', '-nostats', '-v', 'info', ...inputArgs,
@@ -446,6 +458,7 @@ export class MeasuredOptimizationService {
       colorPrimaries: metadata('color_primaries'),
       colorTransfer: metadata('color_trc'),
       unsupportedHdrMetadata: /side data[^\r\n]*(?:dolby vision|dovi|hdr10\+|smpte.?2094)/i.test(output),
+      ...(grainDiagnostic ? { grainObservation: inspectGrainShowinfo(output, lines) } : {}),
     }
   }
 
@@ -554,10 +567,10 @@ export class MeasuredOptimizationService {
     const window = { startSeconds: start, durationSeconds: 1 }
     const original = await this.inspectWindow(binary, reference, window, signal)
     const denoised = await this.inspectWindow(binary, reference, window, signal, GRAIN_REMOVAL_FILTER)
-    const displayedArgs = ['-c:v', 'libdav1d', '-filmgrain', '1']
-    const baseArgs = ['-c:v', 'libdav1d', '-filmgrain', '0']
-    const displayed = await this.inspectWindow(binary, distorted, window, signal, undefined, displayedArgs)
-    const base = await this.inspectWindow(binary, distorted, window, signal, undefined, baseArgs)
+    const displayedArgs = ['-c:v', 'libdav1d', '-export_side_data', '-film_grain']
+    const baseArgs = ['-c:v', 'libdav1d', '-export_side_data', '+film_grain']
+    const displayed = await this.inspectWindow(binary, distorted, window, signal, undefined, displayedArgs, true)
+    const base = await this.inspectWindow(binary, distorted, window, signal, undefined, baseArgs, true)
     for (const video of [original, denoised, displayed, base]) {
       assertSdrV1Domain(video)
       if (resolveOptimizationMetricBasis(video).model !== SDR_VMAF_V1_MODEL) throw new Error('Grain assessment requires native SDR VMAF v1 inputs')
@@ -565,6 +578,15 @@ export class MeasuredOptimizationService {
     verifySampleFrameAlignment(original, denoised)
     verifySampleFrameAlignment(original, displayed, true)
     verifySampleFrameAlignment(displayed, base)
+    if (!displayed.grainObservation || !base.grainObservation ||
+        displayed.grainObservation.frameChecksums.length !== displayed.frames || base.grainObservation.frameChecksums.length !== base.frames) {
+      throw new Error('Grain diagnostic requires complete decoded-frame evidence')
+    }
+    const grainEvidence = {
+      observedAv1GrainSideDataRecords: base.grainObservation.observedAv1GrainSideDataRecords,
+      differingDecodedFrameChecksums: displayed.grainObservation.frameChecksums.filter((checksum, index) => checksum !== base.grainObservation!.frameChecksums[index]).length,
+      frames: base.frames,
+    }
     const scores = []
     for (const comparison of [
       { kind: 'displayed-vs-original', inputArgs: displayedArgs, referenceFilter: undefined },
@@ -587,7 +609,7 @@ export class MeasuredOptimizationService {
     }
     return { evidenceKind: 'av1-grain-vmaf-diagnostic', model: SDR_VMAF_V1_MODEL, decoder: 'libdav1d',
       referenceFilter: GRAIN_REMOVAL_FILTER, frames: original.frames, startSeconds: start, durationSeconds: window.durationSeconds,
-      width: original.width, height: original.height, scores, acceptanceEvaluated: false as const,
+      width: original.width, height: original.height, scores, grainEvidence, acceptanceEvaluated: false as const,
       matchedGrain: false as const, grainSimilarityEvaluated: false as const }
   }
 
