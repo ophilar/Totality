@@ -23,7 +23,7 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 31
-export const OPTIMIZATION_SEARCH_VERSION = 46
+export const OPTIMIZATION_SEARCH_VERSION = 47
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -411,14 +411,21 @@ export function activeOptimStreamSearchCatalogue(
 ): CandidateEncodingParameters[] {
   const familyRoot = (candidate: CandidateEncodingParameters) =>
     JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
-  const hasNativeLane = catalogue.some(candidate => candidate.measuredEncoderControl === undefined &&
-    (nativeBitDepth === undefined || candidate.measuredBitDepth === nativeBitDepth))
-  if (!hasNativeLane) return catalogue
+  const baselineRoots = new Set<string>()
+  const implicitDepthRoots = new Set<string>()
+  for (const point of catalogue) if (point.measuredEncoderControl === undefined) {
+    const root = familyRoot(point)
+    baselineRoots.add(root)
+    if (point.measuredBitDepth === undefined) implicitDepthRoots.add(root)
+  }
   const activatedRoots = new Set(measured.map(familyRoot))
   for (const point of catalogue) if (attempted?.has(candidateEncodingKey(point))) activatedRoots.add(familyRoot(point))
-  return catalogue.filter(candidate =>
-    candidate.measuredEncoderControl === undefined && (nativeBitDepth !== undefined || candidate.measuredBitDepth === undefined) ||
-    activatedRoots.has(familyRoot(candidate)))
+  return catalogue.filter(candidate => {
+    const root = familyRoot(candidate)
+    return activatedRoots.has(root) || !baselineRoots.has(root) ||
+      candidate.measuredEncoderControl === undefined &&
+      (nativeBitDepth !== undefined || candidate.measuredBitDepth === undefined || !implicitDepthRoots.has(root))
+  })
 }
 
 /** Shared eligibility and ranking for already scoped calibration priors. */
@@ -483,7 +490,7 @@ export function nextCandidateSearch(
   const presets = [...new Map(domainCatalogue.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
   const evaluation = (candidate: MeasuredCandidate) => evaluateMeasuredCandidates(profile, [candidate])[0]
   const qualityPasses = (candidate: MeasuredCandidate) => !candidate.incompleteMeasurement && evaluation(candidate)?.qualityPassed === true &&
-    (maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds < maximumOutputBytesPerSecond)
+    (maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds <= maximumOutputBytesPerSecond)
   const measuredFamilyKeys = new Set(measuredCandidates.map(candidateFamilyKey))
   for (const candidate of domainCatalogue) {
     if (attempted?.has(candidateEncodingKey(candidate))) measuredFamilyKeys.add(candidateFamilyKey(candidate))
@@ -808,7 +815,10 @@ export async function nextOptimStreamProbeAsync(
   }
   if (!pending.length) return choose('no-eligible-coordinate')
   const comparable = observations.filter(isComparableOptimStreamObservation)
-  const eligible = eligibleMeasuredFinalists(observations, options.maximumOutputBytesPerSecond)
+  // The proposal basis is diagnostic even before the metric is calibrated.
+  // Output eligibility remains exclusively in the final selection contract.
+  const eligible = comparable.filter(point => options.maximumOutputBytesPerSecond === undefined ||
+    measuredBytesPerSecond(point) <= options.maximumOutputBytesPerSecond)
   const structural = comparableStructuralVmaf(eligible)
   const structuralPlan = structural?.get(eligible[0])?.plan
   const evidence = comparable.map(point => {
@@ -1034,7 +1044,7 @@ function compareMeasuredCandidateQualityThenSize(left: MeasuredCandidate, right:
 
 function structuralVmafForRanking(row: MeasuredCandidate) {
   const windows = row.grainDiagnostics
-  if (row.incompleteMeasurement || row.metricBasis?.model !== SDR_VMAF_V1_MODEL || row.metricBasis.qualityContract !== 'calibrated' || !windows?.length) return
+  if (row.incompleteMeasurement || row.metricBasis?.model !== SDR_VMAF_V1_MODEL || !windows?.length) return
   let frames = 0, mean = 0, worstSceneP5 = 100
   const plan: number[][] = []
   for (const [index, window] of windows.entries()) {
@@ -1168,7 +1178,8 @@ export function selectMeasuredCandidate(
 }
 
 function eligibleMeasuredFinalists(candidates: MeasuredCandidate[], maximumOutputBytesPerSecond?: number): MeasuredCandidate[] {
-  if (candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) return []
+  if (new Set(candidates.map(candidate => candidate.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size > 1 ||
+      candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) return []
   return candidates.filter(candidate => isComparableOptimStreamObservation(candidate) &&
     (maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond))
 }

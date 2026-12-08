@@ -171,3 +171,5 @@ The hierarchical solver restricts proposals to the least-explored family without
 The constrained-Pareto solver treats the observed frontier as a proposal preference, not a pruning proof, and retains shared evidence across all legal families. Complete untimed measurements establish the acquisition incumbent without supplying invented costs; forecast support refers to actual quality training coordinates.
 
 An individual predicted dispatch overrun defers only that unattempted coordinate for the remaining bounded run; the engine reselects among other eligible coordinates without treating deferred points as observations. Lexicographic proposals respect the live size ceiling, eligibility, warm-start and bounded GPU/software selection policy.
+
+Search v47 activates baseline and control coordinates per encoder/device/preset root, including roots with explicit depth only. Comparable uncalibrated v1 structural scores can inform diagnostic proposals, but mixed-model or uncalibrated evidence cannot produce an accepted frontier or finalist. The acceptance contract is unchanged.
