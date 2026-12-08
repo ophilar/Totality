@@ -347,3 +347,33 @@ it('counts only explicit native AV1 grain side data and requires decoded-frame c
   expect(() => inspectGrainShowinfo('n: 0', ['n: 0'])).toThrow('checksums')
   expect(() => inspectGrainShowinfo([grain, grain, grain].join('\n'), [first, second])).toThrow('ambiguous')
 })
+
+it('assesses all selected completed-output windows without authorizing publication', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-output-assessment-'))
+  const video = { frames: 2, timestamps: [0, 0.5], timestampPrecisionSeconds: 0.001, durationSeconds: 1,
+    width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv', colorSpace: 'bt709',
+    colorTransfer: 'bt709', colorPrimaries: 'bt709' }
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
+  const internal = service as unknown as {
+    getFilterListing: () => Promise<string>
+    inspectWindow: (...args: unknown[]) => Promise<typeof video>
+    measureFrameMetrics: (...args: unknown[]) => Promise<{ vmafScores: number[]; cambiScores: number[] }>
+  }
+  vi.spyOn(internal, 'getFilterListing').mockResolvedValue(' ... libvmaf VV->V\n T.. vaguedenoiser V->V')
+  const inspect = vi.spyOn(internal, 'inspectWindow').mockResolvedValue(video)
+  const score = vi.spyOn(internal, 'measureFrameMetrics').mockResolvedValueOnce({ vmafScores: [90, 92], cambiScores: [1, 2] })
+    .mockResolvedValueOnce({ vmafScores: [94, 96], cambiScores: [3, 4] })
+  vi.spyOn(service, 'getMeasurementFingerprint').mockResolvedValue('fixture')
+  try {
+    const result = await service.assessOutputQuality({
+      sourcePath: 'source.mkv', outputPath: 'encoded.mkv', outputDirectory: directory,
+      durationMs: 10000, samplePositions: [.2, .8], qualityProfile: 'balanced', referenceFilter: GRAIN_REMOVAL_FILTER,
+    }, 1)
+    expect(result).toMatchObject({ vmafMean: 93, vmafP5: 90, cambiMean: 2.5, sampleCount: 2, frameCount: 4,
+      acceptanceEvaluated: false, publicationQualified: false, measurementFingerprint: 'fixture' })
+    expect(inspect.mock.calls.map(args => args[4])).toEqual([GRAIN_REMOVAL_FILTER, undefined, GRAIN_REMOVAL_FILTER, undefined])
+    expect(score.mock.calls.map(args => [args[8], args[9]])).toEqual([[1.5, GRAIN_REMOVAL_FILTER], [7.5, GRAIN_REMOVAL_FILTER]])
+    await expect(service.verifyOutputQuality({ sourcePath: 'source.mkv', outputPath: 'encoded.mkv', outputDirectory: directory,
+      durationMs: 10000, samplePositions: [.2], qualityProfile: 'balanced', referenceFilter: GRAIN_REMOVAL_FILTER })).rejects.toThrow('refusing output activation')
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
