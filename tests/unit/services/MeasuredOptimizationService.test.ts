@@ -470,3 +470,24 @@ it('measures symmetric filtered structure for a non-AV1 encode without inventing
     expect(score).not.toHaveBeenCalled()
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
+
+it('pools disjoint grain windows by frame count and retains the worst window percentile', async () => {
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
+  const result = (frames: number, vmafMean: number, vmafP5: number) => ({
+    evidenceKind: 'grain-vmaf-diagnostic', model: 'vmaf_v1.0.16_3d0h', frames,
+    scores: [{ comparison: 'denoised-vs-denoised', vmafMean, vmafP5, cambiMean: 1 }],
+  }) as Awaited<ReturnType<typeof service.compareAv1GrainVmaf>>
+  const measure = vi.spyOn(service, 'compareAv1GrainVmaf')
+    .mockResolvedValueOnce(result(2, 90, 80)).mockResolvedValueOnce(result(4, 99, 98))
+  const report = await service.assessGrainWindows('ffmpeg', 'source.mkv', 'output.mkv', 'scratch', 10000, undefined, false, [.2, .8])
+  expect(report).toMatchObject({ frames: 6, sampleCount: 2, windowCoverage: 'disjoint-samples', acceptanceEvaluated: false })
+  expect(report.scores).toEqual([{ comparison: 'denoised-vs-denoised', vmafMean: 96, worstWindowVmafP5: 80, cambiMean: 1 }])
+  expect(measure.mock.calls.map(args => [args[4], args[7]])).toEqual([[1.5, 1], [7.5, 1]])
+  measure.mockClear()
+  await expect(service.assessGrainWindows('ffmpeg', 'source.mkv', 'output.mkv', 'scratch', 10000, undefined, false, [.2, .2])).rejects.toThrow('overlap')
+  expect(measure).not.toHaveBeenCalled()
+  measure.mockResolvedValueOnce(result(4, 99, 98))
+  const short = await service.assessGrainWindows('ffmpeg', 'source.mkv', 'output.mkv', 'scratch', 1500, undefined, false, [.2, .2])
+  expect(short.windowCoverage).toBe('full-short-clip')
+  expect(measure.mock.calls[0].slice(4)).toEqual([0, undefined, false, 1.5])
+})
