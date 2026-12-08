@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey } from '@main/services/MeasuredOptimizationPolicy'
 import { solveOptimStreamProbe } from '@main/services/OptimStreamObjective'
+import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
 const point = (preset: string, quality: number): CandidateEncodingParameters => ({
@@ -21,6 +22,20 @@ describe('objective-driven OptimStream proposals', () => {
     expect(estimate(unseen)).toMatchObject({ support: 'unobserved-categories', calibration: 'unvalidated' })
     expect(estimate(unseen)?.probeWallMs).toBeGreaterThan(0)
     expect(solveOptimStreamProbe(catalogue, [unseen], [], [], 100)?.prediction).toBeUndefined()
+  })
+  it('passes the source size ceiling to the live adaptive solver instead of using coverage-only proposals', async () => {
+    const trained = point('known', 20), next = point('known', 21)
+    const key = candidateEncodingKey(trained)
+    const onDecision = vi.fn()
+    expect(await createOptimizationSolver('current-adaptive').nextProbe(undefined, {
+      catalogue: [trained, next], measurements: [measured(trained)],
+      attempted: new Set([key]), profile: 'balanced', maximumOutputBytesPerSecond: 100,
+      probeOptions: { firstProbe: false, probeWallMs: new Map([[key, 1000]]), onDecision },
+    })).toEqual(next)
+    expect(onDecision).toHaveBeenLastCalledWith(expect.objectContaining({
+      reason: 'objective-improvement',
+      prediction: expect.objectContaining({ outputBytesPerSecond: 80, calibration: 'unvalidated' }),
+    }))
   })
   it('explores an unresolved dimension without a preset-specific rule when no timings exist', () => {
     const a = point('a', 20), b = point('b', 20), close = point('a', 21)

@@ -21,7 +21,7 @@ export interface OptimizationSolverContext {
   readonly attempted: ReadonlySet<string>
   readonly profile: OptimizationQualityProfile
   readonly maximumOutputBytesPerSecond?: number
-  readonly probeOptions?: OptimStreamProbeOptions
+  readonly probeOptions?: Omit<OptimStreamProbeOptions, 'maximumOutputBytesPerSecond'>
 }
 
 export interface OptimizationSolver {
@@ -47,7 +47,9 @@ export class CurrentAdaptiveOptimizationSolver implements OptimizationSolver {
   readonly kind = 'current-adaptive' as const
 
   nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
-    return nextOptimStreamProbeAsync(signal, context.catalogue, context.measurements, context.attempted, context.probeOptions)
+    return nextOptimStreamProbeAsync(signal, context.catalogue, context.measurements, context.attempted, {
+      ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
+    })
   }
 
   selectFinal(context: OptimizationSolverContext) {
@@ -63,7 +65,9 @@ export class ConstrainedParetoOptimizationSolver implements OptimizationSolver {
     const frontierFamilies = new Set(frontier.map(candidate => JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])))
     const constrainedCatalogue = context.catalogue.filter(candidate =>
       frontierFamilies.size === 0 || frontierFamilies.has(JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])) || candidate.gpuId !== undefined)
-    return nextOptimStreamProbeAsync(signal, constrainedCatalogue, context.measurements, context.attempted, context.probeOptions)
+    return nextOptimStreamProbeAsync(signal, constrainedCatalogue, context.measurements, context.attempted, {
+      ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
+    })
   }
 
   selectFinal(context: OptimizationSolverContext) {
@@ -97,7 +101,9 @@ export class HierarchicalFamilyOptimizationSolver implements OptimizationSolver 
       .sort((left, right) => right.priority - left.priority || left.key.localeCompare(right.key))
     const family = families[0]
     if (!family) return Promise.resolve(undefined)
-    return nextOptimStreamProbeAsync(signal, family.points, context.measurements, context.attempted, context.probeOptions)
+    return nextOptimStreamProbeAsync(signal, family.points, context.measurements, context.attempted, {
+      ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
+    })
   }
 
   selectFinal(context: OptimizationSolverContext) {

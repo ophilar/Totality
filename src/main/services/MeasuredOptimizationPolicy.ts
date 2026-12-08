@@ -20,7 +20,7 @@ export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './Op
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 24
-export const OPTIMIZATION_SEARCH_VERSION = 40
+export const OPTIMIZATION_SEARCH_VERSION = 41
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -741,11 +741,12 @@ export async function nextOptimStreamProbeAsync(
   // Every verified hardware encoder/GPU family gets one real probe before
   // objective refinement can spend the budget inside an already-seeded family.
   // The family key deliberately excludes preset, quality, and controls here.
-  const attemptedDeviceKeys = new Set([...attempted].flatMap(key => {
-    const point = catalogue.find(candidate => candidateEncodingKey(candidate) === key)
-    return point ? [candidateDeviceKey(point)] : []
-  }))
-  const observedDeviceKeys = new Set(observations.map(candidateDeviceKey))
+  const attemptsByDevice = new Map<string, number>()
+  for (const point of explored) {
+    if (point.gpuId === undefined) continue
+    const key = candidateDeviceKey(point)
+    attemptsByDevice.set(key, (attemptsByDevice.get(key) ?? 0) + 1)
+  }
   const hardwareDeviceKeys = new Set(catalogue.filter(point => point.gpuId !== undefined).map(candidateDeviceKey))
   // Reserve the final bounded measurement slot for an unobserved verified software
   // candidate, after hardware has actually been measured. A time-infeasible
@@ -755,14 +756,9 @@ export async function nextOptimStreamProbeAsync(
     !observations.some(point => point.gpuId === undefined)
     ? pending.filter(point => point.gpuId === undefined) : []
   const hardwareSeed = !reservedSoftware.length && hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
-    !attemptedDeviceKeys.has(candidateDeviceKey(point)) && !observedDeviceKeys.has(candidateDeviceKey(point)))
+    !attemptsByDevice.has(candidateDeviceKey(point)))
   if (hardwareSeed) return choose('objective-coverage', hardwareSeed)
   if (!reservedSoftware.length && hardwareDeviceKeys.size > 1) {
-    const attemptsByDevice = new Map<string, number>()
-    for (const key of attempted) {
-      const point = catalogue.find(candidate => candidateEncodingKey(candidate) === key)
-      if (point?.gpuId !== undefined) attemptsByDevice.set(candidateDeviceKey(point), (attemptsByDevice.get(candidateDeviceKey(point)) ?? 0) + 1)
-    }
     const explorationTarget = 3
     const familyToExplore = [...hardwareDeviceKeys]
       .filter(key => (attemptsByDevice.get(key) ?? 0) < explorationTarget)
