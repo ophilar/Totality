@@ -6,9 +6,10 @@ export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObje
 }
 
 type Coordinate = { point: CandidateEncodingParameters; numeric: number; categorical: readonly unknown[]; controls: ReadonlySet<string> }
-type Observation = { point: MeasuredCandidate; probeMs?: number }
+type Observation = { point: MeasuredCandidate; probeMs?: number; rankingP5?: number }
 export type OptimStreamProbePrediction = {
   p5: number
+  qualityBasis?: 'symmetric-filtered' | 'primary-reference'
   outputBytesPerSecond: number
   probeWallMs: number
   support: 'observed-categories' | 'unobserved-categories'
@@ -97,28 +98,9 @@ function improvementAt(threshold: number, mean: number, sd: number): number {
   return Math.max(0, sd * normalPdf(z) + (mean - threshold) * normalCdf(z))
 }
 
-const EHVI_Z = [-1.5, -1, -0.5, 0, 0.5, 1, 1.5]
-const clamp01 = (value: number) => Math.max(0, Math.min(1, value))
-
-function expectedHypervolumeImprovement(
-  prediction: readonly { mean: number; sd: number }[],
-  frontier: readonly [number, number, number][],
-  minLogCost: number,
-  maxLogCost: number,
-): number {
-  const [quality, savings, cost] = prediction
-  const costSpan = Math.max(Number.EPSILON, maxLogCost - minLogCost)
-  let total = 0
-  for (const z of EHVI_Z) {
-    const q = clamp01(quality.mean + z * quality.sd)
-    const s = clamp01(savings.mean + z * savings.sd)
-    const speed = clamp01(1 - (cost.mean + z * cost.sd - minLogCost) / costSpan)
-    const improvement = frontier.length
-      ? Math.max(...frontier.map(([fq, fs, ft]) => Math.max(0, q - fq) * Math.max(0, s - fs) * Math.max(0, speed - ft)))
-      : q * s * speed
-    total += improvement
-  }
-  return total / EHVI_Z.length
+// Exact expected improvement in quality, clipped at the metric maximum.
+export function boundedQualityImprovement(incumbent: number, mean: number, sd: number): number {
+  return Math.max(0, improvementAt(incumbent, mean, sd) - improvementAt(1, mean, sd))
 }
 
 /** Seek higher quality under the size cap per observed second of search.
@@ -183,7 +165,8 @@ export function* optimStreamObjectiveSteps(
     }
     return best ? { point: best.point } : undefined
   }
-  const quality = timed.map(({ point }) => point.vmafP5 / 100)
+  const filtered = timed.every(row => row.rankingP5 !== undefined)
+  const quality = timed.map(({ point, rankingP5 }) => (filtered ? rankingP5! : point.vmafP5) / 100)
   const savings = timed.map(({ point }) =>
     1 - point.outputBytes / point.sampledDurationSeconds / byteRateCap)
   const trainingCoordinates = timed.map(row => coordinate(row.point))
@@ -192,13 +175,7 @@ export function* optimStreamObjectiveSteps(
   const predict = yield* fitPosterior(trainingCoordinates, [
     quality, savings,
   ], timed.map(row => Math.log(row.probeMs! / 1000)))
-  const logCosts = timed.map(row => Math.log(row.probeMs! / 1000))
-  const minLogCost = Math.min(...logCosts), maxLogCost = Math.max(...logCosts)
-  const frontier = timed.map(({ point, probeMs }) => {
-    const savings = clamp01(1 - point.outputBytes / point.sampledDurationSeconds / byteRateCap)
-    const cost = Math.log(Math.max(1, probeMs!) / 1000)
-    return [clamp01(point.vmafP5 / 100), savings, clamp01(1 - (cost - minLogCost) / Math.max(Number.EPSILON, maxLogCost - minLogCost))] as [number, number, number]
-  })
+  const incumbent = Math.max(0, ...quality.filter((_, index) => savings[index] >= 0))
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
   let prediction: OptimStreamProbePrediction | undefined
   for (const candidate of candidates) {
@@ -213,8 +190,7 @@ export function* optimStreamObjectiveSteps(
     const finish = budget ? survivalWeight(point, available) * (cost.sd < Number.EPSILON
       ? Number(cost.mean <= logDeadline) : normalCdf((logDeadline - cost.mean) / cost.sd)) : 1
     if (!(finish > 0)) continue
-    const ehvi = expectedHypervolumeImprovement([q, size, cost], frontier, minLogCost, maxLogCost)
-    const gain = finish * feasible * ehvi / seconds
+    const gain = finish * feasible * boundedQualityImprovement(incumbent, q.mean, q.sd) / seconds
     const sizeGain = finish * (improvementAt(0, size.mean, size.sd) - improvementAt(1, size.mean, size.sd))
     if (gain > bestGain || gain === bestGain &&
       (sizeGain > bestSavings || sizeGain === bestSavings &&
@@ -226,6 +202,7 @@ export function* optimStreamObjectiveSteps(
       bestFinish = finish
       prediction = Number.isFinite(q.mean) && Number.isFinite(size.mean) && Number.isFinite(seconds) ? {
         p5: Math.max(0, Math.min(100, q.mean * 100)),
+        qualityBasis: filtered ? 'symmetric-filtered' : 'primary-reference',
         outputBytesPerSecond: Math.max(0, (1 - size.mean) * byteRateCap),
         probeWallMs: seconds * 1000,
         support: observedCategories.has(categoryKey(point)) ? 'observed-categories' : 'unobserved-categories',

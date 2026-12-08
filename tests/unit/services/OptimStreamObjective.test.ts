@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { solveOptimStreamProbe } from '@main/services/OptimStreamObjective'
+import { solveOptimStreamProbe, boundedQualityImprovement } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -13,6 +13,18 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('computes bounded quality improvement exactly for deterministic forecasts', () => {
+    expect(boundedQualityImprovement(.9, .95, 0)).toBeCloseTo(.05)
+    expect(boundedQualityImprovement(.9, 1.2, 0)).toBeCloseTo(.1)
+    expect(boundedQualityImprovement(.9, .8, 0)).toBe(0)
+  })
+  it('uses a common structural score in the proposal model without changing raw scores', () => {
+    const a = point('p', 20), b = point('p', 21)
+    const raw = measured(a)
+    const result = solveOptimStreamProbe([a,b], [b], [a], [{ point: raw, rankingP5: 98, probeMs: 1000 }], 100)
+    expect(result?.prediction).toMatchObject({ p5: 98, qualityBasis: 'symmetric-filtered' })
+    expect(raw.vmafP5).toBe(90)
+  })
   it('exposes uncalibrated forecasts and distinguishes unseen category combinations', () => {
     const trained = point('known', 20), same = point('known', 21), unseen = point('unseen', 21)
     const catalogue = [trained, same, unseen]

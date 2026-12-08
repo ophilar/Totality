@@ -3,6 +3,7 @@ import {
   nextCandidateSearch,
   nextOptimStreamProbeAsync,
   candidateEncodingKey,
+  candidateFamilyKey,
   selectMeasuredCandidate,
   type CandidateEncodingParameters,
   type MeasuredCandidate,
@@ -12,9 +13,6 @@ import type { OptimizationQualityProfile } from '../../shared/optimizationQualit
 
 export const optimizationSolverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family'] as const
 export type OptimizationSolverKind = typeof optimizationSolverKinds[number]
-
-const optimizationFamilyKey = (candidate: Pick<CandidateEncodingParameters, 'encoder' | 'gpuId' | 'preset'>) =>
-  JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
 
 export interface OptimizationSolverContext {
   readonly catalogue: readonly CandidateEncodingParameters[]
@@ -35,8 +33,9 @@ export class LexicographicOptimizationSolver implements OptimizationSolver {
   readonly kind = 'lexicographic' as const
 
   async nextProbe(_signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+    _signal?.throwIfAborted()
     return nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
-      undefined, undefined, context.attempted)[0]
+      Infinity, undefined, context.attempted)[0]
   }
 
   selectFinal(context: OptimizationSolverContext) {
@@ -82,29 +81,43 @@ export class ConstrainedParetoOptimizationSolver implements OptimizationSolver {
 export class HierarchicalFamilyOptimizationSolver implements OptimizationSolver {
   readonly kind = 'hierarchical-family' as const
 
-  nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+    signal?.throwIfAborted()
     const pending = context.catalogue.filter(candidate => !context.attempted.has(candidateEncodingKey(candidate)))
     const measurementsByFamily = new Map<string, MeasuredCandidate[]>()
     for (const measurement of context.measurements) {
-      const key = optimizationFamilyKey(measurement)
+      const key = candidateFamilyKey(measurement)
       const family = measurementsByFamily.get(key) ?? []
       family.push(measurement)
       measurementsByFamily.set(key, family)
     }
-    const families = [...new Set(pending.map(optimizationFamilyKey))]
+    const families = [...new Set(pending.map(candidateFamilyKey))]
       .map(key => {
         const evidence = measurementsByFamily.get(key) ?? []
-        const points = pending.filter(candidate => optimizationFamilyKey(candidate) === key)
+        const points = pending.filter(candidate => candidateFamilyKey(candidate) === key)
         const bestMean = evidence.reduce((best, point) => Math.max(best, point.vmafMean), 0)
         const uncertainty = 1 / (1 + evidence.length)
         return { key, points, priority: uncertainty * (1 + bestMean / 100) }
       })
       .sort((left, right) => right.priority - left.priority || left.key.localeCompare(right.key))
-    const family = families[0]
-    if (!family) return Promise.resolve(undefined)
-    return nextOptimStreamProbeAsync(signal, family.points, context.measurements, context.attempted, {
-      ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
-    })
+    // Preserve the full coordinate domain and evidence. A failed family must not stop the whole search.
+    let lastDecision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
+    const started = performance.now()
+    for (const family of families) {
+      const budget = context.probeOptions?.timeBudget
+      const point = await nextOptimStreamProbeAsync(signal, context.catalogue.filter(row => candidateFamilyKey(row) === family.key),
+        context.measurements, context.attempted, {
+          ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
+          timeBudget: budget && { ...budget, remainingMs: Math.max(0, budget.remainingMs - (performance.now() - started)) },
+          onDecision: decision => { lastDecision = decision },
+        })
+      if (point) {
+        if (lastDecision) context.probeOptions?.onDecision?.(lastDecision)
+        return point
+      }
+    }
+    if (lastDecision) context.probeOptions?.onDecision?.(lastDecision)
+    return undefined
   }
 
   selectFinal(context: OptimizationSolverContext) {
