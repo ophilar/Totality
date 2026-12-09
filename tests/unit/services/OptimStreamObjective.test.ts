@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache } from '@main/services/OptimStreamObjective'
+import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, compressionEvidenceWeights, softCompressionSlope } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -13,6 +13,36 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('extends positive size evidence toward more compression and negative evidence toward less compression', () => {
+    const positiveHigher = compressionEvidenceWeights(.2, true, 0)
+    const positiveLower = compressionEvidenceWeights(-.2, true, 0)
+    const negativeHigher = compressionEvidenceWeights(.2, false, 0)
+    const negativeLower = compressionEvidenceWeights(-.2, false, 0)
+    expect(positiveHigher.directional).toBe(1)
+    expect(positiveLower.directional).toBeLessThan(positiveHigher.directional)
+    expect(negativeLower.directional).toBe(1)
+    expect(negativeHigher.directional).toBeLessThan(negativeLower.directional)
+    expect(positiveHigher.local).toBe(positiveLower.local)
+    expect(compressionEvidenceWeights(.2, true, 1).directional).toBeLessThan(positiveHigher.directional)
+  })
+
+  it('learns positive savings and negative fidelity slopes, with soft rather than hard sign constraints', () => {
+    const rows = (a: number, b: number) => [
+      { family: 'same', compression: 0, value: a },
+      { family: 'same', compression: 1, value: b },
+    ]
+    expect(softCompressionSlope(rows(.1, .7), 1)).toBeCloseTo(.6)
+    expect(softCompressionSlope(rows(.99, .79), -1)).toBeCloseTo(-.2)
+    const unexpectedSavings = softCompressionSlope(rows(.7, .1), 1)
+    const unexpectedQuality = softCompressionSlope(rows(.79, .99), -1)
+    expect(unexpectedSavings).toBeLessThan(0)
+    expect(unexpectedSavings).toBeGreaterThan(-.6)
+    expect(unexpectedQuality).toBeGreaterThan(0)
+    expect(unexpectedQuality).toBeLessThan(.2)
+    expect(softCompressionSlope([{ family: 'one', compression: 0, value: .99 },
+      { family: 'two', compression: 1, value: .1 }], -1)).toBe(0)
+  })
+
   it('starts with compression and transfers feasibility without treating other titles as measured', () => {
     const low = point('a', 8), middle = point('a', 32), high = point('a', 45)
     const domain = [low, middle, high]
