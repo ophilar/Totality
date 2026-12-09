@@ -299,6 +299,46 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   const upsert = (identity: string, observation: OptimStreamObservation) => upsertMany(identity, [observation])
 
+  /** Same-source parameters survive metric/version invalidation. Old scores
+   * only rank suggestions; they never become current measurements. Read an
+   * explicitly selected earlier profile without migrating or modifying it. */
+  const readSameSourceWarmStarts = async (sourceSha256: string, maximumVideoRate: number,
+    previousDirectory?: string): Promise<Array<{ candidateKey: string; probeWallMs: number; sameSource: true }>> => {
+    assertIdentity(sourceSha256)
+    if (!isFinitePositive(maximumVideoRate)) throw new Error('Invalid current video rate for OptimStream historical warm starts')
+    const collect = (db: Database.Database) => {
+      const tables = db.prepare<[], { name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('observations','archived_observations')").all()
+      return tables.flatMap(({ name }) => {
+        const rows = db.prepare<[string], { payload: string }>(
+          `SELECT payload FROM ${name} WHERE json_extract(payload, '$.warmSource.sourceSha256') = ?`).all(sourceSha256)
+        return rows.map(({ payload }) => {
+          const value: unknown = JSON.parse(payload)
+          if (!validateObservation(value) && !lacksLegacyColorRangeEvidence(value)) throw new Error('Invalid historical OptimStream observation')
+          return value as OptimStreamObservation
+        })
+      })
+    }
+    const rows = await withDatabase(collect)
+    if (previousDirectory && path.resolve(previousDirectory) !== path.resolve(directory)) {
+      if (!path.isAbsolute(previousDirectory)) throw new Error('OPTIMSTREAM_PRIOR_USER_DATA_DIR must be an absolute path')
+      const previous = new Database(path.join(previousDirectory, 'optimstream-observations.sqlite3'), { readonly: true, fileMustExist: true })
+      try { rows.push(...collect(previous)) } finally { previous.close() }
+    }
+    const rate = (row: OptimStreamObservation) => row.candidate.outputBytes / row.candidate.sampledDurationSeconds
+    const eligible = rows.filter(row => row.candidate.gpuId !== undefined &&
+      rate(row) <= Math.min(maximumVideoRate, row.warmSource!.maximumVideoRate))
+      .sort((a, b) => b.candidate.vmafP5 - a.candidate.vmafP5 || b.candidate.vmafMean - a.candidate.vmafMean ||
+        rate(a) - rate(b) || a.probeWallMs - b.probeWallMs)
+    const seen = new Set<string>()
+    return eligible.flatMap(row => {
+      const candidateKey = candidateEncodingKey(row.candidate)
+      if (seen.has(candidateKey)) return []
+      seen.add(candidateKey)
+      return [{ candidateKey, probeWallMs: row.probeWallMs, sameSource: true as const }]
+    })
+  }
+
   const readWarmStarts = (source: OptimStreamWarmSource, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => withDatabase(db => {
     const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
       { payload: string }>(`
@@ -401,5 +441,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
     'SELECT count(*) AS count FROM archived_observations').get()!.count)
 
-  return { read, upsert, upsertMany, readWarmStarts, readTransferObservations, upsertSizeRejection, archivedObservationCount }
+  return { read, upsert, upsertMany, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, archivedObservationCount }
 }

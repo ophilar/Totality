@@ -13,6 +13,22 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('remeasures the same-title winner before adaptive refinement and covers an untried encoder', async () => {
+    const qsv = { ...point('medium', 21), encoder: 'qsv_h265', gpuId: 'intel' }
+    const qsvNext = { ...qsv, quality: 22 }
+    const nvenc = { ...point('p5', 31.5), encoder: 'nvenc_av1', gpuId: 'nvidia' }
+    const nvencNext = { ...nvenc, quality: 40 }
+    const domain = [qsv, qsvNext, nvenc, nvencNext]
+    const warmStarts = [{ candidateKey: candidateEncodingKey(nvenc), probeWallMs: 1000, sameSource: true as const }]
+    const options = { warmStarts, feasibilityPolicy: { history: [] }, maximumOutputBytesPerSecond: 100 }
+    expect(await nextOptimStreamProbeAsync(undefined, domain, [], new Set(), options)).toEqual(nvenc)
+    const priorQsv = measured(qsv)
+    const attempted = new Set([candidateEncodingKey(qsv)])
+    expect(await nextOptimStreamProbeAsync(undefined, domain, [priorQsv], attempted,
+      { ...options, warmStarts: [], firstProbe: false, probeWallMs: new Map([[candidateEncodingKey(qsv), 1000]]) }))
+      .toMatchObject({ encoder: 'nvenc_av1' })
+  })
+
   it('bounds the gap over possibly feasible unmeasured settings rather than only screened settings', () => {
     const forecasts = [
       { point: point('a', 8), logRateLower: .5, logRateUpper: 1, qualityUpper: 1 },

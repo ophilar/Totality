@@ -165,7 +165,8 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           }
           if (explicitFirstProbe && !attempted.size) options.onExplicitFirstProbe?.(explicitFirstProbe)
           return engine.nextRound(signal, {
-            catalogue: calibrated ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted),
+            catalogue: calibrated ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted,
+              admission.firstProbe ? warmStarts?.filter(seed => seed.sameSource).map(seed => seed.candidateKey) : undefined),
             measurements, attempted, profile, maximumOutputBytesPerSecond,
             probeOptions: {
               firstProbe: admission.firstProbe,

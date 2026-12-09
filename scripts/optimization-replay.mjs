@@ -107,6 +107,7 @@ async function withPolicy(run, measure = false, localFile = null) {
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
         toolSource: useBundled ? 'bundled' : 'path', capabilityDiagnostics,
         observationStore: evidence.createOptimStreamObservationStore(profileDirectory),
+        priorUserDataDirectory: process.env.OPTIMSTREAM_PRIOR_USER_DATA_DIR,
         optimStreamWarmSource: evidence.optimStreamWarmSource,
         recheckCapabilities: async () => {
           capabilityRechecks++
