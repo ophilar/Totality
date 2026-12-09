@@ -215,3 +215,7 @@ Normal desktop and CLI runs automatically assess economic convergence, without l
 ### Revision 58: joint quality protection
 
 The ordinary economic assessment learns mean VMAF and log(1+CAMBI) in the same hierarchical model as P5, rate and probe duration. An incumbent covers an optimistic untested coordinate only if its P5 and mean are at least as high and its CAMBI is at most as high, simultaneously. If no such incumbent exists, preserve exploration even when the estimated byte gain is small. Missing quality forecasts prevent economic stopping. Observed prequential envelope misses in all four response dimensions widen subsequent envelopes automatically. Transfer observations reuse already stored mean and CAMBI, without a separate calibration scan or schema migration. These bounds are empirical and may be conservative; they do not certify the entire untested search space.
+
+### Shared independent profile panel
+
+After tuning, desktop and CLI measure every distinct selected profile on the same independent windows. Coincident roles and subsequent publication audit reuse the panel's measured result, not a new encode. Report tuning picks, observed/rejected/insufficient holdout status and diagnostic re-selection among observed holdout finalists. The panel never promotes uncalibrated VMAF results to publication qualification. Short clips with overlapping windows cannot supply independent evidence. Existing selected-profile publication checks remain unchanged; holdout re-selection is diagnostic, not automatic replacement of a requested profile.

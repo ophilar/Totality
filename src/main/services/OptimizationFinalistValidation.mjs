@@ -1,3 +1,5 @@
+import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+
 /** Held-out panel and budget are identical in both live entry points. */
 export const FINALIST_VALIDATION_POSITIONS = Object.freeze([0.25, 0.65, 0.75])
 export const FINALIST_VALIDATION_WINDOW_SECONDS = 1
@@ -81,4 +83,50 @@ export async function auditRankedFinalists(ranked, signal, measureOne) {
     if (result.status !== 'rejected') return { status: 'insufficient-validation', reason: result.reason, observations }
   }
   return { status: 'no-audited-qualifier', observations }
+}
+
+/** One held-out measurement panel per input. Identical encoding coordinates
+ * share measured evidence across roles and subsequent publication audits.
+ * Diagnostic scores are not publication approval. */
+export function createIndependentFinalistPanel(signal, measureOne) {
+  const cache = new Map()
+  const measure = candidate => {
+    const key = candidateEncodingKey(candidate)
+    if (!cache.has(key)) {
+      signal.throwIfAborted()
+      cache.set(key, Promise.resolve(measureOne(candidate)))
+    }
+    return cache.get(key)
+  }
+  const auditChoices = async (choices, tuningCandidates) => {
+    const byKey = new Map(tuningCandidates.map(row => [candidateEncodingKey(row), row]))
+    const observations = []
+    for (const choice of choices) {
+      if (signal.aborted) break
+      const candidate = byKey.get(candidateEncodingKey(choice.candidate))
+      if (!candidate) throw new Error('Profile finalist lacks tuning evidence')
+      let result
+      try {
+        result = await measure(candidate)
+      } catch (error) {
+        if (!isAbortFrom(error, signal)) throw error
+        break
+      }
+      if (signal.aborted) break
+      const row = result?.candidates[0]
+      if (result?.sampledSavingsRejections?.length) {
+        observations.push({ ...choice, status: 'rejected', reason: 'sampled-projection-proven-no-savings' })
+      } else if (!row || row.incompleteMeasurement) {
+        observations.push({ ...choice, status: 'insufficient', reason: row?.qualityRejectedReason ?? 'no-comparable-audit-measurement' })
+      } else if (row.qualityRejectedReason || row.playbackBlockers?.length) {
+        observations.push({ ...choice, status: 'rejected', reason: row.qualityRejectedReason ?? row.playbackBlockers.join('; '), measurement: row })
+      } else {
+        if (candidateEncodingKey(row) !== candidateEncodingKey(candidate)) throw new Error('Finalist observation coordinate mismatch')
+        observations.push({ ...choice, status: 'observed', measurement: row })
+      }
+    }
+    return { status: observations.length === choices.length && observations.every(row => row.status !== 'insufficient')
+      ? 'panel-observed' : 'panel-incomplete', observations }
+  }
+  return { measure, auditChoices }
 }

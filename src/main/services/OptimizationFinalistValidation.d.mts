@@ -38,3 +38,19 @@ export function evaluateFinalistMeasurement(
   profile: import('./MeasuredOptimizationPolicy').OptimizationQualityProfile, maximumOutputBytesPerSecond: number,
   result: import('./MeasuredOptimizationService').MeasuredSampleResult | undefined,
 ): FinalistMeasurement
+
+export type DiagnosticProfileChoice = ReturnType<typeof import('./MeasuredOptimizationPolicy').inBudgetOptimStreamChoices>[number]
+export type DiagnosticProfileObservation = DiagnosticProfileChoice & (
+  | { status: 'observed'; measurement: MeasuredCandidate }
+  | { status: 'rejected'; reason: string; measurement?: MeasuredCandidate }
+  | { status: 'insufficient'; reason: string }
+)
+export function createIndependentFinalistPanel(
+  signal: AbortSignal,
+  measureOne: (candidate: MeasuredCandidate) => Promise<import('./MeasuredOptimizationService').MeasuredSampleResult | undefined>,
+): {
+  measure(candidate: MeasuredCandidate): Promise<import('./MeasuredOptimizationService').MeasuredSampleResult | undefined>
+  auditChoices(choices: readonly DiagnosticProfileChoice[], tuningCandidates: readonly MeasuredCandidate[]): Promise<{
+    status: 'panel-observed' | 'panel-incomplete'; observations: DiagnosticProfileObservation[]
+  }>
+}
