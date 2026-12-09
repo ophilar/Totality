@@ -904,6 +904,28 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       ...(adaptiveQualification ? { adaptiveQualification } : {}),
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
+    // Private trace-only seed: exact chronological replay inputs even if the
+    // process is interrupted before the final report is written.
+    if (trace) {
+      const catalogueRuns = []
+      let previousKey
+      for (const candidate of catalogue) {
+        const { quality, ...point } = candidate
+        const key = JSON.stringify(point)
+        if (key !== previousKey) {
+          catalogueRuns.push({ point, qualities: [] })
+          previousKey = key
+        }
+        catalogueRuns.at(-1).qualities.push(quality)
+      }
+      trace('search-replay-seed', {
+        measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
+        sourceIdentity, measurementScope, maximumOutputBytesPerSecond, sourceDurationSeconds: analysis.durationMs / 1000,
+        qualityProfile, nativeBitDepth, timingMode, catalogueRuns, measurements: measured.map(observableCandidate),
+        attempted: [...attempted], probeWallMs: [...probeWallMsByCandidate],
+        warmStarts, transferHistory, sizeLowerBounds: sampledSavingsRejections,
+      })
+    }
     const requiresIndependentValidation = !capture && !approvalUnavailable
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
     const auditPlan = !capture && !qualification ? independentValidationPlan(

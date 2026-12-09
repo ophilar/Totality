@@ -59,9 +59,11 @@ export type OptimStreamEconomicAssessment = {
   qualityBlockingCoordinate?: CandidateEncodingParameters
   qualityBlockingBounds?: { p5: number; mean: number; cambi: number }
   expectedAdditionalUtilityBytes?: number
+  gainIsUpperBound?: boolean
   probeCostBytes?: number
   netValueBytes?: number
   valueOfInformationCoordinate?: CandidateEncodingParameters
+  objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
@@ -322,7 +324,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     measuredEncodingSeconds.reduce((sum, seconds) => sum + seconds, 0) / measuredEncodingSeconds.length : undefined)
   let economicBest: HierarchicalPrediction | undefined
   let bestEligibleNet = -Infinity
-  let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number } | undefined
+  let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number; gainIsUpperBound: boolean } | undefined
+  let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0
   let unknownCost = false
   let maximumQualityUpper = 0, maximumQualityCoordinate: CandidateEncodingParameters | undefined
   let maximumQualityForecast: OptimStreamEconomicAssessment['maximumQualityForecast']
@@ -345,19 +348,24 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const predictionKey = JSON.stringify([encodingKey, x.coordinate.numeric])
     let channels = cached.predictions.get(predictionKey)
     if (!channels) {
+      freshPredictions++
       let fit = fits.get(key)
       if (!fit) {
+        const fitStart = performance.now()
         fit = { rate: yield* learnedHierarchicalChannel(g.rate, 'rate', cache),
           quality: g.quality.length ? yield* learnedHierarchicalChannel(g.quality, 'quality', cache) : undefined,
           mean: g.mean.length ? yield* learnedHierarchicalChannel(g.mean, 'mean', cache) : undefined,
           banding: g.banding.length ? yield* learnedHierarchicalChannel(g.banding, 'banding', cache) : undefined,
           time: g.time.length ? yield* learnedHierarchicalChannel(g.time, 'time', cache) : undefined }
         fits.set(key, fit)
+        fittingMs += performance.now() - fitStart
       }
+      const predictStart = performance.now()
       channels = { rate: fit.rate.predict(x), q: fit.quality?.predict(x), cost: fit.time?.predict(x),
         mean: fit.mean?.predict(x), banding: fit.banding?.predict(x) }
       cached.predictions.set(predictionKey, channels)
-    }
+      predictionMs += performance.now() - predictStart
+    } else cachedPredictions++
     const { rate, q, cost, mean, banding } = channels
     const z = 1.6448536269514722
     const forecast = { point: candidate, logRateLower: rate.mean - z * rate.sd,
@@ -366,10 +374,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     policy.onForecast?.(forecast)
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
     const cambiLower = banding && Math.max(0, banding.mean - z * banding.sd)
-    let net: number | undefined
+    let net: number | undefined, economicProbeSeconds: number | undefined
     if (economic && evidence.length && economicValue !== undefined) {
+      const utilityStart = performance.now()
       const residual = economic.observedResiduals
-      // Residuals widen diagnostics, not an unpriced quality veto.
+      // Adaptive residuals widen the predictive distribution in channel units.
+      // This is conservative modeling, not independent calibration.
       const p5Upper = Math.min(1, forecast.qualityUpper + (residual?.p5 ?? 0))
       const meanBound = meanUpper === undefined ? 1 : Math.min(1, meanUpper + (residual?.mean ?? 0))
       const bandingBound = cambiLower === undefined ? 0 : Math.max(0, Math.expm1(cambiLower - (residual?.logCambi ?? 0)))
@@ -395,17 +405,22 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // A global remaining-volume bound can prove a probe unprofitable
         // without evaluating its Gaussian integrals. Never use it to rank
         // profitable probes. In the unprofitable case it bounds net value.
+        economicProbeSeconds = expectedSeconds
+        const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
+          ({ mean: g.mean, sd: g.sd + (miss ?? 0) / z, transform })
         const axes: GaussianUtilityAxis[] = [
-          { ...rate, transform: 'survival' },
-          { ...(q ?? { mean: .5, sd: 1 / Math.sqrt(12) }), transform: 'identity' },
-          { ...(mean ?? { mean: .5, sd: 1 / Math.sqrt(12) }), transform: 'identity' },
-          { ...(banding ?? { mean: 0, sd: 1 }), transform: 'inverse-exp' },
+          widen(rate, residual?.logRate, 'survival'),
+          widen(q ?? { mean: .5, sd: 1 / Math.sqrt(12) }, residual?.p5, 'identity'),
+          widen(mean ?? { mean: .5, sd: 1 / Math.sqrt(12) }, residual?.mean, 'identity'),
+          widen(banding ?? { mean: 0, sd: 1 }, residual?.logCambi, 'inverse-exp'),
         ]
-        const gain = utilityUpper <= probeCost ? utilityUpper : expectedParetoGain(boxes, axes) * utilityScale
+        const gainIsUpperBound = utilityUpper <= probeCost
+        const gain = gainIsUpperBound ? utilityUpper : expectedParetoGain(boxes, axes) * utilityScale
         net = bayesianProbeValue(gain, probeCost)
-        if (!globalBest || net > globalBest.net) globalBest = { point: candidate, gain, cost: probeCost, net }
+        if (!globalBest || net > globalBest.net) globalBest = { point: candidate, gain, cost: probeCost, net, gainIsUpperBound }
         economicForecastCount++
       }
+      utilityMs += performance.now() - utilityStart
     }
     if (!candidateKeys.has(encodingKey)) continue
     const available = budget ? Math.min(budget.remainingMs, budget.candidateMs?.(candidate) ?? budget.remainingMs) : Infinity
@@ -436,8 +451,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) })
     if (net !== undefined && net > bestEligibleNet) {
       bestEligibleNet = net
-      economicBest = { ...proposal(), gainPerSecond: net / (Number.isFinite(seconds) ? seconds : fallbackSeconds ?? 1) }
+      economicBest = { ...proposal(), gainPerSecond: net / economicProbeSeconds! }
     }
+    // A priced proposal has already been ranked on the Bayesian objective.
+    if (net !== undefined) continue
     // Screen predicted oversize; an uncertain mean-feasible proposal is
     // explicitly discovery rather than a certified safe coordinate.
     if (rate.mean > 0) {
@@ -489,7 +506,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       observedForecasts: economic.observedForecasts, observedResiduals: economic.observedResiduals,
       maximumQualityUpper, maximumQualityCoordinate, maximumQualityForecast,
       qualityBlockingCount, qualityBlockingCoordinate, qualityBlockingBounds,
-      expectedAdditionalUtilityBytes: globalBest?.gain, probeCostBytes: globalBest?.cost,
+      expectedAdditionalUtilityBytes: globalBest?.gainIsUpperBound ? undefined : globalBest?.gain,
+      gainIsUpperBound: globalBest?.gainIsUpperBound, optimisticAdditionalBytes: globalBest?.gainIsUpperBound ? globalBest.gain : undefined,
+      probeCostBytes: globalBest?.cost,
+      objectiveTiming: { fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions },
       netValueBytes: globalBest?.net, valueOfInformationCoordinate: globalBest?.point,
     }
     policy.onEconomicAssessment?.(assessment)
