@@ -11,6 +11,11 @@ export function standaloneTotalityDataDirectory(): string {
     if (!path.isAbsolute(directory)) throw new Error('TOTALITY_USER_DATA_DIR must be an absolute path')
     return directory
   }
+  return canonicalTotalityDataDirectory()
+}
+
+/** Durable knowledge is independent of execution-profile overrides. */
+export function canonicalTotalityDataDirectory(): string {
   if (process.platform === 'win32') return path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'totality')
   if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', 'totality')
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'totality')

@@ -46,7 +46,7 @@ import { getSourceManager } from './SourceManager'
 import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredOutputBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
-import { createOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
+import { createCanonicalOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
 import { hashOptimStreamSourceIdentity, sha256File, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
@@ -2645,12 +2645,11 @@ export class TranscodingService {
         ? optimStreamWarmSource(optimSourceIdentity.sha256, analysis.video,
           [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension],
           maximumOutputBytesPerSecond) : undefined
-      const observationStore = observationScope ? createOptimStreamObservationStore(app.getPath('userData')) : undefined
+      const observationStore = observationScope ? createCanonicalOptimStreamObservationStore(app.getPath('userData')) : undefined
       // Exact pathless metrics are shared with CLI, but never replace the
       // review's verified sample artifacts or current playback evidence.
       const warmStarts = !measurementComplete && observationStore && maximumOutputBytesPerSecond > 0
-        ? await observationStore.readSameSourceWarmStarts(optimSourceIdentity.sha256, maximumOutputBytesPerSecond,
-          process.env.OPTIMSTREAM_PRIOR_USER_DATA_DIR) : []
+        ? await observationStore.readSameSourceWarmStarts(optimSourceIdentity.sha256, maximumOutputBytesPerSecond) : []
       const transferHistory = warmSource && observationStore && !measurementComplete
         ? await observationStore.readTransferObservations(warmSource, 'desktop-review') : []
       const attemptLimit = options.measurementCandidateBudget
