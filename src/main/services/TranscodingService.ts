@@ -2769,6 +2769,7 @@ export class TranscodingService {
         searchTimedOut: budgetReached() && !search.noProbeFits,
         noProbeFitsRemainingBudget: search.noProbeFits,
         noPredictedFeasibleCoordinate: search.noSafeProbe,
+        ...search.calibratedStoppingBound,
       })
       const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates)
       const finishMeasurement = async (complete: boolean) => {

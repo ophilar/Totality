@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate } from '@main/services/OptimStreamObjective'
+import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveGapP5 } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -13,6 +13,26 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('bounds the gap over possibly feasible unmeasured settings rather than only screened settings', () => {
+    const forecasts = [
+      { point: point('a', 8), logRateLower: .5, logRateUpper: 1, qualityUpper: 1 },
+      { point: point('a', 32), logRateLower: -.1, logRateUpper: .3, qualityUpper: .95 },
+    ]
+    expect(calibratedAdaptiveGapP5(.9, forecasts, .01)).toBeCloseTo(6)
+    expect(calibratedAdaptiveGapP5(.9, forecasts, .6)).toBeCloseTo(10)
+    expect(calibratedAdaptiveGapP5(.9, [{ ...forecasts[0], logRateLower: NaN }], 0)).toBeUndefined()
+  })
+  it('can certify a zero P5 gap only with calibrated full-domain evidence', () => {
+    const a = point('a', 20), b = point('a', 30), c = point('other', 40)
+    const seen = [{ point: measured(a, { vmafP5: 100, outputBytes: 60 }), probeMs: 1000 }]
+    const bounds = vi.fn(), forecasts = vi.fn()
+    const proposal = solveOptimStreamProbe([a,b,c], [b], [a], seen, 100, undefined, false, undefined, [],
+      { history: [], calibration: { residual: .1, toleranceP5: 0 }, onForecast: forecasts, onConvergenceBound: bounds })
+    expect(proposal).toBeUndefined()
+    expect(forecasts).toHaveBeenCalledTimes(2)
+    expect(bounds).toHaveBeenCalledWith(0)
+  })
+
   it('conditions a Gaussian on the magnitude of a censored lower rate bound', () => {
     const small = lowerBoundGaussianUpdate(0, 1, 0)
     const large = lowerBoundGaussianUpdate(0, 1, 2)

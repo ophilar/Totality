@@ -743,7 +743,7 @@ export function createOptimStreamControlVerification(
 
 type OptimStreamProbeDecision = {
   reason: 'objective-coverage' | 'objective-improvement' |
-    'objective-no-time-fit' | 'objective-warm-start' | 'objective-no-safe-coordinate' | 'no-eligible-coordinate'
+    'objective-no-time-fit' | 'objective-warm-start' | 'objective-no-safe-coordinate' | 'objective-certified-gap' | 'no-eligible-coordinate'
   point?: CandidateEncodingParameters
   pending: number
   observations: number
@@ -751,6 +751,8 @@ type OptimStreamProbeDecision = {
   completionProbability?: number
   expectedProbeMs?: number
   prediction?: OptimStreamProbePrediction
+  calibratedOptimalityGapUpperBound?: number
+  optimalityGapTolerance?: number
 }
 
 export type OptimStreamProbeOptions = {
@@ -787,11 +789,15 @@ export async function nextOptimStreamProbeAsync(
   const observations: MeasuredCandidate[] = []
   const sliceMs = 8
   let yieldAt = performance.now() + sliceMs
+  let calibratedGap: number | undefined
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
     model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }) => {
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
-      prediction: model?.prediction })
+      prediction: model?.prediction, ...(reason === 'objective-certified-gap' ? {
+        calibratedOptimalityGapUpperBound: calibratedGap,
+        optimalityGapTolerance: options.feasibilityPolicy?.calibration?.toleranceP5,
+      } : {}) })
     return point
   }
 
@@ -874,15 +880,23 @@ export async function nextOptimStreamProbeAsync(
     return choose('objective-coverage', middleQuality(family))
   }
   let reservingSoftware = reservedSoftware.length > 0
+  const feasibilityPolicy = options.feasibilityPolicy && {
+    ...options.feasibilityPolicy, onConvergenceBound: (gap: number) => {
+      calibratedGap = gap
+      options.feasibilityPolicy?.onConvergenceBound?.(gap)
+    },
+  }
   const objective = (choices: CandidateEncodingParameters[]) =>
     optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
-      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache, sizeLowerBounds, options.feasibilityPolicy)
+      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy)
   let steps = objective(reservingSoftware ? reservedSoftware : pending)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
     if (now >= deadline) return choose('objective-no-time-fit')
     if (step.done) {
       const model = step.value
+      if (!model && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
+        calibratedGap <= feasibilityPolicy.calibration.toleranceP5) return choose('objective-certified-gap')
       if (!model && reservingSoftware) {
         reservingSoftware = false
         steps = objective(pending)
