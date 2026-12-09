@@ -4,7 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { z } from 'zod'
-import { calibrateLocalVmaf, compareOptimStreamReplay, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
+import { calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { buildAliases } from '../buildAliases.mts'
 
@@ -267,6 +267,10 @@ export function replayOptimStreamBenchmark(input) {
   })
 }
 
+export function replayOptimStreamStopping(report, events) {
+  return withPolicy(policy => replayEconomicStopping(policy, report, events))
+}
+
 export function replaySingleFamilyBenchmark({ observations, mode = 'software', targetCodec = 'hevc', encoder, preset, qualityProfile, maximumOutputBytesPerSecond, dense = false }) {
   return withPolicy(policy => {
     const anchors = policy.buildCandidateLadder(targetCodec, mode, encoder).filter(point => point.preset === preset)
@@ -300,7 +304,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -387,6 +391,11 @@ async function main() {
     }
     const measure = args[0] === '--measure-file' ? measureLocalVideo : measureLocalFolder
     result = await withPolicy((policy, measurement, _, modules) => measure(policy, measurement, modules, args[1]), true, options)
+  }
+  else if (args.length === 3 && args[0] === '--replay-stopping') {
+    const report = JSON.parse(await readFile(args[1], 'utf8'))
+    const events = (await readFile(args[2], 'utf8')).split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+    result = await replayOptimStreamStopping(report, events)
   }
   else if (args.length === 2 && args[0] === '--benchmark-os-replay') result = await replayOptimStreamBenchmark(await readEvidence(args[1]))
   else if (args.length === 2 && args[0] === '--evidence') result = await replayOptimizationEvidence(await readEvidence(args[1]))

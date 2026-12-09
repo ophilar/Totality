@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark } from './optimization-replay.mjs'
+import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark, replayOptimStreamStopping } from './optimization-replay.mjs'
 
 const fixtureResult = await replayOptimizationFixture()
 
@@ -55,6 +55,31 @@ test('pinned capture matches depth and control against the live catalogue and st
   assert.throws(() => resolveBenchmarkCapturePoints(policy, [sw, hw], [{ ...hw, measuredEncoderControl: 'unknown' }], 8), /verified encoder catalogue/)
   assert.throws(() => resolveBenchmarkCapturePoints(policy, [sw, hw], [{ ...hw, measuredBitDepth: 8 }], 8), /verified encoder catalogue/)
   assert.throws(() => resolveBenchmarkCapturePoints(policy, [sw, hw], [hw, hw], 8), /unique settings/)
+})
+
+test('chronological economic replay uses recorded coordinates without treating future scores as observations', async () => {
+  const sourceIdentity = { sha256: 'a'.repeat(64), bytes: '10000' }
+  const measurementScope = 'b'.repeat(64)
+  const report = { sourceIdentity, measurementScope, maximumOutputBytesPerSecond: 100,
+    samplePlan: { durationMs: 100000 }, executionMode: 'isolated-search' }
+  const start = { event: 'search-start', sourceIdentity, measurementScope, catalogueSize: 1000 }
+  const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
+  const event = (quality, p5, size) => ({ event: 'probe-result', phase: 'tuning', point: point(quality), dispatchWallMs: 100,
+    scores: [{ ...point(quality), sampledDurationSeconds: 1, outputBytes: size, encodingDurationMs: 20,
+      vmafP5: p5, vmafMean: p5, cambiMean: 0 }] })
+  const events = [start, event(18, 90, 60), event(20, 95, 70), event(22, 99, 85)]
+  const result = await replayOptimStreamStopping(report, events)
+  assert.equal(result.sourceBinding, 'exact')
+  assert.equal(result.recordedCoordinates, 3)
+  assert.equal(result.fullCatalogueSize, 1000)
+  assert.equal(result.productionStoppingReproduced, false)
+  assert.equal(result.optimalityCertified, false)
+  assert.equal(result.trace[0].choices[0].candidate.quality, 18)
+  assert.equal(result.trace[0].recordedProbeMs, 100)
+  assert.equal(result.trace[2].stopping.reason, 'catalogue-exhausted')
+  assert.equal(result.trace[2].choices[0].candidate.quality, 22)
+  await assert.rejects(replayOptimStreamStopping({ ...report, measurementScope: 'c'.repeat(64) }, events), /source-bound/)
+  await assert.rejects(replayOptimStreamStopping(report, [...events, events[1]]), /Duplicate/)
 })
 
 test('OptimStream replay separates missing observations from quality failures under a common budget', async () => {
