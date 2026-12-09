@@ -24,6 +24,16 @@ describe('decideOptimizationStopping', () => {
       .toEqual({ shouldStop: true, reason: 'operational-budget', optimalityCertified: false, certification: 'operational-only' })
   })
 
+  it('reports estimated economic stopping separately from convergence', () => {
+    const input = { catalogueSize: 10, resolvedCount: 4, searchTimedOut: false, noProbeFitsRemainingBudget: false }
+    const result = decideOptimizationStopping({ ...input,
+      economicStop: { optimisticAdditionalBytes: 100, minimumEstimatedProbeCostBytes: 100 } })
+    expect(result).toEqual({ shouldStop: true, reason: 'estimated-economic-stop', optimalityCertified: false, certification: 'operational-only' })
+    expect(isOptimizationSearchComplete(result)).toBe(false)
+    expect(decideOptimizationStopping({ ...input,
+      economicStop: { optimisticAdditionalBytes: 101, minimumEstimatedProbeCostBytes: 100 } }).shouldStop).toBe(false)
+  })
+
   it('allows near-optimal termination only with a calibrated bound', () => {
     expect(decideOptimizationStopping({ catalogueSize: 10, resolvedCount: 4, searchTimedOut: false, noProbeFitsRemainingBudget: false, calibratedOptimalityGapUpperBound: 0.02, optimalityGapTolerance: 0.05 }))
       .toEqual({ shouldStop: true, reason: 'near-optimal-certified', optimalityCertified: true, certification: 'calibrated-bound' })

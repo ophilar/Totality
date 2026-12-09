@@ -33,7 +33,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, configuredOptimStreamComputeValue, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, inBudgetOptimStreamChoices, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, configuredOptimStreamComputeValue, optimStreamEconomicSearch, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, inBudgetOptimStreamChoices, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
@@ -2777,7 +2777,7 @@ export class TranscodingService {
         resolvedCount: countResolvedOptimizationCoordinates(ladder, measuredCandidates),
         searchTimedOut: budgetReached() && !search.noProbeFits,
         noProbeFitsRemainingBudget: search.noProbeFits,
-        noPredictedFeasibleCoordinate: search.noSafeProbe,
+        noPredictedFeasibleCoordinate: search.noSafeProbe, economicStop: search.economicStop,
         ...search.calibratedStoppingBound,
       })
       const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates)
@@ -2795,7 +2795,7 @@ export class TranscodingService {
         profile: options.qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth: measurementDepth,
         signal: searchSignal, ordered: Boolean(searchContext?.calibration), enforceBudget: false,
         maximumCandidates: searchContext?.calibration ? undefined : maximumCandidates, probeWallMs, warmStarts,
-        feasibilityPolicy: { history: transferHistory },
+        feasibilityPolicy: { history: transferHistory, economics: searchContext?.calibration ? undefined : optimStreamEconomicSearch(durationMs / 1000) },
         onDecision: decision => {
           if (decision.prediction) getLoggingService().info('[TVOptimization]',
             'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
@@ -2953,9 +2953,9 @@ export class TranscodingService {
       signal?.throwIfAborted()
       if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
       const stopping = stoppingEvidence()
-      const economics = { sourceDurationSeconds: durationMs / 1000, bytesPerComputeSecond: configuredOptimStreamComputeValue() }
+      const economics = { sourceDurationSeconds: durationMs / 1000, sourceSizeBytes: stat.size, bytesPerComputeSecond: configuredOptimStreamComputeValue() }
       getLoggingService().info('[TVOptimization]', 'Measured candidate search stopping evidence', {
-        event: 'candidate-search.stop', ...stopping,
+        event: 'candidate-search.stop', ...stopping, economicStop: search.economicStop,
         diagnosticChoices: inBudgetOptimStreamChoices(measuredCandidates, maximumOutputBytesPerSecond, economics),
       })
       const candidatesForSelection = measuredCandidates

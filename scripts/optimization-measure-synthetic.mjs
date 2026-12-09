@@ -842,7 +842,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
       signal: searchSignal, ordered: Boolean(capture) || qualification, enforceBudget: searchBudgetMs !== undefined,
       explicitFirstProbe, probeWallMs: probeWallMsByCandidate, sizeLowerBounds: sampledSavingsRejections, warmStarts,
-      feasibilityPolicy: modules.options.solverKind && modules.options.solverKind !== 'current-adaptive' ? undefined : calibratedPolicy ?? { history: transferHistory },
+      feasibilityPolicy: modules.options.solverKind && modules.options.solverKind !== 'current-adaptive' ? undefined : calibratedPolicy ?? { history: transferHistory, economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000) },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onExplicitFirstProbe: point => trace?.('search-choice', { reason: 'explicit-first-probe', point, attempted: 0, remainingMs: Math.max(0, deadline - performance.now()) }),
       onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, deadline - performance.now()) }),
@@ -908,7 +908,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const auditOutcome = ranked.length ? await audit(ranked) : undefined
     const stopping = policy.decideOptimizationStopping({
       catalogueSize: catalogue.length, resolvedCount: resolvedCount,
-      searchTimedOut, noProbeFitsRemainingBudget: search.noProbeFits, noPredictedFeasibleCoordinate: search.noSafeProbe,
+      searchTimedOut, noProbeFitsRemainingBudget: search.noProbeFits, noPredictedFeasibleCoordinate: search.noSafeProbe, economicStop: search.economicStop,
       ...search.calibratedStoppingBound,
     })
     const partialSearch = !policy.isOptimizationSearchComplete(stopping)
@@ -916,7 +916,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     const elapsedMs = Math.round(performance.now() - startedAt)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, attempted: attempted.size, resolved: resolvedCount,
-      measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping })
+      measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping, economicStop: search.economicStop })
     const after = await lstat(sourcePath, { bigint: true })
     if (!sameOptimStreamSourceStat(input, after)) {
       throw new Error('The input changed during measurement; the result was discarded')
