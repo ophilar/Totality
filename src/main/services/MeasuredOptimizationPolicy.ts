@@ -25,7 +25,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 62
+export const OPTIMIZATION_SEARCH_VERSION = 63
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -890,7 +890,7 @@ export async function nextOptimStreamProbeAsync(
   // Reserve the final bounded measurement slot for an unobserved verified software
   // candidate, after hardware has actually been measured. A time-infeasible
   // software candidate must not prevent an otherwise feasible hardware probe.
-  const reservedSoftware = options.reserveSoftwareProbe && !options.firstProbe &&
+  const reservedSoftware = options.reserveSoftwareProbe && !options.feasibilityPolicy?.economics && !options.firstProbe &&
     observations.some(point => point.gpuId !== undefined) &&
     !observations.some(point => point.gpuId === undefined)
     ? pending.filter(point => point.gpuId === undefined) : []
@@ -916,7 +916,8 @@ export async function nextOptimStreamProbeAsync(
   }
   // Coverage is an acquisition restriction, not a bypass of the size model.
   // Try a fresh encoder/device/depth lane before refining seeded lanes.
-  const unseeded = options.feasibilityPolicy && !options.feasibilityPolicy.calibration && !reservedSoftware.length
+  const unseeded = options.feasibilityPolicy && !options.feasibilityPolicy.calibration &&
+    (!options.feasibilityPolicy.economics || !eligible.length) && !reservedSoftware.length
     ? pending.filter(point => point.gpuId !== undefined && !attemptsByDevice.has(candidateDepthLaneKey(point)) &&
         !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
   let restricted = reservedSoftware.length > 0 || unseeded.length > 0

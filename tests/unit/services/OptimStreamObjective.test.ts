@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap } from '@main/services/OptimStreamObjective'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -27,6 +27,17 @@ describe('objective-driven OptimStream proposals', () => {
     expect(await nextOptimStreamProbeAsync(undefined, domain, [priorQsv], attempted,
       { ...options, warmStarts: [], firstProbe: false, probeWallMs: new Map([[candidateEncodingKey(qsv), 1000]]) }))
       .toMatchObject({ encoder: 'nvenc_av1' })
+  })
+
+  it('shares title quality across encoder lanes without treating repeated probes as independent lanes', () => {
+    const prior = titleLaneQualityPrior([[.9,.94],[.96]])
+    expect(prior?.mean).toBeCloseTo(.94)
+    expect(prior?.sd).toBeGreaterThan(.2)
+    const repeated = titleLaneQualityPrior([[.9,.94,.9,.94],[.96]])
+    expect(repeated?.mean).toBeCloseTo(prior!.mean)
+    expect(repeated?.sd).toBeCloseTo(prior!.sd)
+    expect(titleLaneQualityPrior([])).toBeUndefined()
+    expect(titleLaneQualityPrior([[.95]])?.sd).toBeCloseTo(1 / Math.sqrt(12))
   })
 
   it('bounds both objectives, including a missed savings improvement on a quality plateau', () => {
