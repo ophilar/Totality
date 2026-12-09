@@ -24,7 +24,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 52
+export const OPTIMIZATION_SEARCH_VERSION = 53
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -408,7 +408,9 @@ const candidateDepthLaneKey = (point: CandidateEncodingParameters) => JSON.strin
 export function activeOptimStreamSearchCatalogue(
   catalogue: CandidateEncodingParameters[], measured: readonly CandidateEncodingParameters[], nativeBitDepth: 8 | 10 | undefined,
   attempted?: ReadonlySet<string>,
+  historicalCandidateKeys?: readonly string[],
 ): CandidateEncodingParameters[] {
+  const historical = new Set(historicalCandidateKeys)
   const familyRoot = (candidate: CandidateEncodingParameters) =>
     JSON.stringify([candidate.encoder, candidate.gpuId ?? null, candidate.preset])
   const baselineRoots = new Set<string>()
@@ -422,7 +424,7 @@ export function activeOptimStreamSearchCatalogue(
   for (const point of catalogue) if (attempted?.has(candidateEncodingKey(point))) activatedRoots.add(familyRoot(point))
   return catalogue.filter(candidate => {
     const root = familyRoot(candidate)
-    return activatedRoots.has(root) || !baselineRoots.has(root) ||
+    return historical.has(candidateEncodingKey(candidate)) || activatedRoots.has(root) || !baselineRoots.has(root) ||
       candidate.measuredEncoderControl === undefined &&
       (nativeBitDepth !== undefined || candidate.measuredBitDepth === undefined || !implicitDepthRoots.has(root))
   })
@@ -765,7 +767,7 @@ export type OptimStreamProbeOptions = {
   posteriorCache?: OptimStreamPosteriorCache
   sizeLowerBounds?: readonly OptimStreamSizeLowerBound[]
   feasibilityPolicy?: OptimStreamFeasibilityPolicy
-  warmStarts?: readonly { candidateKey: string; probeWallMs: number }[]
+  warmStarts?: readonly { candidateKey: string; probeWallMs: number; sameSource?: true }[]
   timeBudget?: OptimStreamTimeBudget
   onDecision?: (decision: OptimStreamProbeDecision) => void
 }
@@ -857,10 +859,13 @@ export async function nextOptimStreamProbeAsync(
     observations.some(point => point.gpuId !== undefined) &&
     !observations.some(point => point.gpuId === undefined)
     ? pending.filter(point => point.gpuId === undefined) : []
-  if (!options.feasibilityPolicy && (options.firstProbe ?? explored.length === 0) && !evidence.some(({ point }) => point.gpuId !== undefined) && options.warmStarts?.length) {
+  if (!options.feasibilityPolicy?.calibration && (options.firstProbe ?? explored.length === 0) && options.warmStarts?.length) {
     const legalHardware = new Map(pending.filter(point => point.gpuId !== undefined)
       .map(point => [candidateEncodingKey(point), point]))
     for (const seed of options.warmStarts) {
+      // Same-title settings are remeasured even if another family has cached
+      // scores. Cross-title warm starts do not bypass the hierarchical model.
+      if (!seed.sameSource && (options.feasibilityPolicy || evidence.some(({ point }) => point.gpuId !== undefined))) continue
       const point = legalHardware.get(seed.candidateKey)
       if (point && seed.probeWallMs <= Math.min(budget?.remainingMs ?? Infinity,
         budget?.candidateMs?.(point) ?? Infinity)) {
@@ -879,7 +884,12 @@ export async function nextOptimStreamProbeAsync(
       .sort((left, right) => left.quality - right.quality)
     return choose('objective-coverage', middleQuality(family))
   }
-  let reservingSoftware = reservedSoftware.length > 0
+  // Coverage is an acquisition restriction, not a bypass of the size model.
+  // Try a fresh encoder/device/depth lane before refining seeded lanes.
+  const unseeded = options.feasibilityPolicy && !reservedSoftware.length
+    ? pending.filter(point => point.gpuId !== undefined && !attemptsByDevice.has(candidateDepthLaneKey(point)) &&
+        !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
+  let restricted = reservedSoftware.length > 0 || unseeded.length > 0
   const feasibilityPolicy = options.feasibilityPolicy && {
     ...options.feasibilityPolicy, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
@@ -889,7 +899,7 @@ export async function nextOptimStreamProbeAsync(
   const objective = (choices: CandidateEncodingParameters[]) =>
     optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy)
-  let steps = objective(reservingSoftware ? reservedSoftware : pending)
+  let steps = objective(reservedSoftware.length ? reservedSoftware : unseeded.length ? unseeded : pending)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
     if (now >= deadline) return choose('objective-no-time-fit')
@@ -897,8 +907,8 @@ export async function nextOptimStreamProbeAsync(
       const model = step.value
       if (!model && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
         calibratedGap <= feasibilityPolicy.calibration.toleranceP5) return choose('objective-certified-gap')
-      if (!model && reservingSoftware) {
-        reservingSoftware = false
+      if (!model && restricted) {
+        restricted = false
         steps = objective(pending)
         continue
       }

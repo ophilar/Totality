@@ -221,3 +221,19 @@ it.each([0, 1])('preserves unqualified legacy observations during schema %i migr
   expect(reopened.pragma('user_version', { simple: true })).toBe(2)
   reopened.close()
 })
+
+it('reads same-title parameters across historical profiles without accepting obsolete scores as current evidence', async () => {
+  const old = await mkdtemp(path.join(os.tmpdir(), 'optimstream-old-profile-'))
+  const current = await mkdtemp(path.join(os.tmpdir(), 'optimstream-current-profile-'))
+  const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
+  const historic = createOptimStreamObservationStore(old)
+  await historic.upsert(identity, { ...observation, warmSource: source, candidate: { ...candidate, quality: 31.5 } })
+  const store = createOptimStreamObservationStore(current)
+  const suggestions = await store.readSameSourceWarmStarts(source.sourceSha256, 500, old)
+  const { candidateEncodingKey } = await import('@main/services/MeasuredOptimizationPolicy')
+  expect(suggestions).toEqual([{ candidateKey: candidateEncodingKey({ ...candidate, quality: 31.5 }),
+    probeWallMs: observation.probeWallMs, sameSource: true }])
+  expect(await store.read(identity)).toEqual([])
+  expect(await store.readSameSourceWarmStarts('e'.repeat(64), 500, old)).toEqual([])
+  expect(await store.readSameSourceWarmStarts(source.sourceSha256, 300, old)).toEqual([])
+})

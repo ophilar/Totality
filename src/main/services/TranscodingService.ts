@@ -2648,8 +2648,9 @@ export class TranscodingService {
       const observationStore = observationScope ? createOptimStreamObservationStore(app.getPath('userData')) : undefined
       // Exact pathless metrics are shared with CLI, but never replace the
       // review's verified sample artifacts or current playback evidence.
-      const warmStarts = !measuredCandidates.some(candidate => candidate.gpuId !== undefined) && !measurementComplete && warmSource && observationStore
-        ? await observationStore.readWarmStarts(warmSource, 'desktop-review') : []
+      const warmStarts = !measurementComplete && observationStore && maximumOutputBytesPerSecond > 0
+        ? await observationStore.readSameSourceWarmStarts(optimSourceIdentity.sha256, maximumOutputBytesPerSecond,
+          process.env.OPTIMSTREAM_PRIOR_USER_DATA_DIR) : []
       const transferHistory = warmSource && observationStore && !measurementComplete
         ? await observationStore.readTransferObservations(warmSource, 'desktop-review') : []
       const attemptLimit = options.measurementCandidateBudget

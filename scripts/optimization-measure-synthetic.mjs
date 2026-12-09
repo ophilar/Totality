@@ -793,8 +793,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         else measurementCache.reusedWithoutCompatibleTiming++
         measurementCache.reused++
       }
+      if (maximumOutputBytesPerSecond > 0) {
+        warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceIdentity.sha256,
+          maximumOutputBytesPerSecond, modules.priorUserDataDirectory)
+      }
       if (timingMode === 'isolated' && !measured.some(candidate => candidate.gpuId !== undefined) && warmSource) {
-        warmStarts = await modules.observationStore.readWarmStarts(warmSource)
+        warmStarts.push(...await modules.observationStore.readWarmStarts(warmSource))
       }
       if (warmSource) transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode)
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length })
