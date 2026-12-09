@@ -64,7 +64,43 @@ export function createOptimStreamPosteriorCache() {
 
 export type OptimStreamPosteriorCache = ReturnType<typeof createOptimStreamPosteriorCache>
 
-function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSeconds: number[], factor: PosteriorFactor) {
+/** Estimate a shared compression-axis mean slope from within-family contrasts.
+ * The one-sided ridge prior shrinks contrary slopes, but leaves their sign
+ * learnable. Cross-preset/device/control differences are not slope evidence.
+ */
+export function softCompressionSlope(
+  rows: readonly { family: string; compression: number; value: number }[],
+  direction: -1 | 1,
+): number {
+  const groups = new Map<string, { count: number; x: number; y: number; xx: number; xy: number }>()
+  for (const { family, compression: x, value: y } of rows) {
+    const group = groups.get(family) ?? { count: 0, x: 0, y: 0, xx: 0, xy: 0 }
+    group.count++; group.x += x; group.y += y; group.xx += x * x; group.xy += x * y
+    groups.set(family, group)
+  }
+  let xx = 0, xy = 0
+  for (const group of groups.values()) {
+    xx += group.xx - group.x ** 2 / group.count
+    xy += group.xy - group.x * group.y / group.count
+  }
+  if (xx <= Number.EPSILON) return 0
+  // Minimize within-family squared error plus (wrong-direction slope)_+².
+  // Normalize the axis first, so this unit ridge has a consistent meaning.
+  return xy / (xx + (direction * xy < 0 ? 1 : 0))
+}
+
+/** The local likelihood remains nonzero on either side of a measured point.
+ * Directional support favors the expected size trend but is a soft prior. */
+export function compressionEvidenceWeights(delta: number, fits: boolean, categoricalDistance: number) {
+  const contrary = fits ? Math.min(0, delta) : Math.max(0, delta)
+  return {
+    directional: Math.exp(-2 * categoricalDistance - 0.5 * (contrary / 0.1) ** 2),
+    local: Math.exp(-2 * categoricalDistance - 0.5 * (delta / 0.1) ** 2),
+  }
+}
+
+function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSeconds: number[], factor: PosteriorFactor,
+  trendDirections?: readonly (-1 | 1)[]) {
   // The kernel depends only on coordinates. Reuse the unchanged prefix of
   // its Cholesky factor; changed normalization or reordered evidence invalidates
   // the affected suffix. A single appended observation costs O(n²), not O(n³).
@@ -96,10 +132,17 @@ function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSecond
     }
     return w
   }
-  const channels = observations.map(values => {
+  const numericMean = x.reduce((sum, row) => sum + row.numeric, 0) / x.length
+  const channels = observations.map((values, channel) => {
     const mean = values.reduce((a, b) => a + b, 0) / values.length
-    const sd = Math.sqrt(values.reduce((v, y) => v + (y - mean) ** 2, 0) / Math.max(1, values.length - 1))
-    return { mean, scale: sd || 1 / Math.sqrt(12), white: whiten(values.map(y => y - mean)) }
+    const direction = trendDirections?.[channel]
+    const slope = direction === undefined ? 0 : softCompressionSlope(x.map((row, i) => ({
+      family: JSON.stringify([...row.categorical, [...row.controls].sort()]),
+      compression: row.numeric, value: values[i],
+    })), direction)
+    const residual = values.map((y, i) => y - mean - slope * (x[i].numeric - numericMean))
+    const sd = Math.sqrt(residual.reduce((v, y) => v + y ** 2, 0) / Math.max(1, values.length - 1))
+    return { mean, slope, scale: sd || 1 / Math.sqrt(12), white: whiten(residual) }
   })
   const logMean = logProbeSeconds.reduce((a, b) => a + b, 0) / logProbeSeconds.length
   const logScale = Math.sqrt(logProbeSeconds.reduce((sum, value) => sum + (value - logMean) ** 2, 0) /
@@ -117,7 +160,7 @@ function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSecond
     // recorded timings are equal. One slow probe cannot rule out other encoders.
     const sd = Math.sqrt(dot(weights, logProbeSeconds.map(value => (value - mean) ** 2)) +
       (latentSd * logScale) ** 2)
-    return [...channels.map(channel => ({ mean: channel.mean + dot(w, channel.white), sd: latentSd * channel.scale })), { mean, sd }]
+    return [...channels.map(channel => ({ mean: channel.mean + channel.slope * (point.numeric - numericMean) + dot(w, channel.white), sd: latentSd * channel.scale })), { mean, sd }]
   }
 }
 
@@ -242,16 +285,16 @@ export function* optimStreamObjectiveSteps(
     return { mean, sd: Math.sqrt(variance) }
   }
   const directionalEvidence = (point: Coordinate) => {
-    let positive = 0, negative = 0, liveMass = 0
+    let directionalPositive = 0, directionalNegative = 0, localPositive = 0, localNegative = 0, liveMass = 0
     const rates: Array<{ value: number; weight: number }> = [], qualities: typeof rates = [], times: typeof rates = []
     for (const row of familyEvidence.get(laneKey(point)) ?? []) {
       const delta = point.numeric - row.coordinate.numeric
       const categoricalDistance = Math.max(0, squaredDistance(point, row.coordinate) - delta ** 2)
-      const contrary = row.fits ? Math.min(0, delta) : Math.max(0, delta)
-      const w = row.weight * Math.exp(-2 * categoricalDistance - 0.5 * (contrary / 0.1) ** 2)
-      if (row.fits) positive += w
-      else negative += w
-      const local = row.weight * Math.exp(-2 * categoricalDistance - 0.5 * (delta / 0.1) ** 2)
+      const weights = compressionEvidenceWeights(delta, row.fits, categoricalDistance)
+      const w = row.weight * weights.directional
+      const local = row.weight * weights.local
+      if (row.fits) { directionalPositive += w; localPositive += local }
+      else { directionalNegative += w; localNegative += local }
       if (!row.history) { liveMass += local; continue }
       if (row.history.censored) continue
       rates.push({ value: 1 - row.history.rateRatio, weight: local })
@@ -263,6 +306,12 @@ export function* optimStreamObjectiveSteps(
         times.push({ value: Math.log(row.history.probeSecondsPerSampleSecond), weight: local })
       }
     }
+    // A purely directional kernel would force the entire probability curve
+    // to be monotone even when local measurements contradict that rule.
+    // Shrink its extra extrapolation as local live evidence accumulates.
+    const directionalStrength = 1 / (1 + liveMass)
+    const positive = localPositive + directionalStrength * (directionalPositive - localPositive)
+    const negative = localNegative + directionalStrength * (directionalNegative - localNegative)
     return { probability: (1 + positive) / (2 + positive + negative), liveMass,
       size: priorMoments(rates, 1 / Math.sqrt(12)), quality: priorMoments(qualities, 1 / Math.sqrt(12)),
       time: priorMoments(times, 1) }
@@ -315,9 +364,11 @@ export function* optimStreamObjectiveSteps(
   // Size and time retain all compatible measurements even if an oversized row
   // lacks a comparable structural quality score.
   const predict = yield* fitPosterior(trainingCoordinates, jointQuality ? [quality, savings] : [savings],
-    timed.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.full)
+    timed.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.full,
+    safeSearch ? (jointQuality ? [-1, 1] : [1]) : undefined)
   const predictQuality = jointQuality ? undefined : yield* fitPosterior(qualityRows.map(row => coordinate(row.point)),
-    [quality], qualityRows.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.quality)
+    [quality], qualityRows.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.quality,
+    safeSearch ? [-1] : undefined)
   // Cached measurements without comparable timing still establish quality
   // incumbents; timing affects training, not the measured improvement target.
   const incumbent = measured.reduce((best, { point, rankingP5 }) => {

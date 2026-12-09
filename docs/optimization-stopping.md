@@ -187,3 +187,7 @@ A prefix whose bytes already exceed the full sampled size ceiling is a proven in
 ### Search 50 — feasibility-first transfer
 
 Default CLI and desktop acquisition screen predicted oversized points, use nominal one-sided Gaussian size bounds, and rank quality improvement within the screened region. Cross-title observations come from the existing SQLite store. See the [mathematical specification](optimstream-mathematical-model.html) for equations, assumptions, stopping semantics and verification requirements.
+
+### Search 51 — sign-checked soft compression trends
+
+Higher native CQ/CRF/ICQ/CQP means stronger compression, so expected rate and fidelity slopes are negative and savings slope positive. The shared GP now fits channel-specific linear mean trends from within-family contrasts with a one-sided ridge penalty for contrary slopes; residual GP fitting remains authoritative and contradictory slopes remain possible. Local likelihood weights attenuate the directional feasibility extrapolation as live support grows. The prior is not a hard monotonicity assumption. See the MathJax specification for the sign conventions and equations. CI and held-out calibration are separate verification levels.
