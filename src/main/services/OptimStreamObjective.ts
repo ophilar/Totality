@@ -1,4 +1,5 @@
-import { binaryDecisionEntropy, gaussianNoveltyUpper, type GaussianInterval } from '@fluxcommon/optimization'
+import { normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, binaryDecisionEntropy, gaussianNoveltyUpper, type GaussianInterval } from '@fluxcommon/optimization'
+export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
@@ -107,12 +108,15 @@ function dot(a: number[], b: number[]): number {
   return a.reduce((sum, x, i) => sum + x * b[i], 0)
 }
 
-type PosteriorFactor = { coordinates: Coordinate[]; lower: number[][] }
+type PosteriorFactor = CovarianceFactor<Coordinate>
 
 export function createOptimStreamPosteriorCache() {
+  const factor = () => createCovarianceFactor<Coordinate>(
+    (a, b) => Math.exp(-squaredDistance(a, b) / 2), (a, b) => squaredDistance(a, b) === 0, 1e-6,
+  )
   return {
-    full: { coordinates: [], lower: [] } as PosteriorFactor,
-    quality: { coordinates: [], lower: [] } as PosteriorFactor,
+    full: factor(),
+    quality: factor(),
     transferKernels: new Map<string, { shared: number; bandwidth: number }>(),
     hierarchical: new Map<string, { signature: string; predictions: Map<string, HierarchicalChannels> }>(),
   }
@@ -128,55 +132,13 @@ export function softCompressionSlope(
   rows: readonly { family: string; compression: number; value: number }[],
   direction: -1 | 1,
 ): number {
-  const groups = new Map<string, { count: number; x: number; y: number; xx: number; xy: number }>()
-  for (const { family, compression: x, value: y } of rows) {
-    const group = groups.get(family) ?? { count: 0, x: 0, y: 0, xx: 0, xy: 0 }
-    group.count++; group.x += x; group.y += y; group.xx += x * x; group.xy += x * y
-    groups.set(family, group)
-  }
-  let xx = 0, xy = 0
-  for (const group of groups.values()) {
-    xx += group.xx - group.x ** 2 / group.count
-    xy += group.xy - group.x * group.y / group.count
-  }
-  if (xx <= Number.EPSILON) return 0
-  // Minimize within-family squared error plus (wrong-direction slope)_+².
-  // Normalize the axis first, so this unit ridge has a consistent meaning.
-  return xy / (xx + (direction * xy < 0 ? 1 : 0))
+  return softWithinGroupSlope(rows.map(row => ({ family: row.family, coordinate: row.compression, value: row.value })), direction, 1)
 }
 
 function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSeconds: number[], factor: PosteriorFactor) {
-  // The kernel depends only on coordinates. Reuse the unchanged prefix of
-  // its Cholesky factor; changed normalization or reordered evidence invalidates
-  // the affected suffix. A single appended observation costs O(n²), not O(n³).
   const kernel = (a: Coordinate, b: Coordinate) => Math.exp(-squaredDistance(a, b) / 2)
-  let prefix = 0
-  while (prefix < x.length && prefix < factor.coordinates.length &&
-    squaredDistance(x[prefix], factor.coordinates[prefix]) === 0) prefix++
-  factor.coordinates.length = prefix
-  const l = factor.lower
-  l.length = prefix
-  for (let i = prefix; i < x.length; i++) {
-    const row: number[] = []
-    for (let j = 0; j <= i; j++) {
-      let v = kernel(x[i], x[j])
-      for (let k = 0; k < j; k++) v -= row[k] * (i === j ? row[k] : l[j][k])
-      row[j] = i === j ? Math.sqrt(v + 1e-6) : v / l[j][j]
-      yield
-    }
-    // Only complete rows enter the cache, including after cancellation.
-    l.push(row)
-    factor.coordinates.push(x[i])
-  }
-  function whiten(y: number[]): number[] {
-    const w: number[] = []
-    for (let i = 0; i < y.length; i++) {
-      let v = y[i]
-      for (let j = 0; j < i; j++) v -= l[i][j] * w[j]
-      w.push(v / l[i][i])
-    }
-    return w
-  }
+  yield* factor.update(x)
+  const whiten = factor.whiten
   const channels = observations.map(values => {
     const mean = values.reduce((a, b) => a + b, 0) / values.length
     const sd = Math.sqrt(values.reduce((v, y) => v + (y - mean) ** 2, 0) / Math.max(1, values.length - 1))
@@ -202,79 +164,12 @@ function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSecond
   }
 }
 
-function normalCdf(x: number): number {
-  // A&S 26.2.17; error below 7.5e-8.
-  const t = 1 / (1 + 0.2316419 * Math.abs(x))
-  const tail = normalPdf(x) * t * (0.319381530 + t * (-0.356563782 +
-    t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
-  return x < 0 ? tail : 1 - tail
-}
-
-function normalPdf(x: number): number {
-  return Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI)
-}
-
-function improvementAt(threshold: number, mean: number, sd: number): number {
-  if (sd < Number.EPSILON) return Math.max(0, mean - threshold)
-  const z = (mean - threshold) / sd
-  return Math.max(0, sd * normalPdf(z) + (mean - threshold) * normalCdf(z))
-}
-
-// Exact expected improvement in quality, clipped at the metric maximum.
 export function boundedQualityImprovement(incumbent: number, mean: number, sd: number): number {
-  return Math.max(0, improvementAt(incumbent, mean, sd) - improvementAt(1, mean, sd))
-}
-
-/** Log-normal CDF, including the far tail where ordinary CDF underflows. */
-export function logNormalCdf(z: number): number {
-  if (z === Infinity) return 0
-  if (z === -Infinity) return -Infinity
-  if (z > 0) return Math.log1p(-Math.exp(logNormalCdf(-z)))
-  if (z >= -4) return Math.log(normalCdf(z))
-  // Laplace continued fraction for the Gaussian Mills ratio.
-  const a = -z
-  let tail = 0
-  for (let i = 64; i >= 1; i--) tail = i / (a + tail)
-  return -z * z / 2 - Math.log(2 * Math.PI) / 2 - Math.log(a + tail)
-}
-
-function logDifference(a: number, b: number): number {
-  return a > b ? a + Math.log(-Math.expm1(b - a)) : -Infinity
-}
-
-function logImprovementAt(threshold: number, mean: number, sd: number): number {
-  if (sd < Number.EPSILON) return Math.log(Math.max(0, mean - threshold))
-  const z = (mean - threshold) / sd
-  const logDensity = -z * z / 2 - Math.log(2 * Math.PI) / 2
-  if (z >= 0) return Math.log(sd) + Math.log(normalPdf(z) + z * normalCdf(z))
-  if (z < -1e4) return Math.log(sd) + logDensity - 2 * Math.log(-z)
-  return Math.log(sd) + logDifference(logDensity, Math.log(-z) + logNormalCdf(z))
+  return boundedExpectedImprovement(incumbent, mean, sd, 1)
 }
 
 export function logBoundedQualityImprovement(incumbent: number, mean: number, sd: number): number {
-  if (incumbent >= 1) return -Infinity
-  if (sd < Number.EPSILON) return Math.log(Math.max(0, Math.min(1, mean) - incumbent))
-  const a = logImprovementAt(incumbent, mean, sd), b = logImprovementAt(1, mean, sd)
-  const difference = logDifference(a, b)
-  // When the two integrals are indistinguishable to floating point, the
-  // integral over their vanishing interval is width times survival.
-  return Number.isFinite(difference) ? difference :
-    Math.log(1 - incumbent) + logNormalCdf((mean - (incumbent + 1) / 2) / sd)
-}
-
-/** Moments of a Gaussian conditioned on an actual lower-bound event.
- * The receipt is a likelihood P(Y >= bound), never an exact target. */
-export function lowerBoundGaussianUpdate(mean: number, variance: number, bound: number) {
-  const sd = Math.sqrt(variance)
-  const a = (bound - mean) / sd
-  const logLikelihood = logNormalCdf(-a)
-  // Asymptotic Mills ratio avoids catastrophic subtraction in the far tail.
-  const inverseMills = a > 12 ? a + 1 / a - 2 / a ** 3 + 10 / a ** 5 :
-    Math.exp(-a * a / 2 - Math.log(2 * Math.PI) / 2 - logLikelihood)
-  const reduction = a > 12 ? 1 - 1 / a ** 2 + 6 / a ** 4 :
-    Math.max(0, Math.min(1, inverseMills * (inverseMills - a)))
-  return { logLikelihood, inverseMills, reduction,
-    mean: mean + sd * inverseMills, variance: variance * (1 - reduction) }
+  return logBoundedExpectedImprovement(incumbent, mean, sd, 1)
 }
 
 type SourceCoordinate = { coordinate: Coordinate; source: string; logCapRatio: number }
@@ -310,40 +205,7 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
   const variance = exact.reduce((sum, row) => sum + (row.value - meanAt(row)) ** 2, 0) / Math.max(1, exact.length - 1)
   const scale = variance > Number.EPSILON ? Math.sqrt(variance) : channel === 'quality' || channel === 'mean' ? 1 / Math.sqrt(12) : 1
   const covariance = (a: SourceCoordinate, b: SourceCoordinate) => scale ** 2 * hierarchicalCovariance(a, b, parameters)
-  const accepted: HierarchicalRow[] = [], factor: number[][] = [], innovations: number[] = []
-  const whiten = (point: SourceCoordinate) => {
-    const result: number[] = []
-    for (let i = 0; i < accepted.length; i++) {
-      let value = covariance(point, accepted[i])
-      for (let j = 0; j < i; j++) value -= factor[i][j] * result[j]
-      result.push(value / factor[i][i])
-    }
-    return result
-  }
-  let logLikelihood = 0
-  for (const row of rows) {
-    yield
-    const w = whiten(row)
-    const mu = meanAt(row) + dot(w, innovations)
-    const v = Math.max(scale ** 2 * 1e-6, covariance(row, row) - dot(w, w) + scale ** 2 * 1e-6)
-    let diagonal = Math.sqrt(v), innovation: number
-    if (row.censored) {
-      const event = lowerBoundGaussianUpdate(mu, v, row.value)
-      logLikelihood += event.logLikelihood
-      if (!(event.reduction > Number.EPSILON)) continue
-      diagonal /= Math.sqrt(event.reduction)
-      innovation = event.inverseMills / Math.sqrt(event.reduction)
-    } else {
-      innovation = (row.value - mu) / diagonal
-      logLikelihood += -0.5 * (Math.log(2 * Math.PI * v) + innovation ** 2)
-    }
-    factor.push([...w, diagonal]); innovations.push(innovation); accepted.push(row)
-  }
-  return { logLikelihood, predict(point: SourceCoordinate): Gaussian {
-    const w = whiten(point)
-    return { mean: meanAt(point) + dot(w, innovations),
-      sd: Math.sqrt(Math.max(0, covariance(point, point) - dot(w, w))) }
-  } }
+  return yield* fitCensoredGaussianSteps<SourceCoordinate>(rows, meanAt, covariance, scale ** 2 * 1e-6)
 }
 
 function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time',
@@ -566,16 +428,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const corner = optimisticParetoPoint(forecast, 0)
     const gap = hasIncumbent && corner ? paretoCoverGap(measuredFrontier, corner) : 0
     const probeSeconds = logSeconds === undefined ? meanMeasuredSeconds : seconds
-    const logGain = hasIncumbent && gap > 0
-      ? logP + logFinish + Math.log(gap) - (probeSeconds === undefined ? 0 : Math.log(probeSeconds))
-      : -Infinity
+    const logGain = logCostAwareImprovement(hasIncumbent ? gap : 0, logP, logFinish, probeSeconds)
     const discovery = !hasIncumbent
     const probability = logP + logFinish
-    const better = logGain > bestGain || logGain === bestGain && (estimatedRate < bestRate ||
-      estimatedRate === bestRate && (seconds < bestSeconds || seconds === bestSeconds && x.coordinate.numeric > bestCompression))
-    const preferable = discovery
-      ? tier > bestTier || tier === bestTier && (probability > bestProbability || probability === bestProbability && better)
-      : logGain > bestGain || logGain === bestGain && (tier > bestTier || tier === bestTier && better)
+    const preferable = prefersAcquisition(
+      { tier, logProbability: probability, logGain, burden: estimatedRate, seconds, preference: x.coordinate.numeric },
+      { tier: bestTier, logProbability: bestProbability, logGain: bestGain, burden: bestRate, seconds: bestSeconds, preference: bestCompression },
+      discovery,
+    )
     if (!preferable) continue
     bestTier = tier; bestProbability = probability; bestGain = logGain; bestRate = estimatedRate
     bestSeconds = seconds; bestCompression = x.coordinate.numeric
@@ -961,7 +821,7 @@ export function* optimStreamObjectiveSteps(
     if (!(finish > 0)) continue
     const sizeEvidence = sizeEvidenceWeight(point)
     const gain = finish * feasible * sizeEvidence * boundedQualityImprovement(incumbent, q.mean, q.sd) / seconds
-    const sizeGain = finish * sizeEvidence * (improvementAt(0, size.mean, size.sd) - improvementAt(1, size.mean, size.sd))
+    const sizeGain = finish * sizeEvidence * boundedExpectedImprovement(0, size.mean, size.sd, 1)
     const betterQuality = gain > bestGain || gain === bestGain &&
       (sizeGain > bestSavings || sizeGain === bestSavings &&
         (seconds < bestCost || seconds === bestCost && best !== undefined && gap(point) > gap(best)))
