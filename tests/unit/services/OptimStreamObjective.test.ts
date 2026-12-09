@@ -13,6 +13,19 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('learns from oversized prefixes without inventing quality or exact rate scores', () => {
+    const good = point('a', 32), bad = point('a', 8), next = point('a', 9)
+    const domain = [good, bad, next]
+    const observations = [{ point: measured(good, { vmafP5: 94, outputBytes: 62 }), probeMs: 1000 }]
+    const bounds = [{ ...bad, prefixOutputBytes: 150, plannedSampleDurationSeconds: 1 }]
+    const baseline = solveOptimStreamProbe(domain, [next], [good, bad], observations, 100, undefined, false)!
+    const corrected = solveOptimStreamProbe(domain, [next], [good, bad], observations, 100, undefined, false, undefined, bounds)!
+    expect(corrected.prediction).toEqual(baseline.prediction)
+    expect(corrected.gainPerSecond).toBeLessThan(baseline.gainPerSecond!)
+    const inconclusive = [{ ...bad, prefixOutputBytes: 90, plannedSampleDurationSeconds: 1 }]
+    expect(solveOptimStreamProbe(domain, [next], [good, bad], observations, 100, undefined, false, undefined, inconclusive)).toEqual(baseline)
+  })
+
   it('reuses completed Cholesky rows while preserving cold-fit decisions and invalidating changed coordinates', () => {
     const a = point('a', 10), b = point('a', 20), c = point('a', 30), d = point('b', 40)
     const catalogue = [a, b, c, d]

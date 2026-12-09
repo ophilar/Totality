@@ -1,7 +1,7 @@
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache } from './OptimStreamObjective'
+import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
@@ -24,7 +24,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 48
+export const OPTIMIZATION_SEARCH_VERSION = 49
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -761,6 +761,7 @@ export type OptimStreamProbeOptions = {
   maximumOutputBytesPerSecond?: number
   probeWallMs?: ReadonlyMap<string, number>
   posteriorCache?: OptimStreamPosteriorCache
+  sizeLowerBounds?: readonly OptimStreamSizeLowerBound[]
   warmStarts?: readonly { candidateKey: string; probeWallMs: number }[]
   timeBudget?: OptimStreamTimeBudget
   onDecision?: (decision: OptimStreamProbeDecision) => void
@@ -829,6 +830,8 @@ export async function nextOptimStreamProbeAsync(
     return { point, probeMs: options.probeWallMs?.get(candidateEncodingKey(point)),
       rankingP5: score && score.plan === structuralPlan ? score.worstSceneP5 : undefined }
   })
+  const activeKeys = new Set(explored.map(candidateEncodingKey))
+  const sizeLowerBounds = options.sizeLowerBounds?.filter(row => activeKeys.has(candidateEncodingKey(row)))
   const budget = options.timeBudget && { ...options.timeBudget, remainingMs: Math.max(0, deadline - performance.now()) }
   // Every verified hardware encoder/GPU family gets one real probe before
   // objective refinement can spend the budget inside an already-seeded family.
@@ -872,7 +875,7 @@ export async function nextOptimStreamProbeAsync(
   let reservingSoftware = reservedSoftware.length > 0
   const objective = (choices: CandidateEncodingParameters[]) =>
     optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
-      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache)
+      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache, sizeLowerBounds)
   let steps = objective(reservingSoftware ? reservedSoftware : pending)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()

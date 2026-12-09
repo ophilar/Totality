@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { createOptimStreamPosteriorCache } from './OptimStreamObjective'
+import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound } from './OptimStreamObjective'
 import { runMeasuredSearchRounds } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
 import { optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
@@ -74,6 +74,7 @@ export interface OptimizationEngineRun {
   enforceBudget: boolean
   maximumCandidates?: number
   probeWallMs: ReadonlyMap<string, number>
+  sizeLowerBounds?: readonly OptimStreamSizeLowerBound[]
   warmStarts?: OptimStreamProbeOptions['warmStarts']
   onDecision?: OptimStreamProbeOptions['onDecision']
   onOrderedChoice?: (point: CandidateEncodingParameters | undefined) => void
@@ -156,7 +157,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
               firstProbe: admission.firstProbe,
               reserveSoftwareProbe: maximumCandidates !== undefined &&
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
-              probeWallMs, warmStarts, onDecision: options.onDecision,
+              probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, onDecision: options.onDecision,
             },
           }, explicitFirstProbe)
         },

@@ -816,7 +816,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       catalogue, measurements: measured, attempted, admission: probeAdmission,
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
       signal: searchSignal, ordered: Boolean(capture), enforceBudget: searchBudgetMs !== undefined,
-      explicitFirstProbe, probeWallMs: probeWallMsByCandidate, warmStarts,
+      explicitFirstProbe, probeWallMs: probeWallMsByCandidate, sizeLowerBounds: sampledSavingsRejections, warmStarts,
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onExplicitFirstProbe: point => trace?.('search-choice', { reason: 'explicit-first-probe', point, attempted: 0, remainingMs: Math.max(0, deadline - performance.now()) }),
       onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, deadline - performance.now()) }),
@@ -828,7 +828,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           let probeStarted = performance.now()
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
-            maximumSampleRate: !capture && !approvalUnavailable ? maximumOutputBytesPerSecond : undefined,
+            maximumSampleRate: !capture ? maximumOutputBytesPerSecond : undefined,
             onSourcePrepared: async () => { probeStarted = performance.now() },
           })
           const probeWallMs = performance.now() - probeStarted
@@ -1027,7 +1027,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs: searchBudgetMs ?? null, probeFailures, measurementCache,
       ...(capture ? {} : { solverKind: search.solverKind }),
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
-      sampledSavingsPruning: !capture && !approvalUnavailable && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
+      sampledSavingsPruning: !capture && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {
         total: catalogue.length, attempted: attempted.size, resolved: resolvedCount,
         unscoredCount: catalogue.length - resolvedCount,
