@@ -1,5 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
-import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound } from './OptimStreamObjective'
+import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
 import { optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
@@ -99,7 +99,8 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
   let optimalityGapTolerance: number | undefined
   let dispatchEstimateMs: number | undefined
   let lastPrediction: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['prediction']
-  let observedResidual = 0, observedForecasts = 0
+  let observedForecasts = 0
+  const observedResiduals: OptimStreamForecastResiduals = { logRate: 0, p5: 0, mean: 0, logCambi: 0 }
   const dispatchDeferred = new Set<string>()
   const unsupportedKeys = new Set<string>()
   const unresolvedReasons = new Map<string, string>()
@@ -134,7 +135,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           posteriorCache,
           feasibilityPolicy: context.probeOptions?.feasibilityPolicy?.economics ? {
             ...context.probeOptions.feasibilityPolicy,
-            economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResidual, observedForecasts },
+            economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts },
           } : context.probeOptions?.feasibilityPolicy,
           timeBudget: Number.isFinite(deadline) || budget ? {
             ...budget, remainingMs: Math.max(0, Math.min(remainingMs, budget?.remainingMs ?? Infinity)),
@@ -216,8 +217,8 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
             if (point === explicitFirstProbe) throw new Error('Explicit first probe failed live encoder admission')
             const reason = admission.unsupportedReason(point)
             if (reason && !ordered && !calibrated) {
-              // Same exact device/preset/depth/control family only; the
-              // explicit feature rejection does not depend on CQ.
+              // The admission authority scopes explicit negative feature
+              // evidence to matching encoder/device and requested feature.
               for (const coordinate of catalogue) if (admission.unsupportedReason(coordinate))
                 unsupportedKeys.add(candidateEncodingKey(coordinate))
             } else unresolvedReasons.set(candidateEncodingKey(point), 'encoder-admission-unverified')
@@ -237,11 +238,14 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
               !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)
             if (actual && actual.outputBytes > 0 && actual.sampledDurationSeconds > 0 && Number.isFinite(actual.vmafP5)) {
               observedForecasts++
-              observedResidual = Math.max(observedResidual, Math.log(prediction.sizeLowerBytesPerSecond /
-                (actual.outputBytes / actual.sampledDurationSeconds)), actual.vmafP5 / 100 - prediction.qualityUpper,
-                prediction.meanUpper === undefined ? 0 : actual.vmafMean / 100 - prediction.meanUpper,
-                prediction.cambiLower === undefined || !Number.isFinite(actual.cambiMean) || actual.cambiMean < 0 ? 0
-                  : Math.log1p(prediction.cambiLower) - Math.log1p(actual.cambiMean))
+              observedResiduals.logRate = Math.max(observedResiduals.logRate, Math.log(prediction.sizeLowerBytesPerSecond /
+                (actual.outputBytes / actual.sampledDurationSeconds)))
+              observedResiduals.p5 = Math.max(observedResiduals.p5, actual.vmafP5 / 100 - prediction.qualityUpper)
+              if (prediction.meanUpper !== undefined && Number.isFinite(actual.vmafMean))
+                observedResiduals.mean = Math.max(observedResiduals.mean, actual.vmafMean / 100 - prediction.meanUpper)
+              if (prediction.cambiLower !== undefined && Number.isFinite(actual.cambiMean) && actual.cambiMean >= 0)
+                observedResiduals.logCambi = Math.max(observedResiduals.logCambi,
+                  Math.log1p(prediction.cambiLower) - Math.log1p(actual.cambiMean))
             }
           }
           return true

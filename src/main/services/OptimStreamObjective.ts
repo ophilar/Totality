@@ -31,12 +31,13 @@ export type OptimStreamAdaptiveForecast = {
   qualityUpper: number
 }
 export type OptimStreamAdaptiveCalibration = { residual: number; toleranceParetoPercent: number }
+export type OptimStreamForecastResiduals = { logRate: number; p5: number; mean: number; logCambi: number }
 export type OptimStreamEconomicSearch = {
   sourceDurationSeconds: number
   /** Explicit valuation overrides measured opportunity cost. */
   bytesPerComputeSecond?: number
   /** Empirical, prequential forecast errors learned during this ordinary run. */
-  observedResidual?: number
+  observedResiduals?: OptimStreamForecastResiduals
   observedForecasts?: number
 }
 export type OptimStreamEconomicAssessment = {
@@ -46,10 +47,15 @@ export type OptimStreamEconomicAssessment = {
   bytesPerComputeSecond?: number
   valuationBasis?: 'configured' | 'observed-opportunity-cost'
   observedForecasts?: number
-  observedResidual?: number
+  observedResiduals?: OptimStreamForecastResiduals
   optimisticAdditionalBytes?: number
   minimumEstimatedProbeCostBytes?: number
   maximumQualityUpper?: number
+  qualityBlockingCount?: number
+  maximumQualityCoordinate?: CandidateEncodingParameters
+  maximumQualityForecast?: { nominalUpper: number; mean?: number; sd?: number; residual: number }
+  qualityBlockingCoordinate?: CandidateEncodingParameters
+  qualityBlockingBounds?: { p5: number; mean: number; cambi: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
@@ -453,13 +459,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
     const cambiLower = banding && Math.max(0, banding.mean - z * banding.sd)
     if (policy.economics) {
-      const residual = policy.economics.observedResidual ?? 0
+      const residuals = policy.economics.observedResiduals
       economicForecasts.push({ ...forecast,
-        logRateLower: forecast.logRateLower - residual,
-        logRateUpper: forecast.logRateUpper + residual,
-        qualityUpper: Math.min(1, forecast.qualityUpper + residual),
-        meanUpper: meanUpper === undefined ? undefined : Math.min(1, meanUpper + residual),
-        cambiLower: cambiLower === undefined ? undefined : Math.max(0, Math.expm1(cambiLower - residual)),
+        logRateLower: forecast.logRateLower - (residuals?.logRate ?? 0),
+        logRateUpper: forecast.logRateUpper + (residuals?.logRate ?? 0),
+        qualityUpper: Math.min(1, forecast.qualityUpper + (residuals?.p5 ?? 0)),
+        meanUpper: meanUpper === undefined ? undefined : Math.min(1, meanUpper + (residuals?.mean ?? 0)),
+        cambiLower: cambiLower === undefined ? undefined : Math.max(0, Math.expm1(cambiLower - (residuals?.logCambi ?? 0))),
+        nominalQuality: { nominalUpper: forecast.qualityUpper, mean: q?.mean, sd: q?.sd, residual: residuals?.p5 ?? 0 },
         probeSeconds: cost && sampleSeconds ? Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds : undefined })
     }
     if (!candidateKeys.has(candidateEncodingKey(candidate))) continue
@@ -545,7 +552,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   return best ?? fallback
 }
 
-type EconomicForecast = OptimStreamAdaptiveForecast & { probeSeconds?: number; meanUpper?: number; cambiLower?: number }
+type EconomicForecast = OptimStreamAdaptiveForecast & { probeSeconds?: number; meanUpper?: number; cambiLower?: number;
+  nominalQuality?: OptimStreamEconomicAssessment['maximumQualityForecast'] }
 
 /** Model-based economic abstention, not a confidence certificate.
  * Value additional storage at equal or better sampled P5. Give hypothetical
@@ -584,7 +592,7 @@ export function assessEconomicSearch(measured: readonly MeasuredCandidate[],
   const value = economics.bytesPerComputeSecond ?? observedComputeOpportunity(measured, history, cap)
   const meta = { bytesPerComputeSecond: value,
     valuationBasis: economics.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' as const : 'configured' as const,
-    observedForecasts: economics.observedForecasts, observedResidual: economics.observedResidual }
+    observedForecasts: economics.observedForecasts, observedResiduals: economics.observedResiduals }
   if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(duration) && duration > 0) || !forecasts.length)
     return { ...meta, status: 'insufficient-evidence' }
   if (value === undefined || !Number.isFinite(value) || value <= 0) return { ...meta, status: 'unknown-valuation' }
@@ -603,13 +611,21 @@ export function assessEconomicSearch(measured: readonly MeasuredCandidate[],
   if (!evidence.length) return { ...meta, status: 'insufficient-evidence' }
   const highestQuality = Math.max(...evidence.map(row => row.quality))
   let optimisticAdditionalBytes = 0, minimumEstimatedProbeCostBytes = Infinity, maximumQualityUpper = 0
-  let qualityPossible = false, unknownCost = false
+  let qualityPossible = false, unknownCost = false, qualityBlockingCount = 0
+  let maximumQualityCoordinate: CandidateEncodingParameters | undefined
+  let maximumQualityForecast: OptimStreamEconomicAssessment['maximumQualityForecast']
+  let qualityBlockingCoordinate: CandidateEncodingParameters | undefined
+  let qualityBlockingBounds: OptimStreamEconomicAssessment['qualityBlockingBounds']
   for (const row of forecasts) {
     if (![row.logRateLower, row.logRateUpper, row.qualityUpper].every(Number.isFinite) ||
         row.logRateLower > row.logRateUpper || row.qualityUpper < 0 || row.qualityUpper > 1)
       return { ...meta, status: 'incomplete-evidence' }
     if (row.logRateLower > 0) continue
-    maximumQualityUpper = Math.max(maximumQualityUpper, row.qualityUpper)
+    if (!maximumQualityCoordinate || row.qualityUpper > maximumQualityUpper) {
+      maximumQualityUpper = row.qualityUpper
+      maximumQualityCoordinate = row.point
+      maximumQualityForecast = row.nominalQuality
+    }
     if (row.qualityUpper > highestQuality) qualityPossible = true
     if (row.probeSeconds === undefined || !Number.isFinite(row.probeSeconds) || row.probeSeconds <= 0) unknownCost = true
     else minimumEstimatedProbeCostBytes = Math.min(minimumEstimatedProbeCostBytes, value * row.probeSeconds)
@@ -621,12 +637,20 @@ export function assessEconomicSearch(measured: readonly MeasuredCandidate[],
       return { ...meta, status: 'incomplete-evidence' }
     const comparable = evidence.filter(point => point.quality >= row.qualityUpper &&
       point.mean >= row.meanUpper! && point.cambi <= row.cambiLower!)
-    if (!comparable.length) qualityPossible = true
+    if (!comparable.length) {
+      qualityPossible = true
+      qualityBlockingCount++
+      if (!qualityBlockingBounds || row.qualityUpper > qualityBlockingBounds.p5) {
+        qualityBlockingCoordinate = row.point
+        qualityBlockingBounds = { p5: row.qualityUpper, mean: row.meanUpper, cambi: row.cambiLower }
+      }
+    }
     const incumbent = Math.max(0, ...comparable.map(point => point.net))
     optimisticAdditionalBytes = Math.max(optimisticAdditionalBytes,
       duration * cap * (1 - Math.exp(row.logRateLower)) - incumbent)
   }
-  const details = { ...meta, optimisticAdditionalBytes, maximumQualityUpper,
+  const details = { ...meta, optimisticAdditionalBytes, maximumQualityUpper, maximumQualityCoordinate, maximumQualityForecast,
+    qualityBlockingCount, qualityBlockingCoordinate, qualityBlockingBounds,
     minimumEstimatedProbeCostBytes: Number.isFinite(minimumEstimatedProbeCostBytes) ? minimumEstimatedProbeCostBytes : undefined }
   if (qualityPossible) return { ...details, status: 'quality-improvement-possible' }
   if (unknownCost) return { ...details, status: 'unknown-probe-cost' }
