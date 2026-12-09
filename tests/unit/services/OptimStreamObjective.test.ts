@@ -91,6 +91,19 @@ describe('objective-driven OptimStream proposals', () => {
     expect(assessment.mock.calls[0][0].netValueBytes).toBeGreaterThan(0)
   })
 
+  it('evaluates correlated second-probe choices before economic stopping on a small domain', () => {
+    const a = point('a', 20), b = point('a', 22), c = point('a', 24)
+    const seen = [{ point: measured(a, { outputBytes: 90, vmafP5: 90, vmafMean: 95 }), probeMs: 1000 }]
+    const assessment = vi.fn()
+    solveOptimStreamProbe([a,b,c], [b,c], [a], seen, 100, undefined, false, undefined, [],
+      { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: .01 },
+        onEconomicAssessment: assessment })
+    const receipt = assessment.mock.calls[0][0]
+    expect(receipt.lookahead).toMatchObject({ horizon: 2, candidates: 2, fantasies: 16, restricted: true })
+    expect(receipt.lookahead.continuationNetBytes).toBeGreaterThanOrEqual(0)
+    expect(receipt.netValueBytes).toBeCloseTo(receipt.lookahead.oneStepNetBytes + receipt.lookahead.continuationNetBytes)
+  })
+
   it('keeps rate and banding residuals from inflating the P5 forecast, and identifies the maximum-quality blocker', () => {
     const a = point('a', 20), b = point('a', 22), c = point('a', 24)
     const seen = [
