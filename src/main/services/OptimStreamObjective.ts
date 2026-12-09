@@ -1,4 +1,5 @@
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
+import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObjectiveSteps>) {
   const steps = optimStreamObjectiveSteps(...args)
@@ -21,7 +22,21 @@ export type OptimStreamTransferObservation = {
   p5?: number
   probeSecondsPerSampleSecond?: number
 }
-export type OptimStreamFeasibilityPolicy = { history: readonly OptimStreamTransferObservation[] }
+export type OptimStreamAdaptiveForecast = {
+  point: CandidateEncodingParameters
+  logRateLower: number
+  logRateUpper: number
+  qualityUpper: number
+}
+export type OptimStreamAdaptiveCalibration = { residual: number; toleranceP5: number }
+export type OptimStreamFeasibilityPolicy = {
+  history: readonly OptimStreamTransferObservation[]
+  /** The caller must validate the independent-title receipt against the full
+   * catalogue, fixed training history and exact measurement contract. */
+  calibration?: OptimStreamAdaptiveCalibration
+  onForecast?: (forecast: OptimStreamAdaptiveForecast) => void
+  onConvergenceBound?: (gapP5: number) => void
+}
 
 export type OptimStreamProbePrediction = {
   p5: number
@@ -320,8 +335,9 @@ type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecon
 function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
   measured: readonly Observation[], bounds: readonly OptimStreamSizeLowerBound[],
   coordinate: (point: CandidateEncodingParameters) => Coordinate, history: readonly OptimStreamTransferObservation[],
-  cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache):
-  Generator<void, HierarchicalPrediction | undefined> {
+  cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache,
+  forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
+  calibrationEligible: boolean): Generator<void, HierarchicalPrediction | undefined> {
   const lane = (point: CandidateEncodingParameters) => JSON.stringify([point.encoder, point.gpuId])
   const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; time: HierarchicalRow[] }>()
   const group = (point: CandidateEncodingParameters) => {
@@ -367,9 +383,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     quality?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
     time?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never }
   const fits = new Map<string, Fit>()
+  const candidateKeys = new Set(candidates.map(candidateEncodingKey))
+  const forecasts: OptimStreamAdaptiveForecast[] = []
   let best: HierarchicalPrediction | undefined, bestTier = -1, bestProbability = -Infinity,
     bestGain = -Infinity, bestRate = Infinity, bestSeconds = Infinity, bestCompression = -Infinity
-  for (const candidate of candidates) {
+  for (const candidate of forecastPoints) {
     yield
     const key = lane(candidate), g = group(candidate)
     let fit = fits.get(key)
@@ -380,6 +398,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       fits.set(key, fit)
     }
     const x = current(candidate), rate = fit.rate.predict(x), q = fit.quality?.predict(x), cost = fit.time?.predict(x)
+    const z = 1.6448536269514722
+    if (policy.calibration || policy.onForecast) {
+      const forecast = { point: candidate, logRateLower: rate.mean - z * rate.sd,
+        logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
+      if (policy.calibration) forecasts.push(forecast)
+      policy.onForecast?.(forecast)
+    }
+    if (!candidateKeys.has(candidateEncodingKey(candidate))) continue
     const available = budget ? Math.min(budget.remainingMs, budget.candidateMs?.(candidate) ?? budget.remainingMs) : Infinity
     if (!(available > 0) || !Number.isFinite(rate.mean) || !Number.isFinite(rate.sd)) continue
     const logP = rate.sd < Number.EPSILON ? rate.mean <= 0 ? 0 : -Infinity : logNormalCdf(-rate.mean / rate.sd)
@@ -419,7 +445,29 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(incumbent !== undefined && q && logSeconds !== undefined ? { gainPerSecond: Math.exp(logGain) } : {}),
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
   }
+  if (policy.calibration && calibrationEligible && !filtered && incumbent !== undefined &&
+    forecasts.length === forecastPoints.length) {
+    const gap = calibratedAdaptiveGapP5(incumbent, forecasts, policy.calibration.residual)
+    if (gap !== undefined) {
+      policy.onConvergenceBound?.(gap)
+      if (gap <= policy.calibration.toleranceP5) return undefined
+    }
+  }
   return best
+}
+
+/** Upper gap across every unresolved, possibly feasible coordinate.
+ * Do not use only the screened acquisition set: that could hide a winner. */
+export function calibratedAdaptiveGapP5(incumbent: number, forecasts: readonly OptimStreamAdaptiveForecast[],
+  residual: number): number | undefined {
+  if (!Number.isFinite(incumbent) || incumbent < 0 || incumbent > 1 || !Number.isFinite(residual) || residual < 0) return
+  let upper = incumbent
+  for (const row of forecasts) {
+    if (![row.logRateLower, row.logRateUpper, row.qualityUpper].every(Number.isFinite) ||
+      row.logRateLower > row.logRateUpper || row.qualityUpper < 0 || row.qualityUpper > 1) return
+    if (row.logRateLower - residual <= 0) upper = Math.max(upper, Math.min(1, row.qualityUpper + residual))
+  }
+  return (upper - incumbent) * 100
 }
 
 /** Seek higher quality under the size cap per observed second of search.
@@ -460,7 +508,15 @@ export function* optimStreamObjectiveSteps(
     const history = feasibilityPolicy.history.filter(row => range.has(row.point.encoder) &&
       Number.isFinite(row.rateRatio) && row.rateRatio > 0 && Number.isFinite(row.sourceRateRatio) && row.sourceRateRatio > 0)
     const bounds = sizeLowerBounds.filter(row => range.has(row.encoder) && row.plannedSampleDurationSeconds > 0)
-    return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, history, byteRateCap, budget, posteriorCache)
+    const resolved = new Set([...measured.map(row => candidateEncodingKey(row.point)),
+      ...bounds.filter(row => row.prefixOutputBytes / row.plannedSampleDurationSeconds > byteRateCap).map(candidateEncodingKey)])
+    const forecastPoints = feasibilityPolicy.calibration || feasibilityPolicy.onForecast
+      ? catalogue.filter(point => !resolved.has(candidateEncodingKey(point))) : candidates
+    // No certificate after an unresolved failed probe or a budget-restricted
+    // trajectory; those runs differ from the qualification replay.
+    const eligible = !budget && attempted.every(point => resolved.has(candidateEncodingKey(point)))
+    return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, history, byteRateCap, budget,
+      posteriorCache, forecastPoints, feasibilityPolicy, eligible)
   }
   const explored = attempted.map(coordinate)
   // A censored prefix proves only that the eventual sampled rate exceeds

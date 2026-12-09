@@ -881,11 +881,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Tune first, then spend the held-out reserve on the final canonical order only.
     const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond) : []
     const auditOutcome = ranked.length ? await audit(ranked) : undefined
-    const partialSearch = searchTimedOut || resolvedCount !== catalogue.length
     const stopping = policy.decideOptimizationStopping({
       catalogueSize: catalogue.length, resolvedCount: resolvedCount,
       searchTimedOut, noProbeFitsRemainingBudget: search.noProbeFits, noPredictedFeasibleCoordinate: search.noSafeProbe,
+      ...search.calibratedStoppingBound,
     })
+    const partialSearch = !policy.isOptimizationSearchComplete(stopping)
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     const elapsedMs = Math.round(performance.now() - startedAt)

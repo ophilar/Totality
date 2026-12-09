@@ -94,12 +94,15 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
   const posteriorCache = createOptimStreamPosteriorCache()
   let noProbeFits = false
   let noSafeProbe = false
+  let calibratedOptimalityGapUpperBound: number | undefined
+  let optimalityGapTolerance: number | undefined
   let dispatchEstimateMs: number | undefined
   const dispatchDeferred = new Set<string>()
   const engine = {
     solverKind: solver.kind,
     get noProbeFits() { return noProbeFits },
     get noSafeProbe() { return noSafeProbe },
+    get calibratedStoppingBound() { return { calibratedOptimalityGapUpperBound, optimalityGapTolerance } },
     get dispatchEstimateMs() { return dispatchEstimateMs },
     async nextRound(
       signal: AbortSignal | undefined,
@@ -126,6 +129,8 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           onDecision: decision => {
             noProbeFits = decision.reason === 'objective-no-time-fit'
             noSafeProbe = decision.reason === 'objective-no-safe-coordinate'
+            calibratedOptimalityGapUpperBound = decision.calibratedOptimalityGapUpperBound
+            optimalityGapTolerance = decision.optimalityGapTolerance
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
             context.probeOptions?.onDecision?.(decision)
           },
@@ -143,6 +148,11 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
     async run(options: OptimizationEngineRun) {
       const { catalogue, measurements, attempted, admission, profile, maximumOutputBytesPerSecond,
         nativeBitDepth, signal, explicitFirstProbe, ordered, enforceBudget, maximumCandidates, probeWallMs, warmStarts } = options
+      const calibrated = options.feasibilityPolicy?.calibration !== undefined
+      if (calibrated && (solver.kind !== 'current-adaptive' || ordered || Number.isFinite(deadline) || enforceBudget ||
+        explicitFirstProbe || attempted.size || maximumCandidates !== undefined && maximumCandidates !== catalogue.length)) {
+        throw new Error('Adaptive calibration requires a fresh, unbounded, full-catalogue current-adaptive run')
+      }
       await runMeasuredSearchRounds({
         signal,
         async nextRound() {
@@ -155,11 +165,11 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           }
           if (explicitFirstProbe && !attempted.size) options.onExplicitFirstProbe?.(explicitFirstProbe)
           return engine.nextRound(signal, {
-            catalogue: activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted),
+            catalogue: calibrated ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted),
             measurements, attempted, profile, maximumOutputBytesPerSecond,
             probeOptions: {
               firstProbe: admission.firstProbe,
-              reserveSoftwareProbe: maximumCandidates !== undefined &&
+              reserveSoftwareProbe: !calibrated && maximumCandidates !== undefined &&
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
               probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy: options.feasibilityPolicy, onDecision: options.onDecision,
             },
