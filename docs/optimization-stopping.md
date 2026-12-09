@@ -183,3 +183,7 @@ Resolution is model eligibility evidence, not perceptual calibration. Native SDR
 ### Search 49 — censored sampled-size feedback
 
 A prefix whose bytes already exceed the full sampled size ceiling is a proven infeasible coordinate, not an exact rate or a quality observation. The shared acquisition objective now discounts local proposals using kernel-weighted feasibility evidence from these censored rejections, including during untimed coverage. The CLI passes its existing live rejection list through the shared engine; it may prune proven size failures even while quality acceptance is uncalibrated. No settings are removed based on neighboring rejections, no quality is imputed, and no calibrated stopping certificate is claimed. This is a first-pass acquisition heuristic; B5 trace replay and matched measurement host runs must establish its effect on rejection rate and time to best observed candidate.
+
+### Search 50 — feasibility-first transfer
+
+Default CLI and desktop acquisition screen predicted oversized points, use nominal one-sided Gaussian size bounds, and rank quality improvement within the screened region. Cross-title observations come from the existing SQLite store. See the [mathematical specification](optimstream-mathematical-model.html) for equations, assumptions, stopping semantics and verification requirements.

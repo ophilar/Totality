@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OptimStream — mathematical model</title>
+<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['\\[','\\]']]}};</script>
+<script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"></script>
+<style>
+:root{color-scheme:light dark}body{font-family:system-ui,sans-serif;line-height:1.65;max-width:960px;margin:3rem auto;padding:0 1.5rem}h1,h2{line-height:1.2}h1{font-size:2.4rem}h2{margin-top:2.6rem;border-bottom:1px solid #8885;padding-bottom:.5rem}code{font-family:ui-monospace,monospace}aside{border-left:4px solid #287b9b;padding:.7rem 1.1rem;background:#287b9b12}a{color:inherit}small{opacity:.8}mjx-container[display=true]{overflow-x:auto;overflow-y:hidden}
+</style></head><body>
+<header><small>OPTIMSTREAM · ENGINEERING SPECIFICATION · SEARCH REVISION 50</small>
+<h1>Feasibility-first adaptive encoding</h1>
+<p>Mathematical model for the shared acquisition policy, cross-title transfer, censored feedback and the proposed calibrated extension.</p></header>
+<aside><strong>Evidence boundary.</strong> Predicted feasibility is not a guaranteed file-size bound. Native VMAF v1 is not a calibrated perceptual acceptance threshold. All probabilities below are uncalibrated estimates. Implemented and proposed methods are distinguished.</aside>
+<h2>1. Decision problem</h2>
+<p>For source file \(f\), let \(x=(e,g,p,b,r,c,u)\in\mathcal X_f\) denote encoder, device, preset, bit depth, rate-control mode, controls and quality setting. The finite legal catalogue is hardware-verified. For retained non-video rate \(R_f^{nv}\), source duration \(D_f\), source bytes \(B_f\), and optional requested ceiling \(B_f^{max}\), define</p>
+\[
+C_f=\frac{\min(B_f,B_f^{max})}{D_f}-R_f^{nv},\qquad
+R_f(x)=\frac{B_f^{sample}(x)}{D_f^{sample}},\qquad
+s_f(x)=1-\frac{R_f(x)}{C_f}.
+\]
+<p>When \(B_f^{max}\) is absent it equals \(B_f\). Require \(C_f>0\). Feasibility on the sampled projection is \(s_f(x)\ge0\); final output must independently satisfy the exact whole-file size and publication contract.</p>
+\[
+\underset{x\in\mathcal X_f,\ s_f(x)\ge0}{\operatorname{lexmax}}
+(Q_f^{P5}(x),Q_f^{mean}(x),-R_f(x),-T_f(x)).
+\]
+<p>Quality is the appropriate VMAF model. Where a common symmetric structural grain ranking is available, use its worst-window P5 for acquisition and its declared ranking for final comparison. Time is a secondary tradeoff; measurement time enters acquisition efficiency, not final quality precedence.</p>
+<h2>2. Complete and censored observations</h2>
+\[
+\mathcal D_f=\{(x_i,q_i,s_i,t_i)\},\quad
+q_i=Q_f^{P5}(x_i)/100,\quad t_i=\log(T_i^{probe}/1\mathrm{s}).
+\]
+<p>A prefix of \(L_i\) bytes with planned sample duration \(d_i\) proves sampled infeasibility if \(L_i/d_i>C_f\). This gives \(R_i\ge L_i/d_i\), equivalently \(s_i\le1-L_i/(d_iC_f)<0\). Use the lower bound and negative feasibility label without imputing VMAF or exact size. Timeouts give right-censored duration, not size or quality.</p>
+<h2>3. Mixed-domain geometry and Gaussian process</h2>
+<p>Normalize quality setting \(u\) to \(\tilde u\in[0,1]\) using the encoder's catalogue range; a singleton maps to \(1/2\). Let \(a\) be the five categorical coordinates and \(c\) the set of controls.</p>
+\[
+d^2(x,x')=(\tilde u-\tilde u')^2+\sum_j\mathbf1(a_j\ne a'_j)+|c\triangle c'|,\quad
+k(x,x')=\exp(-d^2(x,x')/2).
+\]
+<p>For complete timed observations of channel \(y\in\{q,s\}\), center by the sample mean \(\bar y\), use empirical standard deviation \(\hat\sigma_y\) (or \(1/\sqrt{12}\) for degenerate samples), and solve with \(K+10^{-6}I=LL^\top\).</p>
+\[
+w=L^{-1}k_x,\quad
+\mu_y=\bar y+w^\top L^{-1}(y-\bar y\mathbf1),\quad
+\sigma_y=\hat\sigma_y\sqrt{\max(0,1-w^\top w)}.
+\]
+<p>The quality channel may use a different subset from size. Cholesky rows are reused for unchanged ordered coordinates; appending one row costs \(O(n^2)\). Prediction still requires triangular solves. Duration uses weights \(v_i=k(x,x_i)/\sum_jk(x,x_j)\) and a local log-time distribution:</p>
+\[
+\mu_t=\sum_iv_it_i,\quad
+\sigma_t^2=\sum_iv_i(t_i-\mu_t)^2+(1-w^\top w)\hat\sigma_t^2,\quad
+E[T]=\exp(\mu_t+\sigma_t^2/2).
+\]
+<p>The time scale fallback is 1 for degenerate log-times. Exact observations without compatible timing may establish an incumbent, but do not enter this timed GP fit.</p>
+<h2>4. Cross-title and directional prior</h2>
+<p>Retrieve historical full scores from the existing SQLite store. Match source codec, geometry, bit depth, color, frame rate, runtime and measurement context via the compatibility digest. Exclude current source hash; deduplicate title/coordinate in the selected timing context. Both under-cap and oversized complete measurements are eligible. For prior file \(h\) with retained count \(n_h\), its rate ratio \(r_h=C_h/C_f\) determines weight</p>
+\[
+\omega_h=\frac{\exp(-|\log r_h|)}{n_h},\qquad z_{hi}=\mathbf1(R_h(x_i)/C_h\le1).
+\]
+<p>The weight prevents highly probed titles from dominating. Current measured and proven oversized coordinates have unit weight. Only same encoder/device lane contributes. Higher CQ/CRF/QP usually reduces size and quality; category changes shrink transfer, and contradictions remain possible. For current or prior coordinate \(i\),</p>
+\[
+\begin{aligned}
+\Delta_i&=\tilde u-\tilde u_i,\quad d_{cat,i}=d^2(x,x_i)-\Delta_i^2,\\
+\delta_i&=\begin{cases}\min(0,\Delta_i)&z_i=1\\\max(0,\Delta_i)&z_i=0,\end{cases}\\
+a_i(x)&=\omega_i\exp(-2d_{cat,i}-(\delta_i/0.1)^2/2).
+\end{aligned}
+\]
+<p>A feasible measurement supports more compressed settings; an oversized measurement supports infeasibility in the less compressed direction. The weighted local Bernoulli pseudo-posterior is</p>
+\[
+\alpha(x)=1+\sum_i a_i z_i,\quad \beta(x)=1+\sum_i a_i(1-z_i),\quad
+p_B(x)=\frac{\alpha(x)}{\alpha(x)+\beta(x)}.
+\]
+<p>This is generalized empirical Bayes, not independent repeated-trial evidence. The directional prior is updated with every current probe. Currently cross-title transfer is limited to feasibility: historical scores cannot establish a current-file incumbent, mark a coordinate attempted, or authorize output.</p>
+<h2>5. Candidate screening and acquisition</h2>
+<p>For the current-file savings distribution, calculate the nominal Gaussian feasibility and one-sided 95% bound:</p>
+\[
+p_G=\Phi(\mu_s/\sigma_s),\quad \underline s=\mu_s-1.6448536269514722\,\sigma_s,\quad
+\overline R=C_f\max(0,1-\underline s).
+\]
+<p>For zero variance use the indicator of nonnegative mean. Over pending coordinates define the screened and conservative sets</p>
+\[
+\mathcal P=\{x:\mu_s(x)\ge0,\ p_B(x)\ge1/2\},\qquad
+\mathcal S=\{x\in\mathcal P:\underline s(x)\ge0\}.
+\]
+<p>Prefer \(\mathcal S\). If empty, discovery may select from \(\mathcal P\) by \(\min(p_G,p_B)\) before quality acquisition; the model does not deliberately select a predicted negative mean or net negative directional feasibility. Before timed evidence, rank by \(p_B\), then favor greater normalized compression. Unknown settings have \(p_B=1/2\). First live GPU preference remains. Explicitly requested probes, ordered capture and non-default experimental solver comparisons are outside the automatic policy.</p>
+<p>Use only actual current-file feasible observations for the incumbent</p>
+\[
+q^*=\max\big(\{0\}\cup\{q_i:s_i\ge0\}\big).
+\]
+<p>For \(Y\sim N(\mu,\sigma^2)\), define \(I(a)=(\mu-a)\Phi((\mu-a)/\sigma)+\sigma\phi((\mu-a)/\sigma)\), with deterministic limit \((\mu-a)_+\). VMAF's bounded expected improvement is</p>
+\[
+EI_{[0,1]}=\max(0,I(q^*)-I(1)).
+\]
+\[
+A(x)=\frac{p_{\rm finish}(x)p_G(x)p_B(x)EI_{[0,1]}(x)}{\exp(\mu_t+\sigma_t^2/2)}.
+\]
+<p>Within the conservative set maximize \(A\), then bounded expected savings, shorter expected probe cost, and coverage. Discovery ranks the conservative tier first, then the composite feasibility estimate when no incumbent or no conservative candidate exists. With explicit time budget, \(p_{\rm finish}\) includes the log-duration normal CDF and timeout discount; otherwise it is 1. Multiplication is a composite acquisition heuristic, not a calibrated joint probability, because these channels share evidence.</p>
+<h2>6. Stopping and verification</h2>
+<p>After each probe update the GP and prior, and select again. No predicted feasible coordinate produces an explicit feasibility-boundary stop, not an optimality certificate. Catalogue exhaustion denotes discrete coverage only. Report up to three distinct observed Pareto choices and independently validate finalists where the model contract permits. A future calibrated near-optimal stop requires a simultaneous upper quality bound over all possibly feasible coordinates:</p>
+\[
+U_f=\max_{x\in\mathcal X_f:\overline s_f(x)\ge0}\overline q_f(x),\qquad
+U_f-q^*\le\varepsilon_Q.
+\]
+<p>Calibrate on held-out titles and independent sample windows with adjustment for adaptive multiple comparisons. Measure feasibility calibration, size-rejection rate, best quality, time to best, and coverage; compare matched seeds on Babylon 5 and other titles. A fixed time cap is not required.</p>
+<h2>7. Target hierarchical model — proposed extension</h2>
+<p>Learn content embeddings \(z_f\) (motion, texture, grain and source complexity), rather than exact metadata matching only. For log relative rate \(\ell_f(x)=\log(R_f/C_f)\), use \(\ell_f(x)=m(z_f,x)+g_f(x)\), with shared covariance \(k_z(z_f,z_h)k_x(x,x')\) plus within-file residual covariance. For vector outputs \(Y_f(x)=(\ell_f,q_f,\log T_f)\), a multi-output GP may use a positive semidefinite coregionalization matrix \(B\):</p>
+\[
+\operatorname{Cov}(Y_f^a(x),Y_h^b(x'))=
+B_{ab} k_z(z_f,z_h) k_x(x,x')+
+\mathbf1(f=h) B^{local}_{ab} k_x^{local}(x,x').
+\]
+<p>Soft derivative priors penalize violations of increasing compression, within comparable encoder/control lanes:</p>
+\[
+-\log p_{\rm mono}(Y)=
+\lambda_s\sum_j(\partial_u\ell_f(x_j))_+^2+
+\lambda_q\sum_j(\partial_u q_f(x_j))_+^2+\mathrm{const}.
+\]
+<p>These are soft constraints, not proof of monotonicity. They encode the expected quality–rate relationship conditional on encoder and source. A censored lower bound contributes the likelihood</p>
+\[
+p(L_i\mid\ell_f)=1-\Phi\!\left(\frac{\log(L_i/(d_iC_f))-\mu_\ell}{\sigma_\ell}\right).
+\]
+<p>Jointly fit the posterior from complete likelihoods, censored likelihoods and the monotonic prior:</p>
+\[
+p(Y,\theta\mid\mathcal D)\propto
+p(\theta)p_{\rm GP}(Y\mid\theta)p_{\rm mono}(Y)
+\prod_{i\in\mathcal D_{\rm full}}p(y_i\mid Y)
+\prod_{j\in\mathcal D_{\rm cens}}p(L_j\mid Y).
+\]
+<p>Learn hyperparameters by marginal likelihood or approximate Bayesian inference and use held-out calibration. Transfer size, quality and time distributions, persist censored receipts across titles in the existing datastore, and adopt numerically stable LogCEI and calibrated safe-set expansion. This complete hierarchical model is a target, not the implemented binary feasibility transfer. The current model neither learns content embeddings nor fits a censored joint GP.</p>
+<h2>8. Implementation and research</h2>
+<p><code>OptimStreamObjective.ts</code> owns acquisition; <code>MeasuredOptimizationPolicy.ts</code> prepares evidence; <code>OptimizationEngine.ts</code> dispatches; <code>transcoding/OptimStreamObservationStore.ts</code> owns persistence and retrieval; <code>OptimizationStoppingDecision.ts</code> owns stop semantics. Desktop and default CLI share the policy. The nominal 95% bound and kernel bandwidths are provisional choices, pending held-out calibration.</p>
+<ul><li><a href="https://proceedings.mlr.press/v37/sui15.html">Sui et al., Safe Exploration for Optimization with Gaussian Processes (2015)</a></li><li><a href="https://scholar.harvard.edu/files/hips/files/gelbart-constrained-uai-2014.pdf">Gelbart et al., Bayesian Optimization with Unknown Constraints (2014)</a></li><li><a href="https://botorch.org/docs/constraints">BoTorch outcome constraints</a></li><li><a href="https://netflixtechblog.com/per-title-encode-optimization-7e99442b62a2">Netflix per-title encode optimization</a></li></ul>
+</body></html>
