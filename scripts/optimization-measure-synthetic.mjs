@@ -121,6 +121,101 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
   }
 }
 
+/** Counterfactual stopping on a chronological, recorded-coordinate subset.
+ * Only coordinate identities are known in advance. Each observation becomes
+ * available after its historical dispatch. Never treat this retrospective
+ * subset as the complete legal catalogue or an independent-title certificate.
+ * Cached and cross-title evidence are omitted when their original timing and
+ * arrival provenance cannot be reconstructed. */
+export async function replayEconomicStopping(policy, report, events) {
+  const starts = events.filter(event => event.event === 'search-start')
+  if (starts.length !== 1 || optimStreamReportBinding(report, starts[0]) !== 'exact')
+    throw new Error('Economic replay requires one exactly source-bound report and search trace')
+  if (report.executionMode === 'throughput-capture' || report.executionMode === 'parallel-device-search')
+    throw new Error('Economic replay requires isolated probe timing')
+  const cap = report.maximumOutputBytesPerSecond
+  const duration = report.samplePlan?.durationMs / 1000
+  if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(duration) && duration > 0))
+    throw new Error('Economic replay requires the whole-source duration and sampled video-rate ceiling')
+  const catalogue = [], outcomes = [], seenKeys = new Set()
+  const positive = value => Number.isFinite(value) && value > 0
+  for (const event of events) {
+    if (event.event !== 'probe-result' || event.phase !== 'tuning') continue
+    const point = event.point
+    if (!point) throw new Error('Missing recorded probe coordinate')
+    const key = policy.candidateEncodingKey(point)
+    if (seenKeys.has(key)) throw new Error('Duplicate recorded probe coordinate')
+    seenKeys.add(key)
+    const score = event.scores?.length === 1 ? event.scores[0] : undefined
+    const bound = event.savingsRejections?.length === 1 ? event.savingsRejections[0] : undefined
+    if (score && policy.candidateEncodingKey(score) !== key ||
+        bound && policy.candidateEncodingKey(bound) !== key)
+      throw new Error('Recorded probe evidence coordinate mismatch')
+    const complete = score && !score.incompleteMeasurement && !score.qualityRejectedReason && !score.playbackBlockers?.length &&
+      positive(score.outputBytes) && positive(score.sampledDurationSeconds) &&
+      [score.vmafP5, score.vmafMean].every(value => Number.isFinite(value) && value >= 0 && value <= 100) &&
+      Number.isFinite(score.cambiMean) && score.cambiMean >= 0
+    const oversized = bound && positive(bound.prefixOutputBytes) && positive(bound.plannedSampleDurationSeconds) &&
+      bound.prefixOutputBytes / bound.plannedSampleDurationSeconds > cap
+    catalogue.push(point)
+    outcomes.push({ key, score: complete ? score : undefined, bound: oversized ? bound : undefined,
+      probeMs: positive(event.dispatchWallMs) ? event.dispatchWallMs : positive(event.probeWallMs) ? event.probeWallMs : undefined })
+  }
+  if (catalogue.length < 2) throw new Error('Economic replay requires at least two recorded tuning coordinates')
+  if (new Set(outcomes.flatMap(row => row.score ? [row.score.metricBasis?.model ?? 'legacy'] : [])).size > 1)
+    throw new Error('Economic replay cannot mix scoring models')
+  const observed = [], bounds = [], attempted = new Set(), probeWallMs = new Map()
+  const economics = policy.optimStreamEconomicSearch(duration)
+  const choices = rows => policy.inBudgetOptimStreamChoices(rows, cap, {
+    sourceDurationSeconds: duration, sourceSizeBytes: Number(report.sourceIdentity.bytes),
+    bytesPerComputeSecond: economics.bytesPerComputeSecond,
+  })
+  const trace = []
+  let firstEconomicStop, firstRecordedStop, cumulativeProbeMs = 0, unknownProbeCosts = 0
+  // Keep the original order instead of simulating a different acquisition
+  // trajectory for which the next requested measurement may not exist.
+  for (const outcome of outcomes) {
+    attempted.add(outcome.key)
+    if (outcome.score) observed.push(outcome.score)
+    if (outcome.bound) bounds.push(outcome.bound)
+    if (outcome.probeMs === undefined) unknownProbeCosts++
+    else { cumulativeProbeMs += outcome.probeMs; probeWallMs.set(outcome.key, outcome.probeMs) }
+    let decision
+    if (attempted.size < catalogue.length) await policy.nextOptimStreamProbeAsync(undefined, catalogue, observed, attempted, {
+      maximumOutputBytesPerSecond: cap, probeWallMs, sizeLowerBounds: bounds,
+      feasibilityPolicy: { history: [], economics },
+      firstProbe: false,
+      onDecision: value => { decision = value },
+    })
+    const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, observed, bounds)
+    const stopping = policy.decideOptimizationStopping({
+      catalogueSize: catalogue.length, resolvedCount, searchTimedOut: false, noProbeFitsRemainingBudget: false,
+      economicStop: decision?.economicStop,
+    })
+    const entry = { probes: attempted.size, resolvedCount, recordedProbeMs: cumulativeProbeMs,
+      unknownProbeCosts, stopping, economicAssessment: decision?.economicAssessment, choices: choices(observed) }
+    trace.push(entry)
+    if (stopping.shouldStop && firstRecordedStop === undefined) firstRecordedStop = entry
+    if (stopping.reason === 'estimated-economic-stop' && firstEconomicStop === undefined) firstEconomicStop = entry
+  }
+  const finalChoices = choices(observed)
+  const roleKeys = values => Object.fromEntries(values.flatMap(choice => choice.objectives.map(role =>
+    [role, policy.candidateEncodingKey(choice.candidate)])))
+  const finalKeys = roleKeys(finalChoices)
+  const stoppedKeys = firstEconomicStop ? roleKeys(firstEconomicStop.choices) : undefined
+  return {
+    evidenceKind: 'recorded-evidence', scope: 'chronological; recorded tuning coordinates only',
+    sourceBinding: 'exact', sourceDurationSeconds: duration, recordedCoordinates: catalogue.length,
+    fullCatalogueSize: starts[0].catalogueSize, recordedCacheReused: events.find(event => event.event === 'measurement-cache')?.reused,
+    cachedAndTransferEvidenceIncluded: false, onlineResidualIncluded: false, productionStoppingReproduced: false,
+    runtimeMeasured: false, optimalityCertified: false,
+    firstEconomicStop, firstRecordedStop, finalChoices,
+    sameFinalChoices: stoppedKeys ? ['highest-quality', 'balanced', 'smallest-file'].every(role =>
+      stoppedKeys[role] !== undefined && stoppedKeys[role] === finalKeys[role]) : undefined,
+    trace,
+  }
+}
+
 export function compareSameFamilyCatalogue(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond }) {
   const familyKeys = new Set(catalogue.map(policy.candidateFamilyKey))
   const sorted = [...catalogue].sort((a, b) => a.quality - b.quality)
