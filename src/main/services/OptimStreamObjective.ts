@@ -28,14 +28,14 @@ export type OptimStreamAdaptiveForecast = {
   logRateUpper: number
   qualityUpper: number
 }
-export type OptimStreamAdaptiveCalibration = { residual: number; toleranceP5: number }
+export type OptimStreamAdaptiveCalibration = { residual: number; toleranceParetoPercent: number }
 export type OptimStreamFeasibilityPolicy = {
   history: readonly OptimStreamTransferObservation[]
   /** The caller must validate the independent-title receipt against the full
    * catalogue, fixed training history and exact measurement contract. */
   calibration?: OptimStreamAdaptiveCalibration
   onForecast?: (forecast: OptimStreamAdaptiveForecast) => void
-  onConvergenceBound?: (gapP5: number) => void
+  onConvergenceBound?: (gapPercent: number) => void
 }
 
 export type OptimStreamProbePrediction = {
@@ -360,7 +360,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (Number.isFinite(row.probeSecondsPerSampleSecond) && row.probeSecondsPerSampleSecond! > 0)
       g.time.push({ ...x, value: Math.log(row.probeSecondsPerSampleSecond!) })
   }
-  let incumbent: number | undefined
+  const frontier: ParetoPoint[] = []
   for (const row of measured) {
     const { point, probeMs, rankingP5 } = row
     const g = group(point), x = current(point)
@@ -370,7 +370,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const q = filtered ? rankingP5 : point.vmafP5
     if (q !== undefined && Number.isFinite(q)) {
       g.quality.push({ ...x, value: q / 100 })
-      if (ratio <= 1) incumbent = Math.max(incumbent ?? 0, q / 100)
+      if (ratio <= 1 && q >= 0 && q <= 100) frontier.push({ quality: q / 100, savings: 1 - ratio })
     }
     if (Number.isFinite(probeMs) && probeMs! > 0)
       g.time.push({ ...x, value: Math.log(probeMs! / 1000 / point.sampledDurationSeconds) })
@@ -385,6 +385,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const fits = new Map<string, Fit>()
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
   const forecasts: OptimStreamAdaptiveForecast[] = []
+  const measuredFrontier = paretoEnvelope(frontier)
+  const timed = measured.flatMap(row => Number.isFinite(row.probeMs) && row.probeMs! > 0 ? [row.probeMs! / 1000] : [])
+  const meanMeasuredSeconds = timed.length ? timed.reduce((sum, seconds) => sum + seconds, 0) / timed.length : undefined
+  const hasIncumbent = measuredFrontier.length > 0
   let best: HierarchicalPrediction | undefined, bestTier = -1, bestProbability = -Infinity,
     bestGain = -Infinity, bestRate = Infinity, bestSeconds = Infinity, bestCompression = -Infinity
   for (const candidate of forecastPoints) {
@@ -399,12 +403,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
     const x = current(candidate), rate = fit.rate.predict(x), q = fit.quality?.predict(x), cost = fit.time?.predict(x)
     const z = 1.6448536269514722
-    if (policy.calibration || policy.onForecast) {
-      const forecast = { point: candidate, logRateLower: rate.mean - z * rate.sd,
-        logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
-      if (policy.calibration) forecasts.push(forecast)
-      policy.onForecast?.(forecast)
-    }
+    const forecast = { point: candidate, logRateLower: rate.mean - z * rate.sd,
+      logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
+    if (policy.calibration) forecasts.push(forecast)
+    policy.onForecast?.(forecast)
     if (!candidateKeys.has(candidateEncodingKey(candidate))) continue
     const available = budget ? Math.min(budget.remainingMs, budget.candidateMs?.(candidate) ?? budget.remainingMs) : Infinity
     if (!(available > 0) || !Number.isFinite(rate.mean) || !Number.isFinite(rate.sd)) continue
@@ -420,9 +422,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ? Number(cost.mean + Math.log(sampleSeconds) <= Math.log(available / 1000)) ? 0 : -Infinity
       : logNormalCdf((Math.log(available / 1000 / sampleSeconds) - cost.mean) / cost.sd) : 0
     if (logFinish === -Infinity) continue
-    const logGain = incumbent !== undefined && q && logSeconds !== undefined ?
-      logP + logFinish + logBoundedQualityImprovement(incumbent, q.mean, q.sd) - logSeconds : -Infinity
-    const discovery = incumbent === undefined || tier === 0
+    // Optimistic additive Pareto regret is sensitive to improvements on
+    // either axis, even on a flat P5 plateau or a narrow hypervolume sliver.
+    // The nominal rectangle guides acquisition; only calibrated bounds certify.
+    const corner = optimisticParetoPoint(forecast, 0)
+    const gap = hasIncumbent && corner ? paretoCoverGap(measuredFrontier, corner) : 0
+    const probeSeconds = logSeconds === undefined ? meanMeasuredSeconds : seconds
+    const logGain = hasIncumbent && gap > 0
+      ? logP + logFinish + Math.log(gap) - (probeSeconds === undefined ? 0 : Math.log(probeSeconds))
+      : -Infinity
+    const discovery = !hasIncumbent
     const probability = logP + logFinish
     const estimatedRate = Math.exp(rate.mean)
     const better = logGain > bestGain || logGain === bestGain && (estimatedRate < bestRate ||
@@ -439,38 +448,68 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         (coordinate(row.point).numeric - x.coordinate.numeric) ** 2 < Number.EPSILON) ? 'observed-categories' : 'unobserved-categories',
       calibration: 'unvalidated', sizeFeasibility: Math.exp(logP),
       sizeUpperBytesPerSecond: Math.exp(upperLogRate) * cap,
-      selectionMode: tier === 1 && incumbent !== undefined ? 'conservative' : 'feasibility-discovery',
+      selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
     } : undefined
     best = { point: candidate, prediction,
-      ...(incumbent !== undefined && q && logSeconds !== undefined ? { gainPerSecond: Math.exp(logGain) } : {}),
+      ...(hasIncumbent && probeSeconds !== undefined ? { gainPerSecond: Math.exp(logGain) } : {}),
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
   }
-  if (policy.calibration && calibrationEligible && !filtered && incumbent !== undefined &&
+  if (policy.calibration && calibrationEligible && !filtered && hasIncumbent &&
     forecasts.length === forecastPoints.length) {
-    const gap = calibratedAdaptiveGapP5(incumbent, forecasts, policy.calibration.residual)
+    const gap = calibratedAdaptiveParetoGap(measuredFrontier, forecasts, policy.calibration.residual)
     if (gap !== undefined) {
       policy.onConvergenceBound?.(gap)
-      if (gap <= policy.calibration.toleranceP5) return undefined
+      if (gap <= policy.calibration.toleranceParetoPercent) return undefined
     }
   }
   return best
 }
 
-/** Upper gap across every unresolved, possibly feasible coordinate.
- * Do not use only the screened acquisition set: that could hide a winner. */
-export function calibratedAdaptiveGapP5(incumbent: number, forecasts: readonly OptimStreamAdaptiveForecast[],
-  residual: number): number | undefined {
-  if (!Number.isFinite(incumbent) || incumbent < 0 || incumbent > 1 || !Number.isFinite(residual) || residual < 0) return
-  let upper = incumbent
-  for (const row of forecasts) {
-    if (![row.logRateLower, row.logRateUpper, row.qualityUpper].every(Number.isFinite) ||
-      row.logRateLower > row.logRateUpper || row.qualityUpper < 0 || row.qualityUpper > 1) return
-    if (row.logRateLower - residual <= 0) upper = Math.max(upper, Math.min(1, row.qualityUpper + residual))
-  }
-  return (upper - incumbent) * 100
+type ParetoPoint = { quality: number; savings: number }
+
+/** Sort and reduce to the upper-right 2D skyline; both objectives are maximized. */
+function paretoEnvelope(points: readonly ParetoPoint[]): ParetoPoint[] {
+  let bestQuality = -Infinity
+  return [...points].sort((a, b) => b.savings - a.savings || b.quality - a.quality)
+    .filter(point => {
+      if (point.quality <= bestQuality) return false
+      bestQuality = point.quality
+      return true
+    })
 }
 
-/** Seek higher quality under the size cap per observed second of search.
+function paretoCoverGap(frontier: readonly ParetoPoint[], corner: ParetoPoint): number {
+  let gap = Infinity
+  for (const point of frontier) gap = Math.min(gap, Math.max(0, corner.quality - point.quality, corner.savings - point.savings))
+  return gap
+}
+
+function optimisticParetoPoint(row: OptimStreamAdaptiveForecast, residual: number): ParetoPoint | undefined {
+  if (row.logRateLower - residual > 0) return undefined
+  return { quality: Math.min(1, row.qualityUpper + residual),
+    savings: 1 - Math.exp(row.logRateLower - residual) }
+}
+
+/** Uniform additive epsilon-cover in normalized sampled P5 and retained-video
+ * savings. The same measured point must cover both axes of each optimistic
+ * corner. Thus peak fidelity alone, or a tiny hypervolume, cannot hide a
+ * missing tradeoff. The envelope must be calibrated over the full domain. */
+export function calibratedAdaptiveParetoGap(frontier: readonly ParetoPoint[],
+  forecasts: readonly OptimStreamAdaptiveForecast[], residual: number): number | undefined {
+  if (!frontier.length || !Number.isFinite(residual) || residual < 0 ||
+      frontier.some(row => ![row.quality, row.savings].every(value => Number.isFinite(value) && value >= 0 && value <= 1))) return
+  const measured = paretoEnvelope(frontier)
+  let gap = 0
+  for (const row of forecasts) {
+    if (![row.logRateLower, row.logRateUpper, row.qualityUpper].every(Number.isFinite) ||
+        row.logRateLower > row.logRateUpper || row.qualityUpper < 0 || row.qualityUpper > 1) return
+    const corner = optimisticParetoPoint(row, residual)
+    if (corner) gap = Math.max(gap, paretoCoverGap(measured, corner))
+  }
+  return gap * 100
+}
+
+/** Seek improvements to the quality/savings frontier per observed second of search.
  * Candidate selection does not approve output; measured size and quality still
  * control final ranking, validation, and publication.
  */

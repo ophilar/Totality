@@ -1022,7 +1022,7 @@ describe('VMAF v1 model-qualified evidence', () => {
 })
 
 
-it('reports three distinct observed Pareto choices without treating uncalibrated scores as acceptance', () => {
+it('reports all three profile roles and merges coincident diagnostic winners without granting acceptance', () => {
   const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
   const row = (quality: number, vmafP5: number, outputBytes: number, encodingDurationMs: number): MeasuredCandidate => ({
     encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p5', quality, metricBasis: basis, incompleteMeasurement: false,
@@ -1032,10 +1032,13 @@ it('reports three distinct observed Pareto choices without treating uncalibrated
   const choices = inBudgetOptimStreamChoices(evidence, 100)
   expect(choices.map(choice => [choice.objectives, choice.candidate.quality, choice.qualification])).toEqual([
     [['highest-quality'], 10, 'diagnostic-only'],
-    [['smallest-file'], 20, 'diagnostic-only'],
-    [['fastest-encode'], 30, 'diagnostic-only'],
+    [['smallest-file', 'balanced'], 20, 'diagnostic-only'],
   ])
-  expect(inBudgetOptimStreamChoices([evidence[0]], 100)).toHaveLength(1)
+  expect(inBudgetOptimStreamChoices([evidence[0]], 100)[0].objectives).toEqual(['highest-quality', 'smallest-file', 'balanced'])
+  const separate = [row(10, 99, 90, 300), row(20, 95, 40, 200), row(30, 30, 10, 100)]
+  expect(inBudgetOptimStreamChoices(separate, 100).map(choice => [choice.objectives, choice.candidate.quality])).toEqual([
+    [['highest-quality'], 10], [['smallest-file'], 30], [['balanced'], 20],
+  ])
   expect(inBudgetOptimStreamChoices(evidence, 30)).toEqual([])
   expect(() => selectMeasuredCandidate('balanced', evidence, 100)).toThrow('no calibrated quality contract')
 })

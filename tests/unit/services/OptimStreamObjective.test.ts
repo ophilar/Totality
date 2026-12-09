@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveGapP5 } from '@main/services/OptimStreamObjective'
+import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -29,24 +29,26 @@ describe('objective-driven OptimStream proposals', () => {
       .toMatchObject({ encoder: 'nvenc_av1' })
   })
 
-  it('bounds the gap over possibly feasible unmeasured settings rather than only screened settings', () => {
+  it('bounds both objectives, including a missed savings improvement on a quality plateau', () => {
     const forecasts = [
       { point: point('a', 8), logRateLower: .5, logRateUpper: 1, qualityUpper: 1 },
-      { point: point('a', 32), logRateLower: -.1, logRateUpper: .3, qualityUpper: .95 },
+      { point: point('a', 32), logRateLower: Math.log(.2), logRateUpper: .3, qualityUpper: .9 },
     ]
-    expect(calibratedAdaptiveGapP5(.9, forecasts, .01)).toBeCloseTo(6)
-    expect(calibratedAdaptiveGapP5(.9, forecasts, .6)).toBeCloseTo(10)
-    expect(calibratedAdaptiveGapP5(.9, [{ ...forecasts[0], logRateLower: NaN }], 0)).toBeUndefined()
+    const frontier = [{ quality: .9, savings: .4 }]
+    expect(calibratedAdaptiveParetoGap(frontier, forecasts, 0)).toBeCloseTo(40)
+    expect(calibratedAdaptiveParetoGap([...frontier, { quality: .9, savings: .8 }], forecasts, 0)).toBeCloseTo(0)
+    expect(calibratedAdaptiveParetoGap(frontier, [{ ...forecasts[0], logRateLower: NaN }], 0)).toBeUndefined()
+    // Different points separately attaining each extreme do not cover a new joint tradeoff.
+    expect(calibratedAdaptiveParetoGap([{ quality: 1, savings: .2 }, { quality: .2, savings: 1 }], forecasts, 0)).toBeCloseTo(60)
   })
-  it('can certify a zero P5 gap only with calibrated full-domain evidence', () => {
+  it('does not certify convergence just because observed P5 is already 100', () => {
     const a = point('a', 20), b = point('a', 30), c = point('other', 40)
     const seen = [{ point: measured(a, { vmafP5: 100, outputBytes: 60 }), probeMs: 1000 }]
     const bounds = vi.fn(), forecasts = vi.fn()
-    const proposal = solveOptimStreamProbe([a,b,c], [b], [a], seen, 100, undefined, false, undefined, [],
-      { history: [], calibration: { residual: .1, toleranceP5: 0 }, onForecast: forecasts, onConvergenceBound: bounds })
-    expect(proposal).toBeUndefined()
+    solveOptimStreamProbe([a,b,c], [b], [a], seen, 100, undefined, false, undefined, [],
+      { history: [], calibration: { residual: .1, toleranceParetoPercent: 0 }, onForecast: forecasts, onConvergenceBound: bounds })
     expect(forecasts).toHaveBeenCalledTimes(2)
-    expect(bounds).toHaveBeenCalledWith(0)
+    expect(bounds.mock.calls[0][0]).toBeGreaterThan(0)
   })
 
   it('conditions a Gaussian on the magnitude of a censored lower rate bound', () => {
