@@ -37,7 +37,7 @@ import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCa
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
-import { decideOptimizationStopping, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
+import { decideOptimizationStopping, isOptimizationSearchComplete, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
 import { CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
@@ -2772,10 +2772,12 @@ export class TranscodingService {
         searchTimedOut: budgetReached() && !search.noProbeFits,
         noProbeFitsRemainingBudget: search.noProbeFits,
       })
+      const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates)
       const finishMeasurement = async (complete: boolean) => {
         measurementComplete = complete
         for (const candidate of measuredCandidates) {
-          candidate.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: budgetReached(), stopping: stoppingEvidence() }
+          candidate.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, catalogueSize: ladder.length,
+            resolvedCount: resolvedCoordinateCount(), budgetReached: budgetReached(), stopping: stoppingEvidence() }
         }
         await onMeasuredCandidates?.(measuredCandidates, complete, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
       }
@@ -2932,8 +2934,7 @@ export class TranscodingService {
             measuredCandidateCount: measuredCandidates.length,
           })
         },
-        onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0 &&
-          countResolvedOptimizationCoordinates(ladder, measuredCandidates) === ladder.length),
+        onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0 && resolvedCoordinateCount() === ladder.length),
       }).catch(async error => {
         // Explicit cancellation preserves completed observations and the incomplete
         // checkpoint, but never proceeds to selection or output validation.
@@ -2972,13 +2973,21 @@ export class TranscodingService {
         selected = { ...tuningCandidate, finalistValidation: { plan: auditPlan, measurement: outcome.winner } }
       }
       const reachedBudget = budgetReached()
-      selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, budgetReached: reachedBudget, stopping,
+      selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, catalogueSize: ladder.length,
+        resolvedCount: resolvedCoordinateCount(), budgetReached: reachedBudget, stopping,
         grainRankingBasis: optimStreamGrainRankingBasis(rankAlternativeMeasuredFinalists(selectionCandidates(), maximumOutputBytesPerSecond)) }
-      await onProgress?.(reachedBudget
-        ? `Search budget reached: recommending the best of ${measuredCandidates.length} measured candidates`
-        : `Quality search completed: compared ${measuredCandidates.length} candidates`)
-      getLoggingService().info('[TVOptimization]', 'Measured candidate search completed', {
-        event: 'candidate-search.completed',
+      const progressMessage = stopping.reason === 'catalogue-exhausted'
+        ? `Search catalogue exhausted: compared ${measuredCandidates.length} measured candidates; no global-optimum guarantee`
+        : stopping.reason === 'near-optimal-certified'
+          ? `Calibrated near-optimality bound met after ${measuredCandidates.length} measurements`
+          : stopping.reason === 'operational-budget' || stopping.reason === 'no-probe-fits-remaining-budget'
+            ? `Search budget reached: recommending the best validated candidate from ${measuredCandidates.length} measurements`
+            : `Search incomplete (${stopping.reason}): recommending a validated candidate from ${measuredCandidates.length} measurements`
+      await onProgress?.(progressMessage)
+      const searchIsComplete = isOptimizationSearchComplete(stopping)
+      getLoggingService()[searchIsComplete ? 'info' : 'warn']('[TVOptimization]', searchIsComplete
+        ? 'Measured candidate search completed' : 'Measured candidate search stopped without convergence', {
+        event: searchIsComplete ? 'candidate-search.completed' : 'candidate-search.incomplete',
         qualityProfile: options.qualityProfile,
         encoderPolicy: options.encoderPolicy,
         targetCodec: options.targetCodec,

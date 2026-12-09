@@ -19,7 +19,7 @@ import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './
 export { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export { isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricBasis'
-export { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
+export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
@@ -376,7 +376,7 @@ export interface MeasuredCandidate {
   /** Exact observed metric/size response, not encoded-packet identity or proof for unseen windows. */
   sampleResponseFingerprint?: string
   /** Bounded search selects the best tested candidate, not a proven global optimum. */
-  searchSummary?: { measuredCount: number; maximumCandidates: number; budgetReached: boolean; stopping?: OptimizationStoppingDecision; grainRankingBasis?: ReturnType<typeof optimStreamGrainRankingBasis> }
+  searchSummary?: { measuredCount: number; maximumCandidates: number; catalogueSize?: number; resolvedCount?: number; budgetReached: boolean; stopping?: OptimizationStoppingDecision; grainRankingBasis?: ReturnType<typeof optimStreamGrainRankingBasis> }
 }
 
 export interface CandidateEncodingParameters {
