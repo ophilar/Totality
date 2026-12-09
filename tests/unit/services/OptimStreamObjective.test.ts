@@ -58,7 +58,7 @@ describe('objective-driven OptimStream proposals', () => {
   it('uses whole-file savings and compute cost, and preserves uncertain or higher-quality exploration', () => {
     const a = point('a', 20), b = point('a', 21)
     const seen = [measured(a, { outputBytes: 50, vmafP5: 95, encodingDurationMs: 100 })]
-    const forecast = { point: b, logRateLower: Math.log(.49), logRateUpper: 0, qualityUpper: .95, probeSeconds: 10 }
+    const forecast = { point: b, logRateLower: Math.log(.49), logRateUpper: 0, qualityUpper: .95, meanUpper: .96, cambiLower: 0, probeSeconds: 10 }
     const economics = { sourceDurationSeconds: 10, bytesPerComputeSecond: 10 }
     const estimate = estimatedEconomicSearchStop(seen, [forecast], 100, economics)
     expect(estimate?.optimisticAdditionalBytes).toBeCloseTo(20)
@@ -72,11 +72,17 @@ describe('objective-driven OptimStream proposals', () => {
   it('derives a compute opportunity cost from ordinary observations and explains when quality blocks stopping', () => {
     const a = point('a', 20), b = point('a', 21)
     const seen = [measured(a, { outputBytes: 50, vmafP5: 95, encodingDurationMs: 1000 })]
-    const forecast = { point: b, logRateLower: Math.log(.49), logRateUpper: 0, qualityUpper: .95, probeSeconds: 10 }
+    const forecast = { point: b, logRateLower: Math.log(.49), logRateUpper: 0, qualityUpper: .95, meanUpper: .96, cambiLower: 0, probeSeconds: 10 }
     const result = assessEconomicSearch(seen, [forecast], 100, { sourceDurationSeconds: 10 })
     expect(result).toMatchObject({ status: 'economical-to-stop', valuationBasis: 'observed-opportunity-cost',
       bytesPerComputeSecond: 50, minimumEstimatedProbeCostBytes: 500 })
     expect(result.optimisticAdditionalBytes).toBeCloseTo(10)
+    expect(assessEconomicSearch(seen, [{ ...forecast, meanUpper: .97 }], 100, { sourceDurationSeconds: 10 }))
+      .toMatchObject({ status: 'quality-improvement-possible' })
+    expect(assessEconomicSearch([measured(a, { outputBytes: 50, vmafP5: 95, cambiMean: 2, encodingDurationMs: 1000 })],
+      [forecast], 100, { sourceDurationSeconds: 10 })).toMatchObject({ status: 'quality-improvement-possible' })
+    expect(assessEconomicSearch(seen, [{ ...forecast, cambiLower: undefined }], 100, { sourceDurationSeconds: 10 }))
+      .toMatchObject({ status: 'incomplete-evidence' })
     expect(assessEconomicSearch(seen, [{ ...forecast, qualityUpper: .96 }], 100, { sourceDurationSeconds: 10 }))
       .toMatchObject({ status: 'quality-improvement-possible', maximumQualityUpper: .96 })
     expect(assessEconomicSearch(seen, [{ ...forecast, probeSeconds: undefined }], 100, { sourceDurationSeconds: 10 }))
@@ -136,8 +142,9 @@ describe('objective-driven OptimStream proposals', () => {
     expect(solveOptimStreamProbe(domain, [point('a', 9)], [middle, low], evidence, 100,
       undefined, false, undefined, bounds, { history })).toBeUndefined()
     // A nominal oversize prediction alone may not end the ordinary search.
-    expect(solveOptimStreamProbe(domain, [point('a', 9)], [middle, low], evidence, 100,
-      undefined, false, undefined, bounds, { history, economics: { sourceDurationSeconds: 10 } })?.point).toEqual(point('a', 9))
+    const neighbor = point('a', 9)
+    expect(solveOptimStreamProbe([...domain, neighbor], [neighbor], [middle, low], evidence, 100,
+      undefined, false, undefined, bounds, { history, economics: { sourceDurationSeconds: 10 } })?.point).toEqual(neighbor)
   })
 
   it('learns from oversized prefixes without inventing quality or exact rate scores', () => {

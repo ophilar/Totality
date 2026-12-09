@@ -20,6 +20,8 @@ export type OptimStreamTransferObservation = {
   sourceRateRatio: number
   censored?: true
   p5?: number
+  mean?: number
+  cambi?: number
   probeSecondsPerSampleSecond?: number
 }
 export type OptimStreamAdaptiveForecast = {
@@ -74,6 +76,8 @@ export type OptimStreamProbePrediction = {
   sizeUpperBytesPerSecond?: number
   sizeLowerBytesPerSecond?: number
   qualityUpper?: number
+  meanUpper?: number
+  cambiLower?: number
   selectionMode?: 'conservative' | 'feasibility-discovery'
 }
 type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
@@ -278,15 +282,15 @@ function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: Tra
 /** Shared title GP plus independent title residual. Exact and censored sites
  * use one conditional factor; censoring uses sequential assumed-density
  * filtering (Gaussian moment projection), not fabricated measurements. */
-function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'time',
+function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time',
   parameters: TransferKernel) {
   const exact = rows.filter(row => !row.censored)
   const center = exact.length ? exact.reduce((sum, row) => sum + row.coordinate.numeric, 0) / exact.length : 0.5
   const intercept = exact.length ? exact.reduce((sum, row) => sum + row.value, 0) / exact.length :
-    channel === 'quality' ? 0.5 : 0
+    channel === 'quality' || channel === 'mean' ? 0.5 : 0
   const slopeRows = exact.map(row => ({ family: JSON.stringify([row.source, ...row.coordinate.categorical,
     [...row.coordinate.controls].sort()]), compression: row.coordinate.numeric, value: row.value }))
-  const fitted = channel === 'time' ? 0 : softCompressionSlope(slopeRows, -1)
+  const fitted = channel === 'time' || channel === 'banding' ? 0 : softCompressionSlope(slopeRows, -1)
   // With no within-family contrast, log-rate has a weak negative
   // half-normal mean-slope prior (one log-rate unit on the normalized axis).
   const hasContrast = slopeRows.some((row, i) => slopeRows.slice(0, i)
@@ -294,7 +298,7 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
   const slope = channel === 'rate' && !hasContrast ? -Math.sqrt(2 / Math.PI) : fitted
   const meanAt = (point: SourceCoordinate) => intercept + slope * (point.coordinate.numeric - center)
   const variance = exact.reduce((sum, row) => sum + (row.value - meanAt(row)) ** 2, 0) / Math.max(1, exact.length - 1)
-  const scale = variance > Number.EPSILON ? Math.sqrt(variance) : channel === 'quality' ? 1 / Math.sqrt(12) : 1
+  const scale = variance > Number.EPSILON ? Math.sqrt(variance) : channel === 'quality' || channel === 'mean' ? 1 / Math.sqrt(12) : 1
   const covariance = (a: SourceCoordinate, b: SourceCoordinate) => scale ** 2 * hierarchicalCovariance(a, b, parameters)
   const accepted: HierarchicalRow[] = [], factor: number[][] = [], innovations: number[] = []
   const whiten = (point: SourceCoordinate) => {
@@ -332,7 +336,7 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
   } }
 }
 
-function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'time',
+function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time',
   cache: OptimStreamPosteriorCache) {
   const history = rows.filter(row => row.source !== '' && !row.censored)
   const key = JSON.stringify([channel, history.map(row => [row.source, row.logCapRatio, row.coordinate.numeric,
@@ -366,10 +370,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
   calibrationEligible: boolean): Generator<void, HierarchicalPrediction | undefined> {
   const lane = (point: CandidateEncodingParameters) => JSON.stringify([point.encoder, point.gpuId])
-  const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; time: HierarchicalRow[] }>()
+  const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[] }>()
   const group = (point: CandidateEncodingParameters) => {
     const key = lane(point)
-    const result = groups.get(key) ?? { rate: [], quality: [], time: [] }
+    const result = groups.get(key) ?? { rate: [], quality: [], mean: [], banding: [], time: [] }
     groups.set(key, result)
     return result
   }
@@ -384,6 +388,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     g.rate.push({ ...x, value: Math.log(row.rateRatio), censored: row.censored })
     if (row.censored) continue
     if (!filtered && Number.isFinite(row.p5)) g.quality.push({ ...x, value: row.p5! / 100 })
+    if (policy.economics && !filtered && Number.isFinite(row.mean)) g.mean.push({ ...x, value: row.mean! / 100 })
+    if (policy.economics && Number.isFinite(row.cambi) && row.cambi! >= 0) g.banding.push({ ...x, value: Math.log1p(row.cambi!) })
     if (Number.isFinite(row.probeSecondsPerSampleSecond) && row.probeSecondsPerSampleSecond! > 0)
       g.time.push({ ...x, value: Math.log(row.probeSecondsPerSampleSecond!) })
   }
@@ -399,6 +405,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       g.quality.push({ ...x, value: q / 100 })
       if (ratio <= 1 && q >= 0 && q <= 100) frontier.push({ quality: q / 100, savings: 1 - ratio })
     }
+    if (policy.economics && !filtered && Number.isFinite(point.vmafMean)) g.mean.push({ ...x, value: point.vmafMean / 100 })
+    if (policy.economics && Number.isFinite(point.cambiMean) && point.cambiMean >= 0) g.banding.push({ ...x, value: Math.log1p(point.cambiMean) })
     if (Number.isFinite(probeMs) && probeMs! > 0)
       g.time.push({ ...x, value: Math.log(probeMs! / 1000 / point.sampledDurationSeconds) })
   }
@@ -408,6 +416,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   }
   type Fit = { rate: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
     quality?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
+    mean?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
+    banding?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
     time?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never }
   const fits = new Map<string, Fit>()
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
@@ -427,6 +437,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (!fit) {
       fit = { rate: yield* learnedHierarchicalChannel(g.rate, 'rate', cache),
         quality: g.quality.length ? yield* learnedHierarchicalChannel(g.quality, 'quality', cache) : undefined,
+        mean: g.mean.length ? yield* learnedHierarchicalChannel(g.mean, 'mean', cache) : undefined,
+        banding: g.banding.length ? yield* learnedHierarchicalChannel(g.banding, 'banding', cache) : undefined,
         time: g.time.length ? yield* learnedHierarchicalChannel(g.time, 'time', cache) : undefined }
       fits.set(key, fit)
     }
@@ -436,12 +448,17 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
     if (policy.calibration) forecasts.push(forecast)
     policy.onForecast?.(forecast)
+    const mean = fit.mean?.predict(x), banding = fit.banding?.predict(x)
+    const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
+    const cambiLower = banding && Math.max(0, banding.mean - z * banding.sd)
     if (policy.economics) {
       const residual = policy.economics.observedResidual ?? 0
       economicForecasts.push({ ...forecast,
         logRateLower: forecast.logRateLower - residual,
         logRateUpper: forecast.logRateUpper + residual,
         qualityUpper: Math.min(1, forecast.qualityUpper + residual),
+        meanUpper: meanUpper === undefined ? undefined : Math.min(1, meanUpper + residual),
+        cambiLower: cambiLower === undefined ? undefined : Math.max(0, Math.expm1(cambiLower - residual)),
         probeSeconds: cost && sampleSeconds ? Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds : undefined })
     }
     if (!candidateKeys.has(candidateEncodingKey(candidate))) continue
@@ -455,7 +472,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // A prediction is not a feasibility proof. In ordinary economic search
       // retain the most promising screened coordinate as a discovery fallback.
       // Admission and prefix-size evidence still protect actual execution.
-      if (policy.economics && logP > fallbackProbability) {
+      if (policy.economics && (!fallback || logP > fallbackProbability)) {
         fallbackProbability = logP
         fallback = { point: candidate }
       }
@@ -497,7 +514,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       calibration: 'unvalidated', sizeFeasibility: Math.exp(logP),
       sizeUpperBytesPerSecond: Math.exp(upperLogRate) * cap,
       sizeLowerBytesPerSecond: Math.exp(forecast.logRateLower) * cap,
-      qualityUpper: forecast.qualityUpper,
+      qualityUpper: forecast.qualityUpper, meanUpper,
+      cambiLower: cambiLower === undefined ? undefined : Math.expm1(cambiLower),
       selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
     } : undefined
     best = { point: candidate, prediction,
@@ -526,7 +544,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   return best ?? fallback
 }
 
-type EconomicForecast = OptimStreamAdaptiveForecast & { probeSeconds?: number }
+type EconomicForecast = OptimStreamAdaptiveForecast & { probeSeconds?: number; meanUpper?: number; cambiLower?: number }
 
 /** Model-based economic abstention, not a confidence certificate.
  * Value additional storage at equal or better sampled P5. Give hypothetical
@@ -576,7 +594,9 @@ export function assessEconomicSearch(measured: readonly MeasuredCandidate[],
         row.vmafP5 >= 0 && row.vmafP5 <= 100 && time !== undefined && Number.isFinite(time) && time > 0)) return []
     // The automatic value represents competing productive compute, not a
     // price paid for the chosen encoding. Explicit valuations are net costs.
-    return [{ quality: row.vmafP5 / 100, net: Math.max(0, duration *
+    if (!Number.isFinite(row.vmafMean) || row.vmafMean < 0 || row.vmafMean > 100 ||
+        !Number.isFinite(row.cambiMean) || row.cambiMean < 0) return []
+    return [{ quality: row.vmafP5 / 100, mean: row.vmafMean / 100, cambi: row.cambiMean, net: Math.max(0, duration *
       (cap - rate - (economics.bytesPerComputeSecond === undefined ? 0 : value * time))) }]
   })
   if (!evidence.length) return { ...meta, status: 'insufficient-evidence' }
@@ -592,8 +612,16 @@ export function assessEconomicSearch(measured: readonly MeasuredCandidate[],
     if (row.qualityUpper > highestQuality) qualityPossible = true
     if (row.probeSeconds === undefined || !Number.isFinite(row.probeSeconds) || row.probeSeconds <= 0) unknownCost = true
     else minimumEstimatedProbeCostBytes = Math.min(minimumEstimatedProbeCostBytes, value * row.probeSeconds)
-    // All quality levels, not just the lowest-rate incumbent, are protected.
-    const incumbent = Math.max(0, ...evidence.filter(point => point.quality >= row.qualityUpper).map(point => point.net))
+    // A comparable incumbent must cover all three quality axes jointly.
+    // Do not extrapolate banding/mean when their forecast is unavailable.
+    if (row.meanUpper === undefined || row.cambiLower === undefined ||
+        !Number.isFinite(row.meanUpper) || row.meanUpper < 0 || row.meanUpper > 1 ||
+        !Number.isFinite(row.cambiLower) || row.cambiLower < 0)
+      return { ...meta, status: 'incomplete-evidence' }
+    const comparable = evidence.filter(point => point.quality >= row.qualityUpper &&
+      point.mean >= row.meanUpper! && point.cambi <= row.cambiLower!)
+    if (!comparable.length) qualityPossible = true
+    const incumbent = Math.max(0, ...comparable.map(point => point.net))
     optimisticAdditionalBytes = Math.max(optimisticAdditionalBytes,
       duration * cap * (1 - Math.exp(row.logRateLower)) - incumbent)
   }
