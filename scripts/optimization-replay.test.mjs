@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark, replayOptimStreamStopping } from './optimization-replay.mjs'
+import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed } from './optimization-replay.mjs'
 
 const fixtureResult = await replayOptimizationFixture()
 
@@ -80,6 +80,30 @@ test('chronological economic replay uses recorded coordinates without treating f
   assert.equal(result.trace[2].choices[0].candidate.quality, 22)
   await assert.rejects(replayOptimStreamStopping({ ...report, measurementScope: 'c'.repeat(64) }, events), /source-bound/)
   await assert.rejects(replayOptimStreamStopping(report, [...events, events[1]]), /Duplicate/)
+})
+
+test('seeded replay uses the full domain and reports the first missing observation', async () => {
+  const sourceIdentity = { sha256: 'a'.repeat(64), bytes: '10000' }
+  const measurementScope = 'b'.repeat(64)
+  const p = { encoder: 'x265', preset: 'medium', quality: 20 }
+  const observation = { ...p, sampledDurationSeconds: 1, outputBytes: 50, encodingDurationMs: 100,
+    vmafP5: 95, vmafMean: 97, cambiMean: 0 }
+  const start = { event: 'search-start', sourceIdentity, measurementScope, catalogueSize: 2 }
+  const seed = { event: 'search-replay-seed', sourceIdentity, measurementScope, measurementVersion: 32,
+    searchVersion: 62, timingMode: 'isolated', ordered: false, solverKind: 'current-adaptive',
+    searchBudgetMs: null, maximumOutputBytesPerSecond: 100, sourceDurationSeconds: 100,
+    bytesPerComputeSecond: 0, qualityProfile: 'balanced', catalogueRuns: [{point: {encoder: p.encoder, preset: p.preset}, qualities: [20,21]}],
+    measurements: [observation], attempted: [candidateEncodingKey(p)], probeWallMs: [[candidateEncodingKey(p), 100]],
+    warmStarts: [], transferHistory: [], sizeLowerBounds: [] }
+  const incomplete = await replayOptimStreamSeed([start, seed])
+  assert.equal(incomplete.replayStop, 'missing-recorded-outcome')
+  assert.equal(incomplete.missing.quality, 21)
+  assert.equal(incomplete.consumedOutcomes, 0)
+  const complete = await replayOptimStreamSeed([start, seed, { event: 'probe-result', phase: 'tuning',
+    point: {...p, quality: 21}, scores: [{...observation, quality: 21}], dispatchWallMs: 100 }])
+  assert.equal(complete.replayStop, 'catalogue-exhausted')
+  assert.equal(complete.consumedOutcomes, 1)
+  await assert.rejects(replayOptimStreamSeed([start]), /replay seed/)
 })
 
 test('OptimStream replay separates missing observations from quality failures under a common budget', async () => {

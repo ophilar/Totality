@@ -216,6 +216,99 @@ export async function replayEconomicStopping(policy, report, events) {
   }
 }
 
+/** Counterfactual replay of the actual production engine. The oracle may
+ * reveal a recorded result only after the engine requests that coordinate.
+ * An unavailable result stops replay, never becomes a simulated measurement. */
+export async function replaySeededSearch(policy, engineModule, events) {
+  const starts = events.filter(row => row.event === 'search-start')
+  const seeds = events.filter(row => row.event === 'search-replay-seed')
+  const seed = seeds[0], start = starts[0]
+  if (starts.length !== 1 || seeds.length !== 1 || optimStreamReportBinding(seed, start) !== 'exact')
+    throw new Error('Require one exactly source-bound search replay seed; older interrupted traces lack it')
+  if (seed.measurementVersion !== policy.MEASUREMENT_VERSION ||
+      seed.timingMode !== 'isolated' || seed.ordered !== false ||
+      seed.solverKind !== 'current-adaptive' || seed.searchBudgetMs !== null || seed.explicitFirstProbe)
+    throw new Error('Replay requires a compatible ordinary unbounded isolated search seed')
+  const cap = seed.maximumOutputBytesPerSecond, duration = seed.sourceDurationSeconds
+  if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(duration) && duration > 0))
+    throw new Error('Missing replay source economics')
+  const catalogue = seed.catalogueRuns.flatMap(({point, qualities}) => qualities.map(quality => ({...point, quality})))
+  const keyOf = policy.candidateEncodingKey
+  const legal = new Set(catalogue.map(keyOf))
+  if (catalogue.length !== start.catalogueSize || legal.size !== catalogue.length)
+    throw new Error('Replay catalogue is incomplete or contains duplicate coordinates')
+  const measured = [...seed.measurements], attempted = new Set(seed.attempted)
+  const bounds = [...seed.sizeLowerBounds], timings = new Map(seed.probeWallMs)
+  const initial = [...measured.map(keyOf), ...bounds.map(keyOf)]
+  if (attempted.size !== seed.attempted.length || initial.some(key => !attempted.has(key)) ||
+      [...attempted].some(key => !legal.has(key)) || new Set(initial).size !== initial.length ||
+      attempted.size !== initial.length)
+    throw new Error('Replay seed contains unmatched or unresolved initial evidence')
+  const economics = { sourceDurationSeconds: duration, bytesPerComputeSecond: seed.bytesPerComputeSecond ?? undefined }
+  if (seed.bytesPerComputeSecond !== null && (!Number.isFinite(seed.bytesPerComputeSecond) || seed.bytesPerComputeSecond < 0))
+    throw new Error('Missing captured compute valuation')
+  const oracle = new Map()
+  for (const event of events) {
+    if (event.event !== 'probe-result' || event.phase !== 'tuning') continue
+    const key = keyOf(event.point)
+    if (!legal.has(key) || oracle.has(key) || attempted.has(key)) throw new Error('Duplicate or out-of-domain replay outcome')
+    const scores = event.scores ?? [], rejections = event.savingsRejections ?? []
+    if ([...scores,...rejections].some(row => keyOf(row) !== key)) throw new Error('Replay outcome coordinate mismatch')
+    const ms = event.dispatchWallMs ?? event.probeWallMs
+    if (Number.isFinite(ms) && ms > 0 && scores.length + rejections.length === 1 &&
+        scores.every(row => !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length) &&
+        rejections.every(row => row.prefixOutputBytes / row.plannedSampleDurationSeconds > cap))
+      oracle.set(key, { scores, rejections, ms })
+  }
+  const search = engineModule.createOptimizationEngine(Infinity)
+  let liveCount = 0, missing, recordedProbeMs = 0
+  const unavailable = new Error('Requested coordinate has no recorded outcome')
+  const decisions = []
+  const began = performance.now()
+  try {
+    await search.run({
+      catalogue, measurements: measured, attempted, profile: seed.qualityProfile,
+      maximumOutputBytesPerSecond: cap, nativeBitDepth: seed.nativeBitDepth,
+      ordered: false, enforceBudget: false, probeWallMs: timings, sizeLowerBounds: bounds,
+      warmStarts: seed.warmStarts, feasibilityPolicy: { history: seed.transferHistory, economics },
+      admission: {
+        get firstProbe() { return liveCount === 0 },
+        get liveProbeCount() { return liveCount },
+        hasMeasurementSlot(limit) { return initial.length + liveCount < limit },
+        unsupportedReason() { return undefined },
+        async admit(point) {
+          if (!oracle.has(keyOf(point))) { missing = point; throw unavailable }
+          liveCount++
+          return true
+        },
+      },
+      onDecision: decision => decisions.push(decision),
+      async measure(point) {
+        const outcome = oracle.get(keyOf(point))
+        measured.push(...outcome.scores)
+        bounds.push(...outcome.rejections)
+        timings.set(keyOf(point), outcome.ms)
+        recordedProbeMs += outcome.ms
+      },
+    })
+  } catch (error) {
+    if (error !== unavailable) throw error
+    attempted.delete(keyOf(missing))
+  }
+  const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, bounds)
+  const stopping = policy.decideOptimizationStopping({ catalogueSize: catalogue.length, resolvedCount,
+    searchTimedOut: false, noProbeFitsRemainingBudget: false, economicStop: search.economicStop })
+  return {
+    evidenceKind: 'recorded-evidence', sourceBinding: 'exact', recordedSearchVersion: seed.searchVersion,
+    searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, catalogueSize: catalogue.length,
+    initialMeasurements: seed.measurements.length, availableOutcomes: oracle.size, consumedOutcomes: liveCount,
+    replayStop: missing ? 'missing-recorded-outcome' : stopping.reason, missing,
+    recordedProbeMs, replayWallMs: performance.now() - began, stopping,
+    optimalityCertified: false, independentValidationPerformed: false,
+    decisions, choices: policy.inBudgetOptimStreamChoices(measured, cap, economics),
+  }
+}
+
 export function compareSameFamilyCatalogue(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond }) {
   const familyKeys = new Set(catalogue.map(policy.candidateFamilyKey))
   const sorted = [...catalogue].sort((a, b) => a.quality - b.quality)
@@ -922,10 +1015,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
         sourceIdentity, measurementScope, maximumOutputBytesPerSecond, sourceDurationSeconds: analysis.durationMs / 1000,
         qualityProfile, nativeBitDepth, timingMode, catalogueRuns, measurements: measured.map(observableCandidate),
+        ordered: Boolean(capture) || qualification, solverKind: modules.options.solverKind ?? 'current-adaptive',
+        searchBudgetMs: searchBudgetMs ?? null, explicitFirstProbe,
+        bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() ?? null,
         attempted: [...attempted], probeWallMs: [...probeWallMsByCandidate],
         warmStarts, transferHistory, sizeLowerBounds: sampledSavingsRejections,
       })
     }
+    if (modules.options.replaySeedOnly) return { decision: 'replay-seed-only', catalogueSize: catalogue.length, initialMeasurements: measured.length }
     const requiresIndependentValidation = !capture && !approvalUnavailable
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
     const auditPlan = !capture && !qualification ? independentValidationPlan(

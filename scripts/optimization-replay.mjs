@@ -4,7 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { z } from 'zod'
-import { calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
+import { calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { buildAliases } from '../buildAliases.mts'
 
@@ -41,7 +41,7 @@ const inputSchema = z.strictObject({
   })).max(512),
 })
 
-async function withPolicy(run, measure = false, localFile = null) {
+async function withPolicy(run, measure = false, localFile = null, replayEngine = false) {
   if ((measure || localFile) && process.platform === 'win32') {
     const { ensureOptimStreamWindowsAffinity } = await import('../src/main/services/transcoding/FfmpegCpuBudget.ts')
     await ensureOptimStreamWindowsAffinity()
@@ -113,7 +113,7 @@ async function withPolicy(run, measure = false, localFile = null) {
           return probe.getCapabilitySnapshotFingerprint(await probe.getCapabilities({ verifyEnvironment: true }))
         },
         capabilityRechecks: () => capabilityRechecks,
-      } : undefined, solver)
+      } : undefined, solver, replayEngine ? await vite.ssrLoadModule('/src/main/services/OptimizationEngine.ts') : undefined)
   } finally {
     await vite.close()
   }
@@ -267,6 +267,11 @@ export function replayOptimStreamBenchmark(input) {
   })
 }
 
+export function replayOptimStreamSeed(events) {
+  return withPolicy((policy, _measurement, _encoderPolicy, _modules, _solver, engine) =>
+    replaySeededSearch(policy, engine, events), false, null, true)
+}
+
 export function replayOptimStreamStopping(report, events) {
   return withPolicy(policy => replayEconomicStopping(policy, report, events))
 }
@@ -304,7 +309,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-search <trace.jsonl> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -348,6 +353,7 @@ async function main() {
       else if (args[index] === '--noise-diagnostics' && !options.noiseDiagnostics) options.noiseDiagnostics = true
       else if (args[index] === '--libaom-noise-model' && !options.libaomNoiseModel && args[index + 1]) options.libaomNoiseModel = args[++index]
       else if (args[index] === '--grain-policy' && !options.grainPolicy && ['preserve', 'remove'].includes(args[index + 1])) options.grainPolicy = args[++index]
+      else if (args[0] === '--measure-file' && args[index] === '--replay-seed-only') options.replaySeedOnly = true
       else if (args[index] === '--trace-search' && !options.trace) options.trace = event => {
         process.stderr.write(JSON.stringify({ trace: 'optimstream', ...event }) + '\n')
       }
@@ -382,6 +388,11 @@ async function main() {
       else if (args[index] === '--codec' && !options.codec && ['hevc', 'av1'].includes(args[index + 1])) options.codec = args[++index]
       else throw new Error('Expected optional --software, --codec hevc|av1, --refresh-capabilities, --trace-search, --solver, --noise-diagnostics, --grain-policy, or --encode-to <new-output> on file mode')
     }
+    if (options.replaySeedOnly) {
+      if (options.capture || options.encodeTo || options.solverKind || options.firstProbe || options.timeoutSeconds !== undefined)
+        throw new Error('--replay-seed-only requires ordinary unbounded measurement mode')
+      options.trace ??= event => process.stderr.write(JSON.stringify({ trace: 'optimstream', ...event }) + '\n')
+    }
     if (options.throughputCapture && options.capture.metric !== 'v1') throw new Error('Throughput capture requires v1 measurement')
     if (options.libaomNoiseModel) options.noiseDiagnostics = true
     if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')
@@ -391,6 +402,10 @@ async function main() {
     }
     const measure = args[0] === '--measure-file' ? measureLocalVideo : measureLocalFolder
     result = await withPolicy((policy, measurement, _, modules) => measure(policy, measurement, modules, args[1]), true, options)
+  }
+  else if (args.length === 2 && args[0] === '--replay-search') {
+    const events = (await readFile(args[1], 'utf8')).split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+    result = await replayOptimStreamSeed(events)
   }
   else if (args.length === 3 && args[0] === '--replay-stopping') {
     const report = JSON.parse(await readFile(args[1], 'utf8'))
@@ -406,6 +421,7 @@ async function main() {
 
 /** A complete keep-original verdict is successful; incomplete evidence is not. */
 export function optimizationResultExitCode(result) {
+  if (result.replayStop === 'missing-recorded-outcome') return 2
   if (result.encoding?.status === 'verified-output') return 0
   if (result.encoding?.status === 'not-qualified' || result.decision === 'no-comparable-model-observations' ||
     result.decision === 'unsupported-scoring-domain') return 2
