@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, estimatedEconomicSearchStop, assessEconomicSearch } from '@main/services/OptimStreamObjective'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, estimatedEconomicSearchStop, assessEconomicSearch } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -210,23 +210,28 @@ describe('objective-driven OptimStream proposals', () => {
       { point: measured(a), probeMs: 1000 },
       { point: measured(b, { vmafP5: 95, outputBytes: 91 }), probeMs: 1500 },
     ]
+    const run = (steps: ReturnType<typeof optimStreamObjectiveSteps>) => {
+      let work = 0
+      for (let step = steps.next(); ; step = steps.next()) {
+        if (step.done) return { result: step.value, work }
+        work++
+      }
+    }
     const evaluate = (domain: CandidateEncodingParameters[], rows: typeof evidence) => {
       const attempted = rows.map(row => row.point)
       const pending = domain.filter(p => !attempted.some(q => candidateEncodingKey(p) === candidateEncodingKey(q)))
-      const warm = solveOptimStreamProbe(domain, pending, attempted, rows, 100, undefined, false, cache)
-      const cold = solveOptimStreamProbe(domain, pending, attempted, rows, 100, undefined, false)
-      expect(warm).toEqual(cold)
+      const warm = run(optimStreamObjectiveSteps(domain, pending, attempted, rows, 100, undefined, false, cache))
+      const cold = run(optimStreamObjectiveSteps(domain, pending, attempted, rows, 100, undefined, false))
+      expect(warm.result).toEqual(cold.result)
+      expect(cache.full.size).toBe(rows.length)
+      return cold.work - warm.work
     }
-    evaluate(catalogue, evidence.slice(0, 1))
-    const firstRow = cache.full.lower[0]
-    evaluate(catalogue, evidence)
-    expect(cache.full.lower[0]).toBe(firstRow)
-    expect(cache.full.lower).toHaveLength(2)
-    const secondRow = cache.full.lower[1]
-    evaluate([...catalogue, point('b', 80)], evidence)
-    expect(cache.full.lower[0]).toBe(firstRow)
-    expect(cache.full.lower[1]).not.toBe(secondRow)
-    evaluate(catalogue, [...evidence].reverse())
+    expect(evaluate(catalogue, evidence.slice(0, 1))).toBe(0)
+    expect(evaluate(catalogue, evidence)).toBe(1) // reuse the first complete row
+    expect(evaluate(catalogue, evidence)).toBe(3) // reuse both complete rows
+    expect(evaluate([...catalogue, point('b', 80)], evidence)).toBe(1) // invalidate the changed coordinate
+    expect(evaluate(catalogue, [...evidence].reverse())).toBe(0) // invalidate reordered evidence
+
   })
 
   it('computes bounded quality improvement exactly for deterministic forecasts', () => {
