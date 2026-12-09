@@ -46,6 +46,7 @@ import { getSourceManager } from './SourceManager'
 import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredOutputBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
+import { createOptimStreamScratch, cleanOptimStreamScratch } from './transcoding/OptimStreamScratch.mjs'
 import { createCanonicalOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
 import { hashOptimStreamSourceIdentity, sha256File, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
@@ -2307,7 +2308,9 @@ export class TranscodingService {
         if (!options.qualityProfile) throw new Error('Measured optimization has no quality profile')
         if (queuePayload && !queuePayload?.preflightId) throw new Error('Approved measured optimization has no saved review identity')
         if (stats.size > sourceStat.size) throw new Error(`Verified output exceeds the original size (${stats.size} > ${sourceStat.size} bytes)`)
-        const verificationDirectory = path.join(app.getPath('userData'), 'transcoding-samples', queuePayload?.preflightId ?? randomUUID(), 'output-verification', String(mediaItemId))
+        const verificationDirectory = await createOptimStreamScratch()
+        let verificationTerminationUnconfirmed = false
+        try {
         getLoggingService().info('[TVOptimization]', 'Actual output quality verification started', {
           event: 'output-verification.started',
           batchId: queuePayload?.batchId,
@@ -2351,6 +2354,12 @@ export class TranscodingService {
           verifiedSavingsBytes: sourceStat.size - stats.size,
           ...outputQualityVerification,
         })
+        } catch (error) {
+          verificationTerminationUnconfirmed = error instanceof OptimStreamTerminationError
+          throw error
+        } finally {
+          if (!verificationTerminationUnconfirmed) await cleanOptimStreamScratch(verificationDirectory)
+        }
       }
 
       // Guard against size inflation for replacement modes: if transcoded result is larger than source, abort replacement
@@ -2523,7 +2532,7 @@ export class TranscodingService {
     const measuredCandidates = [...previouslyMeasured]
     let measuredSamples = [...previouslyMeasuredSamples]
     let probeAdmission: ReturnType<typeof createOptimStreamControlVerification> | undefined
-    const outputDirectory = sampleDirectory ?? path.join(app.getPath('userData'), 'transcoding-samples', randomUUID())
+    const outputDirectory = sampleDirectory ?? await createOptimStreamScratch()
     const referenceClips = searchContext?.calibration ? undefined : createMeasurementReferenceCache(outputDirectory)
     let referenceTerminationUnconfirmed = false
     const observeCandidatePackets = searchContext?.calibration ? undefined : createCandidatePacketCollisionObserver(

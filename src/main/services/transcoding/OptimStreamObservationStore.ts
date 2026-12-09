@@ -183,7 +183,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       /^totality(?:[-_.].+)?$/i.test(entry.name)).map(entry => path.join(parent, entry.name))])
     db.exec(`CREATE TABLE IF NOT EXISTS imported_observation_profiles (filename TEXT PRIMARY KEY)`)
     for (const candidate of candidates) {
-      if (path.resolve(candidate).toLowerCase() === path.resolve(directory).toLowerCase()) continue
+      const normalizeDirectory = (value: string) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value)
+      if (normalizeDirectory(candidate) === normalizeDirectory(directory)) continue
       const filename = path.join(candidate, 'optimstream-observations.sqlite3')
       if (db.prepare('SELECT 1 FROM imported_observation_profiles WHERE filename = ?').get(filename)) continue
       let previous: Database.Database

@@ -1,5 +1,6 @@
 import { independentValidationPlan, isAbortFrom, auditRankedFinalists, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
+import { link, lstat, mkdtemp, readFile, readdir, rm, stat, statfs } from 'node:fs/promises'
+import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import os from 'node:os'
 import path from 'node:path'
 import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
@@ -236,7 +237,7 @@ export function compareSameFamilyCatalogue(policy, { catalogue, measurements, qu
 export async function measureSyntheticCatalogue(policy, measurement, fixture = 'simple') {
   if (fixture !== 'simple' && fixture !== 'mixed') throw new Error('Unknown synthetic measurement fixture')
   const mixed = fixture === 'mixed'
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'totality-synthetic-'))
+  const directory = await createOptimStreamScratch()
   const signal = AbortSignal.timeout(30_000)
   let phase = 'fixture generation'
   const worker = new measurement.ChildProcessMeasurementRunner()
@@ -350,11 +351,7 @@ export async function measureSyntheticCatalogue(policy, measurement, fixture = '
   }
 }
 
-async function cleanMeasurementDirectory(directory) {
-  // Only remove files in the private directory created by mkdtemp.
-  for (const file of await readdir(directory)) await rm(path.join(directory, file), { force: true })
-  await rmdir(directory)
-}
+const cleanMeasurementDirectory = cleanOptimStreamScratch
 
 export async function calibrateLocalVmaf(measurement, modules, reference, distorted, start, hdr = false, grain = false, outputGrainPolicy, hdrGrainRemoval = false) {
   for (const input of [reference, distorted]) {
@@ -364,7 +361,7 @@ export async function calibrateLocalVmaf(measurement, modules, reference, distor
   }
   if (!(grain && start === 'auto') && (!Number.isFinite(start) || start < 0)) throw new Error('Calibration start must be a nonnegative number of seconds or auto for grain assessment')
   const identities = grain || outputGrainPolicy || hdrGrainRemoval ? await Promise.all([reference, distorted].map(input => lstat(input, { bigint: true }))) : undefined
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'totality-vmaf-calibration-'))
+  const dir = await createOptimStreamScratch()
   try {
     const worker = new measurement.ChildProcessMeasurementRunner()
     const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, {
@@ -618,7 +615,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const samplePositions = capture?.positions ?? modules.config.transcoding.samplePositions
   const sampleDurationSeconds = capture?.durationSeconds ?? modules.config.transcoding.searchSampleDurationSeconds
   const sourcePreparation = { samples: [] }
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'totality-synthetic-'))
+  const directory = await createOptimStreamScratch()
   const referenceClips = capture ? undefined : measurement.createMeasurementReferenceCache(directory)
   let terminationUnconfirmed = false
   try {
