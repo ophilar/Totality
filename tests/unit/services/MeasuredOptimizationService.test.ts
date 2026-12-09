@@ -22,6 +22,22 @@ describe('control preflight real input', () => {
   })
 })
 
+describe('explicit encoder capability evidence', () => {
+  it('distinguishes an NVENC weighted-prediction refusal from generic process failure', async () => {
+    const { MediaProcessExitError } = await import('@main/services/transcoding/OptimStreamMediaProcess')
+    const { CandidateMeasurementError, UnsupportedEncoderControlError } = await import('@main/services/transcoding/CandidateMeasurementError')
+    const template = ['-i', '<input>', '-c:v', 'av1_nvenc', '-weighted_pred', '1', '<output>']
+    const signal = new AbortController().signal
+    const run = (message: string) => verifyOptimStreamEncoderFrameProduction({
+      run: async () => { throw new MediaProcessExitError(1, null, '', message) },
+    }, 'ffmpeg', template, resolve('fixture.mkv'), { startSeconds: 0, durationSeconds: 1 }, signal)
+    await expect(run('[av1_nvenc @ 000001] Weighted Prediction not supported\n')).rejects.toBeInstanceOf(UnsupportedEncoderControlError)
+    const generic = await run('[av1_nvenc @ 000001] Error initializing encoder').catch(error => error)
+    expect(generic).toBeInstanceOf(CandidateMeasurementError)
+    expect(generic).not.toBeInstanceOf(UnsupportedEncoderControlError)
+  })
+})
+
 describe('findReusableMeasuredSample', () => {
   const candidate = { encoder: 'hevc_qsv', preset: 'medium', quality: 24 }
   const sample = {

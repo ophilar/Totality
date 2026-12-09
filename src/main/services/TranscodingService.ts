@@ -2775,13 +2775,13 @@ export class TranscodingService {
       const fromCompletedCache = measurementComplete
       const stoppingEvidence = () => decideOptimizationStopping({
         catalogueSize: ladder.length,
-        resolvedCount: countResolvedOptimizationCoordinates(ladder, measuredCandidates),
+        resolvedCount: countResolvedOptimizationCoordinates(ladder, measuredCandidates, [], search.unsupportedKeys),
         searchTimedOut: budgetReached() && !search.noProbeFits,
         noProbeFitsRemainingBudget: search.noProbeFits,
         noPredictedFeasibleCoordinate: search.noSafeProbe, economicStop: search.economicStop,
         ...search.calibratedStoppingBound,
       })
-      const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates)
+      const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates, [], search.unsupportedKeys)
       const finishMeasurement = async (complete: boolean) => {
         measurementComplete = complete
         for (const candidate of measuredCandidates) {
@@ -2798,8 +2798,10 @@ export class TranscodingService {
         maximumCandidates: searchContext?.calibration ? undefined : maximumCandidates, probeWallMs, warmStarts,
         feasibilityPolicy: { history: transferHistory, economics: searchContext?.calibration ? undefined : optimStreamEconomicSearch(durationMs / 1000) },
         onDecision: decision => {
-          if (decision.economicAssessment) getLoggingService().info('[TVOptimization]',
-            'Economic search convergence assessment', { event: 'candidate-search.economic-assessment', ...decision.economicAssessment })
+          if (decision.economicAssessment || decision.resolution?.unresolvedAttempted.length || decision.resolution?.unsupportedCount)
+            getLoggingService().info('[TVOptimization]', 'Economic search convergence assessment', {
+              event: 'candidate-search.economic-assessment', ...decision.economicAssessment, resolution: decision.resolution,
+            })
           if (decision.prediction) getLoggingService().info('[TVOptimization]',
             'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
           if (decision.reason === 'objective-warm-start') getLoggingService().info('[TVOptimization]',
@@ -2807,7 +2809,7 @@ export class TranscodingService {
         },
         onDispatchBlocked: (_point, reason, remainingMs, dispatchEstimateMs) => getLoggingService().info('[TVOptimization]',
           'Candidate dispatch blocked by measurement budget', { event: 'candidate-search.dispatch-blocked', reason, remainingMs, dispatchEstimateMs }),
-        onAdmissionRejected: () => { failedProbes += 1 },
+        onAdmissionRejected: (_point, status) => { if (status === 'unverified') failedProbes += 1 },
         measure: async (point, roundStartedAt) => {
           const candidates = buildCandidates([point])
           const coordinate = candidateEncodingKey(point)
@@ -2946,7 +2948,10 @@ export class TranscodingService {
             measuredCandidateCount: measuredCandidates.length,
           })
         },
-        onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0 && resolvedCoordinateCount() === ladder.length),
+        // Negative capability receipts are run-local; do not persist an
+        // exhaustive checkpoint without their scope/evidence.
+        onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0 &&
+          search.unsupportedKeys.size === 0 && resolvedCoordinateCount() === ladder.length),
       }).catch(async error => {
         // Explicit cancellation preserves completed observations and the incomplete
         // checkpoint, but never proceeds to selection or output validation.
@@ -2958,7 +2963,7 @@ export class TranscodingService {
       const stopping = stoppingEvidence()
       const economics = { sourceDurationSeconds: durationMs / 1000, sourceSizeBytes: stat.size, bytesPerComputeSecond: configuredOptimStreamComputeValue() }
       getLoggingService().info('[TVOptimization]', 'Measured candidate search stopping evidence', {
-        event: 'candidate-search.stop', ...stopping, economicStop: search.economicStop,
+        event: 'candidate-search.stop', ...stopping, economicStop: search.economicStop, unsupportedCount: search.unsupportedKeys.size,
         diagnosticChoices: inBudgetOptimStreamChoices(measuredCandidates, maximumOutputBytesPerSecond, economics),
       })
       const candidatesForSelection = measuredCandidates

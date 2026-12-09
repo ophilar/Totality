@@ -1,4 +1,4 @@
-import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
+import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment } from './OptimStreamObjective'
@@ -24,7 +24,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 58
+export const OPTIMIZATION_SEARCH_VERSION = 59
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -395,11 +395,12 @@ export function countResolvedOptimizationCoordinates(
   catalogue: readonly CandidateEncodingParameters[],
   measurements: readonly (CandidateEncodingParameters & Pick<MeasuredCandidate, 'incompleteMeasurement' | 'qualityRejectedReason' | 'playbackBlockers'>)[],
   provenSavingsRejections: readonly CandidateEncodingParameters[] = [],
+  unsupportedKeys?: ReadonlySet<string>,
 ): number {
   const resolved = new Set(measurements.filter(candidate =>
     !candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length).map(candidateEncodingKey))
   for (const rejection of provenSavingsRejections) resolved.add(candidateEncodingKey(rejection))
-  return new Set(catalogue.map(candidateEncodingKey).filter(key => resolved.has(key))).size
+  return new Set(catalogue.map(candidateEncodingKey).filter(key => resolved.has(key) || unsupportedKeys?.has(key))).size
 }
 
 const candidateDepthLaneKey = (point: CandidateEncodingParameters) => JSON.stringify([candidateDeviceKey(point), point.measuredBitDepth])
@@ -704,9 +705,10 @@ export function createOptimStreamControlVerification(
   verify: (point: CandidateEncodingParameters, signal: AbortSignal) => Promise<void>,
   observed: readonly MeasuredCandidate[],
   nativeBitDepth: 8 | 10 | undefined,
-  report: (result: { point: CandidateEncodingParameters; status: 'verified-encode' | 'unverified'; reason?: string }) => void,
+  report: (result: { point: CandidateEncodingParameters; status: 'verified-encode' | 'unsupported' | 'unverified'; reason?: string }) => void,
 ) {
   const checked = new Set(observed.filter(isComparableOptimStreamObservation).map(candidateFamilyKey))
+  const unsupported = new Map<string, string>()
   const cachedSlots = new Set(observed.map(candidateEncodingKey)).size
   let liveProbeCount = 0
   async function admit(point: CandidateEncodingParameters, signal: AbortSignal | undefined): Promise<boolean> {
@@ -716,6 +718,7 @@ export function createOptimStreamControlVerification(
       return true
     }
     const family = candidateFamilyKey(point)
+    if (unsupported.has(family)) return false
     if (checked.has(family)) {
       liveProbeCount += 1
       return true
@@ -726,7 +729,10 @@ export function createOptimStreamControlVerification(
     } catch (error) {
       if (signal?.aborted && error === signal.reason) throw error
       if (timeout.aborted && error === timeout.reason) report({ point, status: 'unverified', reason: 'control-verification-timeout' })
-      else if (error instanceof CandidateMeasurementError) report({ point, status: 'unverified', reason: error.message })
+      else if (error instanceof UnsupportedEncoderControlError && point.measuredEncoderControl?.split('+').includes('weighted-prediction-on')) {
+        unsupported.set(family, error.message)
+        report({ point, status: 'unsupported', reason: error.message })
+      } else if (error instanceof CandidateMeasurementError) report({ point, status: 'unverified', reason: error.message })
       else throw error
       return false
     }
@@ -737,6 +743,7 @@ export function createOptimStreamControlVerification(
   }
   return {
     admit,
+    unsupportedReason(point: CandidateEncodingParameters) { return unsupported.get(candidateFamilyKey(point)) },
     get firstProbe() { return liveProbeCount === 0 },
     get liveProbeCount() { return liveProbeCount },
     hasMeasurementSlot(limit: number) { return cachedSlots + liveProbeCount < limit },
@@ -757,6 +764,7 @@ type OptimStreamProbeDecision = {
   optimalityGapTolerance?: number
   economicStop?: OptimStreamEconomicStop
   economicAssessment?: OptimStreamEconomicAssessment
+  resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
 }
 
 export type OptimStreamProbeOptions = {
@@ -764,6 +772,8 @@ export type OptimStreamProbeOptions = {
   reserveSoftwareProbe?: boolean
   /** Restrict proposals, never the shared observations or coordinate domain. */
   candidateKeys?: ReadonlySet<string>
+  /** Explicit negative capability receipts; never measurements or forecasts. */
+  unsupportedKeys?: ReadonlySet<string>
   maximumOutputBytesPerSecond?: number
   probeWallMs?: ReadonlyMap<string, number>
   posteriorCache?: OptimStreamPosteriorCache
@@ -817,6 +827,7 @@ export async function nextOptimStreamProbeAsync(
       yieldAt = performance.now() + sliceMs
     }
     const key = candidateEncodingKey(point)
+    if (options.unsupportedKeys?.has(key)) continue
     if (!attempted.has(key)) {
       if (!options.candidateKeys || options.candidateKeys.has(key)) pending.push(point)
       continue
@@ -896,7 +907,7 @@ export async function nextOptimStreamProbeAsync(
         !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
   let restricted = reservedSoftware.length > 0 || unseeded.length > 0
   const feasibilityPolicy = options.feasibilityPolicy && {
-    ...options.feasibilityPolicy, onConvergenceBound: (gap: number) => {
+    ...options.feasibilityPolicy, unsupportedKeys: options.unsupportedKeys, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
       options.feasibilityPolicy?.onConvergenceBound?.(gap)
     },
