@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from '@main/services/OptimizationStoppingDecision'
+import { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDispatchBudgetBlock } from '@main/services/OptimizationStoppingDecision'
+import { isOptimizationSearchComplete as isCliSearchComplete } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('decideOptimizationStopping', () => {
   it('rechecks dispatch budget using fresh wall time and preserves unknown-cost exploration', () => {
@@ -30,5 +31,20 @@ describe('decideOptimizationStopping', () => {
 
   it('rejects invalid catalogue counts', () => {
     expect(() => decideOptimizationStopping({ catalogueSize: 2, resolvedCount: 3, searchTimedOut: false, noProbeFitsRemainingBudget: false })).toThrow()
+  })
+
+  it('uses one completion interpretation for both clients', () => {
+    const completedCatalogue = decideOptimizationStopping({ catalogueSize: 10, resolvedCount: 10, searchTimedOut: false, noProbeFitsRemainingBudget: false })
+    const certifiedGap = decideOptimizationStopping({ catalogueSize: 10, resolvedCount: 4, searchTimedOut: false, noProbeFitsRemainingBudget: false,
+      calibratedOptimalityGapUpperBound: 0.02, optimalityGapTolerance: 0.05 })
+    const unresolved = decideOptimizationStopping({ catalogueSize: 10, resolvedCount: 4, searchTimedOut: false, noProbeFitsRemainingBudget: false })
+    const budgetReached = decideOptimizationStopping({ catalogueSize: 10, resolvedCount: 4, searchTimedOut: true, noProbeFitsRemainingBudget: false })
+    const noProbeFits = decideOptimizationStopping({ catalogueSize: 10, resolvedCount: 4, searchTimedOut: false, noProbeFitsRemainingBudget: true })
+
+    expect([completedCatalogue.reason, certifiedGap.reason]).toEqual(['catalogue-exhausted', 'near-optimal-certified'])
+    expect([completedCatalogue, certifiedGap].map(isOptimizationSearchComplete)).toEqual([true, true])
+    expect([completedCatalogue, certifiedGap].map(isCliSearchComplete)).toEqual([true, true])
+    expect([unresolved, budgetReached, noProbeFits].map(isOptimizationSearchComplete)).toEqual([false, false, false])
+    expect([unresolved, budgetReached, noProbeFits].map(isCliSearchComplete)).toEqual([false, false, false])
   })
 })

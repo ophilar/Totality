@@ -13,7 +13,14 @@ export interface OptimizationReviewItemModel {
   compatible: boolean
   decisionStatus?: string
   reason?: string | null
-  params?: { summary?: string; measuredCandidate?: { searchSummary?: { measuredCount: number; maximumCandidates: number; budgetReached: boolean } } }
+  params?: { summary?: string; measuredCandidate?: { searchSummary?: {
+    measuredCount: number
+    maximumCandidates: number
+    catalogueSize?: number
+    resolvedCount?: number
+    budgetReached: boolean
+    stopping?: { reason: string; optimalityCertified: boolean }
+  } } }
   changes?: string[]
   targetCompatibility?: PlaybackTargetEvaluation
   targetProfile?: { name?: string }
@@ -42,7 +49,22 @@ export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ 
     {outcomeReason && <details className="text-xs"><summary className="cursor-pointer text-muted-foreground">Why it is blocked</summary><p className="pt-1 text-muted-foreground">{outcomeReason}</p></details>}
     {!targetSelected && !item.targetCompatibility && <p className="text-xs text-muted-foreground">Playback compatibility not checked</p>}
     {item.params?.summary && <p className="text-xs text-muted-foreground">{item.params.summary}</p>}
-    {item.params?.measuredCandidate?.searchSummary && <p className="text-xs text-muted-foreground" role="note">{item.params.measuredCandidate.searchSummary.measuredCount} candidate settings evaluated (limit {item.params.measuredCandidate.searchSummary.maximumCandidates}). {item.params.measuredCandidate.searchSummary.budgetReached ? 'Search budget reached; best tested setting, not a guaranteed global optimum.' : 'Search completed within the configured quality grid.'}</p>}
+    {item.params?.measuredCandidate?.searchSummary && (() => {
+      const summary = item.params.measuredCandidate.searchSummary
+      const reason = summary.stopping?.reason
+      const status = reason === 'catalogue-exhausted'
+        ? `Catalogue exhausted (${summary.catalogueSize ?? summary.maximumCandidates} settings); no global-optimum guarantee.`
+        : reason === 'near-optimal-certified' && summary.stopping?.optimalityCertified
+          ? 'Calibrated near-optimality bound met.'
+          : reason === 'operational-budget' || reason === 'no-probe-fits-remaining-budget' || summary.budgetReached
+            ? 'Search budget reached; best validated candidate, not a global optimum.'
+            : reason === 'unresolved-measurements'
+              ? 'Search incomplete: some settings remain unresolved; this recommendation is provisional.'
+              : 'Search status unavailable; optimality is not established.'
+      const coverage = summary.resolvedCount !== undefined && summary.catalogueSize !== undefined
+        ? `${summary.resolvedCount}/${summary.catalogueSize} catalogue settings resolved; ` : ''
+      return <p className="text-xs text-muted-foreground" role="note">{coverage}{summary.measuredCount} candidate settings measured. {status}</p>
+    })()}
     {item.audioPlan?.length ? <details className="text-xs">
       <summary className="cursor-pointer font-medium">Audio track decisions</summary>
       {!item.compatible && <p className="pt-1 text-muted-foreground">Proposed selections only; optimization is blocked.</p>}

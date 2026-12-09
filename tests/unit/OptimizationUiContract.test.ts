@@ -268,6 +268,20 @@ describe('optimization UI contract', () => {
     expect(markup).not.toContain('sample_required')
   })
 
+  it('does not label unresolved search measurements as completed or converged', () => {
+    const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
+      item: { label: 'Example', compatible: true, decisionStatus: 'sample_required', estimatedSavingsBytes: null,
+        params: { measuredCandidate: { searchSummary: { measuredCount: 2, maximumCandidates: 5, catalogueSize: 5,
+          resolvedCount: 4, budgetReached: false,
+          stopping: { reason: 'unresolved-measurements', optimalityCertified: false } } } } },
+      targetSelected: true,
+    }))
+    expect(markup).toContain('Search incomplete: some settings remain unresolved; this recommendation is provisional.')
+    expect(markup).toContain('4/5 catalogue settings resolved; 2 candidate settings measured.')
+    expect(markup).not.toContain('Search completed')
+    expect(markup).not.toContain('converged')
+  })
+
   it('does not offer queue admission for a compatible review rejected by measurement', () => {
     const item = { label: 'Test clip', compatible: true, decisionStatus: 'quality_threshold_unmet', reason: 'No measured candidate meets the selected quality requirement' }
     const disabled = !isOptimizationReviewQueueable(item)

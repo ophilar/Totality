@@ -32,6 +32,11 @@ export interface OptimizationStoppingDecision {
   certification: 'calibrated-bound' | 'catalogue-only' | 'operational-only' | 'not-available'
 }
 
+/** A stopped search is complete only when its catalogue was exhausted or a calibrated gap bound was met. */
+export function isOptimizationSearchComplete(decision: OptimizationStoppingDecision): boolean {
+  return decision.reason === 'catalogue-exhausted' || decision.reason === 'near-optimal-certified'
+}
+
 /** Distinguish a provisional search miss from a measured acceptance failure. */
 export class MeasuredSearchIncompleteError extends Error {
   constructor(public readonly stopping: OptimizationStoppingDecision, cause: Error) {
