@@ -33,7 +33,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, inBudgetOptimStreamChoices, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, configuredOptimStreamComputeValue, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, inBudgetOptimStreamChoices, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
@@ -2953,14 +2953,15 @@ export class TranscodingService {
       signal?.throwIfAborted()
       if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
       const stopping = stoppingEvidence()
+      const economics = { sourceDurationSeconds: durationMs / 1000, bytesPerComputeSecond: configuredOptimStreamComputeValue() }
       getLoggingService().info('[TVOptimization]', 'Measured candidate search stopping evidence', {
         event: 'candidate-search.stop', ...stopping,
-        diagnosticChoices: inBudgetOptimStreamChoices(measuredCandidates, maximumOutputBytesPerSecond),
+        diagnosticChoices: inBudgetOptimStreamChoices(measuredCandidates, maximumOutputBytesPerSecond, economics),
       })
       const candidatesForSelection = measuredCandidates
       let selected: MeasuredCandidate
       try {
-        selected = selectMeasuredCandidate(options.qualityProfile, candidatesForSelection, maximumOutputBytesPerSecond)
+        selected = selectMeasuredCandidate(options.qualityProfile, candidatesForSelection, maximumOutputBytesPerSecond, economics)
       } catch (error) {
         if (!stopping.optimalityCertified && stopping.reason !== 'catalogue-exhausted' &&
             error instanceof MeasuredQualityError && error.decisionStatus !== 'incompatible') {
@@ -2970,7 +2971,7 @@ export class TranscodingService {
       }
       if (!searchContext?.calibration) {
         if (!auditPlan?.independent) throw new MeasuredQualityError('Independent finalist validation windows overlap tuning evidence.', 'incompatible')
-        const outcome = await auditRankedFinalists(rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond), validationSignal, async candidate => {
+        const outcome = await auditRankedFinalists(rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond, options.qualityProfile, economics), validationSignal, async candidate => {
           const result = await measureFinalist(candidate)
           return evaluateFinalistMeasurement({ selectMeasuredCandidate, MeasuredQualityError }, options.qualityProfile!, maximumOutputBytesPerSecond,
             result)

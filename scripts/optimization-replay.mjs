@@ -131,7 +131,7 @@ function hardwareFixture(policy) {
   const measurements = [point(1, 99, 98), point(18, 98, 97), point(24, 96, 94), point(25, 94, 91), point(27, 92, 89), point(30, 90, 87)]
   return {
     evidenceKind: 'synthetic-fixture', measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
-    scopeKey, measuredAt: '2026-12-03T00:00:00Z', targetCodec: 'hevc', qualityProfile: 'balanced',
+    scopeKey, measuredAt: '2026-12-03T00:00:00Z', targetCodec: 'hevc', qualityProfile: 'transparent',
     maximumOutputBytesPerSecond, hardwareDevices: [hardware], measurements,
     calibrationEvidence: [1, 2, 3].map(mediaItemId => ({
       scopeKey, sourceCodec: 'h264', targetCodec: 'hevc', mediaItemId, role: mediaItemId === 3 ? 'holdout' : 'calibration',

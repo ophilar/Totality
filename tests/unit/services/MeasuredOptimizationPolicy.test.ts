@@ -1034,11 +1034,25 @@ it('reports all three profile roles and merges coincident diagnostic winners wit
     [['highest-quality', 'balanced'], 10, 'diagnostic-only'],
     [['smallest-file'], 20, 'diagnostic-only'],
   ])
-  expect(inBudgetOptimStreamChoices([evidence[0]], 100)[0].objectives).toEqual(['highest-quality', 'smallest-file', 'balanced'])
-  const separate = [row(10, 99, 90, 300), row(20, 95, 40, 200), row(30, 30, 10, 100)]
+  expect(inBudgetOptimStreamChoices([evidence[0]], 100)[0].objectives).toEqual(['highest-quality', 'balanced', 'smallest-file'])
+  const separate = [
+    row(10, 99, 99, 300),
+    row(11, 98.7, 80, 300), row(12, 98, 76, 300),
+    { ...row(20, 96.5, 48, 200), vmafMean: 97.5 },
+    { ...row(21, 94.2, 40, 200), vmafMean: 96.2 },
+    row(30, 30, 10, 100),
+  ]
   expect(inBudgetOptimStreamChoices(separate, 100).map(choice => [choice.objectives, choice.candidate.quality])).toEqual([
-    [['highest-quality'], 10], [['smallest-file'], 30], [['balanced'], 20],
+    [['highest-quality'], 11], [['balanced'], 20], [['smallest-file'], 21],
   ])
+  const tiny = inBudgetOptimStreamChoices([row(10, 99, 99, 1000)], 100,
+    { sourceDurationSeconds: 10, sourceSizeBytes: 1000, searchWallSeconds: 5 })[0]
+  expect(tiny.economics).toMatchObject({ projectedSavingsBytes: 10, projectedSavingsPercent: 1,
+    projectedEncodeSeconds: 10, breakEvenBytesPerComputeSecond: 1, fullOperationBreakEven: 10 / 15 })
+  expect(inBudgetOptimStreamChoices([row(10, 99, 99, 1000)], 100,
+    { sourceDurationSeconds: 10, bytesPerComputeSecond: 2 })).toEqual([])
+  expect(inBudgetOptimStreamChoices([row(10, 99, 99, 1000)], 100,
+    { sourceDurationSeconds: 10, bytesPerComputeSecond: .5 })).toHaveLength(1)
   expect(inBudgetOptimStreamChoices(evidence, 30)).toEqual([])
   expect(() => selectMeasuredCandidate('balanced', evidence, 100)).toThrow('no calibrated quality contract')
 })

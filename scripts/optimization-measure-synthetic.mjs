@@ -901,8 +901,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections)
     searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= deadline
     const tuningElapsedMs = Math.round(performance.now() - startedAt)
+    const economics = { sourceDurationSeconds: analysis.durationMs / 1000, sourceSizeBytes: Number(input.size),
+      searchWallSeconds: tuningElapsedMs / 1000, bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() }
     // Tune first, then spend the held-out reserve on the final canonical order only.
-    const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond) : []
+    const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
     const auditOutcome = ranked.length ? await audit(ranked) : undefined
     const stopping = policy.decideOptimizationStopping({
       catalogueSize: catalogue.length, resolvedCount: resolvedCount,
@@ -923,7 +925,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (approvalUnavailable) {
       decision = measured.some(row => !row.incompleteMeasurement) ? 'observed-no-qualification' : 'no-comparable-model-observations'
     } else try {
-      selected = policy.selectMeasuredCandidate(qualityProfile, measured, maximumOutputBytesPerSecond)
+      selected = policy.selectMeasuredCandidate(qualityProfile, measured, maximumOutputBytesPerSecond, economics)
       decision = maximumOutputBytesPerSecond !== undefined ? 'sample-qualified-unverified-playback' : 'sample-quality-only-unknown-savings'
     } catch (error) {
       if (!(error instanceof policy.MeasuredQualityError)) throw error
@@ -1043,7 +1045,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       grainRankingBasis: policy.optimStreamGrainRankingBasis(approvalUnavailable ? [] : policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond)),
       bestInBudgetSample,
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
-      diagnosticChoices: capture ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond),
+      diagnosticChoices: capture ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics),
       ...(auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),
       domains: [...families.values()].map(rows => {
         const { encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl } = rows[0]
