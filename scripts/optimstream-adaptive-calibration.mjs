@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { solveOptimStreamProbe, createOptimStreamPosteriorCache } from '../src/main/services/OptimStreamObjective.ts'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
@@ -90,7 +89,10 @@ function qualificationEvidence(capture) {
     sourceSha256: report.sourceIdentity.sha256, outcomes }
 }
 
-export function calibrateAdaptiveForecastBound(captures, { trainingTitles, alpha, toleranceP5, historyLimit }) {
+// The replay entry point supplies the shared solver. Receipt validation stays
+// dependency-free so ordinary CLI startup does not import native TypeScript.
+export function calibrateAdaptiveForecastBound(captures, { trainingTitles, alpha, toleranceP5, historyLimit },
+  { solveOptimStreamProbe, createOptimStreamPosteriorCache }) {
   if (!Array.isArray(trainingTitles) || new Set(trainingTitles).size !== trainingTitles.length ||
       trainingTitles.length < 2 || !positive(alpha) || alpha >= 1 ||
       !Number.isFinite(toleranceP5) || toleranceP5 < 0 || toleranceP5 > 100 ||
