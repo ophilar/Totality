@@ -7,6 +7,10 @@ export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObje
 
 type Coordinate = { point: CandidateEncodingParameters; numeric: number; categorical: readonly unknown[]; controls: ReadonlySet<string> }
 type Observation = { point: MeasuredCandidate; probeMs?: number; rankingP5?: number }
+export type OptimStreamSizeLowerBound = CandidateEncodingParameters & {
+  prefixOutputBytes: number
+  plannedSampleDurationSeconds: number
+}
 export type OptimStreamProbePrediction = {
   p5: number
   qualityBasis?: 'symmetric-filtered' | 'primary-reference'
@@ -138,6 +142,7 @@ export function* optimStreamObjectiveSteps(
   budget?: OptimStreamTimeBudget,
   firstProbe = attempted.length === 0,
   posteriorCache = createOptimStreamPosteriorCache(),
+  sizeLowerBounds: readonly OptimStreamSizeLowerBound[] = [],
 ): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction } | undefined> {
   if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
   // Cached evidence may inform scoring, not waive the first live hardware probe.
@@ -156,6 +161,26 @@ export function* optimStreamObjectiveSteps(
       controls: new Set(point.measuredEncoderControl?.split('+')) }
   }
   const explored = attempted.map(coordinate)
+  // A censored prefix proves only that the eventual sampled rate exceeds
+  // the ceiling. Never train quality or exact rate regression on that prefix.
+  const cap = byteRateCap
+  const rejected = cap !== undefined && Number.isFinite(cap) && cap > 0
+    ? sizeLowerBounds.filter(row => range.has(row.encoder) &&
+        Number.isFinite(row.prefixOutputBytes) && Number.isFinite(row.plannedSampleDurationSeconds) &&
+        row.plannedSampleDurationSeconds > 0 && row.prefixOutputBytes / row.plannedSampleDurationSeconds > cap)
+      .map(coordinate) : []
+  const feasibleEvidence = rejected.length ? measured.filter(({ point }) =>
+    point.outputBytes / point.sampledDurationSeconds <= cap!).map(({ point }) => coordinate(point)) : []
+  // Local kernel-weighted binary evidence discounts acquisition near known
+  // infeasible settings. It is an exploration heuristic, not a calibrated
+  // posterior probability or a proof about an unmeasured coordinate.
+  const sizeEvidenceWeight = (point: Coordinate) => {
+    if (!rejected.length) return 1
+    const support = (other: Coordinate) => Math.exp(-squaredDistance(point, other) / 2)
+    const positive = feasibleEvidence.reduce((sum, row) => sum + support(row), 1)
+    const negative = rejected.reduce((sum, row) => sum + support(row), 0)
+    return positive / (positive + negative)
+  }
   const censored = budget?.censored?.filter(entry => Number.isFinite(entry.waitedMs) && entry.waitedMs > 0 && range.has(entry.point.encoder))
     .map(entry => ({ point: coordinate(entry.point), waitedMs: entry.waitedMs })) ?? []
   const availableMs = (point: Coordinate) => budget ? Math.min(budget.remainingMs, budget.candidateMs?.(point.point) ?? budget.remainingMs) : Infinity
@@ -185,7 +210,7 @@ export function* optimStreamObjectiveSteps(
       const point = coordinate(candidate)
       const finish = survivalWeight(point, availableMs(point))
       if (finish === 0) continue
-      const value = gap(point) * finish
+      const value = gap(point) * finish * sizeEvidenceWeight(point)
       if (value > priority) { best = point; priority = value }
     }
     return best ? { point: best.point } : undefined
@@ -226,8 +251,9 @@ export function* optimStreamObjectiveSteps(
     const finish = budget ? survivalWeight(point, available) * (cost.sd < Number.EPSILON
       ? Number(cost.mean <= logDeadline) : normalCdf((logDeadline - cost.mean) / cost.sd)) : 1
     if (!(finish > 0)) continue
-    const gain = finish * feasible * boundedQualityImprovement(incumbent, q.mean, q.sd) / seconds
-    const sizeGain = finish * (improvementAt(0, size.mean, size.sd) - improvementAt(1, size.mean, size.sd))
+    const sizeEvidence = sizeEvidenceWeight(point)
+    const gain = finish * feasible * sizeEvidence * boundedQualityImprovement(incumbent, q.mean, q.sd) / seconds
+    const sizeGain = finish * sizeEvidence * (improvementAt(0, size.mean, size.sd) - improvementAt(1, size.mean, size.sd))
     if (gain > bestGain || gain === bestGain &&
       (sizeGain > bestSavings || sizeGain === bestSavings &&
         (seconds < bestCost || seconds === bestCost && best !== undefined && gap(point) > gap(best)))) {
