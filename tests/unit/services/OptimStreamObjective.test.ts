@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, estimatedEconomicSearchStop } from '@main/services/OptimStreamObjective'
+import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, estimatedEconomicSearchStop, assessEconomicSearch } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -69,6 +69,20 @@ describe('objective-driven OptimStream proposals', () => {
     expect(estimatedEconomicSearchStop(seen, [forecast], 100, { ...economics, bytesPerComputeSecond: 0 })).toBeUndefined()
   })
 
+  it('derives a compute opportunity cost from ordinary observations and explains when quality blocks stopping', () => {
+    const a = point('a', 20), b = point('a', 21)
+    const seen = [measured(a, { outputBytes: 50, vmafP5: 95, encodingDurationMs: 1000 })]
+    const forecast = { point: b, logRateLower: Math.log(.49), logRateUpper: 0, qualityUpper: .95, probeSeconds: 10 }
+    const result = assessEconomicSearch(seen, [forecast], 100, { sourceDurationSeconds: 10 })
+    expect(result).toMatchObject({ status: 'economical-to-stop', valuationBasis: 'observed-opportunity-cost',
+      bytesPerComputeSecond: 50, minimumEstimatedProbeCostBytes: 500 })
+    expect(result.optimisticAdditionalBytes).toBeCloseTo(10)
+    expect(assessEconomicSearch(seen, [{ ...forecast, qualityUpper: .96 }], 100, { sourceDurationSeconds: 10 }))
+      .toMatchObject({ status: 'quality-improvement-possible', maximumQualityUpper: .96 })
+    expect(assessEconomicSearch(seen, [{ ...forecast, probeSeconds: undefined }], 100, { sourceDurationSeconds: 10 }))
+      .toMatchObject({ status: 'unknown-probe-cost' })
+  })
+
   it('conditions a Gaussian on the magnitude of a censored lower rate bound', () => {
     const small = lowerBoundGaussianUpdate(0, 1, 0)
     const large = lowerBoundGaussianUpdate(0, 1, 2)
@@ -121,6 +135,9 @@ describe('objective-driven OptimStream proposals', () => {
     const bounds = [{ ...low, prefixOutputBytes: 180, plannedSampleDurationSeconds: 1 }]
     expect(solveOptimStreamProbe(domain, [point('a', 9)], [middle, low], evidence, 100,
       undefined, false, undefined, bounds, { history })).toBeUndefined()
+    // A nominal oversize prediction alone may not end the ordinary search.
+    expect(solveOptimStreamProbe(domain, [point('a', 9)], [middle, low], evidence, 100,
+      undefined, false, undefined, bounds, { history, economics: { sourceDurationSeconds: 10 } })?.point).toEqual(point('a', 9))
   })
 
   it('learns from oversized prefixes without inventing quality or exact rate scores', () => {

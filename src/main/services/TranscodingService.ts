@@ -2797,6 +2797,8 @@ export class TranscodingService {
         maximumCandidates: searchContext?.calibration ? undefined : maximumCandidates, probeWallMs, warmStarts,
         feasibilityPolicy: { history: transferHistory, economics: searchContext?.calibration ? undefined : optimStreamEconomicSearch(durationMs / 1000) },
         onDecision: decision => {
+          if (decision.economicAssessment) getLoggingService().info('[TVOptimization]',
+            'Economic search convergence assessment', { event: 'candidate-search.economic-assessment', ...decision.economicAssessment })
           if (decision.prediction) getLoggingService().info('[TVOptimization]',
             'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
           if (decision.reason === 'objective-warm-start') getLoggingService().info('[TVOptimization]',

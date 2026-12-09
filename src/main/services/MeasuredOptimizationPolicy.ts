@@ -1,7 +1,7 @@
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop } from './OptimStreamObjective'
+import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
@@ -24,7 +24,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 56
+export const OPTIMIZATION_SEARCH_VERSION = 57
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -756,6 +756,7 @@ type OptimStreamProbeDecision = {
   calibratedOptimalityGapUpperBound?: number
   optimalityGapTolerance?: number
   economicStop?: OptimStreamEconomicStop
+  economicAssessment?: OptimStreamEconomicAssessment
 }
 
 export type OptimStreamProbeOptions = {
@@ -794,11 +795,12 @@ export async function nextOptimStreamProbeAsync(
   let yieldAt = performance.now() + sliceMs
   let calibratedGap: number | undefined
   let economicStop: OptimStreamEconomicStop | undefined
+  let economicAssessment: OptimStreamEconomicAssessment | undefined
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
     model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }) => {
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
-      prediction: model?.prediction, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
+      prediction: model?.prediction, economicAssessment, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
       ...(reason === 'objective-certified-gap' ? {
         calibratedOptimalityGapUpperBound: calibratedGap,
         optimalityGapTolerance: options.feasibilityPolicy?.calibration?.toleranceParetoPercent,
@@ -901,6 +903,10 @@ export async function nextOptimStreamProbeAsync(
     onEconomicStop: (estimate: OptimStreamEconomicStop) => {
       economicStop = estimate
       options.feasibilityPolicy?.onEconomicStop?.(estimate)
+    },
+    onEconomicAssessment: (assessment: OptimStreamEconomicAssessment) => {
+      economicAssessment = assessment
+      options.feasibilityPolicy?.onEconomicAssessment?.(assessment)
     },
   }
   const objective = (choices: CandidateEncodingParameters[]) =>
@@ -1202,8 +1208,9 @@ export function configuredOptimStreamComputeValue(): number | undefined {
 /** The optional valuation uses whole-source duration in both callers. */
 export function optimStreamEconomicSearch(sourceDurationSeconds: number) {
   const bytesPerComputeSecond = configuredOptimStreamComputeValue()
-  return bytesPerComputeSecond === undefined || bytesPerComputeSecond === 0 ? undefined
-    : { sourceDurationSeconds, bytesPerComputeSecond }
+  // Null selects the measured opportunity-cost policy; explicit zero
+  // retains quality discovery without imposing an economic cutoff.
+  return { sourceDurationSeconds, bytesPerComputeSecond }
 }
 
 function configuredKneeSensitivity(): number {
