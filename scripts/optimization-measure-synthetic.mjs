@@ -1,7 +1,6 @@
 import { independentValidationPlan, isAbortFrom, auditRankedFinalists, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { link, lstat, mkdtemp, readFile, readdir, rm, stat, statfs } from 'node:fs/promises'
+import { link, lstat, mkdtemp, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
-import os from 'node:os'
 import path from 'node:path'
 import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
