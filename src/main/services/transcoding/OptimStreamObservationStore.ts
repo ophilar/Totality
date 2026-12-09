@@ -4,6 +4,7 @@ import Database from 'better-sqlite3'
 import path from 'node:path'
 
 import { candidateEncodingKey, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import type { OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { isOptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
@@ -285,5 +286,32 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     })
   })
 
-  return { read, upsert, upsertMany, readWarmStarts }
+  /** Both feasible and oversized scored evidence, excluding the current title. */
+  const readTransferObservations = (source: OptimStreamWarmSource,
+    timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated'): Promise<OptimStreamTransferObservation[]> => withDatabase(db => {
+    const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
+      { payload: string }>(`
+      SELECT payload FROM observations
+      WHERE json_extract(payload, '$.warmSource.compatibility') = @compatibility
+        AND json_extract(payload, '$.warmSource.sourceSha256') <> @sourceSha256
+        AND coalesce(json_extract(payload, '$.timingMode'), 'isolated') = @timingMode
+      ORDER BY max(json_extract(payload, '$.warmSource.maximumVideoRate') / @rate,
+        @rate / json_extract(payload, '$.warmSource.maximumVideoRate')), seq DESC LIMIT @limit`)
+      .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
+        rate: source.maximumVideoRate, limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
+    const seen = new Set<string>()
+    return rows.flatMap(({ payload }) => {
+      const value: unknown = JSON.parse(payload)
+      if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream transfer evidence')
+      const { candidate, warmSource } = value
+      const key = JSON.stringify([warmSource.sourceSha256, candidateEncodingKey(candidate)])
+      if (seen.has(key)) return []
+      seen.add(key)
+      return [{ point: candidate, sourceSha256: warmSource.sourceSha256,
+        rateRatio: candidate.outputBytes / candidate.sampledDurationSeconds / warmSource.maximumVideoRate,
+        sourceRateRatio: warmSource.maximumVideoRate / source.maximumVideoRate }]
+    })
+  })
+
+  return { read, upsert, upsertMany, readWarmStarts, readTransferObservations }
 }

@@ -13,6 +13,21 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('starts with compression and transfers feasibility without treating other titles as measured', () => {
+    const low = point('a', 8), middle = point('a', 32), high = point('a', 45)
+    const domain = [low, middle, high]
+    expect(solveOptimStreamProbe(domain, domain, [], [], 100, undefined, true, undefined, [], { history: [] })?.point).toBe(high)
+    const history = [
+      { point: low, sourceSha256: 'a', rateRatio: 2, sourceRateRatio: 1 },
+      { point: middle, sourceSha256: 'b', rateRatio: .8, sourceRateRatio: 1 },
+    ]
+    expect(solveOptimStreamProbe(domain, [low, middle], [], [], 100, undefined, true, undefined, [], { history })?.point).toBe(middle)
+    const evidence = [{ point: measured(middle, { outputBytes: 62, vmafP5: 94 }), probeMs: 1000 }]
+    const bounds = [{ ...low, prefixOutputBytes: 180, plannedSampleDurationSeconds: 1 }]
+    expect(solveOptimStreamProbe(domain, [point('a', 9)], [middle, low], evidence, 100,
+      undefined, false, undefined, bounds, { history })).toBeUndefined()
+  })
+
   it('learns from oversized prefixes without inventing quality or exact rate scores', () => {
     const good = point('a', 32), bad = point('a', 8), next = point('a', 9)
     const domain = [good, bad, next]

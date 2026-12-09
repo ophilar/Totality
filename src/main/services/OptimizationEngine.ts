@@ -75,6 +75,7 @@ export interface OptimizationEngineRun {
   maximumCandidates?: number
   probeWallMs: ReadonlyMap<string, number>
   sizeLowerBounds?: readonly OptimStreamSizeLowerBound[]
+  feasibilityPolicy?: OptimStreamProbeOptions['feasibilityPolicy']
   warmStarts?: OptimStreamProbeOptions['warmStarts']
   onDecision?: OptimStreamProbeOptions['onDecision']
   onOrderedChoice?: (point: CandidateEncodingParameters | undefined) => void
@@ -92,11 +93,13 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
   const solver = createOptimizationSolver(solverKind)
   const posteriorCache = createOptimStreamPosteriorCache()
   let noProbeFits = false
+  let noSafeProbe = false
   let dispatchEstimateMs: number | undefined
   const dispatchDeferred = new Set<string>()
   const engine = {
     solverKind: solver.kind,
     get noProbeFits() { return noProbeFits },
+    get noSafeProbe() { return noSafeProbe },
     get dispatchEstimateMs() { return dispatchEstimateMs },
     async nextRound(
       signal: AbortSignal | undefined,
@@ -122,6 +125,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           } : undefined,
           onDecision: decision => {
             noProbeFits = decision.reason === 'objective-no-time-fit'
+            noSafeProbe = decision.reason === 'objective-no-safe-coordinate'
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
             context.probeOptions?.onDecision?.(decision)
           },
@@ -157,7 +161,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
               firstProbe: admission.firstProbe,
               reserveSoftwareProbe: maximumCandidates !== undefined &&
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
-              probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, onDecision: options.onDecision,
+              probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy: options.feasibilityPolicy, onDecision: options.onDecision,
             },
           }, explicitFirstProbe)
         },

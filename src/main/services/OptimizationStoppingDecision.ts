@@ -10,6 +10,7 @@ export type OptimizationStoppingReason =
   | 'catalogue-exhausted'
   | 'operational-budget'
   | 'no-probe-fits-remaining-budget'
+  | 'no-predicted-feasible-coordinate'
   | 'unresolved-measurements'
   | 'near-optimal-certified'
 
@@ -18,6 +19,7 @@ export interface OptimizationStoppingInput {
   resolvedCount: number
   searchTimedOut: boolean
   noProbeFitsRemainingBudget: boolean
+  noPredictedFeasibleCoordinate?: boolean
   /** A calibrated upper confidence bound for the remaining gap, if available. */
   calibratedOptimalityGapUpperBound?: number
   /** Maximum acceptable gap in the same objective units as the bound. */
@@ -63,6 +65,9 @@ export function decideOptimizationStopping(input: OptimizationStoppingInput): Op
   }
   if (input.noProbeFitsRemainingBudget) {
     return { shouldStop: true, reason: 'no-probe-fits-remaining-budget', optimalityCertified: false, certification: 'operational-only' }
+  }
+  if (input.noPredictedFeasibleCoordinate && input.resolvedCount < input.catalogueSize) {
+    return { shouldStop: true, reason: 'no-predicted-feasible-coordinate', optimalityCertified: false, certification: 'not-available' }
   }
   if (input.resolvedCount === input.catalogueSize) {
     return { shouldStop: true, reason: 'catalogue-exhausted', optimalityCertified: false, certification: 'catalogue-only' }

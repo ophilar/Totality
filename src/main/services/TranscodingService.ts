@@ -2650,6 +2650,8 @@ export class TranscodingService {
       // review's verified sample artifacts or current playback evidence.
       const warmStarts = !measuredCandidates.some(candidate => candidate.gpuId !== undefined) && !measurementComplete && warmSource && observationStore
         ? await observationStore.readWarmStarts(warmSource, 'desktop-review') : []
+      const transferHistory = warmSource && observationStore && !measurementComplete
+        ? await observationStore.readTransferObservations(warmSource, 'desktop-review') : []
       const attemptLimit = options.measurementCandidateBudget
       if (attemptLimit !== undefined && (!Number.isInteger(attemptLimit) || attemptLimit <= 0)) throw new Error('Measured candidate budget must be a positive integer')
       const maximumCandidates = searchContext?.calibration ? ladder.length : Math.min(ladder.length, attemptLimit ?? ladder.length)
@@ -2766,6 +2768,7 @@ export class TranscodingService {
         resolvedCount: countResolvedOptimizationCoordinates(ladder, measuredCandidates),
         searchTimedOut: budgetReached() && !search.noProbeFits,
         noProbeFitsRemainingBudget: search.noProbeFits,
+        noPredictedFeasibleCoordinate: search.noSafeProbe,
       })
       const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates)
       const finishMeasurement = async (complete: boolean) => {
@@ -2782,6 +2785,7 @@ export class TranscodingService {
         profile: options.qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth: measurementDepth,
         signal: searchSignal, ordered: Boolean(searchContext?.calibration), enforceBudget: false,
         maximumCandidates: searchContext?.calibration ? undefined : maximumCandidates, probeWallMs, warmStarts,
+        feasibilityPolicy: { history: transferHistory },
         onDecision: decision => {
           if (decision.prediction) getLoggingService().info('[TVOptimization]',
             'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
