@@ -260,7 +260,7 @@ describe('automatic decoded VMAF basis', () => {
     colorPrimaries: 'bt2020', colorSpace: 'bt2020nc' }
 
   it('selects distinct SDR v1 and HDR models with explicit contracts', () => {
-    expect(resolveOptimizationMetricBasis(sdr)).toEqual({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'calibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded', vmafMaximum: 100 })
+    expect(resolveOptimizationMetricBasis(sdr)).toEqual({ model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded', vmafMaximum: 100 })
     expect(resolveOptimizationMetricBasis({ ...sdr, pixelFormat: 'yuv420p10le' }).domain).toBe('sdr')
     expect(() => resolveOptimizationMetricBasis(hdr)).toThrow('outside the SDR')
   })
@@ -283,9 +283,9 @@ describe('SDR classification evidence', () => {
     }
   })
 
-  it('allows metadata-free 1080p SDR into calibrated finalist validation', () => {
+  it('does not treat metadata-free 1080p SDR as perceptually calibrated', () => {
     expect(resolveOptimizationMetricBasis({ width: 1920, height: 1080, pixelFormat: 'yuv420p' })).toMatchObject({
-      domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'calibrated',
+      domain: 'sdr', colorEvidence: 'inferred', rangeEvidence: 'unknown', qualityContract: 'uncalibrated',
     })
   })
 

@@ -23,8 +23,8 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-export const MEASUREMENT_VERSION = 31
-export const OPTIMIZATION_SEARCH_VERSION = 47
+export const MEASUREMENT_VERSION = 32
+export const OPTIMIZATION_SEARCH_VERSION = 48
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -214,9 +214,8 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
       for (const candidate of frontier) {
         const { encoder, gpuId, preset, quality, outputBytes, vmafMean, vmafP5, cambiMean, encodingDurationMs } = candidate
         const deviceFingerprint = family.find(entry => candidateEncodingKey(entry.candidate) === candidateEncodingKey(candidate))?.deviceFingerprint
-        const metricBasis = candidate.metricBasis?.qualityContract === 'uncalibrated'
-          ? { ...candidate.metricBasis, qualityContract: 'calibrated' as const }
-          : candidate.metricBasis
+        // Held-out encoding measurements establish search priors, not perceptual acceptance.
+        const metricBasis = candidate.metricBasis
         result.push({ scopeKey, rateLimitMin, rateLimitMax, sourceCodec: observations[0].sourceCodec, targetCodec: observations[0].targetCodec,
           metricBasis, encoder, gpuId, deviceFingerprint, preset, quality, outputBytesPerSecond: outputBytes, vmafMean, vmafP5, cambiMean,
           encodingMsPerSecond: encodingDurationMs, trainingCount: training.size, holdoutCount: holdouts.size, measuredAt })
@@ -1149,6 +1148,27 @@ export function inBudgetOptimStreamTradeoffs(
   const timed = inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
     .filter(row => measuredEncodeMillisecondsPerSecond(row) !== undefined)
   return measuredTradeoffFrontier(timed).sort(measuredCandidateOrder(timed))
+}
+
+/** Report distinct measured Pareto alternatives, never authorization to encode or publish. */
+export function inBudgetOptimStreamChoices(candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond?: number) {
+  const frontier = inBudgetOptimStreamTradeoffs(candidates, maximumOutputBytesPerSecond)
+  type Objective = 'highest-quality' | 'smallest-file' | 'fastest-encode' | 'tradeoff'
+  const choices: Array<{ objectives: Objective[]; candidate: ReturnType<typeof qualityChoiceCandidate>; qualification: 'diagnostic-only' }> = []
+  const add = (objective: Objective, row?: MeasuredCandidate) => {
+    if (!row) return
+    const existing = choices.find(choice => candidateEncodingKey(choice.candidate) === candidateEncodingKey(row))
+    if (existing) existing.objectives.push(objective)
+    else choices.push({ objectives: [objective], candidate: qualityChoiceCandidate(row), qualification: 'diagnostic-only' })
+  }
+  add('highest-quality', frontier[0])
+  add('smallest-file', [...frontier].sort((a, b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b))[0])
+  add('fastest-encode', [...frontier].sort((a, b) => measuredEncodeMillisecondsPerSecond(a)! - measuredEncodeMillisecondsPerSecond(b)!)[0])
+  for (const row of frontier) {
+    if (choices.length >= 3) break
+    if (!choices.some(choice => candidateEncodingKey(choice.candidate) === candidateEncodingKey(row))) add('tradeoff', row)
+  }
+  return choices
 }
 
 export function selectMeasuredCandidate(

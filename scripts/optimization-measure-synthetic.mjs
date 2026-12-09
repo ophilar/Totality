@@ -1009,6 +1009,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       grainRankingBasis: policy.optimStreamGrainRankingBasis(approvalUnavailable ? [] : policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond)),
       bestInBudgetSample,
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
+      diagnosticChoices: capture ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond),
       ...(auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),
       domains: [...families.values()].map(rows => {
         const { encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl } = rows[0]

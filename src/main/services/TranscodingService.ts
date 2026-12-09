@@ -33,7 +33,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, calibrationEntrySupportsProfile, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, inBudgetOptimStreamChoices, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
@@ -2731,11 +2731,6 @@ export class TranscodingService {
         for (const samplePath of candidate.samplePaths ?? []) for (const blocker of await validateSample(samplePath)) blockers.add(blocker)
         candidate.playbackBlockers = [...blockers]
       }
-      const calibratedBasis = calibration.find(entry => entry.metricBasis?.qualityContract === 'calibrated' &&
-        calibrationEntrySupportsProfile(entry, options.qualityProfile ?? 'balanced'))?.metricBasis
-      const withCalibration = (candidate: MeasuredCandidate) => calibratedBasis && candidate.metricBasis?.model === calibratedBasis.model
-        ? { ...candidate, metricBasis: calibratedBasis } : candidate
-      const selectionCandidates = () => measuredCandidates.map(withCalibration)
       const auditPlan = searchContext?.calibration ? undefined : independentValidationPlan(
         { planMeasuredSampleWindows }, durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS,
         planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds).map((window, index) => ({ ...window, label: `tuning-${index + 1}` })),
@@ -2946,8 +2941,9 @@ export class TranscodingService {
       const stopping = stoppingEvidence()
       getLoggingService().info('[TVOptimization]', 'Measured candidate search stopping evidence', {
         event: 'candidate-search.stop', ...stopping,
+        diagnosticChoices: inBudgetOptimStreamChoices(measuredCandidates, maximumOutputBytesPerSecond),
       })
-      const candidatesForSelection = selectionCandidates()
+      const candidatesForSelection = measuredCandidates
       let selected: MeasuredCandidate
       try {
         selected = selectMeasuredCandidate(options.qualityProfile, candidatesForSelection, maximumOutputBytesPerSecond)
@@ -2963,7 +2959,7 @@ export class TranscodingService {
         const outcome = await auditRankedFinalists(rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond), validationSignal, async candidate => {
           const result = await measureFinalist(candidate)
           return evaluateFinalistMeasurement({ selectMeasuredCandidate, MeasuredQualityError }, options.qualityProfile!, maximumOutputBytesPerSecond,
-            result && { ...result, candidates: result.candidates.map(withCalibration) })
+            result)
         })
         signal?.throwIfAborted()
         getLoggingService().info('[TVOptimization]', 'Independent finalist validation completed', { event: 'candidate-search.finalist-validation', plan: auditPlan, ...outcome })
@@ -2975,7 +2971,7 @@ export class TranscodingService {
       const reachedBudget = budgetReached()
       selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, catalogueSize: ladder.length,
         resolvedCount: resolvedCoordinateCount(), budgetReached: reachedBudget, stopping,
-        grainRankingBasis: optimStreamGrainRankingBasis(rankAlternativeMeasuredFinalists(selectionCandidates(), maximumOutputBytesPerSecond)) }
+        grainRankingBasis: optimStreamGrainRankingBasis(rankAlternativeMeasuredFinalists(measuredCandidates, maximumOutputBytesPerSecond)) }
       const progressMessage = stopping.reason === 'catalogue-exhausted'
         ? `Search catalogue exhausted: compared ${measuredCandidates.length} measured candidates; no global-optimum guarantee`
         : stopping.reason === 'near-optimal-certified'
