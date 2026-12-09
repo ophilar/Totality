@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { resolve, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { solveOptimStreamProbe } from '../src/main/services/OptimStreamObjective.ts'
+import { solveOptimStreamProbe, createOptimStreamPosteriorCache } from '../src/main/services/OptimStreamObjective.ts'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { calibrateAdaptiveForecastBound } from './optimstream-adaptive-calibration.mjs'
 
@@ -173,7 +173,7 @@ async function main(args) {
       typeof row.report !== 'string' || typeof row.trace !== 'string')) throw new Error('Expected array of {title, report, trace} entries')
     const captures = await Promise.all(entries.map(async row => ({ title: row.title,
       ...await loadCapture(resolve(dirname(second), row.report), resolve(dirname(second), row.trace)) })))
-    if (first === '--calibrate-adaptive') return calibrateAdaptiveForecastBound(captures, manifest)
+    if (first === '--calibrate-adaptive') return calibrateAdaptiveForecastBound(captures, manifest, { solveOptimStreamProbe, createOptimStreamPosteriorCache })
     if (first === '--calibrate-bound') {
       if (!Array.isArray(manifest.trainingTitles)) throw new Error('Specify fixed trainingTitles and alpha in calibration manifest')
       return calibratePinnedForecastBound(captures, manifest.trainingTitles, manifest.alpha)
