@@ -49,7 +49,7 @@ E[T]=\exp(\mu_t+\sigma_t^2/2).
 \]
 <p>The time scale fallback is 1 for degenerate log-times. Exact observations without compatible timing may establish an incumbent, but do not enter this timed GP fit.</p>
 <h2>4. Cross-title and directional prior</h2>
-<p>Retrieve historical full scores from the existing SQLite store. Match source codec, geometry, bit depth, color, frame rate, runtime and measurement context via the compatibility digest. Exclude current source hash; deduplicate title/coordinate in the selected timing context. Both under-cap and oversized complete measurements are eligible. For prior file \(h\) with retained count \(n_h\), its rate ratio \(r_h=C_h/C_f\) determines weight</p>
+<p>Retrieve historical full scores and censored size receipts from the existing SQLite store. Censored receipts retain only the lower bound and are stored separately from scored observations within that same database. Match source codec, geometry, bit depth, color, frame rate, runtime and measurement context via the compatibility digest. Exclude current source hash; deduplicate title/coordinate in the selected timing context. Both under-cap and oversized complete measurements are eligible. For prior file \(h\) with retained count \(n_h\), its rate ratio \(r_h=C_h/C_f\) determines weight</p>
 \[
 \omega_h=\frac{\exp(-|\log r_h|)}{n_h},\qquad z_{hi}=\mathbf1(R_h(x_i)/C_h\le1).
 \]
@@ -66,9 +66,21 @@ a_i(x)&=\omega_i\exp(-2d_{cat,i}-(\delta_i/0.1)^2/2).
 \alpha(x)=1+\sum_i a_i z_i,\quad \beta(x)=1+\sum_i a_i(1-z_i),\quad
 p_B(x)=\frac{\alpha(x)}{\alpha(x)+\beta(x)}.
 \]
-<p>This is generalized empirical Bayes, not independent repeated-trial evidence. The directional prior is updated with every current probe. Currently cross-title transfer is limited to feasibility: historical scores cannot establish a current-file incumbent, mark a coordinate attempted, or authorize output.</p>
-<h2>5. Candidate screening and acquisition</h2>
-<p>For the current-file savings distribution, calculate the nominal Gaussian feasibility and one-sided 95% bound:</p>
+<p>This is generalized empirical Bayes, not independent repeated-trial evidence. The directional prior is updated with every current probe. Historical scores cannot establish a current-file incumbent, mark a coordinate attempted, or authorize output.</p>
+<h2>5. Continuous predictive transfer</h2>
+<p>For historical complete scores define the symmetric local weight \(b_i=\omega_i\exp[-2d_{cat,i}-(\Delta_i/0.1)^2/2]\). Channel values are relative savings, normalized raw P5, and log wall seconds per sampled second. Censored receipts contribute only to the Bernoulli prior.</p>
+\[
+H=\sum_i b_i,\quad m_H=\frac{\sum_i b_i y_i}{H},\quad v_H=\frac{\sum_i b_i(y_i-m_H)^2}{H}+\frac{\sigma_0^2}{1+H}.
+\]
+<p>Use \(\sigma_0=1/\sqrt{12}\) for savings and quality and 1 for log duration. Scale historical log time by adding the log of the current mean timed sample duration. Do not mix raw P5 with structural grain scores. With current local support \(L=\sum_{i\in f}b_i\), moment-match a mixture of the current GP distribution and historical prior:</p>
+\[
+\lambda=\frac{H}{1+H}\frac1{1+L},\quad
+\mu=(1-\lambda)\mu_f+\lambda m_H,\quad
+v=(1-\lambda)[v_f+(\mu_f-\mu)^2]+\lambda[v_H+(m_H-\mu)^2].
+\]
+<p>Transfer shrinks as current evidence accumulates and retains between-title variance. This is an empirical mixture, not a fitted joint hierarchical GP.</p>
+<h2>6. Candidate screening and acquisition</h2>
+<p>For the transferred savings distribution, calculate the nominal Gaussian feasibility and one-sided 95% bound:</p>
 \[
 p_G=\Phi(\mu_s/\sigma_s),\quad \underline s=\mu_s-1.6448536269514722\,\sigma_s,\quad
 \overline R=C_f\max(0,1-\underline s).
@@ -78,7 +90,7 @@ p_G=\Phi(\mu_s/\sigma_s),\quad \underline s=\mu_s-1.6448536269514722\,\sigma_s,\
 \mathcal P=\{x:\mu_s(x)\ge0,\ p_B(x)\ge1/2\},\qquad
 \mathcal S=\{x\in\mathcal P:\underline s(x)\ge0\}.
 \]
-<p>Prefer \(\mathcal S\). If empty, discovery may select from \(\mathcal P\) by \(\min(p_G,p_B)\) before quality acquisition; the model does not deliberately select a predicted negative mean or net negative directional feasibility. Before timed evidence, rank by \(p_B\), then favor greater normalized compression. Unknown settings have \(p_B=1/2\). First live GPU preference remains. Explicitly requested probes, ordered capture and non-default experimental solver comparisons are outside the automatic policy.</p>
+<p>Prefer \(\mathcal S\). If empty, discovery may select from \(\mathcal P\) by \(\min(p_G,p_B)\) before quality acquisition; the model does not deliberately select a predicted negative mean or net negative directional feasibility. Before timed evidence, screen historical negative rate means when local prior mass is at least 0.5, rank by \(p_B\), then favor greater normalized compression. Unknown settings have \(p_B=1/2\). First live GPU preference remains. Explicitly requested probes, ordered capture and non-default experimental solver comparisons are outside the automatic policy.</p>
 <p>Use only actual current-file feasible observations for the incumbent</p>
 \[
 q^*=\max\big(\{0\}\cup\{q_i:s_i\ge0\}\big).
@@ -91,14 +103,14 @@ EI_{[0,1]}=\max(0,I(q^*)-I(1)).
 A(x)=\frac{p_{\rm finish}(x)p_G(x)p_B(x)EI_{[0,1]}(x)}{\exp(\mu_t+\sigma_t^2/2)}.
 \]
 <p>Within the conservative set maximize \(A\), then bounded expected savings, shorter expected probe cost, and coverage. Discovery ranks the conservative tier first, then the composite feasibility estimate when no incumbent or no conservative candidate exists. With explicit time budget, \(p_{\rm finish}\) includes the log-duration normal CDF and timeout discount; otherwise it is 1. Multiplication is a composite acquisition heuristic, not a calibrated joint probability, because these channels share evidence.</p>
-<h2>6. Stopping and verification</h2>
+<h2>7. Stopping and verification</h2>
 <p>After each probe update the GP and prior, and select again. No predicted feasible coordinate produces an explicit feasibility-boundary stop, not an optimality certificate. Catalogue exhaustion denotes discrete coverage only. Report up to three distinct observed Pareto choices and independently validate finalists where the model contract permits. A future calibrated near-optimal stop requires a simultaneous upper quality bound over all possibly feasible coordinates:</p>
 \[
 U_f=\max_{x\in\mathcal X_f:\overline s_f(x)\ge0}\overline q_f(x),\qquad
 U_f-q^*\le\varepsilon_Q.
 \]
 <p>Calibrate on held-out titles and independent sample windows with adjustment for adaptive multiple comparisons. Measure feasibility calibration, size-rejection rate, best quality, time to best, and coverage; compare matched seeds on Babylon 5 and other titles. A fixed time cap is not required.</p>
-<h2>7. Target hierarchical model — proposed extension</h2>
+<h2>8. Target hierarchical model — proposed extension</h2>
 <p>Learn content embeddings \(z_f\) (motion, texture, grain and source complexity), rather than exact metadata matching only. For log relative rate \(\ell_f(x)=\log(R_f/C_f)\), use \(\ell_f(x)=m(z_f,x)+g_f(x)\), with shared covariance \(k_z(z_f,z_h)k_x(x,x')\) plus within-file residual covariance. For vector outputs \(Y_f(x)=(\ell_f,q_f,\log T_f)\), a multi-output GP may use a positive semidefinite coregionalization matrix \(B\):</p>
 \[
 \operatorname{Cov}(Y_f^a(x),Y_h^b(x'))=
@@ -122,8 +134,8 @@ p(\theta)p_{\rm GP}(Y\mid\theta)p_{\rm mono}(Y)
 \prod_{i\in\mathcal D_{\rm full}}p(y_i\mid Y)
 \prod_{j\in\mathcal D_{\rm cens}}p(L_j\mid Y).
 \]
-<p>Learn hyperparameters by marginal likelihood or approximate Bayesian inference and use held-out calibration. Transfer size, quality and time distributions, persist censored receipts across titles in the existing datastore, and adopt numerically stable LogCEI and calibrated safe-set expansion. This complete hierarchical model is a target, not the implemented binary feasibility transfer. The current model neither learns content embeddings nor fits a censored joint GP.</p>
-<h2>8. Implementation and research</h2>
+<p>Learn hyperparameters by marginal likelihood or approximate Bayesian inference and use held-out calibration. Replace the current moment-matched distribution transfer with this joint fitted model and adopt numerically stable LogCEI and calibrated safe-set expansion. This complete hierarchical model is a target, not the implemented binary feasibility and moment-matched continuous transfer. The current model neither learns content embeddings nor fits a censored joint GP.</p>
+<h2>9. Implementation and research</h2>
 <p><code>OptimStreamObjective.ts</code> owns acquisition; <code>MeasuredOptimizationPolicy.ts</code> prepares evidence; <code>OptimizationEngine.ts</code> dispatches; <code>transcoding/OptimStreamObservationStore.ts</code> owns persistence and retrieval; <code>OptimizationStoppingDecision.ts</code> owns stop semantics. Desktop and default CLI share the policy. The nominal 95% bound and kernel bandwidths are provisional choices, pending held-out calibration.</p>
 <ul><li><a href="https://proceedings.mlr.press/v37/sui15.html">Sui et al., Safe Exploration for Optimization with Gaussian Processes (2015)</a></li><li><a href="https://scholar.harvard.edu/files/hips/files/gelbart-constrained-uai-2014.pdf">Gelbart et al., Bayesian Optimization with Unknown Constraints (2014)</a></li><li><a href="https://botorch.org/docs/constraints">BoTorch outcome constraints</a></li><li><a href="https://netflixtechblog.com/per-title-encode-optimization-7e99442b62a2">Netflix per-title encode optimization</a></li></ul>
 </body></html>

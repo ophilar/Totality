@@ -839,6 +839,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
+          if (measurementKey && warmSource && result.sampledSavingsRejections?.length) {
+            if (!await sourceUnchanged()) throw new Error('Source changed before persisting size rejections')
+            for (const rejection of result.sampledSavingsRejections) {
+              await modules.observationStore.upsertSizeRejection(measurementKey, warmSource, rejection, timingMode)
+            }
+          }
           traceScores('tuning', point, result, probeWallMs, dispatchWallMs)
           if (point === explicitFirstProbe && !result.candidates.some(row =>
             !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)) {
