@@ -1,4 +1,4 @@
-import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, expectedParetoGain, bayesianProbeValue, type GaussianUtilityAxis } from '@fluxcommon/optimization'
+import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -316,6 +316,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     Number.isFinite(utilityScale) && utilityScale > 0
     ? economicEvidence(measured.map(row => row.point), cap) : []
   const boxes = evidence.length ? uncoveredParetoBoxes(evidence, 4) : []
+  const expectedGain = prepareParetoGain(boxes, 4)
   const utilityUpper = boxes.reduce((sum, box) => sum +
     box.upper.reduce((volume, upper, i) => volume * (upper - box.lower[i]), 1), 0) * utilityScale
   const measuredEncodingSeconds = measured.flatMap(row => Number.isFinite(row.point.encodingDurationMs) && row.point.encodingDurationMs! > 0
@@ -415,7 +416,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           widen(banding ?? { mean: 0, sd: 1 }, residual?.logCambi, 'inverse-exp'),
         ]
         const gainIsUpperBound = utilityUpper <= probeCost
-        const gain = gainIsUpperBound ? utilityUpper : expectedParetoGain(boxes, axes) * utilityScale
+        const gain = gainIsUpperBound ? utilityUpper : expectedGain(axes) * utilityScale
         net = bayesianProbeValue(gain, probeCost)
         if (!globalBest || net > globalBest.net) globalBest = { point: candidate, gain, cost: probeCost, net, gainIsUpperBound }
         economicForecastCount++

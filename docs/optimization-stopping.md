@@ -250,3 +250,5 @@ The same adaptive residuals now widen their corresponding Gaussian standard devi
 ### Full-domain offline replay
 
 Run `node scripts/optimization-replay.mjs --measure-file <absolute-path> --replay-seed-only 2> seed.jsonl` to export the current source-bound cached state and full legal catalogue after preflight, without dispatching tuning or finalist probes. Then `node scripts/optimization-replay.mjs --replay-search seed.jsonl` evaluates the live production engine offline. With a complete trace, recorded measurements are revealed only when the engine asks for that exact coordinate. Missing outcomes stop replay explicitly; exit code 2 identifies incomplete counterfactual coverage. A seed-only snapshot of a later cache is not the original interrupted run's initial evidence. Ordinary unbounded isolated search only; other modes are rejected. Replay choices are diagnostic, not independent validation.
+
+The fixed per-round frontier is compiled once by FluxCommon; each distinct marginal interval is integrated once per candidate, preserving the same Pareto box sum. Timing measurements remain required to quantify improvement on B5.
