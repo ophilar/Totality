@@ -112,21 +112,23 @@ describe('objective-driven OptimStream proposals', () => {
     expect(qualityMiss.qualityBlockingCoordinate).toEqual(c)
   })
 
-  it('probes a joint-quality stopping blocker rather than a nominal P5/savings opportunity', () => {
+  it('probes a joint-quality stopping blocker rather than a covered nominal P5/savings opportunity', () => {
     const a = point('a', 20), b = point('a', 30)
     const software = { ...point('slow', 21), encoder: 'x265', gpuId: undefined }
-    const softwareSeen = { ...software, quality: 20 }
-    const catalogue = [a, b, softwareSeen, software]
+    const catalogue = [a, b, software]
     const seen = [
-      { point: measured(a, { vmafP5: 100, vmafMean: 100, cambiMean: 1, outputBytes: 50 }), probeMs: 1000 },
-      { point: measured(softwareSeen, { vmafP5: 95, vmafMean: 96, cambiMean: 0, outputBytes: 60 }), probeMs: 1000 },
+      { point: measured(a, { vmafP5: 100, vmafMean: 100, cambiMean: 0, outputBytes: 50 }), probeMs: 1000 },
     ]
     const policy = { history: [], economics: { sourceDurationSeconds: 100, bytesPerComputeSecond: 10 } }
     const cache = createOptimStreamPosteriorCache()
-    const run = (posteriorCache = cache) => solveOptimStreamProbe(catalogue, [b, software], [a, softwareSeen],
+    const run = (posteriorCache = cache) => solveOptimStreamProbe(catalogue, [b, software], [a],
       seen, 100, undefined, false, posteriorCache, [], policy)
     expect(run()?.point).toEqual(software)
     expect(run()).toEqual(run(createOptimStreamPosteriorCache()))
+    const newSeen = [...seen, { point: measured(software, { vmafP5: 90, vmafMean: 92, cambiMean: 1 }), probeMs: 1000 }]
+    const next = (posteriorCache: ReturnType<typeof createOptimStreamPosteriorCache>) =>
+      solveOptimStreamProbe(catalogue, [b], [a, software], newSeen, 100, undefined, false, posteriorCache, [], policy)
+    expect(next(cache)).toEqual(next(createOptimStreamPosteriorCache()))
   })
 
   it('conditions a Gaussian on the magnitude of a censored lower rate bound', () => {

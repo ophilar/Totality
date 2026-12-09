@@ -1,3 +1,4 @@
+import { binaryDecisionEntropy, gaussianNoveltyUpper, type GaussianInterval } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
@@ -442,7 +443,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     bestGain = -Infinity, bestRate = Infinity, bestSeconds = Infinity, bestCompression = -Infinity
   const economic = policy.economics && !policy.calibration && !filtered ? policy.economics : undefined
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
-  const evidence = economic && economicValue !== undefined ? economicEvidence(measured.map(row => row.point), cap, economic, economicValue) : []
+  const evidence = economic && economicValue !== undefined && Number.isFinite(economicValue) && economicValue > 0 &&
+    Number.isFinite(economic.sourceDurationSeconds) && economic.sourceDurationSeconds > 0
+    ? economicEvidence(measured.map(row => row.point), cap, economic, economicValue) : []
+  const qualityRectangles = economic ? economicCoverageRectangles(evidence, cap, economic.sourceDurationSeconds, false) : []
+  const savingsRectangles = economic ? economicCoverageRectangles(evidence, cap, economic.sourceDurationSeconds, true) : []
+  const measuredEncodingSeconds = measured.flatMap(row => Number.isFinite(row.point.encodingDurationMs) && row.point.encodingDurationMs! > 0
+    ? [row.point.encodingDurationMs! / 1000] : [])
+  const fallbackSeconds = meanMeasuredSeconds ?? (measuredEncodingSeconds.length ?
+    measuredEncodingSeconds.reduce((sum, seconds) => sum + seconds, 0) / measuredEncodingSeconds.length : undefined)
   let blocker: HierarchicalPrediction | undefined, blockerTier = -1, blockerScore = -Infinity, blockerNovelty = -Infinity
   for (const candidate of forecastPoints) {
     yield
@@ -462,11 +471,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (!channels) {
       let fit = fits.get(key)
       if (!fit) {
-      fit = { rate: yield* learnedHierarchicalChannel(g.rate, 'rate', cache),
-        quality: g.quality.length ? yield* learnedHierarchicalChannel(g.quality, 'quality', cache) : undefined,
-        mean: g.mean.length ? yield* learnedHierarchicalChannel(g.mean, 'mean', cache) : undefined,
-        banding: g.banding.length ? yield* learnedHierarchicalChannel(g.banding, 'banding', cache) : undefined,
-        time: g.time.length ? yield* learnedHierarchicalChannel(g.time, 'time', cache) : undefined }
+        fit = { rate: yield* learnedHierarchicalChannel(g.rate, 'rate', cache),
+          quality: g.quality.length ? yield* learnedHierarchicalChannel(g.quality, 'quality', cache) : undefined,
+          mean: g.mean.length ? yield* learnedHierarchicalChannel(g.mean, 'mean', cache) : undefined,
+          banding: g.banding.length ? yield* learnedHierarchicalChannel(g.banding, 'banding', cache) : undefined,
+          time: g.time.length ? yield* learnedHierarchicalChannel(g.time, 'time', cache) : undefined }
         fits.set(key, fit)
       }
       channels = { rate: fit.rate.predict(x), q: fit.quality?.predict(x), cost: fit.time?.predict(x),
@@ -529,13 +538,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // Direct observation resolves a binary Pareto decision at this coordinate.
         // Marginal Gaussian channels are conditionally independent in this surrogate;
         // maximum single-incumbent coverage gives an upper bound on novelty probability.
-        const novelty = posteriorNovelty(channels, evidence, cap, economic.sourceDurationSeconds, rank === 0)
-        const entropy = novelty > 0 && novelty < 1 ? -novelty * Math.log(novelty) - (1 - novelty) * Math.log1p(-novelty) : 0
-        const expectedSeconds = economicForecast.probeSeconds ?? meanMeasuredSeconds
-        const score = entropy * Math.exp(logFinish) / (expectedSeconds ?? 1)
+        const novelty = posteriorNovelty(channels, rank === 0 ? savingsRectangles : qualityRectangles)
+        const entropy = binaryDecisionEntropy(novelty)
+        const expectedSeconds = economicForecast.probeSeconds ?? fallbackSeconds
+        const score = expectedSeconds === undefined ? entropy * Math.exp(logFinish) : entropy * Math.exp(logFinish) / expectedSeconds
         if (rank > blockerTier || rank === blockerTier && (score > blockerScore || score === blockerScore && novelty > blockerNovelty)) {
           blockerTier = rank; blockerScore = score; blockerNovelty = novelty
-          blocker = proposal()
+          blocker = { ...proposal(), gainPerSecond: score }
         }
       }
     }
@@ -667,26 +676,23 @@ function economicCorner(row: EconomicForecast, evidence: readonly EconomicEviden
 /** Posterior probability of feasible novelty, bounded above using single-incumbent dominance.
  * Missing channels use the same weak prior scales as a cold hierarchical fit.
  * This is a local information-gain proxy, not a joint posterior certificate. */
-function posteriorNovelty(channels: HierarchicalChannels, evidence: readonly EconomicEvidence[],
-  cap: number, duration: number, includeSavings: boolean): number {
-  const below = (g: Gaussian, threshold: number) => g.sd < Number.EPSILON ?
-    Number(g.mean <= threshold) : normalCdf((threshold - g.mean) / g.sd)
-  const above = (g: Gaussian, threshold: number) => g.sd < Number.EPSILON ?
-    Number(g.mean >= threshold) : normalCdf((g.mean - threshold) / g.sd)
-  const quality = channels.q ?? { mean: .5, sd: 1 / Math.sqrt(12) }
-  const mean = channels.mean ?? { mean: .5, sd: 1 / Math.sqrt(12) }
-  const banding = channels.banding ?? { mean: 0, sd: 1 }
-  const feasible = below(channels.rate, 0)
-  let covered = 0
-  for (const row of evidence) {
-    const jointQuality = (row.quality >= 1 ? 1 : below(quality, row.quality)) *
-      (row.mean >= 1 ? 1 : below(mean, row.mean)) *
-      above(banding, Math.log1p(row.cambi))
-    const rateThreshold = Math.log1p(-Math.min(1, row.net / (duration * cap)))
-    const jointRate = includeSavings ? Math.max(0, feasible - below(channels.rate, rateThreshold)) : feasible
-    covered = Math.max(covered, jointQuality * jointRate)
-  }
-  return Math.min(1, Math.max(0, feasible - covered))
+function economicCoverageRectangles(evidence: readonly EconomicEvidence[], cap: number, duration: number,
+  includeSavings: boolean): GaussianInterval[][] {
+  return evidence.map(row => [
+    includeSavings ? { lower: Math.log1p(-Math.min(1, row.net / (duration * cap))) } : {},
+    row.quality >= 1 ? {} : { upper: row.quality },
+    row.mean >= 1 ? {} : { upper: row.mean },
+    row.cambi === 0 ? {} : { lower: Math.log1p(row.cambi) },
+  ])
+}
+
+function posteriorNovelty(channels: HierarchicalChannels, rectangles: readonly (readonly GaussianInterval[])[]): number {
+  return gaussianNoveltyUpper([
+    channels.rate,
+    channels.q ?? { mean: .5, sd: 1 / Math.sqrt(12) },
+    channels.mean ?? { mean: .5, sd: 1 / Math.sqrt(12) },
+    channels.banding ?? { mean: 0, sd: 1 },
+  ], [{ upper: 0 }, {}, {}, {}], rectangles)
 }
 
 export function assessEconomicSearch(measured: readonly MeasuredCandidate[],
