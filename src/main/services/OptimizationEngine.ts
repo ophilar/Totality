@@ -94,6 +94,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
   const posteriorCache = createOptimStreamPosteriorCache()
   let noProbeFits = false
   let noSafeProbe = false
+  let economicStop: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['economicStop']
   let calibratedOptimalityGapUpperBound: number | undefined
   let optimalityGapTolerance: number | undefined
   let dispatchEstimateMs: number | undefined
@@ -102,6 +103,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
     solverKind: solver.kind,
     get noProbeFits() { return noProbeFits },
     get noSafeProbe() { return noSafeProbe },
+    get economicStop() { return economicStop },
     get calibratedStoppingBound() { return { calibratedOptimalityGapUpperBound, optimalityGapTolerance } },
     get dispatchEstimateMs() { return dispatchEstimateMs },
     async nextRound(
@@ -129,6 +131,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           onDecision: decision => {
             noProbeFits = decision.reason === 'objective-no-time-fit'
             noSafeProbe = decision.reason === 'objective-no-safe-coordinate'
+            economicStop = decision.economicStop
             calibratedOptimalityGapUpperBound = decision.calibratedOptimalityGapUpperBound
             optimalityGapTolerance = decision.optimalityGapTolerance
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
@@ -165,7 +168,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           }
           if (explicitFirstProbe && !attempted.size) options.onExplicitFirstProbe?.(explicitFirstProbe)
           return engine.nextRound(signal, {
-            catalogue: calibrated ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted,
+            catalogue: calibrated || options.feasibilityPolicy?.economics ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted,
               admission.firstProbe ? warmStarts?.filter(seed => seed.sameSource).map(seed => seed.candidateKey) : undefined),
             measurements, attempted, profile, maximumOutputBytesPerSecond,
             probeOptions: {

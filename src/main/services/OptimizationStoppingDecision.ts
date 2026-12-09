@@ -11,6 +11,7 @@ export type OptimizationStoppingReason =
   | 'operational-budget'
   | 'no-probe-fits-remaining-budget'
   | 'no-predicted-feasible-coordinate'
+  | 'estimated-economic-stop'
   | 'unresolved-measurements'
   | 'near-optimal-certified'
 
@@ -20,6 +21,7 @@ export interface OptimizationStoppingInput {
   searchTimedOut: boolean
   noProbeFitsRemainingBudget: boolean
   noPredictedFeasibleCoordinate?: boolean
+  economicStop?: { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
   /** A calibrated upper confidence bound for the remaining gap, if available. */
   calibratedOptimalityGapUpperBound?: number
   /** Maximum acceptable gap in the same objective units as the bound. */
@@ -65,6 +67,12 @@ export function decideOptimizationStopping(input: OptimizationStoppingInput): Op
   }
   if (input.noProbeFitsRemainingBudget) {
     return { shouldStop: true, reason: 'no-probe-fits-remaining-budget', optimalityCertified: false, certification: 'operational-only' }
+  }
+  if (input.economicStop && input.resolvedCount < input.catalogueSize &&
+      Number.isFinite(input.economicStop.optimisticAdditionalBytes) && input.economicStop.optimisticAdditionalBytes >= 0 &&
+      Number.isFinite(input.economicStop.minimumEstimatedProbeCostBytes) && input.economicStop.minimumEstimatedProbeCostBytes > 0 &&
+      input.economicStop.optimisticAdditionalBytes <= input.economicStop.minimumEstimatedProbeCostBytes) {
+    return { shouldStop: true, reason: 'estimated-economic-stop', optimalityCertified: false, certification: 'operational-only' }
   }
   if (input.noPredictedFeasibleCoordinate && input.resolvedCount < input.catalogueSize) {
     return { shouldStop: true, reason: 'no-predicted-feasible-coordinate', optimalityCertified: false, certification: 'not-available' }

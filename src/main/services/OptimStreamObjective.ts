@@ -29,6 +29,9 @@ export type OptimStreamAdaptiveForecast = {
   qualityUpper: number
 }
 export type OptimStreamAdaptiveCalibration = { residual: number; toleranceParetoPercent: number }
+export type OptimStreamEconomicSearch = { sourceDurationSeconds: number; bytesPerComputeSecond: number }
+export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
+
 export type OptimStreamFeasibilityPolicy = {
   history: readonly OptimStreamTransferObservation[]
   /** The caller must validate the independent-title receipt against the full
@@ -36,6 +39,8 @@ export type OptimStreamFeasibilityPolicy = {
   calibration?: OptimStreamAdaptiveCalibration
   onForecast?: (forecast: OptimStreamAdaptiveForecast) => void
   onConvergenceBound?: (gapPercent: number) => void
+  economics?: OptimStreamEconomicSearch
+  onEconomicStop?: (estimate: OptimStreamEconomicStop) => void
 }
 
 export type OptimStreamProbePrediction = {
@@ -385,6 +390,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const fits = new Map<string, Fit>()
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
   const forecasts: OptimStreamAdaptiveForecast[] = []
+  const economicForecasts: EconomicForecast[] = []
   const measuredFrontier = paretoEnvelope(frontier)
   const timed = measured.flatMap(row => Number.isFinite(row.probeMs) && row.probeMs! > 0 ? [row.probeMs! / 1000] : [])
   const meanMeasuredSeconds = timed.length ? timed.reduce((sum, seconds) => sum + seconds, 0) / timed.length : undefined
@@ -407,6 +413,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
     if (policy.calibration) forecasts.push(forecast)
     policy.onForecast?.(forecast)
+    if (policy.economics) economicForecasts.push({ ...forecast,
+      probeSeconds: cost && sampleSeconds ? Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds : undefined })
     if (!candidateKeys.has(candidateEncodingKey(candidate))) continue
     const available = budget ? Math.min(budget.remainingMs, budget.candidateMs?.(candidate) ?? budget.remainingMs) : Infinity
     if (!(available > 0) || !Number.isFinite(rate.mean) || !Number.isFinite(rate.sd)) continue
@@ -464,7 +472,52 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       if (gap <= policy.calibration.toleranceParetoPercent) return undefined
     }
   }
+  if (policy.economics && !policy.calibration && calibrationEligible && !filtered && hasIncumbent &&
+      economicForecasts.length === forecastPoints.length) {
+    const estimate = estimatedEconomicSearchStop(measured.map(row => row.point), economicForecasts, cap, policy.economics)
+    if (estimate) {
+      policy.onEconomicStop?.(estimate)
+      return undefined
+    }
+  }
   return best
+}
+
+type EconomicForecast = OptimStreamAdaptiveForecast & { probeSeconds?: number }
+
+/** Model-based economic abstention, not a confidence certificate.
+ * Value additional storage at equal or better sampled P5. Give hypothetical
+ * candidates free final encoding (optimistic); compare to the cheapest
+ * predicted next probe. Preserve search if higher fidelity is possible or
+ * any potentially feasible probe has unknown cost. All quantities are bytes. */
+export function estimatedEconomicSearchStop(measured: readonly MeasuredCandidate[],
+  forecasts: readonly EconomicForecast[], cap: number, economics: OptimStreamEconomicSearch): OptimStreamEconomicStop | undefined {
+  const { sourceDurationSeconds: duration, bytesPerComputeSecond: value } = economics
+  if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(duration) && duration > 0 &&
+      Number.isFinite(value) && value > 0) || !forecasts.length) return
+  const evidence = measured.flatMap(row => {
+    const rate = row.outputBytes / row.sampledDurationSeconds
+    const time = row.encodingDurationMs === undefined ? undefined : row.encodingDurationMs / row.sampledDurationSeconds / 1000
+    if (!(rate > 0 && rate <= cap && Number.isFinite(row.vmafP5) &&
+        row.vmafP5 >= 0 && row.vmafP5 <= 100 && time !== undefined && Number.isFinite(time) && time > 0)) return []
+    return [{ quality: row.vmafP5 / 100, net: Math.max(0, duration * (cap - rate - value * time)) }]
+  })
+  if (!evidence.length) return
+  const highestQuality = Math.max(...evidence.map(row => row.quality))
+  let optimisticAdditionalBytes = 0, minimumEstimatedProbeCostBytes = Infinity
+  for (const row of forecasts) {
+    if (![row.logRateLower, row.logRateUpper, row.qualityUpper].every(Number.isFinite) ||
+        row.logRateLower > row.logRateUpper || row.qualityUpper < 0 || row.qualityUpper > 1) return
+    if (row.logRateLower > 0) continue
+    if (row.qualityUpper > highestQuality || row.probeSeconds === undefined ||
+        !Number.isFinite(row.probeSeconds) || row.probeSeconds <= 0) return
+    const incumbent = Math.max(0, ...evidence.filter(point => point.quality >= row.qualityUpper).map(point => point.net))
+    optimisticAdditionalBytes = Math.max(optimisticAdditionalBytes,
+      duration * cap * (1 - Math.exp(row.logRateLower)) - incumbent)
+    minimumEstimatedProbeCostBytes = Math.min(minimumEstimatedProbeCostBytes, value * row.probeSeconds)
+  }
+  if (!Number.isFinite(minimumEstimatedProbeCostBytes) || optimisticAdditionalBytes > minimumEstimatedProbeCostBytes) return
+  return { optimisticAdditionalBytes, minimumEstimatedProbeCostBytes }
 }
 
 type ParetoPoint = { quality: number; savings: number }
@@ -565,7 +618,7 @@ export function* optimStreamObjectiveSteps(
     const bounds = sizeLowerBounds.filter(row => range.has(row.encoder) && row.plannedSampleDurationSeconds > 0)
     const resolved = new Set([...measured.map(row => candidateEncodingKey(row.point)),
       ...bounds.filter(row => row.prefixOutputBytes / row.plannedSampleDurationSeconds > byteRateCap).map(candidateEncodingKey)])
-    const forecastPoints = feasibilityPolicy.calibration || feasibilityPolicy.onForecast
+    const forecastPoints = feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics
       ? catalogue.filter(point => !resolved.has(candidateEncodingKey(point))) : candidates
     // No certificate after an unresolved failed probe or a budget-restricted
     // trajectory; those runs differ from the qualification replay.

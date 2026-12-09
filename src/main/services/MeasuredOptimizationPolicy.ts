@@ -1,7 +1,7 @@
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy } from './OptimStreamObjective'
+import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
@@ -24,7 +24,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 55
+export const OPTIMIZATION_SEARCH_VERSION = 56
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -745,7 +745,7 @@ export function createOptimStreamControlVerification(
 
 type OptimStreamProbeDecision = {
   reason: 'objective-coverage' | 'objective-improvement' |
-    'objective-no-time-fit' | 'objective-warm-start' | 'objective-no-safe-coordinate' | 'objective-certified-gap' | 'no-eligible-coordinate'
+    'objective-no-time-fit' | 'objective-warm-start' | 'objective-no-safe-coordinate' | 'objective-certified-gap' | 'objective-economic-stop' | 'no-eligible-coordinate'
   point?: CandidateEncodingParameters
   pending: number
   observations: number
@@ -755,6 +755,7 @@ type OptimStreamProbeDecision = {
   prediction?: OptimStreamProbePrediction
   calibratedOptimalityGapUpperBound?: number
   optimalityGapTolerance?: number
+  economicStop?: OptimStreamEconomicStop
 }
 
 export type OptimStreamProbeOptions = {
@@ -792,11 +793,13 @@ export async function nextOptimStreamProbeAsync(
   const sliceMs = 8
   let yieldAt = performance.now() + sliceMs
   let calibratedGap: number | undefined
+  let economicStop: OptimStreamEconomicStop | undefined
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
     model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }) => {
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
-      prediction: model?.prediction, ...(reason === 'objective-certified-gap' ? {
+      prediction: model?.prediction, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
+      ...(reason === 'objective-certified-gap' ? {
         calibratedOptimalityGapUpperBound: calibratedGap,
         optimalityGapTolerance: options.feasibilityPolicy?.calibration?.toleranceParetoPercent,
       } : {}) })
@@ -895,6 +898,10 @@ export async function nextOptimStreamProbeAsync(
       calibratedGap = gap
       options.feasibilityPolicy?.onConvergenceBound?.(gap)
     },
+    onEconomicStop: (estimate: OptimStreamEconomicStop) => {
+      economicStop = estimate
+      options.feasibilityPolicy?.onEconomicStop?.(estimate)
+    },
   }
   const objective = (choices: CandidateEncodingParameters[]) =>
     optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
@@ -907,6 +914,7 @@ export async function nextOptimStreamProbeAsync(
       const model = step.value
       if (!model && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
         calibratedGap <= feasibilityPolicy.calibration.toleranceParetoPercent) return choose('objective-certified-gap')
+      if (!model && economicStop) return choose('objective-economic-stop')
       if (!model && restricted) {
         restricted = false
         steps = objective(pending)
@@ -1191,6 +1199,19 @@ export function configuredOptimStreamComputeValue(): number | undefined {
   return value
 }
 
+/** The optional valuation uses whole-source duration in both callers. */
+export function optimStreamEconomicSearch(sourceDurationSeconds: number) {
+  const bytesPerComputeSecond = configuredOptimStreamComputeValue()
+  return bytesPerComputeSecond === undefined || bytesPerComputeSecond === 0 ? undefined
+    : { sourceDurationSeconds, bytesPerComputeSecond }
+}
+
+function configuredKneeSensitivity(): number {
+  const value = APP_CONFIG.transcoding.kneeSensitivity
+  if (!Number.isFinite(value) || value < 0) throw new Error('Invalid transcoding.kneeSensitivity')
+  return value
+}
+
 export interface OptimStreamEconomics {
   sourceDurationSeconds: number
   sourceSizeBytes?: number
@@ -1226,14 +1247,28 @@ function measuredKnee(rows: readonly MeasuredCandidate[], quality: (row: Measure
   const spanQ = quality(first) - quality(last)
   const spanR = measuredBytesPerSecond(first) - measuredBytesPerSecond(last)
   if (!(spanQ > 0) || !(spanR > 0)) return first
+  // Use distinct skyline spacing rather than repeated or dominated probes.
+  const ordered = [...rows].sort(order)
+  let smallestRate = Infinity
+  const skyline = ordered.filter(row => {
+    const rate = measuredBytesPerSecond(row)
+    if (rate >= smallestRate) return false
+    smallestRate = rate
+    return true
+  })
+  const qualitySteps = skyline.slice(1).map((row, i) => (quality(skyline[i]) - quality(row)) / spanQ)
+    .filter(step => step > 0).sort((a, b) => a - b)
+  const middle = Math.floor(qualitySteps.length / 2)
+  const resolution = qualitySteps.length ? (qualitySteps[middle] + qualitySteps[Math.floor((qualitySteps.length - 1) / 2)]) / 2 : 0
+  const numericalTolerance = Number.EPSILON * (Math.abs(quality(first)) / spanQ + 1) * 16
+  const prominence = Math.max(numericalTolerance, configuredKneeSensitivity() * resolution / 2)
   let best = first, deviation = 0
-  for (const row of [...rows].sort(order)) {
+  for (const row of skyline) {
     const gain = (measuredBytesPerSecond(first) - measuredBytesPerSecond(row)) / spanR -
       (quality(first) - quality(row)) / spanQ
-    // Numerical roundoff is not evidence of a knee on a straight line.
-    if (gain > deviation + Number.EPSILON * 16) { best = row; deviation = gain }
+    if (gain > deviation + numericalTolerance) { best = row; deviation = gain }
   }
-  return best
+  return deviation > prominence ? best : first
 }
 
 /** Derive three nested compromises from one exact feasible quality reference.

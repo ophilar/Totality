@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap } from '@main/services/OptimStreamObjective'
+import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, estimatedEconomicSearchStop } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -53,6 +53,20 @@ describe('objective-driven OptimStream proposals', () => {
       { history: [], calibration: { residual: .1, toleranceParetoPercent: 0 }, onForecast: forecasts, onConvergenceBound: bounds })
     expect(forecasts).toHaveBeenCalledTimes(2)
     expect(bounds.mock.calls[0][0]).toBeGreaterThan(0)
+  })
+
+  it('uses whole-file savings and compute cost, and preserves uncertain or higher-quality exploration', () => {
+    const a = point('a', 20), b = point('a', 21)
+    const seen = [measured(a, { outputBytes: 50, vmafP5: 95, encodingDurationMs: 100 })]
+    const forecast = { point: b, logRateLower: Math.log(.49), logRateUpper: 0, qualityUpper: .95, probeSeconds: 10 }
+    const economics = { sourceDurationSeconds: 10, bytesPerComputeSecond: 10 }
+    const estimate = estimatedEconomicSearchStop(seen, [forecast], 100, economics)
+    expect(estimate?.optimisticAdditionalBytes).toBeCloseTo(20)
+    expect(estimate?.minimumEstimatedProbeCostBytes).toBe(100)
+    expect(estimatedEconomicSearchStop(seen, [forecast], 100, { ...economics, sourceDurationSeconds: 1000 })).toBeUndefined()
+    expect(estimatedEconomicSearchStop(seen, [{ ...forecast, qualityUpper: .96 }], 100, economics)).toBeUndefined()
+    expect(estimatedEconomicSearchStop(seen, [{ ...forecast, probeSeconds: undefined }], 100, economics)).toBeUndefined()
+    expect(estimatedEconomicSearchStop(seen, [forecast], 100, { ...economics, bytesPerComputeSecond: 0 })).toBeUndefined()
   })
 
   it('conditions a Gaussian on the magnitude of a censored lower rate bound', () => {
