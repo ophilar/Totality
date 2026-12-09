@@ -720,6 +720,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
     let measurementKey, warmSource
     let warmStarts = []
+    let transferHistory = []
     const searchWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
     const measurementScope = optimStreamMeasurementScope({
       sourceSha256: sourceIdentity.sha256, measurementVersion: policy.MEASUREMENT_VERSION,
@@ -773,7 +774,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (timingMode === 'isolated' && !measured.some(candidate => candidate.gpuId !== undefined) && warmSource) {
         warmStarts = await modules.observationStore.readWarmStarts(warmSource)
       }
-      trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length })
+      if (warmSource) transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode)
+      trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length })
     }
     if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
     else if (modules.options.solverKind) trace?.('measurement-cache', { readsSkipped: 'isolated-solver-comparison' })
@@ -817,6 +819,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
       signal: searchSignal, ordered: Boolean(capture), enforceBudget: searchBudgetMs !== undefined,
       explicitFirstProbe, probeWallMs: probeWallMsByCandidate, sizeLowerBounds: sampledSavingsRejections, warmStarts,
+      feasibilityPolicy: modules.options.solverKind && modules.options.solverKind !== 'current-adaptive' ? undefined : { history: transferHistory },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onExplicitFirstProbe: point => trace?.('search-choice', { reason: 'explicit-first-probe', point, attempted: 0, remainingMs: Math.max(0, deadline - performance.now()) }),
       onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, deadline - performance.now()) }),
@@ -875,7 +878,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const partialSearch = searchTimedOut || resolvedCount !== catalogue.length
     const stopping = policy.decideOptimizationStopping({
       catalogueSize: catalogue.length, resolvedCount: resolvedCount,
-      searchTimedOut, noProbeFitsRemainingBudget: search.noProbeFits,
+      searchTimedOut, noProbeFitsRemainingBudget: search.noProbeFits, noPredictedFeasibleCoordinate: search.noSafeProbe,
     })
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason

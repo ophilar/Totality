@@ -17,7 +17,7 @@ const matchesSampleFilename = (file: string, candidate: CandidateEncodingParamet
 export function assertCurrentMeasurementCacheEvidence(cached: CachedMeasurement, plannedWindows: number): void {
   const preparation = cached.sourcePreparation
   const basis = preparation?.metricBasis
-  if (!preparation || !basis || basis.qualityContract !== 'calibrated' || preparation.samples.length !== plannedWindows) {
+  if (!preparation || !basis || preparation.samples.length !== plannedWindows) {
     throw new Error('Measured cache is missing current model source-window evidence')
   }
   const windows = preparation.samples

@@ -1,7 +1,7 @@
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound } from './OptimStreamObjective'
+import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
@@ -24,7 +24,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 49
+export const OPTIMIZATION_SEARCH_VERSION = 50
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -743,7 +743,7 @@ export function createOptimStreamControlVerification(
 
 type OptimStreamProbeDecision = {
   reason: 'objective-coverage' | 'objective-improvement' |
-    'objective-no-time-fit' | 'objective-warm-start' | 'no-eligible-coordinate'
+    'objective-no-time-fit' | 'objective-warm-start' | 'objective-no-safe-coordinate' | 'no-eligible-coordinate'
   point?: CandidateEncodingParameters
   pending: number
   observations: number
@@ -762,6 +762,7 @@ export type OptimStreamProbeOptions = {
   probeWallMs?: ReadonlyMap<string, number>
   posteriorCache?: OptimStreamPosteriorCache
   sizeLowerBounds?: readonly OptimStreamSizeLowerBound[]
+  feasibilityPolicy?: OptimStreamFeasibilityPolicy
   warmStarts?: readonly { candidateKey: string; probeWallMs: number }[]
   timeBudget?: OptimStreamTimeBudget
   onDecision?: (decision: OptimStreamProbeDecision) => void
@@ -850,7 +851,7 @@ export async function nextOptimStreamProbeAsync(
     observations.some(point => point.gpuId !== undefined) &&
     !observations.some(point => point.gpuId === undefined)
     ? pending.filter(point => point.gpuId === undefined) : []
-  if ((options.firstProbe ?? explored.length === 0) && !evidence.some(({ point }) => point.gpuId !== undefined) && options.warmStarts?.length) {
+  if (!options.feasibilityPolicy && (options.firstProbe ?? explored.length === 0) && !evidence.some(({ point }) => point.gpuId !== undefined) && options.warmStarts?.length) {
     const legalHardware = new Map(pending.filter(point => point.gpuId !== undefined)
       .map(point => [candidateEncodingKey(point), point]))
     for (const seed of options.warmStarts) {
@@ -864,7 +865,7 @@ export async function nextOptimStreamProbeAsync(
   const timeAllowed = (point: CandidateEncodingParameters) => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity) > 0
   const hardwareSeed = !reservedSoftware.length && hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&
     !attemptsByDevice.has(candidateDepthLaneKey(point)) && !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point))
-  if (hardwareSeed) {
+  if (hardwareSeed && !options.feasibilityPolicy) {
     // Cover each device/encoder once, using the existing middle-of-family seed rule.
     // Do not spend three probes per device repeating the least compressed endpoint.
     const familyKey = candidateFamilyKey(hardwareSeed)
@@ -875,7 +876,7 @@ export async function nextOptimStreamProbeAsync(
   let reservingSoftware = reservedSoftware.length > 0
   const objective = (choices: CandidateEncodingParameters[]) =>
     optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
-      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache, sizeLowerBounds)
+      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache, sizeLowerBounds, options.feasibilityPolicy)
   let steps = objective(reservingSoftware ? reservedSoftware : pending)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
@@ -887,6 +888,7 @@ export async function nextOptimStreamProbeAsync(
         steps = objective(pending)
         continue
       }
+      if (!model && options.feasibilityPolicy && (!budget || pending.some(timeAllowed))) return choose('objective-no-safe-coordinate')
       if (!model && budget) return choose('objective-no-time-fit')
       return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
     }

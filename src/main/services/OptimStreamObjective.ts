@@ -11,6 +11,15 @@ export type OptimStreamSizeLowerBound = CandidateEncodingParameters & {
   prefixOutputBytes: number
   plannedSampleDurationSeconds: number
 }
+/** Historical evidence influences proposals only, never the incumbent. */
+export type OptimStreamTransferObservation = {
+  point: CandidateEncodingParameters
+  sourceSha256: string
+  rateRatio: number
+  sourceRateRatio: number
+}
+export type OptimStreamFeasibilityPolicy = { history: readonly OptimStreamTransferObservation[] }
+
 export type OptimStreamProbePrediction = {
   p5: number
   qualityBasis?: 'symmetric-filtered' | 'primary-reference'
@@ -18,6 +27,9 @@ export type OptimStreamProbePrediction = {
   probeWallMs: number
   support: 'observed-categories' | 'unobserved-categories'
   calibration: 'unvalidated'
+  sizeFeasibility?: number
+  sizeUpperBytesPerSecond?: number
+  selectionMode?: 'conservative' | 'feasibility-discovery'
 }
 type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
 export type OptimStreamTimeBudget = {
@@ -143,6 +155,7 @@ export function* optimStreamObjectiveSteps(
   firstProbe = attempted.length === 0,
   posteriorCache = createOptimStreamPosteriorCache(),
   sizeLowerBounds: readonly OptimStreamSizeLowerBound[] = [],
+  feasibilityPolicy?: OptimStreamFeasibilityPolicy,
 ): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction } | undefined> {
   if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
   // Cached evidence may inform scoring, not waive the first live hardware probe.
@@ -181,6 +194,45 @@ export function* optimStreamObjectiveSteps(
     const negative = rejected.reduce((sum, row) => sum + support(row), 0)
     return positive / (positive + negative)
   }
+  const safeSearch = feasibilityPolicy !== undefined && cap !== undefined && Number.isFinite(cap) && cap > 0
+  // A directional generalized-Bayes prior: higher CQ/CRF/QP generally
+  // reduces rate, but contradictory evidence remains possible.
+  type SizeEvidence = { coordinate: Coordinate; fits: boolean; weight: number }
+  const familyEvidence = new Map<string, SizeEvidence[]>()
+  const laneKey = (point: Coordinate) => JSON.stringify(point.categorical.slice(0, 2))
+  const addEvidence = (row: SizeEvidence) => {
+    const key = laneKey(row.coordinate)
+    const rows = familyEvidence.get(key) ?? []
+    rows.push(row)
+    familyEvidence.set(key, rows)
+  }
+  if (safeSearch) {
+    const history = feasibilityPolicy.history.filter(row => range.has(row.point.encoder) &&
+      Number.isFinite(row.rateRatio) && row.rateRatio > 0 &&
+      Number.isFinite(row.sourceRateRatio) && row.sourceRateRatio > 0)
+    const sourceCounts = new Map<string, number>()
+    for (const row of history) sourceCounts.set(row.sourceSha256, (sourceCounts.get(row.sourceSha256) ?? 0) + 1)
+    for (const row of history) addEvidence({
+      coordinate: coordinate(row.point), fits: row.rateRatio <= 1,
+      weight: Math.exp(-Math.abs(Math.log(row.sourceRateRatio))) / sourceCounts.get(row.sourceSha256)!,
+    })
+    for (const { point } of measured) addEvidence({
+      coordinate: coordinate(point), fits: point.outputBytes / point.sampledDurationSeconds <= cap!, weight: 1,
+    })
+    for (const point of rejected) addEvidence({ coordinate: point, fits: false, weight: 1 })
+  }
+  const directionalProbability = (point: Coordinate) => {
+    let positive = 0, negative = 0
+    for (const row of familyEvidence.get(laneKey(point)) ?? []) {
+      const delta = point.numeric - row.coordinate.numeric
+      const categoricalDistance = Math.max(0, squaredDistance(point, row.coordinate) - delta ** 2)
+      const contrary = row.fits ? Math.min(0, delta) : Math.max(0, delta)
+      const w = row.weight * Math.exp(-2 * categoricalDistance - 0.5 * (contrary / 0.1) ** 2)
+      if (row.fits) positive += w
+      else negative += w
+    }
+    return (1 + positive) / (2 + positive + negative)
+  }
   const censored = budget?.censored?.filter(entry => Number.isFinite(entry.waitedMs) && entry.waitedMs > 0 && range.has(entry.point.encoder))
     .map(entry => ({ point: coordinate(entry.point), waitedMs: entry.waitedMs })) ?? []
   const availableMs = (point: Coordinate) => budget ? Math.min(budget.remainingMs, budget.candidateMs?.(point.point) ?? budget.remainingMs) : Infinity
@@ -210,8 +262,12 @@ export function* optimStreamObjectiveSteps(
       const point = coordinate(candidate)
       const finish = survivalWeight(point, availableMs(point))
       if (finish === 0) continue
-      const value = gap(point) * finish * sizeEvidenceWeight(point)
-      if (value > priority) { best = point; priority = value }
+      const prior = safeSearch ? directionalProbability(point) : undefined
+      if (prior !== undefined && prior < 0.5) continue
+      const value = prior !== undefined ? prior * finish : gap(point) * finish * sizeEvidenceWeight(point)
+      if (value > priority || value === priority && safeSearch && best && point.numeric > best.numeric) {
+        best = point; priority = value
+      }
     }
     return best ? { point: best.point } : undefined
   }
@@ -237,6 +293,7 @@ export function* optimStreamObjectiveSteps(
       ? Math.max(best, Math.min(1, score / 100)) : best
   }, 0)
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
+  let bestTier = -1, bestFeasibility = -1
   let prediction: OptimStreamProbePrediction | undefined
   for (const candidate of candidates) {
     yield
@@ -251,12 +308,24 @@ export function* optimStreamObjectiveSteps(
     const finish = budget ? survivalWeight(point, available) * (cost.sd < Number.EPSILON
       ? Number(cost.mean <= logDeadline) : normalCdf((logDeadline - cost.mean) / cost.sd)) : 1
     if (!(finish > 0)) continue
-    const sizeEvidence = sizeEvidenceWeight(point)
+    const prior = safeSearch ? directionalProbability(point) : undefined
+    const sizeEvidence = prior ?? sizeEvidenceWeight(point)
+    // Nominal one-sided 95% Gaussian bound, not empirically calibrated.
+    const lowerSavings = size.mean - 1.6448536269514722 * size.sd
+    if (prior !== undefined && (size.mean < 0 || prior < 0.5)) continue
+    const tier = prior !== undefined && lowerSavings >= 0 ? 1 : 0
+    const probability = prior === undefined ? feasible : Math.min(feasible, prior)
     const gain = finish * feasible * sizeEvidence * boundedQualityImprovement(incumbent, q.mean, q.sd) / seconds
     const sizeGain = finish * sizeEvidence * (improvementAt(0, size.mean, size.sd) - improvementAt(1, size.mean, size.sd))
-    if (gain > bestGain || gain === bestGain &&
+    const betterQuality = gain > bestGain || gain === bestGain &&
       (sizeGain > bestSavings || sizeGain === bestSavings &&
-        (seconds < bestCost || seconds === bestCost && best !== undefined && gap(point) > gap(best)))) {
+        (seconds < bestCost || seconds === bestCost && best !== undefined && gap(point) > gap(best)))
+    const discovery = safeSearch && (tier === 0 || incumbent === 0)
+    if (tier > bestTier || tier === bestTier && (discovery
+      ? probability > bestFeasibility || probability === bestFeasibility && betterQuality
+      : betterQuality)) {
+      bestTier = tier
+      bestFeasibility = probability
       best = point
       bestGain = gain
       bestSavings = sizeGain
@@ -269,6 +338,9 @@ export function* optimStreamObjectiveSteps(
         probeWallMs: seconds * 1000,
         support: observedCategories.has(categoryKey(point)) ? 'observed-categories' : 'unobserved-categories',
         calibration: 'unvalidated',
+        ...(prior !== undefined ? { sizeFeasibility: probability,
+          sizeUpperBytesPerSecond: Math.max(0, (1 - lowerSavings) * byteRateCap),
+          selectionMode: tier === 1 && incumbent > 0 ? 'conservative' : 'feasibility-discovery' } as const : {}),
       } : undefined
     }
   }
