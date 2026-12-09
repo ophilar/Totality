@@ -36,6 +36,10 @@ describe('objective-driven OptimStream proposals', () => {
     ]
     const frontier = [{ quality: .9, savings: .4 }]
     expect(calibratedAdaptiveParetoGap(frontier, forecasts, 0)).toBeCloseTo(40)
+    // A broad expansion can add more area than its maximum pointwise gap.
+    expect(calibratedAdaptiveParetoGap([{ quality: .8, savings: .8 }], [
+      { point: point('a', 32), logRateLower: Math.log(.1), logRateUpper: 0, qualityUpper: .9 },
+    ], 0)).toBeCloseTo(17)
     expect(calibratedAdaptiveParetoGap([...frontier, { quality: .9, savings: .8 }], forecasts, 0)).toBeCloseTo(0)
     expect(calibratedAdaptiveParetoGap(frontier, [{ ...forecasts[0], logRateLower: NaN }], 0)).toBeUndefined()
     // Different points separately attaining each extreme do not cover a new joint tradeoff.

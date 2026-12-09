@@ -1180,7 +1180,8 @@ export function inBudgetOptimStreamTradeoffs(
 }
 
 /** Select one observed candidate per existing profile from shared evidence.
- * Balanced uses equal weight on normalized P5 and retained-video savings.
+ * Balanced maximizes the product of gains from the two measured endpoints.
+ * This is scale-invariant in P5 and size, rather than weighting raw percentages.
  * Encode effort remains a tie-breaker, not a fourth profile. */
 function measuredProfileWinner(profile: OptimizationQualityProfile, rows: readonly MeasuredCandidate[],
   cap?: number): MeasuredCandidate | undefined {
@@ -1189,8 +1190,13 @@ function measuredProfileWinner(profile: OptimizationQualityProfile, rows: readon
     measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a, b))[0]
   if (profile === 'balanced' && cap !== undefined && Number.isFinite(cap) && cap > 0) {
     const structural = comparableStructuralVmaf(rows)
-    const utility = (row: MeasuredCandidate) => (structural?.get(row)?.worstSceneP5 ?? row.vmafP5) / 100 -
-      measuredBytesPerSecond(row) / cap
+    const quality = (row: MeasuredCandidate) => (structural?.get(row)?.worstSceneP5 ?? row.vmafP5) / 100
+    const highest = [...rows].sort(order)[0]
+    const smallest = [...rows].sort((a, b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a, b))[0]
+    if (!highest || !smallest) return undefined
+    const worstQuality = quality(smallest), worstRate = measuredBytesPerSecond(highest) / cap
+    const utility = (row: MeasuredCandidate) => Math.max(0, quality(row) - worstQuality) *
+      Math.max(0, worstRate - measuredBytesPerSecond(row) / cap)
     return [...rows].sort((a, b) => utility(b) - utility(a) || order(a, b))[0]
   }
   return [...rows].sort(order)[0]

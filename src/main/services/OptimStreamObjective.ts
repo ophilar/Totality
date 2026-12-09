@@ -436,8 +436,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const estimatedRate = Math.exp(rate.mean)
     const better = logGain > bestGain || logGain === bestGain && (estimatedRate < bestRate ||
       estimatedRate === bestRate && (seconds < bestSeconds || seconds === bestSeconds && x.coordinate.numeric > bestCompression))
-    if (tier < bestTier || tier === bestTier && !(discovery ?
-      probability > bestProbability || probability === bestProbability && better : better)) continue
+    const preferable = discovery
+      ? tier > bestTier || tier === bestTier && (probability > bestProbability || probability === bestProbability && better)
+      : logGain > bestGain || logGain === bestGain && (tier > bestTier || tier === bestTier && better)
+    if (!preferable) continue
     bestTier = tier; bestProbability = probability; bestGain = logGain; bestRate = estimatedRate
     bestSeconds = seconds; bestCompression = x.coordinate.numeric
     const prediction: OptimStreamProbePrediction | undefined = q && Number.isFinite(seconds) ? {
@@ -478,6 +480,12 @@ function paretoEnvelope(points: readonly ParetoPoint[]): ParetoPoint[] {
     })
 }
 
+/** Dominated area in the unit quality/savings square, reference (0,0). */
+function paretoHypervolume(frontier: readonly ParetoPoint[]): number {
+  return frontier.reduce((area, row, i) => area + row.quality *
+    (row.savings - (frontier[i + 1]?.savings ?? 0)), 0)
+}
+
 function paretoCoverGap(frontier: readonly ParetoPoint[], corner: ParetoPoint): number {
   let gap = Infinity
   for (const point of frontier) gap = Math.min(gap, Math.max(0, corner.quality - point.quality, corner.savings - point.savings))
@@ -493,20 +501,28 @@ function optimisticParetoPoint(row: OptimStreamAdaptiveForecast, residual: numbe
 /** Uniform additive epsilon-cover in normalized sampled P5 and retained-video
  * savings. The same measured point must cover both axes of each optimistic
  * corner. Thus peak fidelity alone, or a tiny hypervolume, cannot hide a
- * missing tradeoff. The envelope must be calibrated over the full domain. */
+ * missing tradeoff. Also bound the total missing dominated hypervolume.
+ * Both are normalized to the unit square; the stopping statistic is their max.
+ * The envelope must be calibrated over the full domain. */
 export function calibratedAdaptiveParetoGap(frontier: readonly ParetoPoint[],
   forecasts: readonly OptimStreamAdaptiveForecast[], residual: number): number | undefined {
   if (!frontier.length || !Number.isFinite(residual) || residual < 0 ||
       frontier.some(row => ![row.quality, row.savings].every(value => Number.isFinite(value) && value >= 0 && value <= 1))) return
   const measured = paretoEnvelope(frontier)
+  const corners: ParetoPoint[] = []
   let gap = 0
   for (const row of forecasts) {
     if (![row.logRateLower, row.logRateUpper, row.qualityUpper].every(Number.isFinite) ||
         row.logRateLower > row.logRateUpper || row.qualityUpper < 0 || row.qualityUpper > 1) return
     const corner = optimisticParetoPoint(row, residual)
-    if (corner) gap = Math.max(gap, paretoCoverGap(measured, corner))
+    if (corner) {
+      corners.push(corner)
+      gap = Math.max(gap, paretoCoverGap(measured, corner))
+    }
   }
-  return gap * 100
+  const hypervolumeGap = Math.max(0, paretoHypervolume(paretoEnvelope([...measured, ...corners])) -
+    paretoHypervolume(measured))
+  return 100 * Math.max(gap, hypervolumeGap)
 }
 
 /** Seek improvements to the quality/savings frontier per observed second of search.
