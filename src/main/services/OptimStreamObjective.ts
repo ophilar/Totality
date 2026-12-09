@@ -17,6 +17,9 @@ export type OptimStreamTransferObservation = {
   sourceSha256: string
   rateRatio: number
   sourceRateRatio: number
+  censored?: true
+  p5?: number
+  probeSecondsPerSampleSecond?: number
 }
 export type OptimStreamFeasibilityPolicy = { history: readonly OptimStreamTransferObservation[] }
 
@@ -197,7 +200,7 @@ export function* optimStreamObjectiveSteps(
   const safeSearch = feasibilityPolicy !== undefined && cap !== undefined && Number.isFinite(cap) && cap > 0
   // A directional generalized-Bayes prior: higher CQ/CRF/QP generally
   // reduces rate, but contradictory evidence remains possible.
-  type SizeEvidence = { coordinate: Coordinate; fits: boolean; weight: number }
+  type SizeEvidence = { coordinate: Coordinate; fits: boolean; weight: number; history?: OptimStreamTransferObservation }
   const familyEvidence = new Map<string, SizeEvidence[]>()
   const laneKey = (point: Coordinate) => JSON.stringify(point.categorical.slice(0, 2))
   const addEvidence = (row: SizeEvidence) => {
@@ -215,14 +218,32 @@ export function* optimStreamObjectiveSteps(
     for (const row of history) addEvidence({
       coordinate: coordinate(row.point), fits: row.rateRatio <= 1,
       weight: Math.exp(-Math.abs(Math.log(row.sourceRateRatio))) / sourceCounts.get(row.sourceSha256)!,
+      history: row,
     })
     for (const { point } of measured) addEvidence({
       coordinate: coordinate(point), fits: point.outputBytes / point.sampledDurationSeconds <= cap!, weight: 1,
     })
     for (const point of rejected) addEvidence({ coordinate: point, fits: false, weight: 1 })
   }
-  const directionalProbability = (point: Coordinate) => {
-    let positive = 0, negative = 0
+  type Distribution = { mean: number; sd: number }
+  const priorMoments = (values: Array<{ value: number; weight: number }>, scale: number) => {
+    const mass = values.reduce((sum, row) => sum + row.weight, 0)
+    if (!(mass > Number.EPSILON)) return undefined
+    const mean = values.reduce((sum, row) => sum + row.weight * row.value, 0) / mass
+    const variance = values.reduce((sum, row) => sum + row.weight * (row.value - mean) ** 2, 0) / mass
+    return { mean, sd: Math.sqrt(variance + scale ** 2 / (1 + mass)), mass }
+  }
+  const transferDistribution = (local: Distribution, prior: ReturnType<typeof priorMoments>, liveMass: number): Distribution => {
+    if (!prior) return local
+    const weight = prior.mass / (1 + prior.mass) / (1 + liveMass)
+    const mean = (1 - weight) * local.mean + weight * prior.mean
+    const variance = (1 - weight) * (local.sd ** 2 + (local.mean - mean) ** 2) +
+      weight * (prior.sd ** 2 + (prior.mean - mean) ** 2)
+    return { mean, sd: Math.sqrt(variance) }
+  }
+  const directionalEvidence = (point: Coordinate) => {
+    let positive = 0, negative = 0, liveMass = 0
+    const rates: Array<{ value: number; weight: number }> = [], qualities: typeof rates = [], times: typeof rates = []
     for (const row of familyEvidence.get(laneKey(point)) ?? []) {
       const delta = point.numeric - row.coordinate.numeric
       const categoricalDistance = Math.max(0, squaredDistance(point, row.coordinate) - delta ** 2)
@@ -230,8 +251,21 @@ export function* optimStreamObjectiveSteps(
       const w = row.weight * Math.exp(-2 * categoricalDistance - 0.5 * (contrary / 0.1) ** 2)
       if (row.fits) positive += w
       else negative += w
+      const local = row.weight * Math.exp(-2 * categoricalDistance - 0.5 * (delta / 0.1) ** 2)
+      if (!row.history) { liveMass += local; continue }
+      if (row.history.censored) continue
+      rates.push({ value: 1 - row.history.rateRatio, weight: local })
+      if (row.history.p5 !== undefined && Number.isFinite(row.history.p5)) {
+        qualities.push({ value: row.history.p5 / 100, weight: local })
+      }
+      if (row.history.probeSecondsPerSampleSecond !== undefined && row.history.probeSecondsPerSampleSecond > 0 &&
+        Number.isFinite(row.history.probeSecondsPerSampleSecond)) {
+        times.push({ value: Math.log(row.history.probeSecondsPerSampleSecond), weight: local })
+      }
     }
-    return (1 + positive) / (2 + positive + negative)
+    return { probability: (1 + positive) / (2 + positive + negative), liveMass,
+      size: priorMoments(rates, 1 / Math.sqrt(12)), quality: priorMoments(qualities, 1 / Math.sqrt(12)),
+      time: priorMoments(times, 1) }
   }
   const censored = budget?.censored?.filter(entry => Number.isFinite(entry.waitedMs) && entry.waitedMs > 0 && range.has(entry.point.encoder))
     .map(entry => ({ point: coordinate(entry.point), waitedMs: entry.waitedMs })) ?? []
@@ -262,9 +296,9 @@ export function* optimStreamObjectiveSteps(
       const point = coordinate(candidate)
       const finish = survivalWeight(point, availableMs(point))
       if (finish === 0) continue
-      const prior = safeSearch ? directionalProbability(point) : undefined
-      if (prior !== undefined && prior < 0.5) continue
-      const value = prior !== undefined ? prior * finish : gap(point) * finish * sizeEvidenceWeight(point)
+      const prior = safeSearch ? directionalEvidence(point) : undefined
+      if (prior && (prior.probability < 0.5 || prior.size && prior.size.mass >= 0.5 && prior.size.mean < 0)) continue
+      const value = prior ? prior.probability * finish : gap(point) * finish * sizeEvidenceWeight(point)
       if (value > priority || value === priority && safeSearch && best && point.numeric > best.numeric) {
         best = point; priority = value
       }
@@ -292,6 +326,7 @@ export function* optimStreamObjectiveSteps(
       point.outputBytes / point.sampledDurationSeconds <= byteRateCap
       ? Math.max(best, Math.min(1, score / 100)) : best
   }, 0)
+  const sampleSeconds = timed.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / timed.length
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
   let bestTier = -1, bestFeasibility = -1
   let prediction: OptimStreamProbePrediction | undefined
@@ -299,7 +334,14 @@ export function* optimStreamObjectiveSteps(
     yield
     const point = coordinate(candidate)
     const channels = predict(point)
-    const [q, size, cost] = predictQuality ? [predictQuality(point)[0], ...channels] : channels
+    let [q, size, cost] = predictQuality ? [predictQuality(point)[0], ...channels] : channels
+    const transfer = safeSearch ? directionalEvidence(point) : undefined
+    if (transfer) {
+      size = transferDistribution(size, transfer.size, transfer.liveMass)
+      if (!filtered) q = transferDistribution(q, transfer.quality, transfer.liveMass)
+      const timePrior = transfer.time && { ...transfer.time, mean: transfer.time.mean + Math.log(sampleSeconds) }
+      cost = transferDistribution(cost, timePrior, transfer.liveMass)
+    }
     const feasible = size.sd < Number.EPSILON ? Number(size.mean >= 0) : normalCdf(size.mean / size.sd)
     const seconds = Math.exp(cost.mean + cost.sd ** 2 / 2)
     // Integrate only through the metric maximum; the surrogate itself is unbounded.
@@ -308,7 +350,7 @@ export function* optimStreamObjectiveSteps(
     const finish = budget ? survivalWeight(point, available) * (cost.sd < Number.EPSILON
       ? Number(cost.mean <= logDeadline) : normalCdf((logDeadline - cost.mean) / cost.sd)) : 1
     if (!(finish > 0)) continue
-    const prior = safeSearch ? directionalProbability(point) : undefined
+    const prior = transfer?.probability
     const sizeEvidence = prior ?? sizeEvidenceWeight(point)
     // Nominal one-sided 95% Gaussian bound, not empirically calibrated.
     const lowerSavings = size.mean - 1.6448536269514722 * size.sd

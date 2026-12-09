@@ -177,3 +177,19 @@ it('rolls back a batch with invalid evidence', async () => {
   ])).rejects.toThrow('Invalid or oversized')
   expect(await store.read(identity)).toEqual([observation])
 })
+
+
+it('transfers scored and censored size observations without current-title leakage or invented quality', async () => {
+  const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-transfer-')))
+  const compatibility = 'f'.repeat(64)
+  const source = (id: string) => ({ sourceSha256: id.repeat(64), compatibility, maximumVideoRate: 500 })
+  await store.upsert('1'.repeat(64), { ...observation, warmSource: source('a'), candidate: { ...candidate, outputBytes: 1200 } })
+  await store.upsertSizeRejection('2'.repeat(64), source('b'), { ...candidate, quality: 8, prefixOutputBytes: 2400, plannedSampleDurationSeconds: 3 })
+  await store.upsert('3'.repeat(64), { ...observation, warmSource: source('c') })
+  const rows = await store.readTransferObservations(source('c'))
+  expect(rows.map(row => row.rateRatio).sort()).toEqual([.8, 1.6])
+  expect(rows.find(row => row.censored)).toMatchObject({ censored: true, rateRatio: 1.6 })
+  expect(rows.find(row => row.censored)?.p5).toBeUndefined()
+  expect(rows.find(row => !row.censored)?.p5).toBe(candidate.vmafP5)
+  expect(rows.every(row => row.sourceSha256 !== source('c').sourceSha256)).toBe(true)
+})

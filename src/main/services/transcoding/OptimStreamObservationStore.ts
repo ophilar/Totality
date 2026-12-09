@@ -4,7 +4,7 @@ import Database from 'better-sqlite3'
 import path from 'node:path'
 
 import { candidateEncodingKey, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
-import type { OptimStreamTransferObservation } from '../OptimStreamObjective'
+import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { isOptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
@@ -55,6 +55,11 @@ interface PersistedObservationFile {
 }
 
 const DEFAULT_WARM_START_LIMIT = 256
+type StoredSizeRejection = {
+  source: OptimStreamWarmSource
+  bound: OptimStreamSizeLowerBound
+  timingMode: NonNullable<OptimStreamObservation['timingMode']>
+}
 const MAX_OBSERVATION_BYTES = 5 * 1024 * 1024
 const SHA256 = /^[a-f0-9]{64}$/
 
@@ -158,7 +163,13 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       );
       CREATE INDEX IF NOT EXISTS observations_by_identity ON observations (identity, seq);
       CREATE INDEX IF NOT EXISTS observations_warm_compatibility ON observations
-        (json_extract(payload, '$.warmSource.compatibility'), seq);`)
+        (json_extract(payload, '$.warmSource.compatibility'), seq);
+      CREATE TABLE IF NOT EXISTS size_rejections (
+        identity TEXT NOT NULL, candidate_key TEXT NOT NULL, timing_mode TEXT NOT NULL,
+        compatibility TEXT NOT NULL, source_sha256 TEXT NOT NULL, source_rate REAL NOT NULL,
+        payload TEXT NOT NULL, PRIMARY KEY(identity, candidate_key, timing_mode)
+      );
+      CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);`)
       // The database is dedicated to this store. Upgrade old coordinate keys
       // atomically, preserving every existing payload and sequence number.
       if (db.pragma('user_version', { simple: true }) === 0) db.transaction(() => {
@@ -286,6 +297,25 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     })
   })
 
+  /** Censored receipts remain distinct from scored measurements in one database. */
+  const upsertSizeRejection = async (identity: string, source: OptimStreamWarmSource,
+    bound: OptimStreamSizeLowerBound, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => {
+    assertIdentity(identity)
+    assertIdentity(source.sourceSha256)
+    assertIdentity(source.compatibility)
+    if (!isFinitePositive(source.maximumVideoRate) || !isFinitePositive(bound.plannedSampleDurationSeconds) ||
+      !Number.isSafeInteger(bound.prefixOutputBytes) || bound.prefixOutputBytes / bound.plannedSampleDurationSeconds <= source.maximumVideoRate) {
+      throw new Error('Invalid OptimStream censored size receipt')
+    }
+    const value: StoredSizeRejection = { source, bound, timingMode }
+    await withDatabase(db => {
+      db.prepare(`INSERT INTO size_rejections (identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT(identity,candidate_key,timing_mode) DO UPDATE SET payload=excluded.payload,
+        compatibility=excluded.compatibility,source_sha256=excluded.source_sha256,source_rate=excluded.source_rate`)
+        .run(identity,candidateEncodingKey(bound),timingMode,source.compatibility,source.sourceSha256,source.maximumVideoRate,JSON.stringify(value))
+    })
+  }
+
   /** Both feasible and oversized scored evidence, excluding the current title. */
   const readTransferObservations = (source: OptimStreamWarmSource,
     timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated'): Promise<OptimStreamTransferObservation[]> => withDatabase(db => {
@@ -300,18 +330,37 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256,
         rate: source.maximumVideoRate, limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
     const seen = new Set<string>()
-    return rows.flatMap(({ payload }) => {
+    const scored: OptimStreamTransferObservation[] = rows.flatMap(({ payload }) => {
       const value: unknown = JSON.parse(payload)
       if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream transfer evidence')
-      const { candidate, warmSource } = value
+      const { candidate, warmSource, probeWallMs } = value
       const key = JSON.stringify([warmSource.sourceSha256, candidateEncodingKey(candidate)])
       if (seen.has(key)) return []
       seen.add(key)
       return [{ point: candidate, sourceSha256: warmSource.sourceSha256,
         rateRatio: candidate.outputBytes / candidate.sampledDurationSeconds / warmSource.maximumVideoRate,
-        sourceRateRatio: warmSource.maximumVideoRate / source.maximumVideoRate }]
+        sourceRateRatio: warmSource.maximumVideoRate / source.maximumVideoRate,
+        p5: candidate.vmafP5, probeSecondsPerSampleSecond: probeWallMs / 1000 / candidate.sampledDurationSeconds }]
     })
+    const rejected = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
+      { payload: string }>(`SELECT payload FROM size_rejections WHERE compatibility=@compatibility
+      AND source_sha256<>@sourceSha256 AND timing_mode=@timingMode
+      ORDER BY max(source_rate/@rate,@rate/source_rate), identity,candidate_key LIMIT @limit`)
+      .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256, rate: source.maximumVideoRate,
+        limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
+    for (const { payload } of rejected) {
+      const row = JSON.parse(payload) as StoredSizeRejection
+      const { bound, source: previous } = row
+      const key = JSON.stringify([previous.sourceSha256, candidateEncodingKey(bound)])
+      if (seen.has(key)) continue
+      seen.add(key)
+      const ratio = bound.prefixOutputBytes / bound.plannedSampleDurationSeconds / previous.maximumVideoRate
+      if (!Number.isFinite(ratio) || ratio <= 1) throw new Error('Invalid stored censored size receipt')
+      scored.push({ point: bound, sourceSha256: previous.sourceSha256, rateRatio: ratio,
+        sourceRateRatio: previous.maximumVideoRate / source.maximumVideoRate, censored: true })
+    }
+    return scored
   })
 
-  return { read, upsert, upsertMany, readWarmStarts, readTransferObservations }
+  return { read, upsert, upsertMany, readWarmStarts, readTransferObservations, upsertSizeRejection }
 }
