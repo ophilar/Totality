@@ -120,6 +120,20 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
     (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
 }
 
+/** Identify the old metric schema without fabricating missing color/range
+ * provenance. The temporary values are solely for classification; the
+ * original payload is archived verbatim and never returned as a measurement. */
+function lacksLegacyColorRangeEvidence(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const row = value as OptimStreamObservation
+  const basis = row.candidate?.metricBasis
+  if (!basis || typeof basis !== 'object' ||
+      (basis.colorEvidence !== undefined && basis.rangeEvidence !== undefined)) return false
+  return validateObservation({ ...row, candidate: { ...row.candidate, metricBasis: {
+    ...basis, colorEvidence: basis.colorEvidence ?? 'ambiguous', rangeEvidence: basis.rangeEvidence ?? 'unknown',
+  } } })
+}
+
 /** The same coordinate can have different commands and timing contexts. */
 function observationKey(item: OptimStreamObservation): string {
   return JSON.stringify([candidateEncodingKey(item.candidate), item.commandFingerprint ?? null, item.timingMode ?? 'isolated'])
@@ -170,18 +184,36 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         payload TEXT NOT NULL, PRIMARY KEY(identity, candidate_key, timing_mode)
       );
       CREATE INDEX IF NOT EXISTS size_rejections_compatibility ON size_rejections(compatibility, source_rate);`)
-      // The database is dedicated to this store. Upgrade old coordinate keys
-      // atomically, preserving every existing payload and sequence number.
-      if (db.pragma('user_version', { simple: true }) === 0) db.transaction(() => {
-        if (db.pragma('user_version', { simple: true }) !== 0) return
-        const rows = db.prepare<[], { seq: number; payload: string }>('SELECT seq, payload FROM observations').all()
+      // Schema migration is atomic. Archive only the recognized older
+      // metric schema, byte-for-byte in the same database; malformed evidence
+      // still fails explicitly. Archived rows never enter exact or transfer
+      // searches, and migration cannot be retried partially.
+      if (Number(db.pragma('user_version', { simple: true })) < 2) db.transaction(() => {
+        const version = Number(db.pragma('user_version', { simple: true }))
+        if (version >= 2) return
+        db.exec(`CREATE TABLE IF NOT EXISTS archived_observations (
+          original_seq INTEGER PRIMARY KEY, identity TEXT NOT NULL,
+          candidate_key TEXT NOT NULL, payload TEXT NOT NULL, reason TEXT NOT NULL
+        )`)
+        const rows = db.prepare<[], { seq: number; identity: string; candidate_key: string; payload: string }>(
+          'SELECT seq, identity, candidate_key, payload FROM observations ORDER BY seq').all()
+        const archive = db.prepare('INSERT INTO archived_observations VALUES (?, ?, ?, ?, ?)')
+        const remove = db.prepare('DELETE FROM observations WHERE seq = ?')
         const update = db.prepare('UPDATE observations SET candidate_key = ? WHERE seq = ?')
+        let archived = 0
         for (const row of rows) {
           const observation: unknown = JSON.parse(row.payload)
-          if (!validateObservation(observation)) throw new Error('Invalid stored OptimStream observation')
-          update.run(observationKey(observation), row.seq)
+          if (!validateObservation(observation)) {
+            if (!lacksLegacyColorRangeEvidence(observation)) throw new Error('Invalid stored OptimStream observation')
+            archive.run(row.seq, row.identity, row.candidate_key, row.payload, 'legacy-missing-color-range-evidence')
+            remove.run(row.seq)
+            archived++
+          } else if (version === 0) {
+            update.run(observationKey(observation), row.seq)
+          }
         }
-        db.pragma('user_version = 1')
+        db.pragma('user_version = 2')
+        return archived
       }).immediate()
       return run(db)
     } finally {
@@ -215,7 +247,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     updates: readonly OptimStreamObservation[]): void => db.transaction(() => {
     // Migration and writes use the same transaction. A competing process may
     // have already imported this identity; never replace its current evidence.
-    const exists = db.prepare('SELECT 1 FROM observations WHERE identity = ? LIMIT 1').get(identity)
+    const exists = hasStoredIdentity(db, identity)
     const insert = db.prepare('INSERT INTO observations (identity, candidate_key, payload) VALUES (?, ?, ?)')
     const remove = db.prepare('DELETE FROM observations WHERE identity = ? AND candidate_key = ?')
     for (const item of [...(exists ? [] : initial), ...updates]) {
@@ -233,10 +265,14 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }
   }).immediate()
 
+  const hasStoredIdentity = (db: Database.Database, identity: string) => Boolean(db.prepare(
+    'SELECT 1 FROM observations WHERE identity = ? UNION ALL SELECT 1 FROM archived_observations WHERE identity = ? LIMIT 1',
+  ).get(identity, identity))
+
   const read = async (identity: string): Promise<OptimStreamObservation[]> => {
     assertIdentity(identity)
-    const current = await withDatabase(db => select(db, identity))
-    if (current.length) return bounded ? trimToBounds(identity, current, maxEntries, maxBytes) : current
+    const { current, stored } = await withDatabase(db => ({ current: select(db, identity), stored: hasStoredIdentity(db, identity) }))
+    if (stored) return bounded ? trimToBounds(identity, current, maxEntries, maxBytes) : current
     const previous = await readPrevious(identity)
     if (!previous.length) return current
     return withDatabase(db => {
@@ -251,7 +287,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     // The normal write touches only this exact coordinate/command/timing key,
     // not the entire source's measurement history.
     const migrated = await withDatabase(db => {
-      if (!db.prepare('SELECT 1 FROM observations WHERE identity = ? LIMIT 1').get(identity)) return false
+      if (!hasStoredIdentity(db, identity)) return false
       merge(db, identity, [], observations)
       return true
     })
@@ -362,5 +398,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     return scored
   })
 
-  return { read, upsert, upsertMany, readWarmStarts, readTransferObservations, upsertSizeRejection }
+  const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
+    'SELECT count(*) AS count FROM archived_observations').get()!.count)
+
+  return { read, upsert, upsertMany, readWarmStarts, readTransferObservations, upsertSizeRejection, archivedObservationCount }
 }

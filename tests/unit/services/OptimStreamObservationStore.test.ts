@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdtemp, writeFile } from 'node:fs/promises'
@@ -192,4 +193,31 @@ it('transfers scored and censored size observations without current-title leakag
   expect(rows.find(row => row.censored)?.p5).toBeUndefined()
   expect(rows.find(row => !row.censored)?.p5).toBe(candidate.vmafP5)
   expect(rows.every(row => row.sourceSha256 !== source('c').sourceSha256)).toBe(true)
+})
+
+it.each([0, 1])('preserves unqualified legacy observations during schema %i migration and permits new probes', async version => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-legacy-metadata-'))
+  const store = createOptimStreamObservationStore(directory)
+  await store.upsert(identity, observation)
+  const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
+  const { colorEvidence, rangeEvidence, ...oldBasis } = candidate.metricBasis
+  const legacy = JSON.stringify({ ...observation, candidate: { ...candidate, metricBasis: oldBasis } })
+  const legacyIdentity = 'd'.repeat(64)
+  db.prepare('INSERT INTO observations (identity, candidate_key, payload) VALUES (?, ?, ?)')
+    .run(legacyIdentity, 'historic-key', legacy)
+  db.pragma('user_version = ' + version)
+  db.close()
+  // Even when an old JSON file exists, archived identities are not reimported.
+  await writeFile(path.join(directory, 'observations-' + legacyIdentity + '.json'), '{legacy bytes}')
+  expect(await store.read(legacyIdentity)).toEqual([])
+  expect(await store.read(identity)).toEqual([observation])
+  expect(await store.archivedObservationCount()).toBe(1)
+  await store.upsert(legacyIdentity, observation)
+  expect(await store.read(legacyIdentity)).toEqual([observation])
+  const reopened = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
+  expect(reopened.prepare('SELECT identity, candidate_key, payload, reason FROM archived_observations').all())
+    .toEqual([{ identity: legacyIdentity, candidate_key: 'historic-key', payload: legacy,
+      reason: 'legacy-missing-color-range-evidence' }])
+  expect(reopened.pragma('user_version', { simple: true })).toBe(2)
+  reopened.close()
 })
