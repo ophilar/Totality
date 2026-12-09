@@ -59,6 +59,7 @@ export function createOptimStreamPosteriorCache() {
   return {
     full: { coordinates: [], lower: [] } as PosteriorFactor,
     quality: { coordinates: [], lower: [] } as PosteriorFactor,
+    transferKernels: new Map<string, { shared: number; bandwidth: number }>(),
   }
 }
 
@@ -89,18 +90,7 @@ export function softCompressionSlope(
   return xy / (xx + (direction * xy < 0 ? 1 : 0))
 }
 
-/** The local likelihood remains nonzero on either side of a measured point.
- * Directional support favors the expected size trend but is a soft prior. */
-export function compressionEvidenceWeights(delta: number, fits: boolean, categoricalDistance: number) {
-  const contrary = fits ? Math.min(0, delta) : Math.max(0, delta)
-  return {
-    directional: Math.exp(-2 * categoricalDistance - 0.5 * (contrary / 0.1) ** 2),
-    local: Math.exp(-2 * categoricalDistance - 0.5 * (delta / 0.1) ** 2),
-  }
-}
-
-function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSeconds: number[], factor: PosteriorFactor,
-  trendDirections?: readonly (-1 | 1)[]) {
+function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSeconds: number[], factor: PosteriorFactor) {
   // The kernel depends only on coordinates. Reuse the unchanged prefix of
   // its Cholesky factor; changed normalization or reordered evidence invalidates
   // the affected suffix. A single appended observation costs O(n²), not O(n³).
@@ -132,17 +122,10 @@ function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSecond
     }
     return w
   }
-  const numericMean = x.reduce((sum, row) => sum + row.numeric, 0) / x.length
-  const channels = observations.map((values, channel) => {
+  const channels = observations.map(values => {
     const mean = values.reduce((a, b) => a + b, 0) / values.length
-    const direction = trendDirections?.[channel]
-    const slope = direction === undefined ? 0 : softCompressionSlope(x.map((row, i) => ({
-      family: JSON.stringify([...row.categorical, [...row.controls].sort()]),
-      compression: row.numeric, value: values[i],
-    })), direction)
-    const residual = values.map((y, i) => y - mean - slope * (x[i].numeric - numericMean))
-    const sd = Math.sqrt(residual.reduce((v, y) => v + y ** 2, 0) / Math.max(1, values.length - 1))
-    return { mean, slope, scale: sd || 1 / Math.sqrt(12), white: whiten(residual) }
+    const sd = Math.sqrt(values.reduce((v, y) => v + (y - mean) ** 2, 0) / Math.max(1, values.length - 1))
+    return { mean, scale: sd || 1 / Math.sqrt(12), white: whiten(values.map(y => y - mean)) }
   })
   const logMean = logProbeSeconds.reduce((a, b) => a + b, 0) / logProbeSeconds.length
   const logScale = Math.sqrt(logProbeSeconds.reduce((sum, value) => sum + (value - logMean) ** 2, 0) /
@@ -160,7 +143,7 @@ function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSecond
     // recorded timings are equal. One slow probe cannot rule out other encoders.
     const sd = Math.sqrt(dot(weights, logProbeSeconds.map(value => (value - mean) ** 2)) +
       (latentSd * logScale) ** 2)
-    return [...channels.map(channel => ({ mean: channel.mean + channel.slope * (point.numeric - numericMean) + dot(w, channel.white), sd: latentSd * channel.scale })), { mean, sd }]
+    return [...channels.map(channel => ({ mean: channel.mean + dot(w, channel.white), sd: latentSd * channel.scale })), { mean, sd }]
   }
 }
 
@@ -185,6 +168,258 @@ function improvementAt(threshold: number, mean: number, sd: number): number {
 // Exact expected improvement in quality, clipped at the metric maximum.
 export function boundedQualityImprovement(incumbent: number, mean: number, sd: number): number {
   return Math.max(0, improvementAt(incumbent, mean, sd) - improvementAt(1, mean, sd))
+}
+
+/** Log-normal CDF, including the far tail where ordinary CDF underflows. */
+export function logNormalCdf(z: number): number {
+  if (z === Infinity) return 0
+  if (z === -Infinity) return -Infinity
+  if (z > 0) return Math.log1p(-Math.exp(logNormalCdf(-z)))
+  if (z >= -4) return Math.log(normalCdf(z))
+  // Laplace continued fraction for the Gaussian Mills ratio.
+  const a = -z
+  let tail = 0
+  for (let i = 64; i >= 1; i--) tail = i / (a + tail)
+  return -z * z / 2 - Math.log(2 * Math.PI) / 2 - Math.log(a + tail)
+}
+
+function logDifference(a: number, b: number): number {
+  return a > b ? a + Math.log(-Math.expm1(b - a)) : -Infinity
+}
+
+function logImprovementAt(threshold: number, mean: number, sd: number): number {
+  if (sd < Number.EPSILON) return Math.log(Math.max(0, mean - threshold))
+  const z = (mean - threshold) / sd
+  const logDensity = -z * z / 2 - Math.log(2 * Math.PI) / 2
+  if (z >= 0) return Math.log(sd) + Math.log(normalPdf(z) + z * normalCdf(z))
+  if (z < -1e4) return Math.log(sd) + logDensity - 2 * Math.log(-z)
+  return Math.log(sd) + logDifference(logDensity, Math.log(-z) + logNormalCdf(z))
+}
+
+export function logBoundedQualityImprovement(incumbent: number, mean: number, sd: number): number {
+  if (incumbent >= 1) return -Infinity
+  if (sd < Number.EPSILON) return Math.log(Math.max(0, Math.min(1, mean) - incumbent))
+  const a = logImprovementAt(incumbent, mean, sd), b = logImprovementAt(1, mean, sd)
+  const difference = logDifference(a, b)
+  // When the two integrals are indistinguishable to floating point, the
+  // integral over their vanishing interval is width times survival.
+  return Number.isFinite(difference) ? difference :
+    Math.log(1 - incumbent) + logNormalCdf((mean - (incumbent + 1) / 2) / sd)
+}
+
+/** Moments of a Gaussian conditioned on an actual lower-bound event.
+ * The receipt is a likelihood P(Y >= bound), never an exact target. */
+export function lowerBoundGaussianUpdate(mean: number, variance: number, bound: number) {
+  const sd = Math.sqrt(variance)
+  const a = (bound - mean) / sd
+  const logLikelihood = logNormalCdf(-a)
+  // Asymptotic Mills ratio avoids catastrophic subtraction in the far tail.
+  const inverseMills = a > 12 ? a + 1 / a - 2 / a ** 3 + 10 / a ** 5 :
+    Math.exp(-a * a / 2 - Math.log(2 * Math.PI) / 2 - logLikelihood)
+  const reduction = a > 12 ? 1 - 1 / a ** 2 + 6 / a ** 4 :
+    Math.max(0, Math.min(1, inverseMills * (inverseMills - a)))
+  return { logLikelihood, inverseMills, reduction,
+    mean: mean + sd * inverseMills, variance: variance * (1 - reduction) }
+}
+
+type SourceCoordinate = { coordinate: Coordinate; source: string; logCapRatio: number }
+type HierarchicalRow = SourceCoordinate & { value: number; censored?: true }
+type Gaussian = { mean: number; sd: number }
+type TransferKernel = { shared: number; bandwidth: number }
+
+function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: TransferKernel): number {
+  const shared = p.shared * Math.exp(-0.5 * ((a.logCapRatio - b.logCapRatio) / p.bandwidth) ** 2)
+  return Math.exp(-squaredDistance(a.coordinate, b.coordinate) / 2) *
+    (shared + (a.source === b.source ? 1 - p.shared : 0))
+}
+
+/** Shared title GP plus independent title residual. Exact and censored sites
+ * use one conditional factor; censoring uses sequential assumed-density
+ * filtering (Gaussian moment projection), not fabricated measurements. */
+function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'time',
+  parameters: TransferKernel) {
+  const exact = rows.filter(row => !row.censored)
+  const center = exact.length ? exact.reduce((sum, row) => sum + row.coordinate.numeric, 0) / exact.length : 0.5
+  const intercept = exact.length ? exact.reduce((sum, row) => sum + row.value, 0) / exact.length :
+    channel === 'quality' ? 0.5 : 0
+  const slopeRows = exact.map(row => ({ family: JSON.stringify([row.source, ...row.coordinate.categorical,
+    [...row.coordinate.controls].sort()]), compression: row.coordinate.numeric, value: row.value }))
+  const fitted = channel === 'time' ? 0 : softCompressionSlope(slopeRows, -1)
+  // With no within-family contrast, log-rate has a weak negative
+  // half-normal mean-slope prior (one log-rate unit on the normalized axis).
+  const hasContrast = slopeRows.some((row, i) => slopeRows.slice(0, i)
+    .some(other => other.family === row.family && other.compression !== row.compression))
+  const slope = channel === 'rate' && !hasContrast ? -Math.sqrt(2 / Math.PI) : fitted
+  const meanAt = (point: SourceCoordinate) => intercept + slope * (point.coordinate.numeric - center)
+  const variance = exact.reduce((sum, row) => sum + (row.value - meanAt(row)) ** 2, 0) / Math.max(1, exact.length - 1)
+  const scale = variance > Number.EPSILON ? Math.sqrt(variance) : channel === 'quality' ? 1 / Math.sqrt(12) : 1
+  const covariance = (a: SourceCoordinate, b: SourceCoordinate) => scale ** 2 * hierarchicalCovariance(a, b, parameters)
+  const accepted: HierarchicalRow[] = [], factor: number[][] = [], innovations: number[] = []
+  const whiten = (point: SourceCoordinate) => {
+    const result: number[] = []
+    for (let i = 0; i < accepted.length; i++) {
+      let value = covariance(point, accepted[i])
+      for (let j = 0; j < i; j++) value -= factor[i][j] * result[j]
+      result.push(value / factor[i][i])
+    }
+    return result
+  }
+  let logLikelihood = 0
+  for (const row of rows) {
+    yield
+    const w = whiten(row)
+    const mu = meanAt(row) + dot(w, innovations)
+    const v = Math.max(scale ** 2 * 1e-6, covariance(row, row) - dot(w, w) + scale ** 2 * 1e-6)
+    let diagonal = Math.sqrt(v), innovation: number
+    if (row.censored) {
+      const event = lowerBoundGaussianUpdate(mu, v, row.value)
+      logLikelihood += event.logLikelihood
+      if (!(event.reduction > Number.EPSILON)) continue
+      diagonal /= Math.sqrt(event.reduction)
+      innovation = event.inverseMills / Math.sqrt(event.reduction)
+    } else {
+      innovation = (row.value - mu) / diagonal
+      logLikelihood += -0.5 * (Math.log(2 * Math.PI * v) + innovation ** 2)
+    }
+    factor.push([...w, diagonal]); innovations.push(innovation); accepted.push(row)
+  }
+  return { logLikelihood, predict(point: SourceCoordinate): Gaussian {
+    const w = whiten(point)
+    return { mean: meanAt(point) + dot(w, innovations),
+      sd: Math.sqrt(Math.max(0, covariance(point, point) - dot(w, w))) }
+  } }
+}
+
+function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'time',
+  cache: OptimStreamPosteriorCache) {
+  const history = rows.filter(row => row.source !== '' && !row.censored)
+  const key = JSON.stringify([channel, history.map(row => [row.source, row.logCapRatio, row.coordinate.numeric,
+    row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value])])
+  let parameters = cache.transferKernels.get(key)
+  if (!parameters) {
+    // Learn the shared variance fraction and source-rate length scale by
+    // historical marginal likelihood. Until two titles exist, retain the
+    // symmetric variance split and unit log-rate bandwidth as explicit priors.
+    parameters = { shared: 0.5, bandwidth: 1 }
+    if (new Set(history.map(row => row.source)).size >= 2) {
+      let best = -Infinity
+      for (const shared of [0, 0.5, 0.9, 1]) for (const bandwidth of [0.25, 1, 4]) {
+        const trial = { shared, bandwidth }
+        const fit = yield* fitHierarchicalChannel(history, channel, trial)
+        if (fit.logLikelihood > best) { best = fit.logLikelihood; parameters = trial }
+      }
+    }
+    cache.transferKernels.set(key, parameters)
+  }
+  return yield* fitHierarchicalChannel(rows, channel, parameters)
+}
+
+type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecond?: number;
+  completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }
+
+function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
+  measured: readonly Observation[], bounds: readonly OptimStreamSizeLowerBound[],
+  coordinate: (point: CandidateEncodingParameters) => Coordinate, history: readonly OptimStreamTransferObservation[],
+  cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache):
+  Generator<void, HierarchicalPrediction | undefined> {
+  const lane = (point: CandidateEncodingParameters) => JSON.stringify([point.encoder, point.gpuId])
+  const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; time: HierarchicalRow[] }>()
+  const group = (point: CandidateEncodingParameters) => {
+    const key = lane(point)
+    const result = groups.get(key) ?? { rate: [], quality: [], time: [] }
+    groups.set(key, result)
+    return result
+  }
+  const current = (point: CandidateEncodingParameters): SourceCoordinate =>
+    ({ coordinate: coordinate(point), source: '', logCapRatio: 0 })
+  const filtered = measured.some(row => row.rankingP5 !== undefined)
+  const sampleSeconds = measured.length ? measured.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / measured.length : undefined
+  // Historical rows are never current-file observations or incumbents.
+  for (const row of history) {
+    const g = group(row.point)
+    const x = { coordinate: coordinate(row.point), source: row.sourceSha256, logCapRatio: Math.log(row.sourceRateRatio) }
+    g.rate.push({ ...x, value: Math.log(row.rateRatio), censored: row.censored })
+    if (row.censored) continue
+    if (!filtered && Number.isFinite(row.p5)) g.quality.push({ ...x, value: row.p5! / 100 })
+    if (Number.isFinite(row.probeSecondsPerSampleSecond) && row.probeSecondsPerSampleSecond! > 0)
+      g.time.push({ ...x, value: Math.log(row.probeSecondsPerSampleSecond!) })
+  }
+  let incumbent: number | undefined
+  for (const row of measured) {
+    const { point, probeMs, rankingP5 } = row
+    const g = group(point), x = current(point)
+    const ratio = point.outputBytes / point.sampledDurationSeconds / cap
+    if (!(ratio > 0 && Number.isFinite(ratio))) continue
+    g.rate.push({ ...x, value: Math.log(ratio) })
+    const q = filtered ? rankingP5 : point.vmafP5
+    if (q !== undefined && Number.isFinite(q)) {
+      g.quality.push({ ...x, value: q / 100 })
+      if (ratio <= 1) incumbent = Math.max(incumbent ?? 0, q / 100)
+    }
+    if (Number.isFinite(probeMs) && probeMs! > 0)
+      g.time.push({ ...x, value: Math.log(probeMs! / 1000 / point.sampledDurationSeconds) })
+  }
+  for (const row of bounds) {
+    const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
+    if (Number.isFinite(ratio) && ratio > 1) group(row).rate.push({ ...current(row), value: Math.log(ratio), censored: true })
+  }
+  type Fit = { rate: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
+    quality?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
+    time?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never }
+  const fits = new Map<string, Fit>()
+  let best: HierarchicalPrediction | undefined, bestTier = -1, bestProbability = -Infinity,
+    bestGain = -Infinity, bestRate = Infinity, bestSeconds = Infinity, bestCompression = -Infinity
+  for (const candidate of candidates) {
+    yield
+    const key = lane(candidate), g = group(candidate)
+    let fit = fits.get(key)
+    if (!fit) {
+      fit = { rate: yield* learnedHierarchicalChannel(g.rate, 'rate', cache),
+        quality: g.quality.length ? yield* learnedHierarchicalChannel(g.quality, 'quality', cache) : undefined,
+        time: g.time.length ? yield* learnedHierarchicalChannel(g.time, 'time', cache) : undefined }
+      fits.set(key, fit)
+    }
+    const x = current(candidate), rate = fit.rate.predict(x), q = fit.quality?.predict(x), cost = fit.time?.predict(x)
+    const available = budget ? Math.min(budget.remainingMs, budget.candidateMs?.(candidate) ?? budget.remainingMs) : Infinity
+    if (!(available > 0) || !Number.isFinite(rate.mean) || !Number.isFinite(rate.sd)) continue
+    const logP = rate.sd < Number.EPSILON ? rate.mean <= 0 ? 0 : -Infinity : logNormalCdf(-rate.mean / rate.sd)
+    const upperLogRate = rate.mean + 1.6448536269514722 * rate.sd
+    // Screen predicted oversize; an uncertain mean-feasible proposal is
+    // explicitly discovery rather than a certified safe coordinate.
+    if (rate.mean > 0) continue
+    const tier = upperLogRate <= 0 ? 1 : 0
+    const logSeconds = cost && sampleSeconds ? cost.mean + cost.sd ** 2 / 2 + Math.log(sampleSeconds) : undefined
+    const seconds = logSeconds === undefined ? Infinity : Math.exp(logSeconds)
+    const logFinish = budget && cost && sampleSeconds ? cost.sd < Number.EPSILON
+      ? Number(cost.mean + Math.log(sampleSeconds) <= Math.log(available / 1000)) ? 0 : -Infinity
+      : logNormalCdf((Math.log(available / 1000 / sampleSeconds) - cost.mean) / cost.sd) : 0
+    if (logFinish === -Infinity) continue
+    const logGain = incumbent !== undefined && q && logSeconds !== undefined ?
+      logP + logFinish + logBoundedQualityImprovement(incumbent, q.mean, q.sd) - logSeconds : -Infinity
+    const discovery = incumbent === undefined || tier === 0
+    const probability = logP + logFinish
+    const estimatedRate = Math.exp(rate.mean)
+    const better = logGain > bestGain || logGain === bestGain && (estimatedRate < bestRate ||
+      estimatedRate === bestRate && (seconds < bestSeconds || seconds === bestSeconds && x.coordinate.numeric > bestCompression))
+    if (tier < bestTier || tier === bestTier && !(discovery ?
+      probability > bestProbability || probability === bestProbability && better : better)) continue
+    bestTier = tier; bestProbability = probability; bestGain = logGain; bestRate = estimatedRate
+    bestSeconds = seconds; bestCompression = x.coordinate.numeric
+    const prediction: OptimStreamProbePrediction | undefined = q && Number.isFinite(seconds) ? {
+      p5: Math.max(0, Math.min(100, q.mean * 100)),
+      qualityBasis: filtered ? 'symmetric-filtered' : 'primary-reference',
+      outputBytesPerSecond: estimatedRate * cap, probeWallMs: seconds * 1000,
+      support: measured.some(row => squaredDistance(coordinate(row.point), x.coordinate) -
+        (coordinate(row.point).numeric - x.coordinate.numeric) ** 2 < Number.EPSILON) ? 'observed-categories' : 'unobserved-categories',
+      calibration: 'unvalidated', sizeFeasibility: Math.exp(logP),
+      sizeUpperBytesPerSecond: Math.exp(upperLogRate) * cap,
+      selectionMode: tier === 1 && incumbent !== undefined ? 'conservative' : 'feasibility-discovery',
+    } : undefined
+    best = { point: candidate, prediction,
+      ...(incumbent !== undefined && q && logSeconds !== undefined ? { gainPerSecond: Math.exp(logGain) } : {}),
+      ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
+  }
+  return best
 }
 
 /** Seek higher quality under the size cap per observed second of search.
@@ -219,6 +454,14 @@ export function* optimStreamObjectiveSteps(
       categorical: [point.encoder, point.gpuId, point.preset, point.measuredBitDepth, point.measuredRateControlMode],
       controls: new Set(point.measuredEncoderControl?.split('+')) }
   }
+  // The production policy uses one hierarchical posterior. Keep the
+  // original objective only for explicit comparison/replay callers.
+  if (feasibilityPolicy && byteRateCap !== undefined && Number.isFinite(byteRateCap) && byteRateCap > 0) {
+    const history = feasibilityPolicy.history.filter(row => range.has(row.point.encoder) &&
+      Number.isFinite(row.rateRatio) && row.rateRatio > 0 && Number.isFinite(row.sourceRateRatio) && row.sourceRateRatio > 0)
+    const bounds = sizeLowerBounds.filter(row => range.has(row.encoder) && row.plannedSampleDurationSeconds > 0)
+    return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, history, byteRateCap, budget, posteriorCache)
+  }
   const explored = attempted.map(coordinate)
   // A censored prefix proves only that the eventual sampled rate exceeds
   // the ceiling. Never train quality or exact rate regression on that prefix.
@@ -239,82 +482,6 @@ export function* optimStreamObjectiveSteps(
     const positive = feasibleEvidence.reduce((sum, row) => sum + support(row), 1)
     const negative = rejected.reduce((sum, row) => sum + support(row), 0)
     return positive / (positive + negative)
-  }
-  const safeSearch = feasibilityPolicy !== undefined && cap !== undefined && Number.isFinite(cap) && cap > 0
-  // A directional generalized-Bayes prior: higher CQ/CRF/QP generally
-  // reduces rate, but contradictory evidence remains possible.
-  type SizeEvidence = { coordinate: Coordinate; fits: boolean; weight: number; history?: OptimStreamTransferObservation }
-  const familyEvidence = new Map<string, SizeEvidence[]>()
-  const laneKey = (point: Coordinate) => JSON.stringify(point.categorical.slice(0, 2))
-  const addEvidence = (row: SizeEvidence) => {
-    const key = laneKey(row.coordinate)
-    const rows = familyEvidence.get(key) ?? []
-    rows.push(row)
-    familyEvidence.set(key, rows)
-  }
-  if (safeSearch) {
-    const history = feasibilityPolicy.history.filter(row => range.has(row.point.encoder) &&
-      Number.isFinite(row.rateRatio) && row.rateRatio > 0 &&
-      Number.isFinite(row.sourceRateRatio) && row.sourceRateRatio > 0)
-    const sourceCounts = new Map<string, number>()
-    for (const row of history) sourceCounts.set(row.sourceSha256, (sourceCounts.get(row.sourceSha256) ?? 0) + 1)
-    for (const row of history) addEvidence({
-      coordinate: coordinate(row.point), fits: row.rateRatio <= 1,
-      weight: Math.exp(-Math.abs(Math.log(row.sourceRateRatio))) / sourceCounts.get(row.sourceSha256)!,
-      history: row,
-    })
-    for (const { point } of measured) addEvidence({
-      coordinate: coordinate(point), fits: point.outputBytes / point.sampledDurationSeconds <= cap!, weight: 1,
-    })
-    for (const point of rejected) addEvidence({ coordinate: point, fits: false, weight: 1 })
-  }
-  type Distribution = { mean: number; sd: number }
-  const priorMoments = (values: Array<{ value: number; weight: number }>, scale: number) => {
-    const mass = values.reduce((sum, row) => sum + row.weight, 0)
-    if (!(mass > Number.EPSILON)) return undefined
-    const mean = values.reduce((sum, row) => sum + row.weight * row.value, 0) / mass
-    const variance = values.reduce((sum, row) => sum + row.weight * (row.value - mean) ** 2, 0) / mass
-    return { mean, sd: Math.sqrt(variance + scale ** 2 / (1 + mass)), mass }
-  }
-  const transferDistribution = (local: Distribution, prior: ReturnType<typeof priorMoments>, liveMass: number): Distribution => {
-    if (!prior) return local
-    const weight = prior.mass / (1 + prior.mass) / (1 + liveMass)
-    const mean = (1 - weight) * local.mean + weight * prior.mean
-    const variance = (1 - weight) * (local.sd ** 2 + (local.mean - mean) ** 2) +
-      weight * (prior.sd ** 2 + (prior.mean - mean) ** 2)
-    return { mean, sd: Math.sqrt(variance) }
-  }
-  const directionalEvidence = (point: Coordinate) => {
-    let directionalPositive = 0, directionalNegative = 0, localPositive = 0, localNegative = 0, liveMass = 0
-    const rates: Array<{ value: number; weight: number }> = [], qualities: typeof rates = [], times: typeof rates = []
-    for (const row of familyEvidence.get(laneKey(point)) ?? []) {
-      const delta = point.numeric - row.coordinate.numeric
-      const categoricalDistance = Math.max(0, squaredDistance(point, row.coordinate) - delta ** 2)
-      const weights = compressionEvidenceWeights(delta, row.fits, categoricalDistance)
-      const w = row.weight * weights.directional
-      const local = row.weight * weights.local
-      if (row.fits) { directionalPositive += w; localPositive += local }
-      else { directionalNegative += w; localNegative += local }
-      if (!row.history) { liveMass += local; continue }
-      if (row.history.censored) continue
-      rates.push({ value: 1 - row.history.rateRatio, weight: local })
-      if (row.history.p5 !== undefined && Number.isFinite(row.history.p5)) {
-        qualities.push({ value: row.history.p5 / 100, weight: local })
-      }
-      if (row.history.probeSecondsPerSampleSecond !== undefined && row.history.probeSecondsPerSampleSecond > 0 &&
-        Number.isFinite(row.history.probeSecondsPerSampleSecond)) {
-        times.push({ value: Math.log(row.history.probeSecondsPerSampleSecond), weight: local })
-      }
-    }
-    // A purely directional kernel would force the entire probability curve
-    // to be monotone even when local measurements contradict that rule.
-    // Shrink its extra extrapolation as local live evidence accumulates.
-    const directionalStrength = 1 / (1 + liveMass)
-    const positive = localPositive + directionalStrength * (directionalPositive - localPositive)
-    const negative = localNegative + directionalStrength * (directionalNegative - localNegative)
-    return { probability: (1 + positive) / (2 + positive + negative), liveMass,
-      size: priorMoments(rates, 1 / Math.sqrt(12)), quality: priorMoments(qualities, 1 / Math.sqrt(12)),
-      time: priorMoments(times, 1) }
   }
   const censored = budget?.censored?.filter(entry => Number.isFinite(entry.waitedMs) && entry.waitedMs > 0 && range.has(entry.point.encoder))
     .map(entry => ({ point: coordinate(entry.point), waitedMs: entry.waitedMs })) ?? []
@@ -345,10 +512,8 @@ export function* optimStreamObjectiveSteps(
       const point = coordinate(candidate)
       const finish = survivalWeight(point, availableMs(point))
       if (finish === 0) continue
-      const prior = safeSearch ? directionalEvidence(point) : undefined
-      if (prior && (prior.probability < 0.5 || prior.size && prior.size.mass >= 0.5 && prior.size.mean < 0)) continue
-      const value = prior ? prior.probability * finish : gap(point) * finish * sizeEvidenceWeight(point)
-      if (value > priority || value === priority && safeSearch && best && point.numeric > best.numeric) {
+      const value = gap(point) * finish * sizeEvidenceWeight(point)
+      if (value > priority) {
         best = point; priority = value
       }
     }
@@ -364,11 +529,9 @@ export function* optimStreamObjectiveSteps(
   // Size and time retain all compatible measurements even if an oversized row
   // lacks a comparable structural quality score.
   const predict = yield* fitPosterior(trainingCoordinates, jointQuality ? [quality, savings] : [savings],
-    timed.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.full,
-    safeSearch ? (jointQuality ? [-1, 1] : [1]) : undefined)
+    timed.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.full)
   const predictQuality = jointQuality ? undefined : yield* fitPosterior(qualityRows.map(row => coordinate(row.point)),
-    [quality], qualityRows.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.quality,
-    safeSearch ? [-1] : undefined)
+    [quality], qualityRows.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.quality)
   // Cached measurements without comparable timing still establish quality
   // incumbents; timing affects training, not the measured improvement target.
   const incumbent = measured.reduce((best, { point, rankingP5 }) => {
@@ -377,22 +540,13 @@ export function* optimStreamObjectiveSteps(
       point.outputBytes / point.sampledDurationSeconds <= byteRateCap
       ? Math.max(best, Math.min(1, score / 100)) : best
   }, 0)
-  const sampleSeconds = timed.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / timed.length
   let best: Coordinate | undefined, bestGain = -1, bestSavings = -1, bestCost = Infinity, bestFinish = 1
-  let bestTier = -1, bestFeasibility = -1
   let prediction: OptimStreamProbePrediction | undefined
   for (const candidate of candidates) {
     yield
     const point = coordinate(candidate)
     const channels = predict(point)
-    let [q, size, cost] = predictQuality ? [predictQuality(point)[0], ...channels] : channels
-    const transfer = safeSearch ? directionalEvidence(point) : undefined
-    if (transfer) {
-      size = transferDistribution(size, transfer.size, transfer.liveMass)
-      if (!filtered) q = transferDistribution(q, transfer.quality, transfer.liveMass)
-      const timePrior = transfer.time && { ...transfer.time, mean: transfer.time.mean + Math.log(sampleSeconds) }
-      cost = transferDistribution(cost, timePrior, transfer.liveMass)
-    }
+    const [q, size, cost] = predictQuality ? [predictQuality(point)[0], ...channels] : channels
     const feasible = size.sd < Number.EPSILON ? Number(size.mean >= 0) : normalCdf(size.mean / size.sd)
     const seconds = Math.exp(cost.mean + cost.sd ** 2 / 2)
     // Integrate only through the metric maximum; the surrogate itself is unbounded.
@@ -401,24 +555,13 @@ export function* optimStreamObjectiveSteps(
     const finish = budget ? survivalWeight(point, available) * (cost.sd < Number.EPSILON
       ? Number(cost.mean <= logDeadline) : normalCdf((logDeadline - cost.mean) / cost.sd)) : 1
     if (!(finish > 0)) continue
-    const prior = transfer?.probability
-    const sizeEvidence = prior ?? sizeEvidenceWeight(point)
-    // Nominal one-sided 95% Gaussian bound, not empirically calibrated.
-    const lowerSavings = size.mean - 1.6448536269514722 * size.sd
-    if (prior !== undefined && (size.mean < 0 || prior < 0.5)) continue
-    const tier = prior !== undefined && lowerSavings >= 0 ? 1 : 0
-    const probability = prior === undefined ? feasible : Math.min(feasible, prior)
+    const sizeEvidence = sizeEvidenceWeight(point)
     const gain = finish * feasible * sizeEvidence * boundedQualityImprovement(incumbent, q.mean, q.sd) / seconds
     const sizeGain = finish * sizeEvidence * (improvementAt(0, size.mean, size.sd) - improvementAt(1, size.mean, size.sd))
     const betterQuality = gain > bestGain || gain === bestGain &&
       (sizeGain > bestSavings || sizeGain === bestSavings &&
         (seconds < bestCost || seconds === bestCost && best !== undefined && gap(point) > gap(best)))
-    const discovery = safeSearch && (tier === 0 || incumbent === 0)
-    if (tier > bestTier || tier === bestTier && (discovery
-      ? probability > bestFeasibility || probability === bestFeasibility && betterQuality
-      : betterQuality)) {
-      bestTier = tier
-      bestFeasibility = probability
+    if (betterQuality) {
       best = point
       bestGain = gain
       bestSavings = sizeGain
@@ -431,9 +574,6 @@ export function* optimStreamObjectiveSteps(
         probeWallMs: seconds * 1000,
         support: observedCategories.has(categoryKey(point)) ? 'observed-categories' : 'unobserved-categories',
         calibration: 'unvalidated',
-        ...(prior !== undefined ? { sizeFeasibility: probability,
-          sizeUpperBytesPerSecond: Math.max(0, (1 - lowerSavings) * byteRateCap),
-          selectionMode: tier === 1 && incumbent > 0 ? 'conservative' : 'feasibility-discovery' } as const : {}),
       } : undefined
     }
   }
