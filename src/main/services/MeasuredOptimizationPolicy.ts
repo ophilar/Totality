@@ -776,6 +776,7 @@ type OptimStreamProbeDecision = {
   economicStop?: OptimStreamEconomicStop
   economicAssessment?: OptimStreamEconomicAssessment
   resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
+  selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number }
 }
 
 export type OptimStreamProbeOptions = {
@@ -803,6 +804,9 @@ export async function nextOptimStreamProbeAsync(
   options: OptimStreamProbeOptions = {},
 ): Promise<CandidateEncodingParameters | undefined> {
   signal?.throwIfAborted()
+  const selectionStartedAt = performance.now()
+  let objectiveStartedAt: number | undefined
+  let cooperativeYields = 0
   const deadline = options.timeBudget === undefined ? Infinity : performance.now() + options.timeBudget.remainingMs
   const measureByKey = new Map<string, MeasuredCandidate | null>()
   for (const measurement of measurements) {
@@ -819,7 +823,10 @@ export async function nextOptimStreamProbeAsync(
   let economicAssessment: OptimStreamEconomicAssessment | undefined
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
     model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }) => {
+    const totalMs = performance.now() - selectionStartedAt
+    const objectiveMs = objectiveStartedAt === undefined ? 0 : performance.now() - objectiveStartedAt
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
+      selectionTiming: { preparationMs: Math.max(0, totalMs - objectiveMs), objectiveMs, totalMs, cooperativeYields },
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
       prediction: model?.prediction, economicAssessment, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
       ...(reason === 'objective-certified-gap' ? {
@@ -833,6 +840,7 @@ export async function nextOptimStreamProbeAsync(
     const now = performance.now()
     if (now >= deadline) return choose('objective-no-time-fit')
     if (now >= yieldAt) {
+      cooperativeYields++
       await setImmediate(undefined, { signal })
       signal?.throwIfAborted()
       yieldAt = performance.now() + sliceMs
@@ -929,6 +937,7 @@ export async function nextOptimStreamProbeAsync(
   const objective = (choices: CandidateEncodingParameters[]) =>
     optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
       budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy)
+  objectiveStartedAt = performance.now()
   let steps = objective(reservedSoftware.length ? reservedSoftware : unseeded.length ? unseeded : pending)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
@@ -948,6 +957,7 @@ export async function nextOptimStreamProbeAsync(
       return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
     }
     if (now < yieldAt) continue
+    cooperativeYields++
     await setImmediate(undefined, { signal })
     signal?.throwIfAborted()
     yieldAt = performance.now() + sliceMs
