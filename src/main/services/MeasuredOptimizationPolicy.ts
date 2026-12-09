@@ -1,3 +1,4 @@
+import { selectWarmStart } from '@fluxcommon/optimization'
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
@@ -888,16 +889,11 @@ export async function nextOptimStreamProbeAsync(
   if (!options.feasibilityPolicy?.calibration && (options.firstProbe ?? explored.length === 0) && options.warmStarts?.length) {
     const legalHardware = new Map(pending.filter(point => point.gpuId !== undefined)
       .map(point => [candidateEncodingKey(point), point]))
-    for (const seed of options.warmStarts) {
-      // Same-title settings are remeasured even if another family has cached
-      // scores. Cross-title warm starts do not bypass the hierarchical model.
-      if (!seed.sameSource && (options.feasibilityPolicy || evidence.some(({ point }) => point.gpuId !== undefined))) continue
-      const point = legalHardware.get(seed.candidateKey)
-      if (point && seed.probeWallMs <= Math.min(budget?.remainingMs ?? Infinity,
-        budget?.candidateMs?.(point) ?? Infinity)) {
-        return choose('objective-warm-start', point, { expectedProbeMs: seed.probeWallMs })
-      }
-    }
+    // Same-title settings are remeasured. Cross-title seeds do not bypass the hierarchical model.
+    const warm = selectWarmStart(options.warmStarts, legalHardware,
+      point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity),
+      seed => Boolean(seed.sameSource || (!options.feasibilityPolicy && !evidence.some(({ point }) => point.gpuId !== undefined))))
+    if (warm) return choose('objective-warm-start', warm.point, { expectedProbeMs: warm.expectedProbeMs })
   }
   const timeAllowed = (point: CandidateEncodingParameters) => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity) > 0
   const hardwareSeed = !reservedSoftware.length && hardwareDeviceKeys.size > 1 && pending.find(point => point.gpuId !== undefined &&

@@ -1,3 +1,4 @@
+import { selectWarmStart } from '@fluxcommon/optimization'
 import {
   getNonDominatedMeasuredCandidates,
   nextCandidateSearch,
@@ -47,15 +48,16 @@ export class LexicographicOptimizationSolver implements OptimizationSolver {
       ? choices.filter(point => point.gpuId === undefined) : []
     const candidates = software.length ? software : choices
     const eligible = new Set(candidates.map(candidateEncodingKey))
-    const warm = gpuFirst && options?.warmStarts?.find(seed => eligible.has(seed.candidateKey) &&
-      seed.probeWallMs <= Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(candidates.find(point => candidateEncodingKey(point) === seed.candidateKey)!) ?? Infinity))
-    const point = warm ? candidates.find(point => candidateEncodingKey(point) === warm.candidateKey) :
+    const warm = gpuFirst && options?.warmStarts ? selectWarmStart(options.warmStarts,
+      new Map(candidates.map(point => [candidateEncodingKey(point), point])),
+      point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity), () => true) : undefined
+    const point = warm ? warm.point :
       nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
         Infinity, undefined, context.attempted, context.maximumOutputBytesPerSecond, eligible)[0]
     options?.onDecision?.({ reason: point ? warm ? 'objective-warm-start' : 'objective-coverage' :
       pending.length && budget ? 'objective-no-time-fit' : 'no-eligible-coordinate',
       point, pending: pending.length, observations: context.measurements.length,
-      expectedProbeMs: warm ? warm.probeWallMs : undefined })
+      expectedProbeMs: warm ? warm.expectedProbeMs : undefined })
     return point
   }
 
