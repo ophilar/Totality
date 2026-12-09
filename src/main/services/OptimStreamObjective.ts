@@ -1,4 +1,4 @@
-import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, binaryDecisionEntropy, gaussianNoveltyUpper, type GaussianInterval } from '@fluxcommon/optimization'
+import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, expectedParetoGain, bayesianProbeValue, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -58,6 +58,10 @@ export type OptimStreamEconomicAssessment = {
   maximumQualityForecast?: { nominalUpper: number; mean?: number; sd?: number; residual: number }
   qualityBlockingCoordinate?: CandidateEncodingParameters
   qualityBlockingBounds?: { p5: number; mean: number; cambi: number }
+  expectedAdditionalUtilityBytes?: number
+  probeCostBytes?: number
+  netValueBytes?: number
+  valueOfInformationCoordinate?: CandidateEncodingParameters
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
@@ -295,7 +299,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const laneCache = new Map<string, { signature: string; predictions: Map<string, HierarchicalChannels> }>()
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
   const forecasts: OptimStreamAdaptiveForecast[] = []
-  const economicForecasts: EconomicForecast[] = []
+  let economicForecastCount = 0
   const measuredFrontier = sharedParetoEnvelope(frontier)
   const timed = measured.flatMap(row => Number.isFinite(row.probeMs) && row.probeMs! > 0 ? [row.probeMs! / 1000] : [])
   const meanMeasuredSeconds = timed.length ? timed.reduce((sum, seconds) => sum + seconds, 0) / timed.length : undefined
@@ -305,16 +309,26 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     bestGain = -Infinity, bestRate = Infinity, bestSeconds = Infinity, bestCompression = -Infinity
   const economic = policy.economics && !policy.calibration && !filtered ? policy.economics : undefined
   const economicValue = economic && (economic.bytesPerComputeSecond ?? observedComputeOpportunity(measured.map(row => row.point), history, cap))
-  const evidence = economic && economicValue !== undefined && Number.isFinite(economicValue) && economicValue > 0 &&
-    Number.isFinite(economic.sourceDurationSeconds) && economic.sourceDurationSeconds > 0
-    ? economicEvidence(measured.map(row => row.point), cap, economic, economicValue) : []
-  const qualityRectangles = economic ? economicCoverageRectangles(evidence, cap, economic.sourceDurationSeconds, false) : []
-  const savingsRectangles = economic ? economicCoverageRectangles(evidence, cap, economic.sourceDurationSeconds, true) : []
+  const utilityScale = economic ? economic.sourceDurationSeconds * cap : 0
+  const evidence = economic && economicValue !== undefined && Number.isFinite(economicValue) && economicValue >= 0 &&
+    Number.isFinite(utilityScale) && utilityScale > 0
+    ? economicEvidence(measured.map(row => row.point), cap) : []
+  const boxes = evidence.length ? uncoveredParetoBoxes(evidence, 4) : []
+  const utilityUpper = boxes.reduce((sum, box) => sum +
+    box.upper.reduce((volume, upper, i) => volume * (upper - box.lower[i]), 1), 0) * utilityScale
   const measuredEncodingSeconds = measured.flatMap(row => Number.isFinite(row.point.encodingDurationMs) && row.point.encodingDurationMs! > 0
     ? [row.point.encodingDurationMs! / 1000] : [])
   const fallbackSeconds = meanMeasuredSeconds ?? (measuredEncodingSeconds.length ?
     measuredEncodingSeconds.reduce((sum, seconds) => sum + seconds, 0) / measuredEncodingSeconds.length : undefined)
-  let blocker: HierarchicalPrediction | undefined, blockerTier = -1, blockerScore = -Infinity, blockerNovelty = -Infinity
+  let economicBest: HierarchicalPrediction | undefined
+  let bestEligibleNet = -Infinity
+  let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number } | undefined
+  let unknownCost = false
+  let maximumQualityUpper = 0, maximumQualityCoordinate: CandidateEncodingParameters | undefined
+  let maximumQualityForecast: OptimStreamEconomicAssessment['maximumQualityForecast']
+  let qualityBlockingCount = 0
+  let qualityBlockingCoordinate: CandidateEncodingParameters | undefined
+  let qualityBlockingBounds: OptimStreamEconomicAssessment['qualityBlockingBounds']
   for (const candidate of forecastPoints) {
     yield
     const key = lane(candidate), g = group(candidate), encodingKey = candidateEncodingKey(candidate)
@@ -352,18 +366,46 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     policy.onForecast?.(forecast)
     const meanUpper = mean && Math.min(1, Math.max(0, mean.mean + z * mean.sd))
     const cambiLower = banding && Math.max(0, banding.mean - z * banding.sd)
-    let economicForecast: EconomicForecast | undefined
-    if (policy.economics) {
-      const residuals = policy.economics.observedResiduals
-      economicForecast = { ...forecast,
-        logRateLower: forecast.logRateLower - (residuals?.logRate ?? 0),
-        logRateUpper: forecast.logRateUpper + (residuals?.logRate ?? 0),
-        qualityUpper: Math.min(1, forecast.qualityUpper + (residuals?.p5 ?? 0)),
-        meanUpper: meanUpper === undefined ? undefined : Math.min(1, meanUpper + (residuals?.mean ?? 0)),
-        cambiLower: cambiLower === undefined ? undefined : Math.max(0, Math.expm1(cambiLower - (residuals?.logCambi ?? 0))),
-        nominalQuality: { nominalUpper: forecast.qualityUpper, mean: q?.mean, sd: q?.sd, residual: residuals?.p5 ?? 0 },
-        probeSeconds: cost && sampleSeconds ? Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds : undefined }
-      economicForecasts.push(economicForecast)
+    let net: number | undefined
+    if (economic && evidence.length && economicValue !== undefined) {
+      const residual = economic.observedResiduals
+      // Residuals widen diagnostics, not an unpriced quality veto.
+      const p5Upper = Math.min(1, forecast.qualityUpper + (residual?.p5 ?? 0))
+      const meanBound = meanUpper === undefined ? 1 : Math.min(1, meanUpper + (residual?.mean ?? 0))
+      const bandingBound = cambiLower === undefined ? 0 : Math.max(0, Math.expm1(cambiLower - (residual?.logCambi ?? 0)))
+      if (forecast.logRateLower - (residual?.logRate ?? 0) <= 0) {
+        if (!maximumQualityCoordinate || p5Upper > maximumQualityUpper) {
+          maximumQualityUpper = p5Upper; maximumQualityCoordinate = candidate
+          maximumQualityForecast = { nominalUpper: forecast.qualityUpper, mean: q?.mean, sd: q?.sd, residual: residual?.p5 ?? 0 }
+        }
+        if (!evidence.some(row => row[1] >= p5Upper && row[2] >= meanBound && row[3] >= 1 / (1 + bandingBound))) {
+          qualityBlockingCount++
+          if (!qualityBlockingBounds || p5Upper > qualityBlockingBounds.p5) {
+            qualityBlockingCoordinate = candidate
+            qualityBlockingBounds = { p5: p5Upper, mean: meanBound, cambi: bandingBound }
+          }
+        }
+      }
+      const predictedSeconds = cost && sampleSeconds ? Math.exp(cost.mean + cost.sd ** 2 / 2) * sampleSeconds : undefined
+      const expectedSeconds = predictedSeconds !== undefined && Number.isFinite(predictedSeconds) && predictedSeconds > 0
+        ? predictedSeconds : fallbackSeconds
+      if (expectedSeconds === undefined) unknownCost = true
+      else {
+        const probeCost = economicValue * expectedSeconds
+        // A global remaining-volume bound can prove a probe unprofitable
+        // without evaluating its Gaussian integrals. Never use it to rank
+        // profitable probes. In the unprofitable case it bounds net value.
+        const axes: GaussianUtilityAxis[] = [
+          { ...rate, transform: 'survival' },
+          { ...(q ?? { mean: .5, sd: 1 / Math.sqrt(12) }), transform: 'identity' },
+          { ...(mean ?? { mean: .5, sd: 1 / Math.sqrt(12) }), transform: 'identity' },
+          { ...(banding ?? { mean: 0, sd: 1 }), transform: 'inverse-exp' },
+        ]
+        const gain = utilityUpper <= probeCost ? utilityUpper : expectedParetoGain(boxes, axes) * utilityScale
+        net = bayesianProbeValue(gain, probeCost)
+        if (!globalBest || net > globalBest.net) globalBest = { point: candidate, gain, cost: probeCost, net }
+        economicForecastCount++
+      }
     }
     if (!candidateKeys.has(encodingKey)) continue
     const available = budget ? Math.min(budget.remainingMs, budget.candidateMs?.(candidate) ?? budget.remainingMs) : Infinity
@@ -392,23 +434,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
       } : undefined,
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) })
-    if (economic && economicForecast && evidence.length && economicForecast.logRateLower <= 0) {
-      const corner = economicCorner(economicForecast, evidence, cap, economic.sourceDurationSeconds)
-      const rank = corner === undefined || !corner.covered ? 2 :
-        economicForecast.probeSeconds === undefined ? 1 : corner.additionalBytes > 0 ? 0 : -1
-      if (rank >= 0) {
-        // Direct observation resolves a binary Pareto decision at this coordinate.
-        // Marginal Gaussian channels are conditionally independent in this surrogate;
-        // maximum single-incumbent coverage gives an upper bound on novelty probability.
-        const novelty = posteriorNovelty(channels, rank === 0 ? savingsRectangles : qualityRectangles)
-        const entropy = binaryDecisionEntropy(novelty)
-        const expectedSeconds = economicForecast.probeSeconds ?? fallbackSeconds
-        const score = expectedSeconds === undefined ? entropy * Math.exp(logFinish) : entropy * Math.exp(logFinish) / expectedSeconds
-        if (rank > blockerTier || rank === blockerTier && (score > blockerScore || score === blockerScore && novelty > blockerNovelty)) {
-          blockerTier = rank; blockerScore = score; blockerNovelty = novelty
-          blocker = { ...proposal(), gainPerSecond: score }
-        }
-      }
+    if (net !== undefined && net > bestEligibleNet) {
+      bestEligibleNet = net
+      economicBest = { ...proposal(), gainPerSecond: net / (Number.isFinite(seconds) ? seconds : fallbackSeconds ?? 1) }
     }
     // Screen predicted oversize; an uncertain mean-feasible proposal is
     // explicitly discovery rather than a certified safe coordinate.
@@ -449,22 +477,34 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       if (gap <= policy.calibration.toleranceParetoPercent) return undefined
     }
   }
-  if (policy.economics && !policy.calibration) {
-    const assessment = calibrationEligible && !filtered && hasIncumbent && economicForecasts.length === forecastPoints.length
-      ? assessEconomicSearch(measured.map(row => row.point), economicForecasts, cap, policy.economics, history)
-      : { status: 'incomplete-evidence' as const }
+  if (economic) {
+    const complete = calibrationEligible && evidence.length > 0 && !unknownCost &&
+      economicForecastCount === forecastPoints.length && globalBest !== undefined
+    const canStop = complete && economicValue !== undefined && economicValue > 0 && globalBest!.net <= 0
+    const assessment: OptimStreamEconomicAssessment = {
+      status: canStop ? 'economical-to-stop' : !evidence.length ? 'insufficient-evidence' :
+        unknownCost ? 'unknown-probe-cost' : complete ? 'benefit-exceeds-cost' : 'incomplete-evidence',
+      bytesPerComputeSecond: economicValue,
+      valuationBasis: economic.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' : 'configured',
+      observedForecasts: economic.observedForecasts, observedResiduals: economic.observedResiduals,
+      maximumQualityUpper, maximumQualityCoordinate, maximumQualityForecast,
+      qualityBlockingCount, qualityBlockingCoordinate, qualityBlockingBounds,
+      expectedAdditionalUtilityBytes: globalBest?.gain, probeCostBytes: globalBest?.cost,
+      netValueBytes: globalBest?.net, valueOfInformationCoordinate: globalBest?.point,
+    }
     policy.onEconomicAssessment?.(assessment)
-    if (assessment.status === 'economical-to-stop') {
-      policy.onEconomicStop?.({ optimisticAdditionalBytes: assessment.optimisticAdditionalBytes!,
-        minimumEstimatedProbeCostBytes: assessment.minimumEstimatedProbeCostBytes! })
+    if (canStop) {
+      // Legacy receipt field names denote the matched one-step utility/cost,
+      // not separate extrema or a calibrated quality certificate.
+      policy.onEconomicStop?.({ optimisticAdditionalBytes: globalBest!.gain,
+        minimumEstimatedProbeCostBytes: globalBest!.cost })
       return undefined
     }
+    if (economicBest) return economicBest
   }
-  return blocker ?? best ?? fallback
+  return best ?? fallback
 }
 
-type EconomicForecast = OptimStreamAdaptiveForecast & { probeSeconds?: number; meanUpper?: number; cambiLower?: number;
-  nominalQuality?: OptimStreamEconomicAssessment['maximumQualityForecast'] }
 
 /** Model-based economic abstention, not a confidence certificate.
  * Value additional storage at equal or better sampled P5. Give hypothetical
@@ -496,126 +536,18 @@ function observedComputeOpportunity(measured: readonly MeasuredCandidate[],
   if (values.length) return (values[Math.floor(values.length / 2)] + values[Math.floor((values.length - 1) / 2)]) / 2
 }
 
-type EconomicEvidence = { quality: number; mean: number; cambi: number; net: number }
-
-function economicEvidence(measured: readonly MeasuredCandidate[], cap: number, economics: OptimStreamEconomicSearch,
-  value: number): EconomicEvidence[] {
-  const duration = economics.sourceDurationSeconds
+/** Normalized measured Pareto utility: savings, P5, mean, inverse CAMBI.
+ * The size cap is a hard constraint; no forecast qualifies output. */
+function economicEvidence(measured: readonly MeasuredCandidate[], cap: number): number[][] {
   const evidence = measured.flatMap(row => {
     const rate = row.outputBytes / row.sampledDurationSeconds
-    const time = row.encodingDurationMs === undefined ? undefined : row.encodingDurationMs / row.sampledDurationSeconds / 1000
-    if (!(rate > 0 && rate <= cap && Number.isFinite(row.vmafP5) &&
-        row.vmafP5 >= 0 && row.vmafP5 <= 100 && time !== undefined && Number.isFinite(time) && time > 0)) return []
-    // The automatic value represents competing productive compute, not a
-    // price paid for the chosen encoding. Explicit valuations are net costs.
-    if (!Number.isFinite(row.vmafMean) || row.vmafMean < 0 || row.vmafMean > 100 ||
-        !Number.isFinite(row.cambiMean) || row.cambiMean < 0) return []
-    return [{ quality: row.vmafP5 / 100, mean: row.vmafMean / 100, cambi: row.cambiMean, net: Math.max(0, duration *
-      (cap - rate - (economics.bytesPerComputeSecond === undefined ? 0 : value * time))) }]
+    if (!(rate > 0 && rate <= cap && Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
+        Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
+        Number.isFinite(row.cambiMean) && row.cambiMean >= 0)) return []
+    return [[1 - rate / cap, row.vmafP5 / 100, row.vmafMean / 100, 1 / (1 + row.cambiMean)]]
   })
-  // Only a jointly dominating measured row can replace another in the stop calculation.
-  return evidence.filter((row, i) => !evidence.some((other, j) => j !== i &&
-    other.quality >= row.quality && other.mean >= row.mean && other.cambi <= row.cambi && other.net >= row.net &&
-    (other.quality > row.quality || other.mean > row.mean || other.cambi < row.cambi || other.net > row.net || j < i)))
-}
-
-function economicCorner(row: EconomicForecast, evidence: readonly EconomicEvidence[], cap: number, duration: number) {
-  if (row.meanUpper === undefined || row.cambiLower === undefined ||
-      !Number.isFinite(row.meanUpper) || row.meanUpper < 0 || row.meanUpper > 1 ||
-      !Number.isFinite(row.cambiLower) || row.cambiLower < 0) return undefined
-  let covered = false, incumbent = 0
-  for (const point of evidence) {
-    if (point.quality >= row.qualityUpper && point.mean >= row.meanUpper && point.cambi <= row.cambiLower) {
-      covered = true
-      incumbent = Math.max(incumbent, point.net)
-    }
-  }
-  return { covered, additionalBytes: Math.max(0, duration * cap * (1 - Math.exp(row.logRateLower)) - incumbent) }
-}
-
-/** Posterior probability of feasible novelty, bounded above using single-incumbent dominance.
- * Missing channels use the same weak prior scales as a cold hierarchical fit.
- * This is a local information-gain proxy, not a joint posterior certificate. */
-function economicCoverageRectangles(evidence: readonly EconomicEvidence[], cap: number, duration: number,
-  includeSavings: boolean): GaussianInterval[][] {
-  return evidence.map(row => [
-    includeSavings ? { lower: Math.log1p(-Math.min(1, row.net / (duration * cap))) } : {},
-    row.quality >= 1 ? {} : { upper: row.quality },
-    row.mean >= 1 ? {} : { upper: row.mean },
-    row.cambi === 0 ? {} : { lower: Math.log1p(row.cambi) },
-  ])
-}
-
-function posteriorNovelty(channels: HierarchicalChannels, rectangles: readonly (readonly GaussianInterval[])[]): number {
-  return gaussianNoveltyUpper([
-    channels.rate,
-    channels.q ?? { mean: .5, sd: 1 / Math.sqrt(12) },
-    channels.mean ?? { mean: .5, sd: 1 / Math.sqrt(12) },
-    channels.banding ?? { mean: 0, sd: 1 },
-  ], [{ upper: 0 }, {}, {}, {}], rectangles)
-}
-
-export function assessEconomicSearch(measured: readonly MeasuredCandidate[],
-  forecasts: readonly EconomicForecast[], cap: number, economics: OptimStreamEconomicSearch,
-  history: readonly OptimStreamTransferObservation[] = []): OptimStreamEconomicAssessment {
-  const duration = economics.sourceDurationSeconds
-  const value = economics.bytesPerComputeSecond ?? observedComputeOpportunity(measured, history, cap)
-  const meta = { bytesPerComputeSecond: value,
-    valuationBasis: economics.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' as const : 'configured' as const,
-    observedForecasts: economics.observedForecasts, observedResiduals: economics.observedResiduals }
-  if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(duration) && duration > 0) || !forecasts.length)
-    return { ...meta, status: 'insufficient-evidence' }
-  if (value === undefined || !Number.isFinite(value) || value <= 0) return { ...meta, status: 'unknown-valuation' }
-  const evidence = economicEvidence(measured, cap, economics, value)
-  if (!evidence.length) return { ...meta, status: 'insufficient-evidence' }
-  const highestQuality = Math.max(...evidence.map(row => row.quality))
-  let optimisticAdditionalBytes = 0, minimumEstimatedProbeCostBytes = Infinity, maximumQualityUpper = 0
-  let qualityPossible = false, unknownCost = false, qualityBlockingCount = 0
-  let maximumQualityCoordinate: CandidateEncodingParameters | undefined
-  let maximumQualityForecast: OptimStreamEconomicAssessment['maximumQualityForecast']
-  let qualityBlockingCoordinate: CandidateEncodingParameters | undefined
-  let qualityBlockingBounds: OptimStreamEconomicAssessment['qualityBlockingBounds']
-  for (const row of forecasts) {
-    if (![row.logRateLower, row.logRateUpper, row.qualityUpper].every(Number.isFinite) ||
-        row.logRateLower > row.logRateUpper || row.qualityUpper < 0 || row.qualityUpper > 1)
-      return { ...meta, status: 'incomplete-evidence' }
-    if (row.logRateLower > 0) continue
-    if (!maximumQualityCoordinate || row.qualityUpper > maximumQualityUpper) {
-      maximumQualityUpper = row.qualityUpper
-      maximumQualityCoordinate = row.point
-      maximumQualityForecast = row.nominalQuality
-    }
-    if (row.qualityUpper > highestQuality) qualityPossible = true
-    if (row.probeSeconds === undefined || !Number.isFinite(row.probeSeconds) || row.probeSeconds <= 0) unknownCost = true
-    else minimumEstimatedProbeCostBytes = Math.min(minimumEstimatedProbeCostBytes, value * row.probeSeconds)
-    const corner = economicCorner(row, evidence, cap, duration)
-    if (!corner) return { ...meta, status: 'incomplete-evidence' }
-    if (!corner.covered) {
-      qualityPossible = true
-      qualityBlockingCount++
-      if (!qualityBlockingBounds || row.qualityUpper > qualityBlockingBounds.p5) {
-        qualityBlockingCoordinate = row.point
-        qualityBlockingBounds = { p5: row.qualityUpper, mean: row.meanUpper!, cambi: row.cambiLower! }
-      }
-    }
-    optimisticAdditionalBytes = Math.max(optimisticAdditionalBytes, corner.additionalBytes)
-  }
-  const details = { ...meta, optimisticAdditionalBytes, maximumQualityUpper, maximumQualityCoordinate, maximumQualityForecast,
-    qualityBlockingCount, qualityBlockingCoordinate, qualityBlockingBounds,
-    minimumEstimatedProbeCostBytes: Number.isFinite(minimumEstimatedProbeCostBytes) ? minimumEstimatedProbeCostBytes : undefined }
-  if (qualityPossible) return { ...details, status: 'quality-improvement-possible' }
-  if (unknownCost) return { ...details, status: 'unknown-probe-cost' }
-  if (!Number.isFinite(minimumEstimatedProbeCostBytes)) return { ...details, status: 'no-forecastable-coordinate' }
-  return { ...details, status: optimisticAdditionalBytes <= minimumEstimatedProbeCostBytes
-    ? 'economical-to-stop' : 'benefit-exceeds-cost' }
-}
-
-/** Direct assessment wrapper retained for deterministic objective tests. */
-export function estimatedEconomicSearchStop(measured: readonly MeasuredCandidate[],
-  forecasts: readonly EconomicForecast[], cap: number, economics: OptimStreamEconomicSearch): OptimStreamEconomicStop | undefined {
-  const assessment = assessEconomicSearch(measured, forecasts, cap, economics)
-  if (assessment.status === 'economical-to-stop') return { optimisticAdditionalBytes: assessment.optimisticAdditionalBytes!,
-    minimumEstimatedProbeCostBytes: assessment.minimumEstimatedProbeCostBytes! }
+  return evidence.filter((row, i) => !evidence.some((other, j) => i !== j &&
+    other.every((v, k) => v >= row[k]) && (j < i || other.some((v, k) => v > row[k]))))
 }
 
 type ParetoPoint = { quality: number; savings: number }
@@ -693,7 +625,7 @@ export function* optimStreamObjectiveSteps(
         !feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point))) : candidates
     // No certificate after an unresolved failed probe or a budget-restricted
     // trajectory; those runs differ from the qualification replay.
-    const eligible = !budget && attempted.every(point => resolved.has(candidateEncodingKey(point))) &&
+    const eligible = !budget && attempted.every(point => resolved.has(candidateEncodingKey(point)) || feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point))) &&
       (!feasibilityPolicy.calibration || !feasibilityPolicy.unsupportedKeys?.size)
     return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, history, byteRateCap, budget,
       posteriorCache, forecastPoints, feasibilityPolicy, eligible)
