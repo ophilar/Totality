@@ -479,7 +479,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       return [{ point: candidate, sourceSha256: warmSource.sourceSha256,
         rateRatio: candidate.outputBytes / candidate.sampledDurationSeconds / warmSource.maximumVideoRate,
         sourceRateRatio: warmSource.maximumVideoRate / source.maximumVideoRate,
-        p5: candidate.vmafP5, probeSecondsPerSampleSecond: probeWallMs / 1000 / candidate.sampledDurationSeconds }]
+        p5: candidate.vmafP5, mean: candidate.vmafMean, cambi: candidate.cambiMean,
+        probeSecondsPerSampleSecond: probeWallMs / 1000 / candidate.sampledDurationSeconds }]
     })
     const rejected = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
       { payload: string }>(`SELECT payload FROM size_rejections WHERE compatibility=@compatibility

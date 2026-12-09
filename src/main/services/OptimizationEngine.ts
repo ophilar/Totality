@@ -218,7 +218,10 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
             if (actual && actual.outputBytes > 0 && actual.sampledDurationSeconds > 0 && Number.isFinite(actual.vmafP5)) {
               observedForecasts++
               observedResidual = Math.max(observedResidual, Math.log(prediction.sizeLowerBytesPerSecond /
-                (actual.outputBytes / actual.sampledDurationSeconds)), actual.vmafP5 / 100 - prediction.qualityUpper)
+                (actual.outputBytes / actual.sampledDurationSeconds)), actual.vmafP5 / 100 - prediction.qualityUpper,
+                prediction.meanUpper === undefined ? 0 : actual.vmafMean / 100 - prediction.meanUpper,
+                prediction.cambiLower === undefined || !Number.isFinite(actual.cambiMean) || actual.cambiMean < 0 ? 0
+                  : Math.log1p(prediction.cambiLower) - Math.log1p(actual.cambiMean))
             }
           }
           return true
