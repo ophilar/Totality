@@ -89,6 +89,29 @@ describe('objective-driven OptimStream proposals', () => {
       .toMatchObject({ status: 'unknown-probe-cost' })
   })
 
+  it('keeps rate and banding residuals from inflating the P5 forecast, and identifies the maximum-quality blocker', () => {
+    const a = point('a', 20), b = point('a', 22), c = point('a', 24)
+    const seen = [
+      { point: measured(a, { outputBytes: 50, vmafP5: 90, vmafMean: 94, cambiMean: 0 }), probeMs: 1000 },
+      { point: measured(b, { outputBytes: 40, vmafP5: 89, vmafMean: 93, cambiMean: 1 }), probeMs: 1000 },
+    ]
+    const run = (logRate: number, p5: number) => {
+      const assessment = vi.fn()
+      solveOptimStreamProbe([a,b,c], [c], [a,b], seen, 100, undefined, false, undefined, [],
+        { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 10,
+          observedResiduals: { logRate, p5, mean: 0, logCambi: 1 } }, onEconomicAssessment: assessment })
+      return assessment.mock.calls[0][0]
+    }
+    const clean = run(0, 0)
+    const rateMiss = run(1, 0)
+    const qualityMiss = run(1, .2)
+    expect(rateMiss.maximumQualityUpper).toBe(clean.maximumQualityUpper)
+    expect(qualityMiss.maximumQualityUpper).toBe(1)
+    expect(qualityMiss.maximumQualityCoordinate).toEqual(c)
+    expect(qualityMiss.maximumQualityForecast.residual).toBe(.2)
+    expect(qualityMiss.qualityBlockingCoordinate).toEqual(c)
+  })
+
   it('conditions a Gaussian on the magnitude of a censored lower rate bound', () => {
     const small = lowerBoundGaussianUpdate(0, 1, 0)
     const large = lowerBoundGaussianUpdate(0, 1, 2)

@@ -24,7 +24,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 59
+export const OPTIMIZATION_SEARCH_VERSION = 60
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -709,6 +709,12 @@ export function createOptimStreamControlVerification(
 ) {
   const checked = new Set(observed.filter(isComparableOptimStreamObservation).map(candidateFamilyKey))
   const unsupported = new Map<string, string>()
+  const weightedPrediction = (point: CandidateEncodingParameters) =>
+    point.measuredEncoderControl?.split('+').includes('weighted-prediction-on') === true
+  const verifiedWeightedPrediction = new Set(observed.filter(row =>
+    isComparableOptimStreamObservation(row) && weightedPrediction(row)).map(candidateDeviceKey))
+  const unsupportedReason = (point: CandidateEncodingParameters) =>
+    weightedPrediction(point) ? unsupported.get(candidateDeviceKey(point)) : undefined
   const cachedSlots = new Set(observed.map(candidateEncodingKey)).size
   let liveProbeCount = 0
   async function admit(point: CandidateEncodingParameters, signal: AbortSignal | undefined): Promise<boolean> {
@@ -718,7 +724,7 @@ export function createOptimStreamControlVerification(
       return true
     }
     const family = candidateFamilyKey(point)
-    if (unsupported.has(family)) return false
+    if (unsupportedReason(point)) return false
     if (checked.has(family)) {
       liveProbeCount += 1
       return true
@@ -729,21 +735,25 @@ export function createOptimStreamControlVerification(
     } catch (error) {
       if (signal?.aborted && error === signal.reason) throw error
       if (timeout.aborted && error === timeout.reason) report({ point, status: 'unverified', reason: 'control-verification-timeout' })
-      else if (error instanceof UnsupportedEncoderControlError && point.measuredEncoderControl?.split('+').includes('weighted-prediction-on')) {
-        unsupported.set(family, error.message)
+      else if (error instanceof UnsupportedEncoderControlError && weightedPrediction(point) && point.gpuId !== undefined &&
+          !verifiedWeightedPrediction.has(candidateDeviceKey(point))) {
+        unsupported.set(candidateDeviceKey(point), error.message)
         report({ point, status: 'unsupported', reason: error.message })
-      } else if (error instanceof CandidateMeasurementError) report({ point, status: 'unverified', reason: error.message })
+      } else if (error instanceof CandidateMeasurementError) report({ point, status: 'unverified',
+        reason: error instanceof UnsupportedEncoderControlError && verifiedWeightedPrediction.has(candidateDeviceKey(point))
+          ? 'conflicting-positive-capability-evidence: ' + error.message : error.message })
       else throw error
       return false
     }
     checked.add(family)
+    if (weightedPrediction(point)) verifiedWeightedPrediction.add(candidateDeviceKey(point))
     report({ point, status: 'verified-encode' })
     liveProbeCount += 1
     return true
   }
   return {
     admit,
-    unsupportedReason(point: CandidateEncodingParameters) { return unsupported.get(candidateFamilyKey(point)) },
+    unsupportedReason,
     get firstProbe() { return liveProbeCount === 0 },
     get liveProbeCount() { return liveProbeCount },
     hasMeasurementSlot(limit: number) { return cachedSlots + liveProbeCount < limit },

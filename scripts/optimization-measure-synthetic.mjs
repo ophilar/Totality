@@ -1159,7 +1159,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       domains: [...families.values()].map(rows => {
         const { encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl } = rows[0]
         const targetCodec = modules.registry.ENCODER_PROBES[encoder].codec
-        const qualities = rows.map(row => row.quality)
         const tested = new Set(measured.filter(row => policy.candidateFamilyKey(row) === policy.candidateFamilyKey(rows[0])).map(row => row.quality))
         const provenOversized = sampledSavingsRejections.filter(row => policy.candidateFamilyKey(row) === policy.candidateFamilyKey(rows[0])).map(row => row.quality)
         return {
