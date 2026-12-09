@@ -195,7 +195,7 @@ test('missing timings leave the timed frontier unknown but do not invent a work 
 
 
 const sameFamilyBenchmark = (observations, dense = false) => replaySingleFamilyBenchmark({
-  observations, dense, preset: 'medium', qualityProfile: 'balanced', maximumOutputBytesPerSecond: 1000,
+  observations, dense, preset: 'medium', qualityProfile: 'transparent', maximumOutputBytesPerSecond: 1000,
 })
 const cpuPoint = (quality, other = {}) => measurement(quality, {
   encoder: 'x265', gpuId: undefined, preset: 'medium', encodingDurationMs: 100 + quality, ...other,

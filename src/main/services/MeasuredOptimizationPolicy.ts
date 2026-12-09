@@ -24,7 +24,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 54
+export const OPTIMIZATION_SEARCH_VERSION = 55
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -1179,44 +1179,118 @@ export function inBudgetOptimStreamTradeoffs(
   return measuredTradeoffFrontier(timed).sort(measuredCandidateOrder(timed))
 }
 
-/** Select one observed candidate per existing profile from shared evidence.
- * Balanced maximizes the product of gains from the two measured endpoints.
- * This is scale-invariant in P5 and size, rather than weighting raw percentages.
- * Encode effort remains a tie-breaker, not a fourth profile. */
-function measuredProfileWinner(profile: OptimizationQualityProfile, rows: readonly MeasuredCandidate[],
-  cap?: number): MeasuredCandidate | undefined {
-  const order = measuredCandidateOrder(rows)
-  if (profile === 'maximum_savings') return [...rows].sort((a, b) =>
-    measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a, b))[0]
-  if (profile === 'balanced' && cap !== undefined && Number.isFinite(cap) && cap > 0) {
-    const structural = comparableStructuralVmaf(rows)
-    const quality = (row: MeasuredCandidate) => (structural?.get(row)?.worstSceneP5 ?? row.vmafP5) / 100
-    const highest = [...rows].sort(order)[0]
-    const smallest = [...rows].sort((a, b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a, b))[0]
-    if (!highest || !smallest) return undefined
-    const worstQuality = quality(smallest), worstRate = measuredBytesPerSecond(highest) / cap
-    const utility = (row: MeasuredCandidate) => Math.max(0, quality(row) - worstQuality) *
-      Math.max(0, worstRate - measuredBytesPerSecond(row) / cap)
-    return [...rows].sort((a, b) => utility(b) - utility(a) || order(a, b))[0]
+/** Economic inputs refer to the whole source, not its tuning sample. An
+ * optional exchange rate represents the value of one second of compute in
+ * saved bytes. No arbitrary financial or percentage cutoff is assumed. */
+/** Explicit byte-equivalent resource valuation; null leaves economic veto disabled. */
+export function configuredOptimStreamComputeValue(): number | undefined {
+  const value: unknown = APP_CONFIG.transcoding.bytesPerComputeSecond
+  if (value === null) return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
+    throw new Error('Invalid transcoding.bytesPerComputeSecond')
+  return value
+}
+
+export interface OptimStreamEconomics {
+  sourceDurationSeconds: number
+  sourceSizeBytes?: number
+  searchWallSeconds?: number
+  bytesPerComputeSecond?: number
+}
+
+function measuredEconomics(row: MeasuredCandidate, cap: number, economics: OptimStreamEconomics) {
+  const duration = economics.sourceDurationSeconds
+  const projectedSavingsBytes = Math.max(0, cap - measuredBytesPerSecond(row)) * duration
+  const effort = measuredEncodeMillisecondsPerSecond(row)
+  const projectedEncodeSeconds = effort === undefined ? undefined : effort * duration / 1000
+  const projectedSavingsPercent = economics.sourceSizeBytes && economics.sourceSizeBytes > 0
+    ? 100 * projectedSavingsBytes / economics.sourceSizeBytes : undefined
+  const breakEvenBytesPerComputeSecond = projectedEncodeSeconds === undefined ? undefined : projectedSavingsBytes / projectedEncodeSeconds
+  const totalSeconds = projectedEncodeSeconds === undefined ? undefined : projectedEncodeSeconds + (economics.searchWallSeconds ?? 0)
+  const fullOperationBreakEven = totalSeconds === undefined ? undefined : projectedSavingsBytes / totalSeconds
+  const netSavingsBytes = economics.bytesPerComputeSecond === undefined || projectedEncodeSeconds === undefined ? undefined
+    : projectedSavingsBytes - economics.bytesPerComputeSecond * projectedEncodeSeconds
+  return { projectedSavingsBytes, projectedSavingsPercent, projectedEncodeSeconds,
+    breakEvenBytesPerComputeSecond, fullOperationBreakEven, netSavingsBytes,
+    worthEncoding: netSavingsBytes === undefined ? undefined : netSavingsBytes > 0 }
+}
+
+/** Kneedle-style maximum chord deviation on the measured quality/savings
+ * skyline. Normalize only within the allowed degradation band. If no
+ * positive interior knee exists, retain the higher-quality endpoint.
+ * Different configurations with the same response are interchangeable here. */
+function measuredKnee(rows: readonly MeasuredCandidate[], quality: (row: MeasuredCandidate) => number,
+  order: (left: MeasuredCandidate, right: MeasuredCandidate) => number): MeasuredCandidate {
+  const first = [...rows].sort(order)[0]
+  const last = [...rows].sort((a, b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a, b))[0]
+  const spanQ = quality(first) - quality(last)
+  const spanR = measuredBytesPerSecond(first) - measuredBytesPerSecond(last)
+  if (!(spanQ > 0) || !(spanR > 0)) return first
+  let best = first, deviation = 0
+  for (const row of [...rows].sort(order)) {
+    const gain = (measuredBytesPerSecond(first) - measuredBytesPerSecond(row)) / spanR -
+      (quality(first) - quality(row)) / spanQ
+    // Numerical roundoff is not evidence of a knee on a straight line.
+    if (gain > deviation + Number.EPSILON * 16) { best = row; deviation = gain }
   }
-  return [...rows].sort(order)[0]
+  return best
+}
+
+/** Derive three nested compromises from one exact feasible quality reference.
+ * Existing profile differences are provisional maximum RELATIVE degradation
+ * allowances, not new absolute VMAF approval gates. The absolute perceptual
+ * publication contract is independent. The first two profiles use knees;
+ * maximum savings uses the smallest candidate within the broad allowance.
+ * Every later profile is at least as small as its predecessor. */
+function measuredProfileWinners(rows: readonly MeasuredCandidate[], cap?: number, economics?: OptimStreamEconomics) {
+  const order = measuredCandidateOrder(rows)
+  const highest = [...rows].sort(order)[0]
+  if (!highest) return undefined
+  if (cap === undefined || !Number.isFinite(cap) || cap <= 0)
+    return { transparent: highest, balanced: highest, maximum_savings: highest }
+  const structural = comparableStructuralVmaf(rows)
+  const quality = (row: MeasuredCandidate) => structural?.get(row)?.worstSceneP5 ?? row.vmafP5
+  const mean = (row: MeasuredCandidate) => structural?.get(row)?.mean ?? row.vmafMean
+  const reference = QUALITY_GATES.transparent
+  const allowed = (profile: 'balanced' | 'maximum_savings') => {
+    const gates = QUALITY_GATES[profile]
+    return rows.filter(row =>
+      quality(row) >= quality(highest) - (reference.vmafP5 - gates.vmafP5) &&
+      mean(row) >= mean(highest) - (reference.vmafMean - gates.vmafMean) &&
+      row.cambiMean <= highest.cambiMean + (gates.cambiMean - reference.cambiMean))
+  }
+  const worthwhile = (row: MeasuredCandidate) => economics?.bytesPerComputeSecond === undefined ||
+    measuredEconomics(row, cap, economics).worthEncoding === true
+  const narrow = allowed('balanced').filter(worthwhile)
+  const broad = allowed('maximum_savings').filter(worthwhile)
+  // With an explicit cost, every role may keep the original if its allowed
+  // domain contains no economically justified encode. Never fabricate timing.
+  const fidelity = narrow.length ? measuredKnee(narrow, quality, order) : undefined
+  const balancedDomain = fidelity ? broad.filter(row => measuredBytesPerSecond(row) <= measuredBytesPerSecond(fidelity)) : broad
+  const balanced = balancedDomain.length ? measuredKnee(balancedDomain, quality, order) : undefined
+  const saver = [...broad].sort((a, b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a, b))[0]
+  return { transparent: fidelity, balanced, maximum_savings: saver }
 }
 
 /** Report three objective roles, merging coincident winners. Diagnostic only. */
-export function inBudgetOptimStreamChoices(candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond?: number) {
+export function inBudgetOptimStreamChoices(candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond?: number,
+  economics?: OptimStreamEconomics) {
   const eligible = inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
+  const winners = measuredProfileWinners(eligible, maximumOutputBytesPerSecond, economics)
   type Objective = 'highest-quality' | 'smallest-file' | 'balanced'
-  const choices: Array<{ objectives: Objective[]; candidate: ReturnType<typeof qualityChoiceCandidate>; qualification: 'diagnostic-only' }> = []
+  const choices: Array<{ objectives: Objective[]; candidate: ReturnType<typeof qualityChoiceCandidate>;
+    qualification: 'diagnostic-only'; economics?: ReturnType<typeof measuredEconomics> }> = []
   const add = (objective: Objective, profile: OptimizationQualityProfile) => {
-    const row = measuredProfileWinner(profile, eligible, maximumOutputBytesPerSecond)
+    const row = winners?.[profile]
     if (!row) return
     const existing = choices.find(choice => candidateEncodingKey(choice.candidate) === candidateEncodingKey(row))
     if (existing) existing.objectives.push(objective)
-    else choices.push({ objectives: [objective], candidate: qualityChoiceCandidate(row), qualification: 'diagnostic-only' })
+    else choices.push({ objectives: [objective], candidate: qualityChoiceCandidate(row), qualification: 'diagnostic-only',
+      ...(economics && maximumOutputBytesPerSecond !== undefined ? { economics: measuredEconomics(row, maximumOutputBytesPerSecond, economics) } : {}) })
   }
   add('highest-quality', 'transparent')
-  add('smallest-file', 'maximum_savings')
   add('balanced', 'balanced')
+  add('smallest-file', 'maximum_savings')
   return choices
 }
 
@@ -1224,6 +1298,7 @@ export function selectMeasuredCandidate(
   profile: OptimizationQualityProfile,
   candidates: MeasuredCandidate[],
   maximumOutputBytesPerSecond?: number,
+  economics?: OptimStreamEconomics,
 ): MeasuredCandidate {
   const observedModels = new Set(candidates.map(candidate => candidate.metricBasis?.model ?? LEGACY_VMAF_MODEL))
   if (observedModels.size > 1) throw new MeasuredQualityError('Measured candidates use different VMAF models and cannot share an acceptance contract.', 'incompatible')
@@ -1240,11 +1315,12 @@ export function selectMeasuredCandidate(
   }
   const eligible = comparable.filter(candidate =>
     maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond)
-  const selected = measuredProfileWinner(maximumOutputBytesPerSecond === undefined ? 'transparent' : profile,
-    eligible, maximumOutputBytesPerSecond)
+  const selected = measuredProfileWinners(eligible, maximumOutputBytesPerSecond, economics)?.[profile]
   if (!selected) {
     throw new MeasuredQualityError(
-      `No complete, calibrated measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`,
+      eligible.length && economics?.bytesPerComputeSecond !== undefined
+        ? 'No measured candidate for this profile justifies its estimated encoding cost.'
+        : `No complete, calibrated measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`,
       'no_positive_savings',
     )
   }
@@ -1271,11 +1347,15 @@ export function getNonDominatedMeasuredCandidates(
 }
 
 /** A tuning-frontier rejection does not rule out eligible observations on independent windows. */
-export function rankAlternativeMeasuredFinalists(candidates: MeasuredCandidate[], maximumOutputBytesPerSecond?: number): MeasuredCandidate[] {
+export function rankAlternativeMeasuredFinalists(candidates: MeasuredCandidate[], maximumOutputBytesPerSecond?: number,
+  profile?: OptimizationQualityProfile, economics?: OptimStreamEconomics): MeasuredCandidate[] {
   const eligible = eligibleMeasuredFinalists(candidates, maximumOutputBytesPerSecond)
+  const winner = profile && measuredProfileWinners(eligible, maximumOutputBytesPerSecond, economics)?.[profile]
+  if (profile && !winner) return []
   const frontier = rankedMeasuredFrontier(eligible)
-  const keys = new Set(frontier.map(candidateEncodingKey))
-  return [...frontier, ...eligible.filter(candidate => !keys.has(candidateEncodingKey(candidate))).sort(measuredCandidateOrder(eligible))]
+  const first = winner ? [winner, ...frontier.filter(row => candidateEncodingKey(row) !== candidateEncodingKey(winner))] : frontier
+  const keys = new Set(first.map(candidateEncodingKey))
+  return [...first, ...eligible.filter(candidate => !keys.has(candidateEncodingKey(candidate))).sort(measuredCandidateOrder(eligible))]
 }
 
 function qualityChoiceCandidate(candidate: MeasuredCandidate) {
@@ -1323,7 +1403,10 @@ export function summarizeMeasuredOptimizationQualityChoices(options: {
     }
     const maximumOutputBytesPerSecond = sourceSize / sourceDurationSeconds - nonVideoBytesPerSecond
     try {
-      const candidate = selectMeasuredCandidate(profile, candidates, maximumOutputBytesPerSecond)
+      const candidate = selectMeasuredCandidate(profile, candidates, maximumOutputBytesPerSecond, {
+        sourceDurationSeconds, sourceSizeBytes: sourceSize,
+        bytesPerComputeSecond: configuredOptimStreamComputeValue(),
+      })
       return {
         ...result, status: 'available',
         estimatedSavingsBytes: projectMeasuredSavingsBytes(sourceSize, sourceDurationSeconds,
