@@ -1031,8 +1031,8 @@ it('reports all three profile roles and merges coincident diagnostic winners wit
   const evidence = [row(10, 99, 90, 300), row(20, 96, 40, 200), row(30, 93, 60, 100), row(40, 80, 95, 400)]
   const choices = inBudgetOptimStreamChoices(evidence, 100)
   expect(choices.map(choice => [choice.objectives, choice.candidate.quality, choice.qualification])).toEqual([
-    [['highest-quality'], 10, 'diagnostic-only'],
-    [['smallest-file', 'balanced'], 20, 'diagnostic-only'],
+    [['highest-quality', 'balanced'], 10, 'diagnostic-only'],
+    [['smallest-file'], 20, 'diagnostic-only'],
   ])
   expect(inBudgetOptimStreamChoices([evidence[0]], 100)[0].objectives).toEqual(['highest-quality', 'smallest-file', 'balanced'])
   const separate = [row(10, 99, 90, 300), row(20, 95, 40, 200), row(30, 30, 10, 100)]
