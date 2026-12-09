@@ -4,7 +4,7 @@ import { applyMeasuredEncoderControl } from '@main/services/transcoding/Optimiza
 import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
-import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('OptimStream search catalogue', () => {
   it('exposes both depth lanes and activates controls only after a root is attempted', () => {
@@ -957,7 +957,7 @@ describe('VMAF v1 model-qualified evidence', () => {
       const observations = collect(source)
       const priors = buildValidatedCalibrationEntries(observations, '2026-12-05')
       expect(priors).toHaveLength(1)
-      expect(priors[0].metricBasis).toEqual({ ...source.metricBasis, qualityContract: 'calibrated' })
+      expect(priors[0].metricBasis).toEqual(source.metricBasis)
       expect(priors[0].deviceFingerprint).toBe('software-runtime-a')
       expect(priors[0].holdoutCount).toBe(1)
       const point = { encoder: source.encoder, preset: source.preset, quality: source.quality, measuredBitDepth: 10 as const }
@@ -1019,4 +1019,23 @@ describe('VMAF v1 model-qualified evidence', () => {
     expect(baseline).toBeDefined()
     expect(attempted.has(candidateEncodingKey(baseline!))).toBe(false)
   })
+})
+
+
+it('reports three distinct observed Pareto choices without treating uncalibrated scores as acceptance', () => {
+  const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
+  const row = (quality: number, vmafP5: number, outputBytes: number, encodingDurationMs: number): MeasuredCandidate => ({
+    encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p5', quality, metricBasis: basis, incompleteMeasurement: false,
+    sampledDurationSeconds: 1, vmafP5, vmafMean: vmafP5, cambiMean: 0, outputBytes, encodingDurationMs,
+  })
+  const evidence = [row(10, 99, 90, 300), row(20, 96, 40, 200), row(30, 93, 60, 100), row(40, 80, 95, 400)]
+  const choices = inBudgetOptimStreamChoices(evidence, 100)
+  expect(choices.map(choice => [choice.objectives, choice.candidate.quality, choice.qualification])).toEqual([
+    [['highest-quality'], 10, 'diagnostic-only'],
+    [['smallest-file'], 20, 'diagnostic-only'],
+    [['fastest-encode'], 30, 'diagnostic-only'],
+  ])
+  expect(inBudgetOptimStreamChoices([evidence[0]], 100)).toHaveLength(1)
+  expect(inBudgetOptimStreamChoices(evidence, 30)).toEqual([])
+  expect(() => selectMeasuredCandidate('balanced', evidence, 100)).toThrow('no calibrated quality contract')
 })
