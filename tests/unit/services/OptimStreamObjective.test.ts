@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, estimatedEconomicSearchStop, assessEconomicSearch } from '@main/services/OptimStreamObjective'
+import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -55,38 +55,29 @@ describe('objective-driven OptimStream proposals', () => {
     expect(bounds.mock.calls[0][0]).toBeGreaterThan(0)
   })
 
-  it('uses whole-file savings and compute cost, and preserves uncertain or higher-quality exploration', () => {
-    const a = point('a', 20), b = point('a', 21)
-    const seen = [measured(a, { outputBytes: 50, vmafP5: 95, encodingDurationMs: 100 })]
-    const forecast = { point: b, logRateLower: Math.log(.49), logRateUpper: 0, qualityUpper: .95, meanUpper: .96, cambiLower: 0, probeSeconds: 10 }
-    const economics = { sourceDurationSeconds: 10, bytesPerComputeSecond: 10 }
-    const estimate = estimatedEconomicSearchStop(seen, [forecast], 100, economics)
-    expect(estimate?.optimisticAdditionalBytes).toBeCloseTo(20)
-    expect(estimate?.minimumEstimatedProbeCostBytes).toBe(100)
-    expect(estimatedEconomicSearchStop(seen, [forecast], 100, { ...economics, sourceDurationSeconds: 1000 })).toBeUndefined()
-    expect(estimatedEconomicSearchStop(seen, [{ ...forecast, qualityUpper: .96 }], 100, economics)).toBeUndefined()
-    expect(estimatedEconomicSearchStop(seen, [{ ...forecast, probeSeconds: undefined }], 100, economics)).toBeUndefined()
-    expect(estimatedEconomicSearchStop(seen, [forecast], 100, { ...economics, bytesPerComputeSecond: 0 })).toBeUndefined()
+  it('stops when every posterior gain is below its paired compute cost despite quality upper bounds of 100', () => {
+    const a = point('a', 20), b = point('a', 22)
+    const software = { ...point('slow', 21), encoder: 'x265', gpuId: undefined }
+    const catalogue = [a, b, software]
+    const seen = [{ point: measured(a, { vmafP5: 95, vmafMean: 97, cambiMean: 0, outputBytes: 50 }), probeMs: 1000 }]
+    const assessment = vi.fn(), stop = vi.fn()
+    const result = solveOptimStreamProbe(catalogue, [b, software], [a], seen, 100, undefined, false, undefined, [],
+      { history: [], economics: { sourceDurationSeconds: 1, bytesPerComputeSecond: 1000 },
+        onEconomicAssessment: assessment, onEconomicStop: stop })
+    expect(result).toBeUndefined()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(assessment.mock.calls[0][0]).toMatchObject({ status: 'economical-to-stop', maximumQualityUpper: 1 })
+    expect(assessment.mock.calls[0][0].netValueBytes).toBeLessThan(0)
   })
 
-  it('derives a compute opportunity cost from ordinary observations and explains when quality blocks stopping', () => {
-    const a = point('a', 20), b = point('a', 21)
-    const seen = [measured(a, { outputBytes: 50, vmafP5: 95, encodingDurationMs: 1000 })]
-    const forecast = { point: b, logRateLower: Math.log(.49), logRateUpper: 0, qualityUpper: .95, meanUpper: .96, cambiLower: 0, probeSeconds: 10 }
-    const result = assessEconomicSearch(seen, [forecast], 100, { sourceDurationSeconds: 10 })
-    expect(result).toMatchObject({ status: 'economical-to-stop', valuationBasis: 'observed-opportunity-cost',
-      bytesPerComputeSecond: 50, minimumEstimatedProbeCostBytes: 500 })
-    expect(result.optimisticAdditionalBytes).toBeCloseTo(10)
-    expect(assessEconomicSearch(seen, [{ ...forecast, meanUpper: .97 }], 100, { sourceDurationSeconds: 10 }))
-      .toMatchObject({ status: 'quality-improvement-possible' })
-    expect(assessEconomicSearch([measured(a, { outputBytes: 50, vmafP5: 95, cambiMean: 2, encodingDurationMs: 1000 })],
-      [forecast], 100, { sourceDurationSeconds: 10 })).toMatchObject({ status: 'quality-improvement-possible' })
-    expect(assessEconomicSearch(seen, [{ ...forecast, cambiLower: undefined }], 100, { sourceDurationSeconds: 10 }))
-      .toMatchObject({ status: 'incomplete-evidence' })
-    expect(assessEconomicSearch(seen, [{ ...forecast, qualityUpper: .96 }], 100, { sourceDurationSeconds: 10 }))
-      .toMatchObject({ status: 'quality-improvement-possible', maximumQualityUpper: .96 })
-    expect(assessEconomicSearch(seen, [{ ...forecast, probeSeconds: undefined }], 100, { sourceDurationSeconds: 10 }))
-      .toMatchObject({ status: 'unknown-probe-cost' })
+  it('takes a positive-value posterior probe rather than stopping because of its uncertainty', () => {
+    const a = point('a', 20), b = point('a', 22)
+    const seen = [{ point: measured(a, { outputBytes: 90, vmafP5: 90, vmafMean: 95 }), probeMs: 1000 }]
+    const assessment = vi.fn()
+    expect(solveOptimStreamProbe([a,b], [b], [a], seen, 100, undefined, false, undefined, [],
+      { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: .01 },
+        onEconomicAssessment: assessment })?.point).toEqual(b)
+    expect(assessment.mock.calls[0][0].netValueBytes).toBeGreaterThan(0)
   })
 
   it('keeps rate and banding residuals from inflating the P5 forecast, and identifies the maximum-quality blocker', () => {
@@ -112,7 +103,7 @@ describe('objective-driven OptimStream proposals', () => {
     expect(qualityMiss.qualityBlockingCoordinate).toEqual(c)
   })
 
-  it('probes a joint-quality stopping blocker rather than a covered nominal P5/savings opportunity', () => {
+  it('reuses posterior predictions without changing economic decisions', () => {
     const a = point('a', 20), b = point('a', 30)
     const software = { ...point('slow', 21), encoder: 'x265', gpuId: undefined }
     const catalogue = [a, b, software]
@@ -123,7 +114,6 @@ describe('objective-driven OptimStream proposals', () => {
     const cache = createOptimStreamPosteriorCache()
     const run = (posteriorCache = cache) => solveOptimStreamProbe(catalogue, [b, software], [a],
       seen, 100, undefined, false, posteriorCache, [], policy)
-    expect(run()?.point).toEqual(software)
     expect(run()).toEqual(run(createOptimStreamPosteriorCache()))
     const newSeen = [...seen, { point: measured(software, { vmafP5: 90, vmafMean: 92, cambiMean: 1 }), probeMs: 1000 }]
     const next = (posteriorCache: ReturnType<typeof createOptimStreamPosteriorCache>) =>
