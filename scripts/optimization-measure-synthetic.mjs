@@ -1,5 +1,5 @@
 import { independentValidationPlan, isAbortFrom, auditRankedFinalists, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { link, lstat, mkdtemp, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
+import { link, lstat, mkdtemp, readFile, readdir, rm, rmdir, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
@@ -14,6 +14,8 @@ export function optimStreamReportBinding(report, trace) {
       report.measurementScope !== trace.measurementScope) return 'mismatch'
   return 'exact'
 }
+
+import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
@@ -581,6 +583,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   if (capture) catalogue = resolveBenchmarkCapturePoints(policy, catalogue, capture.points, nativeBitDepth)
   const explicitFirstProbe = chooseOptimStreamFirstProbe(policy, catalogue, modules.options.firstProbe, nativeBitDepth)
+  const qualification = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1'
+  const calibrationPath = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION
+  if (qualification || calibrationPath) {
+    if (qualification && calibrationPath || capture || output || modules.deviceScheduler ||
+      modules.options.timeoutSeconds !== undefined || modules.options.solverKind || explicitFirstProbe || grainPolicy !== 'preserve') {
+      throw new Error('Adaptive qualification/calibration requires isolated fresh default CLI search, preserve grain, no output, no time cap or explicit solver/seed')
+    }
+    // Freeze the candidate order for both qualification replay and live use.
+    catalogue.sort((a,b) => policy.candidateEncodingKey(a).localeCompare(policy.candidateEncodingKey(b)))
+  }
   const controlPreflight = []
   const retainedStreams = metadata.streams.filter(stream => stream.codec_type !== 'video')
   if (output && retainedStreams.some(stream => !['audio', 'subtitle'].includes(stream.codec_type))) {
@@ -746,7 +758,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const attempted = new Set()
     const probeFailures = []
     const codecOf = point => modules.registry.ENCODER_PROBES[point.encoder].codec
-    if (measurementKey && !explicitFirstProbe && !modules.options.solverKind) {
+    let adaptiveQualification
+    let calibratedPolicy
+    if (qualification || calibrationPath) {
+      if (!warmSource || !measurementKey) throw new Error('Adaptive calibration requires a source-bound compatible observation scope')
+      const scope = adaptiveCalibrationScope(warmSource, timingMode, samplePositions, sampleDurationSeconds)
+      if (qualification) adaptiveQualification = { scope, catalogueDigest: adaptiveCatalogueDigest(catalogue) }
+      else calibratedPolicy = prepareAdaptiveCalibration(JSON.parse(await readFile(calibrationPath, 'utf8')), {
+        scope, catalogue, sourceSha256: sourceIdentity.sha256, cap: maximumOutputBytesPerSecond,
+      })
+    }
+    if (measurementKey && !explicitFirstProbe && !modules.options.solverKind && !qualification && !calibratedPolicy) {
       const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
       const observations = await modules.observationStore.read(measurementKey).catch(error => {
         throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
@@ -785,6 +807,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const startedAt = performance.now()
     trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
+      ...(adaptiveQualification ? { adaptiveQualification } : {}),
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     const requiresIndependentValidation = !capture && !approvalUnavailable
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
@@ -817,9 +840,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       deviceScheduler: modules.deviceScheduler,
       catalogue, measurements: measured, attempted, admission: probeAdmission,
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
-      signal: searchSignal, ordered: Boolean(capture), enforceBudget: searchBudgetMs !== undefined,
+      signal: searchSignal, ordered: Boolean(capture) || qualification, enforceBudget: searchBudgetMs !== undefined,
       explicitFirstProbe, probeWallMs: probeWallMsByCandidate, sizeLowerBounds: sampledSavingsRejections, warmStarts,
-      feasibilityPolicy: modules.options.solverKind && modules.options.solverKind !== 'current-adaptive' ? undefined : { history: transferHistory },
+      feasibilityPolicy: modules.options.solverKind && modules.options.solverKind !== 'current-adaptive' ? undefined : calibratedPolicy ?? { history: transferHistory },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onExplicitFirstProbe: point => trace?.('search-choice', { reason: 'explicit-first-probe', point, attempted: 0, remainingMs: Math.max(0, deadline - performance.now()) }),
       onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, deadline - performance.now()) }),
@@ -1009,6 +1032,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         unavailableReason: approvalUnavailable ? 'uncalibrated-model-quality-contract' : undefined,
       }),
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
+      ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
         startsSeconds: searchWindows.map(window => window.startSeconds) },
       retainedRateEvidence,

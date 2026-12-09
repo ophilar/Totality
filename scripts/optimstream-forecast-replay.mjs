@@ -3,6 +3,7 @@ import { resolve, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { solveOptimStreamProbe } from '../src/main/services/OptimStreamObjective.ts'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
+import { calibrateAdaptiveForecastBound } from './optimstream-adaptive-calibration.mjs'
 
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
@@ -158,20 +159,21 @@ export function calibratePinnedForecastBound(captures, trainingTitles, alpha) {
 async function loadCapture(resultPath, tracePath) {
   const report = JSON.parse(await readFile(resultPath, 'utf8'))
   const events = (await readFile(tracePath, 'utf8')).split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
-  return readForecastEvidence(report, events)
+  return { ...readForecastEvidence(report, events), events }
 }
 
 async function main(args) {
   const [first, second] = args
   if (!first || !second || args.length !== 2) throw new Error(
-    'Usage (Node 26): node scripts/optimstream-forecast-replay.mjs <result.json> <trace.jsonl> | --held-out <manifest.json> | --calibrate-bound <manifest.json>')
-  if (first === '--held-out' || first === '--calibrate-bound') {
+    'Usage (Node 26): node scripts/optimstream-forecast-replay.mjs <result.json> <trace.jsonl> | --held-out <manifest.json> | --calibrate-bound <manifest.json> | --calibrate-adaptive <manifest.json>')
+  if (first === '--held-out' || first === '--calibrate-bound' || first === '--calibrate-adaptive') {
     const manifest = JSON.parse(await readFile(second, 'utf8'))
     const entries = first === '--held-out' ? manifest : manifest.captures
     if (!Array.isArray(entries) || entries.some(row => typeof row.title !== 'string' || !row.title.trim() ||
       typeof row.report !== 'string' || typeof row.trace !== 'string')) throw new Error('Expected array of {title, report, trace} entries')
     const captures = await Promise.all(entries.map(async row => ({ title: row.title,
       ...await loadCapture(resolve(dirname(second), row.report), resolve(dirname(second), row.trace)) })))
+    if (first === '--calibrate-adaptive') return calibrateAdaptiveForecastBound(captures, manifest)
     if (first === '--calibrate-bound') {
       if (!Array.isArray(manifest.trainingTitles)) throw new Error('Specify fixed trainingTitles and alpha in calibration manifest')
       return calibratePinnedForecastBound(captures, manifest.trainingTitles, manifest.alpha)
