@@ -15,7 +15,7 @@ export { OptimStreamTerminationError }
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
-import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
+import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
 import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 import { detectSourceNoise } from './SourceNoiseDetector'
@@ -52,6 +52,13 @@ export async function verifyOptimStreamEncoderFrameProduction(
       '-frames:v', '36', '-progress', 'pipe:1', '-f', 'null', '-'], signal)
   } catch (error) {
     if (!(error instanceof MediaProcessExitError) || error.code === null || /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr)) throw error
+    // Only an explicit NVENC capability message for a requested control
+    // is independent of the CQ coordinate. Generic initialization failures,
+    // busy devices, driver failures and zero-frame exits are inconclusive.
+    if (template.includes('-weighted_pred') && template[template.indexOf('-weighted_pred') + 1] === '1' &&
+        /\[(?:av1|hevc|h264)_nvenc @ [^\]\r\n]+\]\s*Weighted Prediction not supported\s*(?:\r?\n|$)/i.test(error.stderr)) {
+      throw new UnsupportedEncoderControlError(error)
+    }
     throw new CandidateMeasurementError(error)
   }
   if (!/^frame=[ \t]*[1-9]\d*[ \t]*\r?$/m.test(progress)) throw new CandidateMeasurementError('Encoder preflight did not produce a frame')

@@ -7,3 +7,12 @@ export class CandidateMeasurementError extends Error {
     this.name = 'CandidateMeasurementError'
   }
 }
+
+/** Positive evidence from an encoder's explicit hardware capability check.
+ * Not a generic process failure or an inferred quality/size observation. */
+export class UnsupportedEncoderControlError extends CandidateMeasurementError {
+  constructor(cause: unknown) {
+    super(cause)
+    this.name = 'UnsupportedEncoderControlError'
+  }
+}

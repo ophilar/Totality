@@ -82,7 +82,7 @@ export interface OptimizationEngineRun {
   onExplicitFirstProbe?: (point: CandidateEncodingParameters) => void
   onDispatchBlocked?: (point: CandidateEncodingParameters, reason: 'deadline' | 'predicted-no-fit', remainingMs: number, estimateMs: number | undefined) => void
   onProbeStart?: (point: CandidateEncodingParameters, remainingMs: number) => void
-  onAdmissionRejected?: (point: CandidateEncodingParameters) => void
+  onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
   measure: (point: CandidateEncodingParameters, dispatchStartedAt: number) => Promise<void>
   afterMeasurement?: () => Promise<void>
   onExhausted?: () => Promise<void>
@@ -101,7 +101,10 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
   let lastPrediction: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['prediction']
   let observedResidual = 0, observedForecasts = 0
   const dispatchDeferred = new Set<string>()
+  const unsupportedKeys = new Set<string>()
+  const unresolvedReasons = new Map<string, string>()
   const engine = {
+    get unsupportedKeys(): ReadonlySet<string> { return unsupportedKeys },
     solverKind: solver.kind,
     get noProbeFits() { return noProbeFits },
     get noSafeProbe() { return noSafeProbe },
@@ -118,8 +121,8 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
       lastPrediction = undefined
       if (explicitFirstProbe && !context.attempted.size) return [explicitFirstProbe]
       const allowed = context.probeOptions?.candidateKeys
-      const candidateKeys = dispatchDeferred.size ? new Set(context.catalogue.map(candidateEncodingKey)
-        .filter(key => !dispatchDeferred.has(key) && (!allowed || allowed.has(key)))) : allowed
+      const candidateKeys = dispatchDeferred.size || unsupportedKeys.size ? new Set(context.catalogue.map(candidateEncodingKey)
+        .filter(key => !dispatchDeferred.has(key) && !unsupportedKeys.has(key) && (!allowed || allowed.has(key)))) : allowed
       const remainingMs = deadline - performance.now()
       const budget = context.probeOptions?.timeBudget
       const point = await solver.nextProbe(signal, {
@@ -127,6 +130,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
         probeOptions: {
           ...context.probeOptions,
           candidateKeys,
+          unsupportedKeys,
           posteriorCache,
           feasibilityPolicy: context.probeOptions?.feasibilityPolicy?.economics ? {
             ...context.probeOptions.feasibilityPolicy,
@@ -143,7 +147,16 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
             optimalityGapTolerance = decision.optimalityGapTolerance
             lastPrediction = decision.prediction
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
-            context.probeOptions?.onDecision?.(decision)
+            const resolved = new Set(context.measurements.filter(row => !row.incompleteMeasurement &&
+              !row.qualityRejectedReason && !row.playbackBlockers?.length).map(candidateEncodingKey))
+            for (const row of context.probeOptions?.sizeLowerBounds ?? []) {
+              if (context.maximumOutputBytesPerSecond !== undefined &&
+                  row.prefixOutputBytes / row.plannedSampleDurationSeconds > context.maximumOutputBytesPerSecond)
+                resolved.add(candidateEncodingKey(row))
+            }
+            const unresolvedAttempted = [...context.attempted].filter(key => !resolved.has(key) && !unsupportedKeys.has(key))
+              .map(key => ({ key, reason: unresolvedReasons.get(key) ?? 'no-comparable-measurement-or-size-proof' }))
+            context.probeOptions?.onDecision?.({ ...decision, resolution: { unsupportedCount: unsupportedKeys.size, unresolvedAttempted } })
           },
         },
       })
@@ -201,7 +214,14 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           options.onProbeStart?.(point, Math.max(0, deadline - performance.now()))
           if (!await admission.admit(point, signal)) {
             if (point === explicitFirstProbe) throw new Error('Explicit first probe failed live encoder admission')
-            options.onAdmissionRejected?.(point)
+            const reason = admission.unsupportedReason(point)
+            if (reason && !ordered && !calibrated) {
+              // Same exact device/preset/depth/control family only; the
+              // explicit feature rejection does not depend on CQ.
+              for (const coordinate of catalogue) if (admission.unsupportedReason(coordinate))
+                unsupportedKeys.add(candidateEncodingKey(coordinate))
+            } else unresolvedReasons.set(candidateEncodingKey(point), 'encoder-admission-unverified')
+            options.onAdmissionRejected?.(point, reason && !ordered && !calibrated ? 'unsupported' : 'unverified')
             return
           }
           const before = measurements.length

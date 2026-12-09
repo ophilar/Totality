@@ -55,6 +55,7 @@ export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minim
 
 export type OptimStreamFeasibilityPolicy = {
   history: readonly OptimStreamTransferObservation[]
+  unsupportedKeys?: ReadonlySet<string>
   /** The caller must validate the independent-title receipt against the full
    * catalogue, fixed training history and exact measurement contract. */
   calibration?: OptimStreamAdaptiveCalibration
@@ -741,10 +742,12 @@ export function* optimStreamObjectiveSteps(
     const resolved = new Set([...measured.map(row => candidateEncodingKey(row.point)),
       ...bounds.filter(row => row.prefixOutputBytes / row.plannedSampleDurationSeconds > byteRateCap).map(candidateEncodingKey)])
     const forecastPoints = feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics
-      ? catalogue.filter(point => !resolved.has(candidateEncodingKey(point))) : candidates
+      ? catalogue.filter(point => !resolved.has(candidateEncodingKey(point)) &&
+        !feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point))) : candidates
     // No certificate after an unresolved failed probe or a budget-restricted
     // trajectory; those runs differ from the qualification replay.
-    const eligible = !budget && attempted.every(point => resolved.has(candidateEncodingKey(point)))
+    const eligible = !budget && attempted.every(point => resolved.has(candidateEncodingKey(point))) &&
+      (!feasibilityPolicy.calibration || !feasibilityPolicy.unsupportedKeys?.size)
     return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, history, byteRateCap, budget,
       posteriorCache, forecastPoints, feasibilityPolicy, eligible)
   }

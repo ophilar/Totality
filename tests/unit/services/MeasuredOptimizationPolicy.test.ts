@@ -255,6 +255,41 @@ describe('OptimStream search catalogue', () => {
     expect(reasons).toEqual([unsupported.message])
   })
 
+  it('excludes only a positively unsupported control family, leaving transient admission failures unresolved', async () => {
+    const { UnsupportedEncoderControlError } = await import('@main/services/transcoding/CandidateMeasurementError')
+    const { countResolvedOptimizationCoordinates } = await import('@main/services/MeasuredOptimizationPolicy')
+    const { createOptimizationEngine } = await import('@main/services/OptimizationEngine')
+    const base = { encoder: 'nvenc_av1', gpuId: 'gpu', preset: 'p5', measuredBitDepth: 10 as const }
+    const a = { ...base, quality: 18, measuredEncoderControl: 'weighted-prediction-on' as const }
+    const b = { ...a, quality: 19 }
+    const c = { ...base, quality: 20, measuredEncoderControl: 'spatial-aq-on' as const }
+    const d = { ...c, quality: 21 }
+    const baseline = { ...base, quality: 22 }
+    const catalogue = [a,b,c,d,baseline]
+    const reports: string[] = [], calls: CandidateEncodingParameters[] = []
+    const admission = createOptimStreamControlVerification(async point => {
+      calls.push(point)
+      if (point.measuredEncoderControl === 'weighted-prediction-on') throw new UnsupportedEncoderControlError('Weighted Prediction not supported')
+      throw new CandidateMeasurementError('temporarily unavailable')
+    }, [], 10, row => reports.push(row.status))
+    const search = createOptimizationEngine(Infinity)
+    const measurements: MeasuredCandidate[] = [], attempted = new Set<string>()
+    const rejected: string[] = []
+    await search.run({ catalogue, measurements, attempted, admission, profile: 'balanced',
+      maximumOutputBytesPerSecond: 100, nativeBitDepth: 10, ordered: false, enforceBudget: false,
+      probeWallMs: new Map(), feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10 } },
+      onAdmissionRejected: (_point, status) => rejected.push(status),
+      async measure(point) { measurements.push({ ...point, outputBytes: 50, sampledDurationSeconds: 1,
+        encodingDurationMs: 10, vmafMean: 96, vmafP5: 95, cambiMean: 0 }) },
+    })
+    expect(calls.filter(row => row.measuredEncoderControl === 'weighted-prediction-on')).toHaveLength(1)
+    expect(calls.filter(row => row.measuredEncoderControl === 'spatial-aq-on')).toHaveLength(2)
+    expect(reports).toContain('unsupported')
+    expect(rejected.filter(status => status === 'unverified')).toHaveLength(2)
+    expect(search.unsupportedKeys).toEqual(new Set([candidateEncodingKey(a), candidateEncodingKey(b)]))
+    expect(countResolvedOptimizationCoordinates(catalogue, measurements, [], search.unsupportedKeys)).toBe(3)
+  })
+
   it('keeps explicit 8-bit and 10-bit evidence distinct from each other and from unspecified depth', async () => {
     const point = { encoder: 'x265', preset: 'medium', quality: 22 }
     const eight = { ...point, measuredBitDepth: 8 as const }

@@ -945,6 +945,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, deadline - performance.now()) }),
       onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),
       onProbeStart: (point, remainingMs) => trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) }),
+      onAdmissionRejected: (point, status) => {
+        trace?.('admission-rejected', { point, status })
+        if (status === 'unverified') probeFailures.push({ point, reason: 'encoder-admission-unverified' })
+      },
       async measure(point, dispatchStartedAt) {
         const rows = [point]
         try {
@@ -995,7 +999,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (!isAbortFrom(error, searchSignal)) throw error
       searchTimedOut = true
     })
-    const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections)
+    const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections, search.unsupportedKeys)
     searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= deadline
     const tuningElapsedMs = Math.round(performance.now() - startedAt)
     const economics = { sourceDurationSeconds: analysis.durationMs / 1000, sourceSizeBytes: Number(input.size),
@@ -1019,7 +1023,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     const elapsedMs = Math.round(performance.now() - startedAt)
     trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, attempted: attempted.size, resolved: resolvedCount,
-      measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping, economicStop: search.economicStop })
+      measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping, economicStop: search.economicStop,
+      unsupportedCount: search.unsupportedKeys.size })
     const after = await lstat(sourcePath, { bigint: true })
     if (!sameOptimStreamSourceStat(input, after)) {
       throw new Error('The input changed during measurement; the result was discarded')
@@ -1160,8 +1165,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return {
           targetCodec, encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl, measuredQualities: [...tested],
           ...(provenOversized.length ? { sampledSavingsRejectedQualities: provenOversized } : {}),
-          unmeasuredQualityCoordinates: qualities.filter(quality => !tested.has(quality) && !provenOversized.includes(quality)),
-          stop: tested.size + provenOversized.length === qualities.length ? 'configured-family-exhausted' : 'unscored-coordinates',
+          unsupportedQualityCoordinates: rows.filter(point => search.unsupportedKeys.has(policy.candidateEncodingKey(point))).map(point => point.quality),
+          unmeasuredQualityCoordinates: rows.filter(point => !tested.has(point.quality) && !provenOversized.includes(point.quality) &&
+            !search.unsupportedKeys.has(policy.candidateEncodingKey(point))).map(point => point.quality),
+          stop: rows.every(point => tested.has(point.quality) || provenOversized.includes(point.quality) ||
+            search.unsupportedKeys.has(policy.candidateEncodingKey(point))) ? 'configured-family-exhausted' : 'unscored-coordinates',
         }
       }),
       algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs: searchBudgetMs ?? null, probeFailures, measurementCache,
@@ -1169,7 +1177,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
       sampledSavingsPruning: !capture && Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0,
       catalogueCoverage: {
-        total: catalogue.length, attempted: attempted.size, resolved: resolvedCount,
+        total: catalogue.length, attempted: attempted.size, resolved: resolvedCount, unsupportedCount: search.unsupportedKeys.size,
         unscoredCount: catalogue.length - resolvedCount,
         unavailableCodecs: targetCodecs.filter(codec => !catalogue.some(point => codecOf(point) === codec)),
         stop: searchStop,
