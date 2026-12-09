@@ -1,7 +1,7 @@
 import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync } from 'node:fs'
@@ -660,6 +660,25 @@ test('finalist audit uses the final canonical order after tuning, including cach
   assert.equal(result.status, 'validated')
   assert.equal(result.winner, candidate)
   assert.equal(result.observations[0].candidate.measuredEncoderControl, 'spatial-aq-on')
+})
+
+test('independent profile panel measures distinct choices once and exposes holdout rejections', async () => {
+  const a = { encoder: 'x265', preset: 'medium', quality: 18 }
+  const b = { ...a, quality: 24 }
+  const choices = [{ candidate: a, objectives: ['highest-quality', 'balanced'], qualification: 'diagnostic-only' },
+    { candidate: b, objectives: ['smallest-file'], qualification: 'diagnostic-only' }]
+  const calls = []
+  const panel = createIndependentFinalistPanel(new AbortController().signal, async point => {
+    calls.push(point.quality)
+    return { candidates: [{ ...point, vmafP5: 95, incompleteMeasurement: false, playbackBlockers: point === b ? ['decode failed'] : [] }] }
+  })
+  const result = await panel.auditChoices(choices, [a,b])
+  assert.deepEqual(calls, [18,24])
+  assert.equal(result.status, 'panel-observed')
+  assert.deepEqual(result.observations.map(row => row.status), ['observed', 'rejected'])
+  assert.equal(result.observations[0].measurement.vmafP5, 95)
+  await panel.measure(a)
+  assert.deepEqual(calls, [18,24])
 })
 
 test('final output allows an independent winner from a partial search, not an unaudited or overlapping one', async () => {

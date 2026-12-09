@@ -1,4 +1,4 @@
-import { independentValidationPlan, isAbortFrom, auditRankedFinalists, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentValidationPlan, isAbortFrom, auditRankedFinalists, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -811,12 +811,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     const requiresIndependentValidation = !capture && !approvalUnavailable
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
-    const auditPlan = requiresIndependentValidation ? independentValidationPlan(
+    const auditPlan = !capture && !qualification ? independentValidationPlan(
       measurement, analysis.durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, tuningEvidence,
     ) : undefined
     const currentFrontier = () => approvalUnavailable ? [] : policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
-    const audit = auditPlan?.independent && maximumOutputBytesPerSecond !== undefined ? async ranked => auditRankedFinalists(ranked, signal, async candidate => {
+    const finalistPanel = auditPlan?.independent && maximumOutputBytesPerSecond !== undefined ? createIndependentFinalistPanel(signal, async candidate => {
           const measure = () => measureRows([candidate], {
           positions: auditPlan.positions, durationSeconds: FINALIST_VALIDATION_WINDOW_SECONDS, preparation: auditPreparation, requestSignal: signal, phase: 'audit',
           maximumSampleRate: maximumOutputBytesPerSecond,
@@ -828,8 +828,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           return undefined
         })
         if (result) traceScores('audit', candidate, result)
-        return evaluateFinalistMeasurement(policy, qualityProfile, maximumOutputBytesPerSecond, result)
+        return result
     }) : undefined
+    const audit = requiresIndependentValidation && finalistPanel ? async ranked => auditRankedFinalists(ranked, signal, async candidate =>
+      evaluateFinalistMeasurement(policy, qualityProfile, maximumOutputBytesPerSecond, await finalistPanel.measure(candidate))) : undefined
     const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
       const row = { ...point, ...outcome }
       controlPreflight.push(row)
@@ -903,7 +905,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const tuningElapsedMs = Math.round(performance.now() - startedAt)
     const economics = { sourceDurationSeconds: analysis.durationMs / 1000, sourceSizeBytes: Number(input.size),
       searchWallSeconds: tuningElapsedMs / 1000, bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() }
-    // Tune first, then spend the held-out reserve on the final canonical order only.
+    // All distinct profile choices share one held-out panel; publication
+    // checks reuse the observations rather than encode the same coordinate again.
+    const diagnosticChoices = capture ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)
+    const profileValidation = finalistPanel && diagnosticChoices ? await finalistPanel.auditChoices(diagnosticChoices, measured) : undefined
+    const heldOutChoices = profileValidation ? policy.inBudgetOptimStreamChoices(profileValidation.observations.flatMap(row =>
+      row.status === 'observed' ? [row.measurement] : []), maximumOutputBytesPerSecond, economics) : undefined
+    if (profileValidation) trace?.('profile-validation', { ...profileValidation, heldOutChoices })
     const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
     const auditOutcome = ranked.length ? await audit(ranked) : undefined
     const stopping = policy.decideOptimizationStopping({
@@ -936,7 +944,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const observedBest = selected
     const bestInBudgetSample = policy.bestInBudgetOptimStreamObservation(measured, maximumOutputBytesPerSecond)
     let validation
-    if (auditPlan) {
+    if (requiresIndependentValidation && auditPlan) {
       validation = !observedBest ? { status: 'not-started-no-observed-qualifier', observations: [] }
         : !auditPlan.independent ? { status: 'insufficient-validation', reason: 'audit-windows-overlap', observations: [] }
         : !audit ? { status: 'insufficient-validation', reason: 'unknown-retained-stream-rate', observations: [] }
@@ -1045,8 +1053,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       grainRankingBasis: policy.optimStreamGrainRankingBasis(approvalUnavailable ? [] : policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond)),
       bestInBudgetSample,
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
-      diagnosticChoices: capture ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics),
-      ...(auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),
+      diagnosticChoices,
+      ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),
+      ...(requiresIndependentValidation && auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),
       domains: [...families.values()].map(rows => {
         const { encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl } = rows[0]
         const targetCodec = modules.registry.ENCODER_PROBES[encoder].codec
