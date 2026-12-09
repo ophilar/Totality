@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { solveOptimStreamProbe, boundedQualityImprovement } from '@main/services/OptimStreamObjective'
+import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -13,6 +13,33 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it('reuses completed Cholesky rows while preserving cold-fit decisions and invalidating changed coordinates', () => {
+    const a = point('a', 10), b = point('a', 20), c = point('a', 30), d = point('b', 40)
+    const catalogue = [a, b, c, d]
+    const cache = createOptimStreamPosteriorCache()
+    const evidence = [
+      { point: measured(a), probeMs: 1000 },
+      { point: measured(b, { vmafP5: 95, outputBytes: 91 }), probeMs: 1500 },
+    ]
+    const evaluate = (domain: CandidateEncodingParameters[], rows: typeof evidence) => {
+      const attempted = rows.map(row => row.point)
+      const pending = domain.filter(p => !attempted.some(q => candidateEncodingKey(p) === candidateEncodingKey(q)))
+      const warm = solveOptimStreamProbe(domain, pending, attempted, rows, 100, undefined, false, cache)
+      const cold = solveOptimStreamProbe(domain, pending, attempted, rows, 100, undefined, false)
+      expect(warm).toEqual(cold)
+    }
+    evaluate(catalogue, evidence.slice(0, 1))
+    const firstRow = cache.full.lower[0]
+    evaluate(catalogue, evidence)
+    expect(cache.full.lower[0]).toBe(firstRow)
+    expect(cache.full.lower).toHaveLength(2)
+    const secondRow = cache.full.lower[1]
+    evaluate([...catalogue, point('b', 80)], evidence)
+    expect(cache.full.lower[0]).toBe(firstRow)
+    expect(cache.full.lower[1]).not.toBe(secondRow)
+    evaluate(catalogue, [...evidence].reverse())
+  })
+
   it('computes bounded quality improvement exactly for deterministic forecasts', () => {
     expect(boundedQualityImprovement(.9, .95, 0)).toBeCloseTo(.05)
     expect(boundedQualityImprovement(.9, 1.2, 0)).toBeCloseTo(.1)

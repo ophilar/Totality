@@ -1,7 +1,7 @@
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
-import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction } from './OptimStreamObjective'
+import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache } from './OptimStreamObjective'
 import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
@@ -761,6 +761,7 @@ export type OptimStreamProbeOptions = {
   candidateKeys?: ReadonlySet<string>
   maximumOutputBytesPerSecond?: number
   probeWallMs?: ReadonlyMap<string, number>
+  posteriorCache?: OptimStreamPosteriorCache
   warmStarts?: readonly { candidateKey: string; probeWallMs: number }[]
   timeBudget?: OptimStreamTimeBudget
   onDecision?: (decision: OptimStreamProbeDecision) => void
@@ -815,7 +816,9 @@ export async function nextOptimStreamProbeAsync(
     throw new Error('OptimStream cannot search using mixed scoring models')
   }
   if (!pending.length) return choose('no-eligible-coordinate')
-  const comparable = observations.filter(isComparableOptimStreamObservation)
+  // Keep measurement arrival order so appended live evidence extends the GP factor.
+  const observed = new Set(observations)
+  const comparable = measurements.filter(point => observed.has(point) && isComparableOptimStreamObservation(point))
   // The proposal basis is diagnostic even before the metric is calibrated.
   // Output eligibility remains exclusively in the final selection contract.
   const eligible = comparable.filter(point => options.maximumOutputBytesPerSecond === undefined ||
@@ -870,7 +873,7 @@ export async function nextOptimStreamProbeAsync(
   let reservingSoftware = reservedSoftware.length > 0
   const objective = (choices: CandidateEncodingParameters[]) =>
     optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
-      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe)
+      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache)
   let steps = objective(reservingSoftware ? reservedSoftware : pending)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
