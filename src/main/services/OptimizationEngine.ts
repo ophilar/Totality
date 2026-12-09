@@ -98,6 +98,8 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
   let calibratedOptimalityGapUpperBound: number | undefined
   let optimalityGapTolerance: number | undefined
   let dispatchEstimateMs: number | undefined
+  let lastPrediction: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['prediction']
+  let observedResidual = 0, observedForecasts = 0
   const dispatchDeferred = new Set<string>()
   const engine = {
     solverKind: solver.kind,
@@ -113,6 +115,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
     ): Promise<CandidateEncodingParameters[]> {
       if (noProbeFits) return []
       dispatchEstimateMs = undefined
+      lastPrediction = undefined
       if (explicitFirstProbe && !context.attempted.size) return [explicitFirstProbe]
       const allowed = context.probeOptions?.candidateKeys
       const candidateKeys = dispatchDeferred.size ? new Set(context.catalogue.map(candidateEncodingKey)
@@ -125,6 +128,10 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
           ...context.probeOptions,
           candidateKeys,
           posteriorCache,
+          feasibilityPolicy: context.probeOptions?.feasibilityPolicy?.economics ? {
+            ...context.probeOptions.feasibilityPolicy,
+            economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResidual, observedForecasts },
+          } : context.probeOptions?.feasibilityPolicy,
           timeBudget: Number.isFinite(deadline) || budget ? {
             ...budget, remainingMs: Math.max(0, Math.min(remainingMs, budget?.remainingMs ?? Infinity)),
           } : undefined,
@@ -134,6 +141,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
             economicStop = decision.economicStop
             calibratedOptimalityGapUpperBound = decision.calibratedOptimalityGapUpperBound
             optimalityGapTolerance = decision.optimalityGapTolerance
+            lastPrediction = decision.prediction
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
             context.probeOptions?.onDecision?.(decision)
           },
@@ -196,7 +204,23 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
             options.onAdmissionRejected?.(point)
             return
           }
+          const before = measurements.length
           await options.measure(point, dispatchStartedAt)
+          // Compare predictions only against newly acquired evidence. Widen
+          // subsequent economic envelopes on misses; never label these
+          // adaptively selected residuals an independent-title certificate.
+          const prediction = lastPrediction
+          if (options.feasibilityPolicy?.economics && prediction?.qualityBasis === 'primary-reference' &&
+              prediction.sizeLowerBytesPerSecond !== undefined && prediction.sizeLowerBytesPerSecond > 0 &&
+              prediction.qualityUpper !== undefined) {
+            const actual = measurements.slice(before).find(row => candidateEncodingKey(row) === candidateEncodingKey(point) &&
+              !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)
+            if (actual && actual.outputBytes > 0 && actual.sampledDurationSeconds > 0 && Number.isFinite(actual.vmafP5)) {
+              observedForecasts++
+              observedResidual = Math.max(observedResidual, Math.log(prediction.sizeLowerBytesPerSecond /
+                (actual.outputBytes / actual.sampledDurationSeconds)), actual.vmafP5 / 100 - prediction.qualityUpper)
+            }
+          }
           return true
           }
           const measured = options.deviceScheduler
