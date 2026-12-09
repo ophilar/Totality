@@ -1,0 +1,3 @@
+[submodule "vendor/fluxcommon"]
+	path = vendor/fluxcommon
+	url = https://github.com/ophilar/FluxCommon.git

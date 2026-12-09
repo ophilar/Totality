@@ -37,6 +37,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           path: candidate
+          submodules: true
       - name: Install system media, display and secure-keyring tools
         run: |
           sudo apt-get update
