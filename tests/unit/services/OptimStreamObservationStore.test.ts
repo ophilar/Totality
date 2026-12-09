@@ -200,7 +200,7 @@ it.each([0, 1])('preserves unqualified legacy observations during schema %i migr
   const store = createOptimStreamObservationStore(directory)
   await store.upsert(identity, observation)
   const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
-  const { colorEvidence, rangeEvidence, ...oldBasis } = candidate.metricBasis
+  const { colorEvidence: _colorEvidence, rangeEvidence: _rangeEvidence, ...oldBasis } = candidate.metricBasis
   const legacy = JSON.stringify({ ...observation, candidate: { ...candidate, metricBasis: oldBasis } })
   const legacyIdentity = 'd'.repeat(64)
   db.prepare('INSERT INTO observations (identity, candidate_key, payload) VALUES (?, ?, ?)')
@@ -228,12 +228,14 @@ it('reads same-title parameters across historical profiles without accepting obs
   const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
   const historic = createOptimStreamObservationStore(old)
   await historic.upsert(identity, { ...observation, warmSource: source, candidate: { ...candidate, quality: 31.5 } })
-  const store = createOptimStreamObservationStore(current)
-  const suggestions = await store.readSameSourceWarmStarts(source.sourceSha256, 500, old)
+  const store = createOptimStreamObservationStore(current, {}, old)
+  const suggestions = await store.readSameSourceWarmStarts(source.sourceSha256, 500)
   const { candidateEncodingKey } = await import('@main/services/MeasuredOptimizationPolicy')
   expect(suggestions).toEqual([{ candidateKey: candidateEncodingKey({ ...candidate, quality: 31.5 }),
     probeWallMs: observation.probeWallMs, sameSource: true }])
-  expect(await store.read(identity)).toEqual([])
-  expect(await store.readSameSourceWarmStarts('e'.repeat(64), 500, old)).toEqual([])
-  expect(await store.readSameSourceWarmStarts(source.sourceSha256, 300, old)).toEqual([])
+  expect(await store.read(identity)).toHaveLength(1)
+  expect(await store.readSameSourceWarmStarts('e'.repeat(64), 500)).toEqual([])
+  expect(await store.readSameSourceWarmStarts(source.sourceSha256, 300)).toEqual([])
+  expect(await createOptimStreamObservationStore(current, {}, old).read(identity)).toHaveLength(1)
+  expect(await historic.read(identity)).toHaveLength(1)
 })

@@ -795,7 +795,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       if (maximumOutputBytesPerSecond > 0) {
         warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceIdentity.sha256,
-          maximumOutputBytesPerSecond, modules.priorUserDataDirectory)
+          maximumOutputBytesPerSecond)
       }
       if (timingMode === 'isolated' && !measured.some(candidate => candidate.gpuId !== undefined) && warmSource) {
         warmStarts.push(...await modules.observationStore.readWarmStarts(warmSource))

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile } from 'node:fs/promises'
+import { access as fsAccess, mkdir, readFile, readdir } from 'node:fs/promises'
 import Database from 'better-sqlite3'
 import path from 'node:path'
 
@@ -8,6 +8,7 @@ import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { isOptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
+import { canonicalTotalityDataDirectory } from './EncoderCapabilitySnapshotStore'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
  * run-local implementation details and must never become a cache identity. */
@@ -157,13 +158,77 @@ function decode(value: unknown, identity: string): OptimStreamObservation[] | un
   return observations.length === file.observations.length ? observations : undefined
 }
 
-export function createOptimStreamObservationStore(directory: string, options: OptimStreamObservationStoreOptions = {}) {
+/** Use the normal OS application-data directory for all production profiles.
+ * The explicit directory constructor remains useful for isolated unit tests. */
+export function createCanonicalOptimStreamObservationStore(profileDirectory: string) {
+  return createOptimStreamObservationStore(canonicalTotalityDataDirectory(), {}, profileDirectory)
+}
+
+export function createOptimStreamObservationStore(directory: string, options: OptimStreamObservationStoreOptions = {},
+  legacyProfileDirectory?: string) {
   const maxEntries = options.maxEntries ?? Infinity
   const maxBytes = options.maxBytes ?? Infinity
   const bounded = options.maxEntries !== undefined || options.maxBytes !== undefined
   if ((options.maxEntries !== undefined && (!Number.isSafeInteger(maxEntries) || maxEntries < 1)) ||
       (options.maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 1024))) throw new Error('Invalid OptimStream observation cache bounds')
 
+  // Import legacy profile databases once, preserving their original files.
+  // Only explicit active-profile and sibling Totality profile directories are
+  // considered; never recursively scan arbitrary user folders.
+  const importProfiles = async (db: Database.Database) => {
+    if (legacyProfileDirectory === undefined) return
+    const parent = path.dirname(directory)
+    const entries = await readdir(parent, { withFileTypes: true })
+    const candidates = new Set([legacyProfileDirectory, ...entries.filter(entry => entry.isDirectory() &&
+      /^totality(?:[-_.].+)?$/i.test(entry.name)).map(entry => path.join(parent, entry.name))])
+    db.exec(`CREATE TABLE IF NOT EXISTS imported_observation_profiles (filename TEXT PRIMARY KEY)`)
+    for (const candidate of candidates) {
+      if (path.resolve(candidate).toLowerCase() === path.resolve(directory).toLowerCase()) continue
+      const filename = path.join(candidate, 'optimstream-observations.sqlite3')
+      if (db.prepare('SELECT 1 FROM imported_observation_profiles WHERE filename = ?').get(filename)) continue
+      let previous: Database.Database
+      try {
+        await fsAccess(filename)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      previous = new Database(filename, { readonly: true, fileMustExist: true })
+      try {
+        const tables = new Set(previous.prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name))
+        db.transaction(() => {
+          if (db.prepare('SELECT 1 FROM imported_observation_profiles WHERE filename = ?').get(filename)) return
+          if (tables.has('observations')) {
+            const rows = previous.prepare<[], { identity: string; candidate_key: string; payload: string }>(
+              'SELECT identity,candidate_key,payload FROM observations ORDER BY seq').all()
+            const insert = db.prepare('INSERT OR IGNORE INTO observations (identity,candidate_key,payload) VALUES (?,?,?)')
+            const archive = db.prepare('INSERT INTO archived_observations (identity,candidate_key,payload,reason) VALUES (?,?,?,?)')
+            for (const row of rows) {
+              assertIdentity(row.identity)
+              const value: unknown = JSON.parse(row.payload)
+              if (validateObservation(value)) insert.run(row.identity, observationKey(value), row.payload)
+              else if (lacksLegacyColorRangeEvidence(value)) archive.run(row.identity,row.candidate_key,row.payload,'legacy-missing-color-range-evidence')
+              else throw new Error('Invalid historical OptimStream observation in ' + filename)
+            }
+          }
+          if (tables.has('archived_observations')) {
+            const rows = previous.prepare<[], { identity: string; candidate_key: string; payload: string; reason: string }>(
+              'SELECT identity,candidate_key,payload,reason FROM archived_observations').all()
+            const archive = db.prepare('INSERT INTO archived_observations (identity,candidate_key,payload,reason) VALUES (?,?,?,?)')
+            for (const row of rows) archive.run(row.identity,row.candidate_key,row.payload,row.reason)
+          }
+          if (tables.has('size_rejections')) {
+            const rows = previous.prepare<[], { identity: string; candidate_key: string; timing_mode: string; compatibility: string; source_sha256: string; source_rate: number; payload: string }>(
+              'SELECT identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload FROM size_rejections').all()
+            const insert = db.prepare('INSERT OR IGNORE INTO size_rejections VALUES (?,?,?,?,?,?,?)')
+            for (const row of rows) insert.run(row.identity,row.candidate_key,row.timing_mode,row.compatibility,row.source_sha256,row.source_rate,row.payload)
+          }
+          db.prepare('INSERT INTO imported_observation_profiles VALUES (?)').run(filename)
+        }).immediate()
+      } finally { previous.close() }
+    }
+  }
+  let imported = false
   const withDatabase = async <T>(run: (db: Database.Database) => T): Promise<T> => {
     await mkdir(directory, { recursive: true })
     const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'), { timeout: 1000 })
@@ -215,6 +280,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         db.pragma('user_version = 2')
         return archived
       }).immediate()
+      if (!imported) {
+        await importProfiles(db)
+        imported = true
+      }
       return run(db)
     } finally {
       db.close()
@@ -300,10 +369,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const upsert = (identity: string, observation: OptimStreamObservation) => upsertMany(identity, [observation])
 
   /** Same-source parameters survive metric/version invalidation. Old scores
-   * only rank suggestions; they never become current measurements. Read an
-   * explicitly selected earlier profile without migrating or modifying it. */
-  const readSameSourceWarmStarts = async (sourceSha256: string, maximumVideoRate: number,
-    previousDirectory?: string): Promise<Array<{ candidateKey: string; probeWallMs: number; sameSource: true }>> => {
+   * only rank suggestions; they never become current measurements. */
+  const readSameSourceWarmStarts = async (sourceSha256: string, maximumVideoRate: number): Promise<Array<{ candidateKey: string; probeWallMs: number; sameSource: true }>> => {
     assertIdentity(sourceSha256)
     if (!isFinitePositive(maximumVideoRate)) throw new Error('Invalid current video rate for OptimStream historical warm starts')
     const collect = (db: Database.Database) => {
@@ -320,11 +387,6 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       })
     }
     const rows = await withDatabase(collect)
-    if (previousDirectory && path.resolve(previousDirectory) !== path.resolve(directory)) {
-      if (!path.isAbsolute(previousDirectory)) throw new Error('OPTIMSTREAM_PRIOR_USER_DATA_DIR must be an absolute path')
-      const previous = new Database(path.join(previousDirectory, 'optimstream-observations.sqlite3'), { readonly: true, fileMustExist: true })
-      try { rows.push(...collect(previous)) } finally { previous.close() }
-    }
     const rate = (row: OptimStreamObservation) => row.candidate.outputBytes / row.candidate.sampledDurationSeconds
     const eligible = rows.filter(row => row.candidate.gpuId !== undefined &&
       rate(row) <= Math.min(maximumVideoRate, row.warmSource!.maximumVideoRate))

@@ -106,8 +106,7 @@ async function withPolicy(run, measure = false, localFile = null) {
         config: (await vite.ssrLoadModule('/src/main/config/index.ts')).APP_CONFIG,
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
         toolSource: useBundled ? 'bundled' : 'path', capabilityDiagnostics,
-        observationStore: evidence.createOptimStreamObservationStore(profileDirectory),
-        priorUserDataDirectory: process.env.OPTIMSTREAM_PRIOR_USER_DATA_DIR,
+        observationStore: evidence.createCanonicalOptimStreamObservationStore(profileDirectory),
         optimStreamWarmSource: evidence.optimStreamWarmSource,
         recheckCapabilities: async () => {
           capabilityRechecks++
