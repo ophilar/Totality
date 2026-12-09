@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
-import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, compressionEvidenceWeights, softCompressionSlope } from '@main/services/OptimStreamObjective'
+import { solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
 import type { CandidateEncodingParameters, MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
@@ -13,17 +13,26 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
-  it('extends positive size evidence toward more compression and negative evidence toward less compression', () => {
-    const positiveHigher = compressionEvidenceWeights(.2, true, 0)
-    const positiveLower = compressionEvidenceWeights(-.2, true, 0)
-    const negativeHigher = compressionEvidenceWeights(.2, false, 0)
-    const negativeLower = compressionEvidenceWeights(-.2, false, 0)
-    expect(positiveHigher.directional).toBe(1)
-    expect(positiveLower.directional).toBeLessThan(positiveHigher.directional)
-    expect(negativeLower.directional).toBe(1)
-    expect(negativeHigher.directional).toBeLessThan(negativeLower.directional)
-    expect(positiveHigher.local).toBe(positiveLower.local)
-    expect(compressionEvidenceWeights(.2, true, 1).directional).toBeLessThan(positiveHigher.directional)
+  it('conditions a Gaussian on the magnitude of a censored lower rate bound', () => {
+    const small = lowerBoundGaussianUpdate(0, 1, 0)
+    const large = lowerBoundGaussianUpdate(0, 1, 2)
+    expect(small.mean).toBeCloseTo(Math.sqrt(2 / Math.PI), 5)
+    expect(small.variance).toBeCloseTo(1 - 2 / Math.PI, 5)
+    expect(large.mean).toBeGreaterThan(small.mean)
+    expect(large.mean).toBeGreaterThan(2)
+    expect(large.variance).toBeLessThan(small.variance)
+    expect(large.logLikelihood).toBeLessThan(small.logLikelihood)
+    expect(lowerBoundGaussianUpdate(0, 1, 40).mean).toBeGreaterThan(40)
+  })
+
+  it('ranks tiny constrained improvements in log space instead of underflowing to a tie', () => {
+    expect(logNormalCdf(-40)).toBeLessThan(-800)
+    const small = logBoundedQualityImprovement(.9, .1, .01)
+    const larger = logBoundedQualityImprovement(.9, .2, .01)
+    expect(Number.isFinite(small)).toBe(true)
+    expect(larger).toBeGreaterThan(small)
+    expect(Math.exp(logBoundedQualityImprovement(.9, .9, .1))).toBeCloseTo(.0315627, 5)
+    expect(logBoundedQualityImprovement(1, .9, .1)).toBe(-Infinity)
   })
 
   it('learns positive savings and negative fidelity slopes, with soft rather than hard sign constraints', () => {
