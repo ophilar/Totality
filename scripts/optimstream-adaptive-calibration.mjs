@@ -4,7 +4,7 @@ import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStre
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const positive = value => Number.isFinite(value) && value > 0
-export const ADAPTIVE_CALIBRATION_REVISION = 60
+export const ADAPTIVE_CALIBRATION_REVISION = 61
 export const adaptiveCatalogueDigest = catalogue => digest(catalogue.map(candidateEncodingKey))
 export const adaptiveCalibrationScope = (source, timingMode, samplePositions, sampleDurationSeconds) =>
   digest(['optimstream-adaptive', ADAPTIVE_CALIBRATION_REVISION, source.compatibility, timingMode, samplePositions, sampleDurationSeconds])
