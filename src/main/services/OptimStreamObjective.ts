@@ -1,4 +1,4 @@
-import { normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, binaryDecisionEntropy, gaussianNoveltyUpper, type GaussianInterval } from '@fluxcommon/optimization'
+import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, binaryDecisionEntropy, gaussianNoveltyUpper, type GaussianInterval } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -265,7 +265,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (Number.isFinite(row.probeSecondsPerSampleSecond) && row.probeSecondsPerSampleSecond! > 0)
       g.time.push({ ...x, value: Math.log(row.probeSecondsPerSampleSecond!) })
   }
-  const frontier: ParetoPoint[] = []
+  const frontier: { x: number; y: number }[] = []
   for (const row of measured) {
     const { point, probeMs, rankingP5 } = row
     const g = group(point), x = current(point)
@@ -275,7 +275,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const q = filtered ? rankingP5 : point.vmafP5
     if (q !== undefined && Number.isFinite(q)) {
       g.quality.push({ ...x, value: q / 100 })
-      if (ratio <= 1 && q >= 0 && q <= 100) frontier.push({ quality: q / 100, savings: 1 - ratio })
+      if (ratio <= 1 && q >= 0 && q <= 100) frontier.push({ x: q / 100, y: 1 - ratio })
     }
     if (policy.economics && !filtered && Number.isFinite(point.vmafMean)) g.mean.push({ ...x, value: point.vmafMean / 100 })
     if (policy.economics && Number.isFinite(point.cambiMean) && point.cambiMean >= 0) g.banding.push({ ...x, value: Math.log1p(point.cambiMean) })
@@ -296,7 +296,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
   const forecasts: OptimStreamAdaptiveForecast[] = []
   const economicForecasts: EconomicForecast[] = []
-  const measuredFrontier = paretoEnvelope(frontier)
+  const measuredFrontier = sharedParetoEnvelope(frontier)
   const timed = measured.flatMap(row => Number.isFinite(row.probeMs) && row.probeMs! > 0 ? [row.probeMs! / 1000] : [])
   const meanMeasuredSeconds = timed.length ? timed.reduce((sum, seconds) => sum + seconds, 0) / timed.length : undefined
   const hasIncumbent = measuredFrontier.length > 0
@@ -426,7 +426,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // either axis, even on a flat P5 plateau or a narrow hypervolume sliver.
     // The nominal rectangle guides acquisition; only calibrated bounds certify.
     const corner = optimisticParetoPoint(forecast, 0)
-    const gap = hasIncumbent && corner ? paretoCoverGap(measuredFrontier, corner) : 0
+    const gap = hasIncumbent && corner ? paretoCoverGap(measuredFrontier, { x: corner.quality, y: corner.savings }) : 0
     const probeSeconds = logSeconds === undefined ? meanMeasuredSeconds : seconds
     const logGain = logCostAwareImprovement(hasIncumbent ? gap : 0, logP, logFinish, probeSeconds)
     const discovery = !hasIncumbent
@@ -443,7 +443,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   }
   if (policy.calibration && calibrationEligible && !filtered && hasIncumbent &&
     forecasts.length === forecastPoints.length) {
-    const gap = calibratedAdaptiveParetoGap(measuredFrontier, forecasts, policy.calibration.residual)
+    const gap = calibratedAdaptiveParetoGap(measuredFrontier.map(row => ({ quality: row.x, savings: row.y })), forecasts, policy.calibration.residual)
     if (gap !== undefined) {
       policy.onConvergenceBound?.(gap)
       if (gap <= policy.calibration.toleranceParetoPercent) return undefined
@@ -620,29 +620,6 @@ export function estimatedEconomicSearchStop(measured: readonly MeasuredCandidate
 
 type ParetoPoint = { quality: number; savings: number }
 
-/** Sort and reduce to the upper-right 2D skyline; both objectives are maximized. */
-function paretoEnvelope(points: readonly ParetoPoint[]): ParetoPoint[] {
-  let bestQuality = -Infinity
-  return [...points].sort((a, b) => b.savings - a.savings || b.quality - a.quality)
-    .filter(point => {
-      if (point.quality <= bestQuality) return false
-      bestQuality = point.quality
-      return true
-    })
-}
-
-/** Dominated area in the unit quality/savings square, reference (0,0). */
-function paretoHypervolume(frontier: readonly ParetoPoint[]): number {
-  return frontier.reduce((area, row, i) => area + row.quality *
-    (row.savings - (frontier[i + 1]?.savings ?? 0)), 0)
-}
-
-function paretoCoverGap(frontier: readonly ParetoPoint[], corner: ParetoPoint): number {
-  let gap = Infinity
-  for (const point of frontier) gap = Math.min(gap, Math.max(0, corner.quality - point.quality, corner.savings - point.savings))
-  return gap
-}
-
 function optimisticParetoPoint(row: OptimStreamAdaptiveForecast, residual: number): ParetoPoint | undefined {
   if (row.logRateLower - residual > 0) return undefined
   return { quality: Math.min(1, row.qualityUpper + residual),
@@ -659,21 +636,16 @@ export function calibratedAdaptiveParetoGap(frontier: readonly ParetoPoint[],
   forecasts: readonly OptimStreamAdaptiveForecast[], residual: number): number | undefined {
   if (!frontier.length || !Number.isFinite(residual) || residual < 0 ||
       frontier.some(row => ![row.quality, row.savings].every(value => Number.isFinite(value) && value >= 0 && value <= 1))) return
-  const measured = paretoEnvelope(frontier)
-  const corners: ParetoPoint[] = []
-  let gap = 0
+  const measured = frontier.map(row => ({ x: row.quality, y: row.savings }))
+  const corners: { x: number; y: number }[] = []
   for (const row of forecasts) {
     if (![row.logRateLower, row.logRateUpper, row.qualityUpper].every(Number.isFinite) ||
         row.logRateLower > row.logRateUpper || row.qualityUpper < 0 || row.qualityUpper > 1) return
     const corner = optimisticParetoPoint(row, residual)
-    if (corner) {
-      corners.push(corner)
-      gap = Math.max(gap, paretoCoverGap(measured, corner))
-    }
+    if (corner) corners.push({ x: corner.quality, y: corner.savings })
   }
-  const hypervolumeGap = Math.max(0, paretoHypervolume(paretoEnvelope([...measured, ...corners])) -
-    paretoHypervolume(measured))
-  return 100 * Math.max(gap, hypervolumeGap)
+  const result = normalizedParetoGap(measured, corners)
+  return result === undefined ? undefined : 100 * result.gap
 }
 
 /** Seek improvements to the quality/savings frontier per observed second of search.
