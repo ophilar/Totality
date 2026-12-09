@@ -24,7 +24,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 53
+export const OPTIMIZATION_SEARCH_VERSION = 54
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -798,7 +798,7 @@ export async function nextOptimStreamProbeAsync(
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
       prediction: model?.prediction, ...(reason === 'objective-certified-gap' ? {
         calibratedOptimalityGapUpperBound: calibratedGap,
-        optimalityGapTolerance: options.feasibilityPolicy?.calibration?.toleranceP5,
+        optimalityGapTolerance: options.feasibilityPolicy?.calibration?.toleranceParetoPercent,
       } : {}) })
     return point
   }
@@ -886,7 +886,7 @@ export async function nextOptimStreamProbeAsync(
   }
   // Coverage is an acquisition restriction, not a bypass of the size model.
   // Try a fresh encoder/device/depth lane before refining seeded lanes.
-  const unseeded = options.feasibilityPolicy && !reservedSoftware.length
+  const unseeded = options.feasibilityPolicy && !options.feasibilityPolicy.calibration && !reservedSoftware.length
     ? pending.filter(point => point.gpuId !== undefined && !attemptsByDevice.has(candidateDepthLaneKey(point)) &&
         !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
   let restricted = reservedSoftware.length > 0 || unseeded.length > 0
@@ -906,7 +906,7 @@ export async function nextOptimStreamProbeAsync(
     if (step.done) {
       const model = step.value
       if (!model && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
-        calibratedGap <= feasibilityPolicy.calibration.toleranceP5) return choose('objective-certified-gap')
+        calibratedGap <= feasibilityPolicy.calibration.toleranceParetoPercent) return choose('objective-certified-gap')
       if (!model && restricted) {
         restricted = false
         steps = objective(pending)
@@ -1179,29 +1179,43 @@ export function inBudgetOptimStreamTradeoffs(
   return measuredTradeoffFrontier(timed).sort(measuredCandidateOrder(timed))
 }
 
-/** Report distinct measured Pareto alternatives, never authorization to encode or publish. */
+/** Select one observed candidate per existing profile from shared evidence.
+ * Balanced uses equal weight on normalized P5 and retained-video savings.
+ * Encode effort remains a tie-breaker, not a fourth profile. */
+function measuredProfileWinner(profile: OptimizationQualityProfile, rows: readonly MeasuredCandidate[],
+  cap?: number): MeasuredCandidate | undefined {
+  const order = measuredCandidateOrder(rows)
+  if (profile === 'maximum_savings') return [...rows].sort((a, b) =>
+    measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a, b))[0]
+  if (profile === 'balanced' && cap !== undefined && Number.isFinite(cap) && cap > 0) {
+    const structural = comparableStructuralVmaf(rows)
+    const utility = (row: MeasuredCandidate) => (structural?.get(row)?.worstSceneP5 ?? row.vmafP5) / 100 -
+      measuredBytesPerSecond(row) / cap
+    return [...rows].sort((a, b) => utility(b) - utility(a) || order(a, b))[0]
+  }
+  return [...rows].sort(order)[0]
+}
+
+/** Report three objective roles, merging coincident winners. Diagnostic only. */
 export function inBudgetOptimStreamChoices(candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond?: number) {
-  const frontier = inBudgetOptimStreamTradeoffs(candidates, maximumOutputBytesPerSecond)
-  type Objective = 'highest-quality' | 'smallest-file' | 'fastest-encode' | 'tradeoff'
+  const eligible = inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
+  type Objective = 'highest-quality' | 'smallest-file' | 'balanced'
   const choices: Array<{ objectives: Objective[]; candidate: ReturnType<typeof qualityChoiceCandidate>; qualification: 'diagnostic-only' }> = []
-  const add = (objective: Objective, row?: MeasuredCandidate) => {
+  const add = (objective: Objective, profile: OptimizationQualityProfile) => {
+    const row = measuredProfileWinner(profile, eligible, maximumOutputBytesPerSecond)
     if (!row) return
     const existing = choices.find(choice => candidateEncodingKey(choice.candidate) === candidateEncodingKey(row))
     if (existing) existing.objectives.push(objective)
     else choices.push({ objectives: [objective], candidate: qualityChoiceCandidate(row), qualification: 'diagnostic-only' })
   }
-  add('highest-quality', frontier[0])
-  add('smallest-file', [...frontier].sort((a, b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b))[0])
-  add('fastest-encode', [...frontier].sort((a, b) => measuredEncodeMillisecondsPerSecond(a)! - measuredEncodeMillisecondsPerSecond(b)!)[0])
-  for (const row of frontier) {
-    if (choices.length >= 3) break
-    if (!choices.some(choice => candidateEncodingKey(choice.candidate) === candidateEncodingKey(row))) add('tradeoff', row)
-  }
+  add('highest-quality', 'transparent')
+  add('smallest-file', 'maximum_savings')
+  add('balanced', 'balanced')
   return choices
 }
 
 export function selectMeasuredCandidate(
-  _profile: OptimizationQualityProfile,
+  profile: OptimizationQualityProfile,
   candidates: MeasuredCandidate[],
   maximumOutputBytesPerSecond?: number,
 ): MeasuredCandidate {
@@ -1220,7 +1234,8 @@ export function selectMeasuredCandidate(
   }
   const eligible = comparable.filter(candidate =>
     maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond)
-  const selected = rankedMeasuredFrontier(eligible)[0]
+  const selected = measuredProfileWinner(maximumOutputBytesPerSecond === undefined ? 'transparent' : profile,
+    eligible, maximumOutputBytesPerSecond)
   if (!selected) {
     throw new MeasuredQualityError(
       `No complete, calibrated measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`,

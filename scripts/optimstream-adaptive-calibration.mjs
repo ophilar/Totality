@@ -4,7 +4,7 @@ import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStre
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const positive = value => Number.isFinite(value) && value > 0
-export const ADAPTIVE_CALIBRATION_REVISION = 52
+export const ADAPTIVE_CALIBRATION_REVISION = 54
 export const adaptiveCatalogueDigest = catalogue => digest(catalogue.map(candidateEncodingKey))
 export const adaptiveCalibrationScope = (source, timingMode, samplePositions, sampleDurationSeconds) =>
   digest(['optimstream-adaptive', ADAPTIVE_CALIBRATION_REVISION, source.compatibility, timingMode, samplePositions, sampleDurationSeconds])
@@ -20,7 +20,7 @@ export function prepareAdaptiveCalibration(receipt, { scope, catalogue, sourceSh
   if (!receipt || receipt.revision !== ADAPTIVE_CALIBRATION_REVISION || receipt.scope !== scope ||
       receipt.catalogueDigest !== adaptiveCatalogueDigest(catalogue) ||
       !validHash(sourceSha256) || !positive(cap) || !positive(receipt.alpha) || receipt.alpha >= 1 ||
-      !Number.isFinite(receipt.toleranceP5) || receipt.toleranceP5 < 0 || receipt.toleranceP5 > 100 ||
+      !Number.isFinite(receipt.toleranceParetoPercent) || receipt.toleranceParetoPercent < 0 || receipt.toleranceParetoPercent > 100 ||
       !Array.isArray(receipt.training) || !receipt.training.length || receipt.training.length > 512 ||
       !Array.isArray(receipt.scores)) throw new Error('Adaptive calibration receipt does not match this search contract')
   const keys = new Set(catalogue.map(candidateEncodingKey))
@@ -49,7 +49,7 @@ export function prepareAdaptiveCalibration(receipt, { scope, catalogue, sourceSh
   if (rank !== receipt.rank || !Number.isFinite(residual) || residual !== receipt.residual)
     throw new Error('Insufficient or inconsistent adaptive calibration envelope')
   return { history: trainingHistory(receipt.training, cap),
-    calibration: { residual, toleranceP5: receipt.toleranceP5 } }
+    calibration: { residual, toleranceParetoPercent: receipt.toleranceParetoPercent } }
 }
 
 function qualificationEvidence(capture) {
@@ -91,13 +91,13 @@ function qualificationEvidence(capture) {
 
 // The replay entry point supplies the shared solver. Receipt validation stays
 // dependency-free so ordinary CLI startup does not import native TypeScript.
-export function calibrateAdaptiveForecastBound(captures, { trainingTitles, alpha, toleranceP5, historyLimit },
+export function calibrateAdaptiveForecastBound(captures, { trainingTitles, alpha, toleranceParetoPercent, historyLimit },
   { solveOptimStreamProbe, createOptimStreamPosteriorCache }) {
   if (!Array.isArray(trainingTitles) || new Set(trainingTitles).size !== trainingTitles.length ||
       trainingTitles.length < 2 || !positive(alpha) || alpha >= 1 ||
-      !Number.isFinite(toleranceP5) || toleranceP5 < 0 || toleranceP5 > 100 ||
+      !Number.isFinite(toleranceParetoPercent) || toleranceParetoPercent < 0 || toleranceParetoPercent > 100 ||
       !Number.isSafeInteger(historyLimit) || historyLimit < trainingTitles.length || historyLimit > 512)
-    throw new Error('Specify fixed trainingTitles, alpha, toleranceP5 and historyLimit (at most 512)')
+    throw new Error('Specify fixed trainingTitles, alpha, toleranceParetoPercent and historyLimit (at most 512)')
   const rows = captures.map(qualificationEvidence)
   const first = rows[0], titleSet = new Set(rows.map(row => row.title)), sources = new Set(rows.map(row => row.sourceSha256))
   if (!first || titleSet.size !== rows.length || sources.size !== rows.length ||
@@ -152,6 +152,6 @@ export function calibrateAdaptiveForecastBound(captures, { trainingTitles, alpha
   const rank = Math.ceil((scores.length + 1) * (1 - alpha))
   const residual = scores.map(row => row.residual).sort((a,b) => a-b)[rank - 1] ?? null
   return { revision: ADAPTIVE_CALIBRATION_REVISION, scope: first.scope, catalogueDigest: first.catalogueDigest,
-    training, scores, alpha, rank, residual, toleranceP5,
+    training, scores, alpha, rank, residual, toleranceParetoPercent,
     status: residual === null ? 'insufficient-independent-titles' : 'finite-adaptive-envelope' }
 }
