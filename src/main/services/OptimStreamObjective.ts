@@ -34,17 +34,39 @@ function dot(a: number[], b: number[]): number {
   return a.reduce((sum, x, i) => sum + x * b[i], 0)
 }
 
-function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSeconds: number[]) {
-  // Equal scale after domain normalization; categorical comparisons use equality only.
+type PosteriorFactor = { coordinates: Coordinate[]; lower: number[][] }
+
+export function createOptimStreamPosteriorCache() {
+  return {
+    full: { coordinates: [], lower: [] } as PosteriorFactor,
+    quality: { coordinates: [], lower: [] } as PosteriorFactor,
+  }
+}
+
+export type OptimStreamPosteriorCache = ReturnType<typeof createOptimStreamPosteriorCache>
+
+function* fitPosterior(x: Coordinate[], observations: number[][], logProbeSeconds: number[], factor: PosteriorFactor) {
+  // The kernel depends only on coordinates. Reuse the unchanged prefix of
+  // its Cholesky factor; changed normalization or reordered evidence invalidates
+  // the affected suffix. A single appended observation costs O(n²), not O(n³).
   const kernel = (a: Coordinate, b: Coordinate) => Math.exp(-squaredDistance(a, b) / 2)
-  const l = x.map(() => x.map(() => 0))
-  for (let i = 0; i < x.length; i++) {
+  let prefix = 0
+  while (prefix < x.length && prefix < factor.coordinates.length &&
+    squaredDistance(x[prefix], factor.coordinates[prefix]) === 0) prefix++
+  factor.coordinates.length = prefix
+  const l = factor.lower
+  l.length = prefix
+  for (let i = prefix; i < x.length; i++) {
+    const row: number[] = []
     for (let j = 0; j <= i; j++) {
       let v = kernel(x[i], x[j])
-      for (let k = 0; k < j; k++) v -= l[i][k] * l[j][k]
-      l[i][j] = i === j ? Math.sqrt(v + 1e-6) : v / l[j][j]
+      for (let k = 0; k < j; k++) v -= row[k] * (i === j ? row[k] : l[j][k])
+      row[j] = i === j ? Math.sqrt(v + 1e-6) : v / l[j][j]
       yield
     }
+    // Only complete rows enter the cache, including after cancellation.
+    l.push(row)
+    factor.coordinates.push(x[i])
   }
   function whiten(y: number[]): number[] {
     const w: number[] = []
@@ -115,6 +137,7 @@ export function* optimStreamObjectiveSteps(
   byteRateCap?: number,
   budget?: OptimStreamTimeBudget,
   firstProbe = attempted.length === 0,
+  posteriorCache = createOptimStreamPosteriorCache(),
 ): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction } | undefined> {
   if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
   // Cached evidence may inform scoring, not waive the first live hardware probe.
@@ -177,9 +200,9 @@ export function* optimStreamObjectiveSteps(
   // Size and time retain all compatible measurements even if an oversized row
   // lacks a comparable structural quality score.
   const predict = yield* fitPosterior(trainingCoordinates, jointQuality ? [quality, savings] : [savings],
-    timed.map(row => Math.log(row.probeMs! / 1000)))
+    timed.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.full)
   const predictQuality = jointQuality ? undefined : yield* fitPosterior(qualityRows.map(row => coordinate(row.point)),
-    [quality], qualityRows.map(row => Math.log(row.probeMs! / 1000)))
+    [quality], qualityRows.map(row => Math.log(row.probeMs! / 1000)), posteriorCache.quality)
   // Cached measurements without comparable timing still establish quality
   // incumbents; timing affects training, not the measured improvement target.
   const incumbent = measured.reduce((best, { point, rankingP5 }) => {

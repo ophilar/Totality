@@ -1,4 +1,5 @@
 import { activeOptimStreamSearchCatalogue, candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
+import { createOptimStreamPosteriorCache } from './OptimStreamObjective'
 import { runMeasuredSearchRounds } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
 import { optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
@@ -88,6 +89,7 @@ export interface OptimizationEngineRun {
 /** One adaptive proposal and dispatch-budget authority for live optimization. */
 export function createOptimizationEngine(deadline: number, solverKind: OptimizationSolverKind = 'current-adaptive') {
   const solver = createOptimizationSolver(solverKind)
+  const posteriorCache = createOptimStreamPosteriorCache()
   let noProbeFits = false
   let dispatchEstimateMs: number | undefined
   const dispatchDeferred = new Set<string>()
@@ -113,6 +115,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
         probeOptions: {
           ...context.probeOptions,
           candidateKeys,
+          posteriorCache,
           timeBudget: Number.isFinite(deadline) || budget ? {
             ...budget, remainingMs: Math.max(0, Math.min(remainingMs, budget?.remainingMs ?? Infinity)),
           } : undefined,
