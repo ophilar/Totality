@@ -5,7 +5,7 @@ import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
-import { planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
+import { EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
@@ -60,6 +60,17 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('keeps the metric contract 
 }, 60_000)
 
 describe('replaceable tuning-window plans', () => {
+  it('places equal-budget windows with equal gaps, including at the source boundaries', async () => {
+    const request = { inputPath: 'source.mkv', durationMs: 10000, positions: [0.25, 0.75], windowSeconds: 2 }
+    const planner = new EqualGapTuningWindowPlanner()
+    const windows = await planTuningWindows(request, planner)
+    expect(windows).toEqual([{ startSeconds: 2, durationSeconds: 2 }, { startSeconds: 6, durationSeconds: 2 }])
+    const short = await planTuningWindows({ ...request, durationMs: 3000 }, planner)
+    expect(short).toEqual([{ startSeconds: 0, durationSeconds: 1.5 }, { startSeconds: 1.5, durationSeconds: 1.5 }])
+    const single = await planTuningWindows({ ...request, positions: [0.1] }, planner)
+    expect(single).toEqual([{ startSeconds: 4, durationSeconds: 2 }])
+  })
+
   const request = { inputPath: 'source.mkv', durationMs: 10000, positions: [0.25, 0.75], windowSeconds: 2 }
 
   it('preserves the standard sample windows and freezes the selected plan', async () => {
