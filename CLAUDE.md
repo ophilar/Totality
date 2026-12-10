@@ -257,6 +257,7 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 - The existing `OptimizationEngine` owns assembly of stopping evidence for desktop, live CLI and seeded engine replay. Callers retain their deadline and evidence-coverage policies; chronological trace-only replay uses the same stopping decision function directly. Search order and cache formats remain unchanged.
 - `createIndependentFinalistPanel.qualify` owns the common panel-first selection and ranked-audit fallback. Incomplete diagnostic panels remain authoritative; the shared per-coordinate measurement cache is reused. Desktop and CLI retain their existing no-audit reporting, publication checks and deadline contracts.
 - `finalizeVideoTranscodeArgs` in `TargetTranscodePlan.ts` owns container finalization for NVIDIA, Intel, AMD and software video builders. Encoder-specific settings, stream mapping, HDR metadata and remux-specific restrictions retain their existing authorities. Argument ordering is preserved.
+- Windows encoder discovery enumerates FFmpeg DirectX adapters once; each returned device retains its observed adapter index and vendor/device identity. Linux PCI/DRM/NVENC mapping and per-encoder live verification remain independent checks. Snapshot fingerprints and device IDs retain their existing schema.
 - Current product acceptance remains open for real local-library/NAS disconnects and representative hardware transcodes. Passing unit tests does not establish runtime acceptance.
 
 ### Quality Analysis System

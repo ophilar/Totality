@@ -89,32 +89,7 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
     if (!gpus.length) return gpus
     const ffmpegPath = this.environment.getFFmpegPath()
     if (!ffmpegPath) return gpus
-    if (process.platform === 'win32') {
-      const adapterResults: Array<{ adapterIndex: number; name: string } | { adapterIndex: number; error: string }> = []
-      for (const adapterIndex of gpus.keys()) {
-        const result = await this.runCapabilityProcess(ffmpegPath, [
-          '-hide_banner', '-loglevel', 'info',
-          '-init_hw_device', `d3d11va=adapter:${adapterIndex}`,
-          '-f', 'lavfi', '-i', 'color=c=black:s=16x16:d=0.04',
-          '-frames:v', '1', '-f', 'null', '-',
-        ])
-        const match = result.code === 0 && result.output.match(/Using device [0-9a-f]{4}:[0-9a-f]{4} \((.+)\)\./i)
-        adapterResults.push(match ? { adapterIndex, name: match[1].trim() } : { adapterIndex, error: result.output || `Adapter probe exited with code ${result.code}` })
-      }
-      const validMatches = adapterResults.filter((result): result is { adapterIndex: number; name: string } => 'name' in result)
-      const failures = adapterResults.filter((result): result is { adapterIndex: number; error: string } => 'error' in result)
-      for (const failure of failures) this.environment.log?.('warn', '[TranscodingService]', `DirectX adapter ${failure.adapterIndex} could not be enumerated: ${failure.error}`)
-      return gpus.map(gpu => {
-        const osMatches = gpus.filter(candidate => candidate.name.localeCompare(gpu.name, undefined, { sensitivity: 'accent' }) === 0)
-        const ffmpegMatches = validMatches.filter(match => match.name.localeCompare(gpu.name, undefined, { sensitivity: 'accent' }) === 0)
-        if (osMatches.length !== 1 || ffmpegMatches.length !== 1) {
-          this.environment.log?.('warn', '[TranscodingService]', `Physical GPU selector unresolved for ${gpu.name}: OS matches=${osMatches.length}, FFmpeg adapter matches=${ffmpegMatches.length}`)
-          return gpu
-        }
-        this.environment.log?.('info', '[TranscodingService]', `Mapped ${gpu.name} to FFmpeg DirectX adapter ${ffmpegMatches[0].adapterIndex}`)
-        return { ...gpu, encoderDeviceSelector: { kind: 'directx', index: ffmpegMatches[0].adapterIndex } }
-      })
-    }
+    // Windows discovery already enumerates and pins the FFmpeg DirectX adapters.
     if (process.platform === 'linux') return this.resolveLinuxEncoderDevices(gpus, ffmpegPath)
     return gpus
   }
