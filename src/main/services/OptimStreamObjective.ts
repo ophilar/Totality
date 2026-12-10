@@ -1,7 +1,7 @@
 import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
-import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
 export function solveOptimStreamProbe(...args: Parameters<typeof optimStreamObjectiveSteps>) {
   const steps = optimStreamObjectiveSteps(...args)
@@ -282,12 +282,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache,
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
   calibrationEligible: boolean): Generator<void, HierarchicalPrediction | undefined> {
-  const lane = (point: CandidateEncodingParameters) => JSON.stringify([point.encoder, point.gpuId])
   const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[] }>()
-  const group = (point: CandidateEncodingParameters) => {
-    const key = lane(point)
-    const result = groups.get(key) ?? { rate: [], quality: [], mean: [], banding: [], time: [] }
-    groups.set(key, result)
+  const group = (key: string) => {
+    let result = groups.get(key)
+    if (!result) {
+      result = { rate: [], quality: [], mean: [], banding: [], time: [] }
+      groups.set(key, result)
+    }
     return result
   }
   const current = (point: CandidateEncodingParameters): SourceCoordinate =>
@@ -296,7 +297,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const sampleSeconds = measured.length ? measured.reduce((sum, row) => sum + row.point.sampledDurationSeconds, 0) / measured.length : undefined
   // Historical rows are never current-file observations or incumbents.
   for (const row of history) {
-    const g = group(row.point)
+    const g = group(candidateDeviceKey(row.point))
     const x = { coordinate: coordinate(row.point), source: row.sourceSha256, logCapRatio: Math.log(row.sourceRateRatio) }
     g.rate.push({ ...x, value: Math.log(row.rateRatio), censored: row.censored })
     if (row.censored) continue
@@ -309,7 +310,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const frontier: { x: number; y: number }[] = []
   for (const row of measured) {
     const { point, probeMs, rankingP5 } = row
-    const g = group(point), x = current(point)
+    const g = group(candidateDeviceKey(point)), x = current(point)
     const ratio = point.outputBytes / point.sampledDurationSeconds / cap
     if (!(ratio > 0 && Number.isFinite(ratio))) continue
     g.rate.push({ ...x, value: Math.log(ratio) })
@@ -325,7 +326,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   }
   for (const row of bounds) {
     const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
-    if (Number.isFinite(ratio) && ratio > 1) group(row).rate.push({ ...current(row), value: Math.log(ratio), censored: true })
+    if (Number.isFinite(ratio) && ratio > 1) group(candidateDeviceKey(row)).rate.push({ ...current(row), value: Math.log(ratio), censored: true })
   }
   type Fit = { rate: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
     quality?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
@@ -416,11 +417,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let qualityBlockingBounds: OptimStreamEconomicAssessment['qualityBlockingBounds']
   for (const candidate of forecastPoints) {
     yield
-    const key = lane(candidate), g = group(candidate), encodingKey = candidateEncodingKey(candidate)
+    const key = candidateDeviceKey(candidate), encodingKey = candidateEncodingKey(candidate)
     const x = current(candidate)
-    const priors = priorsFor(key)
     let cached = laneCache.get(key)
     if (!cached) {
+      const g = group(key), priors = priorsFor(key)
       // Only model inputs participate in the signature. Measurement
       // diagnostics, output fingerprints and unrelated channels cannot
       // change this channel's fitted posterior.
