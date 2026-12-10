@@ -410,6 +410,32 @@ test('standalone help does not require a switch to explore encoder controls', ()
   assert.match(result.stdout, /--assess-output/)
 })
 
+test('experiment manifests reject unknown components, unbounded search and output publication', () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-experiment-'))
+  const input = path.join(temp, 'input.mkv'), manifest = path.join(temp, 'experiment.json')
+  try {
+    writeFileSync(manifest, JSON.stringify({ sampling: 'equal-gap', unexpected: true }))
+    const malformed = runStandalone(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10'])
+    assert.equal(malformed.status, 1)
+    assert.match(malformed.stderr, /unexpected/)
+    writeFileSync(manifest, JSON.stringify({ sampling: 'equal-gap' }))
+    const unbounded = runStandalone(['--measure-file', input, '--experiment', manifest])
+    assert.equal(unbounded.status, 1)
+    assert.match(unbounded.stderr, /requires bounded measurement-only search/)
+    const publish = runStandalone(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10',
+      '--encode-to', path.join(temp, 'output.mkv')])
+    assert.equal(publish.status, 1)
+    assert.match(publish.stderr, /requires bounded measurement-only search/)
+    assert.equal(existsSync(path.join(temp, 'output.mkv')), false)
+    writeFileSync(manifest, JSON.stringify({ sampling: 'native', solverKind: 'lexicographic' }))
+    const conflict = runStandalone(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10', '--solver', 'current-adaptive'])
+    assert.equal(conflict.status, 1)
+    assert.match(conflict.stderr, /Select the solver in the manifest or --solver, not both/)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
 test('standalone rejects an unexpected source digest before media probing', () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-source-guard-'))
   const input = path.join(temp, 'input.mkv')
