@@ -1,6 +1,7 @@
 // Read-only APFS generation evidence. A diagnostic, not a hash authority.
 #include <sys/attr.h>
 #include <sys/mount.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -38,9 +39,27 @@ static int probe(int fd) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2 || argv[1][0] != '/') return 2;
-    int fd = open(argv[1], O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    int observed = fd >= 0 && probe(fd);
+    // The parent passes its exact open file as descriptor 3. No second
+    // pathname lookup can substitute a different file in this mode.
+    int inherited = argc == 2 && strcmp(argv[1], "--inherited-fd") == 0;
+    int mapped = argc == 3 && strcmp(argv[1], "--mapped-readonly") == 0;
+    if (!inherited && ((!mapped && argc != 2) || argv[mapped ? 2 : 1][0] != '/')) return 2;
+    int fd = inherited ? 3 : open(argv[mapped ? 2 : 1], O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int observed = 0;
+    if (fd >= 0 && mapped) {
+        struct stat info;
+        if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0) {
+            void *address = mmap(NULL, 1, PROT_READ, MAP_SHARED, fd, 0);
+            if (address != MAP_FAILED) {
+                volatile unsigned char value = *(const unsigned char *)address;
+                (void)value;
+                observed = probe(fd);
+                munmap(address, 1);
+            }
+        }
+    } else if (fd >= 0) {
+        observed = probe(fd);
+    }
     if (fd >= 0) close(fd);
     if (!observed) puts("{\"status\":\"unavailable\"}");
     return 0;

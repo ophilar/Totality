@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { open, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -80,13 +80,51 @@ async function measureVerity(handle, executable, signal) {
   return undefined
 }
 
+/** macOS diagnostic evidence from the same open descriptor. The probe is a
+ * trusted, direct native helper, not a general command executor. */
+async function measureApfs(handle, executable, signal) {
+  if (process.platform !== 'darwin' || !executable) return undefined
+  if (!path.isAbsolute(executable)) throw new Error('APFS evidence executable must be an absolute trusted path')
+  signal?.throwIfAborted()
+  const started = performance.now()
+  const raw = await new Promise((resolve, reject) => {
+    const child = spawn(executable, ['--inherited-fd'], {
+      stdio: ['ignore', 'pipe', 'ignore', handle.fd],
+      signal, timeout: 5000, killSignal: 'SIGKILL',
+    })
+    const output = []
+    let bytes = 0
+    let failure = false
+    child.stdout.on('data', chunk => {
+      bytes += chunk.length
+      if (bytes > 4096) { failure = true; child.kill('SIGKILL') }
+      else output.push(chunk)
+    })
+    child.on('error', () => { failure = true })
+    child.once('close', code => {
+      if (signal?.aborted) reject(signal.reason)
+      else resolve(!failure && code === 0 ? Buffer.concat(output).toString('utf8') : undefined)
+    })
+  })
+  const unavailable = { kind: 'apfs', status: 'unavailable', wallMs: performance.now() - started }
+  if (!raw) return unavailable
+  let parsed
+  try { parsed = JSON.parse(raw) } catch { return unavailable }
+  const e = parsed?.evidence
+  if (parsed?.status !== 'observed' || !e ||
+      !['device', 'inode', 'bytes', 'birthSeconds', 'birthNanoseconds'].every(key => typeof e[key] === 'string' && /^\d+$/.test(e[key])) ||
+      !Number.isSafeInteger(e.generation) || e.generation <= 0 || e.generation > 0xffffffff) return unavailable
+  return { kind: 'apfs', status: 'observed', evidence: e, wallMs: performance.now() - started }
+}
+
 /** Authoritative SHA-256, with optional explicitly trusted local fs-verity
  * receipt reuse. A receipt is derived only from a full read of a protected
  * file. It is not an externally supplied checksum or a cache key itself.
  * The caller owns persistence and trust of its own prior receipts. */
-export async function hashFileIdentity(filePath, { expected, signal, fsverityExecutable, priorReceipt } = {}) {
+export async function hashFileIdentity(filePath, { expected, signal, fsverityExecutable, priorReceipt, apfsEvidenceExecutable } = {}) {
   return withStableFile(filePath, expected, signal, async (handle, before) => {
     const bytes = String(before.size)
+    const apfsBefore = await measureApfs(handle, apfsEvidenceExecutable, signal)
     const verityDigest = await measureVerity(handle, fsverityExecutable, signal)
     const validReceipt = verityDigest !== undefined && priorReceipt?.kind === 'linux-fs-verity-v1' &&
       priorReceipt.verityDigest === verityDigest && priorReceipt.bytes === bytes && sha256Pattern.test(priorReceipt.sha256)
@@ -95,7 +133,17 @@ export async function hashFileIdentity(filePath, { expected, signal, fsverityExe
     const proof = verityDigest && verityDigest === await measureVerity(handle, fsverityExecutable, signal)
     if (validReceipt && !proof) throw new Error('Native file evidence changed during digest reuse')
     const receipt = proof ? { kind: 'linux-fs-verity-v1', verityDigest, bytes, sha256 } : undefined
-    return { sha256, bytes, method: validReceipt ? 'verified-reuse' : 'full-sha256', ...(receipt ? { receipt } : {}) }
+    const apfsAfter = await measureApfs(handle, apfsEvidenceExecutable, signal)
+    let nativeEvidence
+    if (apfsBefore && apfsAfter) {
+      const sameDescriptorGeneration = apfsBefore.status === 'observed' && apfsAfter.status === 'observed' &&
+        apfsBefore.evidence.bytes === bytes && JSON.stringify(apfsBefore.evidence) === JSON.stringify(apfsAfter.evidence)
+      if (apfsBefore.status === 'observed' && apfsAfter.status === 'observed' && !sameDescriptorGeneration)
+        throw new Error('Source changed during content hashing')
+      nativeEvidence = { before: apfsBefore, after: apfsAfter, sameDescriptorGeneration }
+    }
+    return { sha256, bytes, method: validReceipt ? 'verified-reuse' : 'full-sha256',
+      ...(receipt ? { receipt } : {}), ...(nativeEvidence ? { nativeEvidence } : {}) }
   })
 }
 

@@ -116,8 +116,15 @@ test('APFS generation evidence is read-only and rejects unsupported or invalid c
     await writeFile(file, 'abcdefgh')
     const before = await probe()
     assert.ok(['observed', 'unavailable'].includes(before.status))
-    const first = await sha256File(file)
+    const exact = await hashFileIdentity(file, { apfsEvidenceExecutable: executable })
+    const first = exact.sha256
+    assert.equal(exact.method, 'full-sha256')
+    assert.ok(exact.nativeEvidence)
     if (before.status === 'observed') {
+      assert.equal(exact.nativeEvidence.sameDescriptorGeneration, true)
+      assert.deepEqual(exact.nativeEvidence.before.evidence, before.evidence)
+      const mapped = JSON.parse((await execute(executable, ['--mapped-readonly', file], { timeout: 5000 })).stdout)
+      assert.equal(mapped.status, 'unavailable')
       assert.equal(before.evidence.bytes, '8')
       assert.ok(Number.isSafeInteger(before.evidence.generation) && before.evidence.generation > 0)
       const unchanged = await probe()
