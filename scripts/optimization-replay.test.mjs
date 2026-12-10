@@ -103,6 +103,8 @@ test('seeded replay uses the full domain and reports the first missing observati
   const options = { initialFantasyCount: 16, maxFantasyCount: 64, absoluteTolerance: .001 }
   const refined = await replayOptimStreamSeed([start, seed], options)
   assert.deepEqual(refined.lookaheadRefinement, options)
+  const strict = await replaySeededSearch(policy, engine, events, { ...options, requireCoverage: true })
+  assert.deepEqual(strict.lookaheadRefinement, { ...options, requireCoverage: true })
   assert.equal(refined.replayStop, 'missing-recorded-outcome')
   await assert.rejects(replayOptimStreamSeed([start, seed], { ...options, maxFantasyCount: 80 }), /Invalid explicit lookahead/)
   const complete = await replayOptimStreamSeed([start, seed, { event: 'probe-result', phase: 'tuning',

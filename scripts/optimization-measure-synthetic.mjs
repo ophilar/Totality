@@ -223,7 +223,8 @@ export async function replaySeededSearch(policy, engineModule, events, lookahead
   if (lookaheadRefinement !== undefined) {
     const keys = ['initialFantasyCount', 'maxFantasyCount', 'absoluteTolerance']
     if (!lookaheadRefinement || typeof lookaheadRefinement !== 'object' ||
-        Object.keys(lookaheadRefinement).length !== keys.length ||
+        Object.keys(lookaheadRefinement).some(key => !keys.includes(key) && key !== 'requireCoverage') ||
+        (Object.hasOwn(lookaheadRefinement, 'requireCoverage') && typeof lookaheadRefinement.requireCoverage !== 'boolean') ||
         keys.some(key => !Object.hasOwn(lookaheadRefinement, key)) ||
         !Number.isSafeInteger(lookaheadRefinement.initialFantasyCount) ||
         lookaheadRefinement.initialFantasyCount < 2 || lookaheadRefinement.initialFantasyCount % 2 ||
