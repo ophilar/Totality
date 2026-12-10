@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { createOptimizationSolver } from '@main/services/OptimizationSolver'
-import { candidateEncodingKey, type MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
+import { createOptimizationSolver, optimizationSolverKinds } from '@main/services/OptimizationSolver'
+import { candidateEncodingKey, selectMeasuredCandidate, type MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
 
 const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
 const observation = (quality: number, outputBytes: number): MeasuredCandidate => ({
@@ -43,4 +43,25 @@ describe('experimental size boundary solvers', () => {
     })
     expect(point).toEqual(only)
   })
+})
+
+
+describe('shared measured solver contract', () => {
+  it.each(optimizationSolverKinds)('%s applies the common final selection contract', kind => {
+    const state = context([observation(30, 90), observation(20, 110), observation(27, 95)])
+    expect(createOptimizationSolver(kind).selectFinal(state)).toEqual(
+      selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
+  })
+
+  it.each(['lexicographic', 'hierarchical-family', 'constrained-pareto', 'size-bracket-linear', 'size-bracket-quadratic'] as const)(
+    '%s respects the candidate subset and attempted coordinates', async kind => {
+      const state = context([observation(30, 90), observation(20, 110)])
+      const only = catalogue[5]
+      const restricted = { ...state, probeOptions: {
+        candidateKeys: new Set([candidateEncodingKey(only), candidateEncodingKey(state.measurements[0])]),
+      } }
+      const point = await createOptimizationSolver(kind).nextProbe(undefined, restricted)
+      // A strategy may abstain; any proposal must be an unattempted member of the subset.
+      if (point) expect(point).toEqual(only)
+    })
 })

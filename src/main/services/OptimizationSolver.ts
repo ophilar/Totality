@@ -32,14 +32,34 @@ export interface OptimizationSolver {
   selectFinal(context: OptimizationSolverContext): MeasuredCandidate
 }
 
-export class LexicographicOptimizationSolver implements OptimizationSolver {
+/** Catalogue membership and attempted-coordinate filtering shared by proposal strategies.
+ * Strategy-specific budgets, unsupported evidence and measurement filters remain local. */
+function isPendingCoordinate(key: string, context: OptimizationSolverContext): boolean {
+  const allowed = context.probeOptions?.candidateKeys
+  return !context.attempted.has(key) && (!allowed || allowed.has(key))
+}
+
+function pendingCoordinates(context: OptimizationSolverContext): CandidateEncodingParameters[] {
+  return context.catalogue.filter(point => isPendingCoordinate(candidateEncodingKey(point), context))
+}
+
+/** All strategies select final outcomes under the same measured-quality contract. */
+abstract class MeasuredOptimizationSolver implements OptimizationSolver {
+  abstract readonly kind: OptimizationSolverKind
+  abstract nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext): Promise<CandidateEncodingParameters | undefined>
+
+  selectFinal(context: OptimizationSolverContext) {
+    return selectMeasuredCandidate(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
+  }
+}
+
+export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver {
   readonly kind = 'lexicographic' as const
 
   async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     signal?.throwIfAborted()
     const options = context.probeOptions
-    const pending = context.catalogue.filter(point => !context.attempted.has(candidateEncodingKey(point)) &&
-      (!options?.candidateKeys || options.candidateKeys.has(candidateEncodingKey(point))))
+    const pending = pendingCoordinates(context)
     const budget = options?.timeBudget
     const allowed = pending.filter(point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity) > 0)
     const gpuFirst = (options?.firstProbe ?? context.attempted.size === 0) && pending.some(point => point.gpuId !== undefined)
@@ -62,13 +82,9 @@ export class LexicographicOptimizationSolver implements OptimizationSolver {
       expectedProbeMs: warm ? warm.expectedProbeMs : undefined })
     return point
   }
-
-  selectFinal(context: OptimizationSolverContext) {
-    return selectMeasuredCandidate(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
-  }
 }
 
-export class CurrentAdaptiveOptimizationSolver implements OptimizationSolver {
+export class CurrentAdaptiveOptimizationSolver extends MeasuredOptimizationSolver {
   readonly kind = 'current-adaptive' as const
 
   nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
@@ -76,13 +92,9 @@ export class CurrentAdaptiveOptimizationSolver implements OptimizationSolver {
       ...context.probeOptions, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
     })
   }
-
-  selectFinal(context: OptimizationSolverContext) {
-    return selectMeasuredCandidate(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
-  }
 }
 
-export class ConstrainedParetoOptimizationSolver implements OptimizationSolver {
+export class ConstrainedParetoOptimizationSolver extends MeasuredOptimizationSolver {
   readonly kind = 'constrained-pareto' as const
 
   async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
@@ -99,7 +111,7 @@ export class ConstrainedParetoOptimizationSolver implements OptimizationSolver {
     const remaining = new Set<string>()
     for (const candidate of context.catalogue) {
       const key = candidateEncodingKey(candidate)
-      if (context.attempted.has(key) || options.candidateKeys && !options.candidateKeys.has(key)) continue
+      if (!isPendingCoordinate(key, context)) continue
       const group = candidate.gpuId !== undefined || frontierFamilies.has(candidateFamilyKey(candidate)) ? preferred : remaining
       group.add(key)
     }
@@ -116,20 +128,15 @@ export class ConstrainedParetoOptimizationSolver implements OptimizationSolver {
       timeBudget: budget && { ...budget, remainingMs: Math.max(0, budget.remainingMs - (performance.now() - startedAt)) },
     })
   }
-
-  selectFinal(context: OptimizationSolverContext) {
-    return selectMeasuredCandidate(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
-  }
 }
 
 /** Selects an encoder/GPU/preset arm before optimizing coordinates within it. */
-export class HierarchicalFamilyOptimizationSolver implements OptimizationSolver {
+export class HierarchicalFamilyOptimizationSolver extends MeasuredOptimizationSolver {
   readonly kind = 'hierarchical-family' as const
 
   async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     signal?.throwIfAborted()
-    const pending = context.catalogue.filter(candidate => !context.attempted.has(candidateEncodingKey(candidate)) &&
-      (!context.probeOptions?.candidateKeys || context.probeOptions.candidateKeys.has(candidateEncodingKey(candidate))))
+    const pending = pendingCoordinates(context)
     const hardwareFirst = (context.probeOptions?.firstProbe ?? context.attempted.size === 0) &&
       pending.some(candidate => candidate.gpuId !== undefined)
     const groups = new Map<string, Set<string>>()
@@ -167,20 +174,17 @@ export class HierarchicalFamilyOptimizationSolver implements OptimizationSolver 
     if (lastDecision) context.probeOptions?.onDecision?.(lastDecision)
     return undefined
   }
-
-  selectFinal(context: OptimizationSolverContext) {
-    return selectMeasuredCandidate(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
-  }
 }
 
 /** Experimental family-local size-boundary proposals. The existing
  * lexicographic strategy retains global candidate ranking and final selection.
  * A bracket never resolves, eliminates or qualifies an unmeasured coordinate. */
-export class SizeBracketOptimizationSolver implements OptimizationSolver {
+export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
   private readonly ranking = new LexicographicOptimizationSolver()
   readonly kind: 'size-bracket-linear' | 'size-bracket-quadratic'
 
   constructor(private readonly interpolation: 'linear' | 'quadratic') {
+    super()
     this.kind = interpolation === 'linear' ? 'size-bracket-linear' : 'size-bracket-quadratic'
   }
 
@@ -220,9 +224,8 @@ export class SizeBracketOptimizationSolver implements OptimizationSolver {
           const rate = measuredBytesPerSecond(measured)
           if (Number.isFinite(rate)) observations.push({ index, margin: cap - rate })
         }
-        if (!byKey.has(key) && !context.attempted.has(key) &&
+        if (!byKey.has(key) && isPendingCoordinate(key, context) &&
             !options?.unsupportedKeys?.has(key) &&
-            (!options?.candidateKeys || options.candidateKeys.has(key)) &&
             Math.min(options?.timeBudget?.remainingMs ?? Infinity, options?.timeBudget?.candidateMs?.(point) ?? Infinity) > 0) pending.push(index)
       }
       if (!pending.length) continue
@@ -237,10 +240,6 @@ export class SizeBracketOptimizationSolver implements OptimizationSolver {
     }
     if (!preferred.size) return this.ranking.nextProbe(signal, context)
     return this.ranking.nextProbe(signal, { ...context, probeOptions: { ...options, candidateKeys: preferred } })
-  }
-
-  selectFinal(context: OptimizationSolverContext) {
-    return this.ranking.selectFinal(context)
   }
 }
 
