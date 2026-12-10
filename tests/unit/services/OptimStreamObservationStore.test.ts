@@ -300,3 +300,28 @@ it('validates indexed censored receipts on transfer and profile import without a
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+
+it('shares measured observation admission and removes run-local paths before persistence', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-measured-admission-'))
+  const store = createOptimStreamObservationStore(directory)
+  const command = ['-c:v', 'hevc_nvenc', '<output>']
+  const { optimStreamCommandFingerprint } = await import('@main/services/transcoding/OptimStreamSourceIdentity.mjs')
+  const measured = { ...candidate, samplePaths: ['private-sample.mkv'] }
+  try {
+    for (const row of [
+      { ...measured, incompleteMeasurement: true },
+      { ...measured, playbackBlockers: ['incompatible'] },
+      { ...measured, metricBasis: undefined },
+    ]) {
+      expect(await store.upsertMeasured(identity, row, { probeWallMs: 42 }, () => {
+        throw new Error('Rejected evidence must not construct a command')
+      })).toBe(false)
+    }
+    expect(await store.read(identity)).toEqual([])
+    expect(await store.upsertMeasured(identity, measured, { probeWallMs: 42, timingMode: 'desktop-review' }, () => command)).toBe(true)
+    expect(await store.read(identity)).toEqual([{ candidate, probeWallMs: 42, timingMode: 'desktop-review', commandFingerprint: optimStreamCommandFingerprint(command) }])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

@@ -50,7 +50,7 @@ import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from './transcoding/OptimStreamScratch.mjs'
 import { createCanonicalOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
-import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { sha256File } from './utils/FileHash.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
@@ -2856,11 +2856,9 @@ export class TranscodingService {
           probeWallMs.set(coordinate, performance.now() - roundStartedAt)
           if (observationStore && observationScope) {
             if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true }))) throw new Error('Source changed before storing OptimStream observations')
-            for (const { samplePaths: _samplePaths, ...candidate } of measured.candidates) {
-              if (candidate.incompleteMeasurement !== false || candidate.qualityRejectedReason ||
-                candidate.playbackBlockers?.length || !candidate.metricBasis) continue
-              await observationStore.upsert(observationScope, { candidate, warmSource, probeWallMs: probeDuration,
-                timingMode: 'desktop-review', commandFingerprint: optimStreamCommandFingerprint(candidates[0].ffmpegArgs) })
+            for (const candidate of measured.candidates) {
+              await observationStore.upsertMeasured(observationScope, candidate, { warmSource, probeWallMs: probeDuration,
+                timingMode: 'desktop-review' }, () => candidates[0].ffmpegArgs)
             }
           }
           measuredCandidates.push(...measured.candidates)
