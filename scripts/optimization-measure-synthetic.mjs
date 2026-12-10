@@ -325,6 +325,31 @@ export async function replaySeededSearch(policy, engineModule, events, lookahead
   }
 }
 
+/** Compare the same recorded evidence with independent solver state.
+ * A common prefix has identical requested actions and revealed outcomes.
+ * Beyond divergence the timing and quality are not matched comparisons. */
+export async function compareSeededSearchPolicies(policy, engineModule, events, lookaheadRefinement) {
+  if (!lookaheadRefinement) throw new Error('Require explicit comparison refinement options')
+  const baseline = await replaySeededSearch(policy, engineModule, events)
+  const experimental = await replaySeededSearch(policy, engineModule, events, lookaheadRefinement)
+  const key = row => row.point ? policy.candidateEncodingKey(row.point) : null
+  const a = baseline.decisions, b = experimental.decisions
+  let prefix = 0
+  while (prefix < Math.min(a.length,b.length) &&
+    key(a[prefix]) === key(b[prefix]) && a[prefix].reason === b[prefix].reason) prefix++
+  const timing = rows => {
+    const timed = rows.filter(row => Number.isFinite(row.selectionTiming?.totalMs))
+    return { count: timed.length, totalMs: timed.reduce((sum,row)=>sum+row.selectionTiming.totalMs,0),
+      objectiveMs: timed.reduce((sum,row)=>sum+row.selectionTiming.objectiveMs,0) }
+  }
+  const complete = row => ['catalogue-exhausted','estimated-economic-stop','near-optimal-certified'].includes(row.replayStop)
+  return { evidenceKind: 'matched-recorded-search-comparison', sourceBinding: 'exact',
+    comparisonComplete: complete(baseline) && complete(experimental),
+    commonDecisionPrefix: prefix, commonPrefixTiming: { baseline: timing(a.slice(0,prefix)), experimental: timing(b.slice(0,prefix)) },
+    firstDivergence: prefix<a.length || prefix<b.length ? { baseline: a[prefix] ?? null, experimental: b[prefix] ?? null } : null,
+    baseline, experimental, optimalityCertified: false, independentValidationPerformed: false }
+}
+
 export function compareSameFamilyCatalogue(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond }) {
   const familyKeys = new Set(catalogue.map(policy.candidateFamilyKey))
   const sorted = [...catalogue].sort((a, b) => a.quality - b.quality)
