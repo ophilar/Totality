@@ -76,6 +76,18 @@ function assertIdentity(identity: string): void {
   if (!SHA256.test(identity)) throw new Error('OptimStream observation identity must be a lowercase SHA-256 digest')
 }
 
+/** A censored size receipt must prove a finite lower bound above its source's video-rate ceiling. */
+function censoredSizeRateRatio(source: OptimStreamWarmSource, bound: OptimStreamSizeLowerBound): number {
+  assertIdentity(source.sourceSha256)
+  assertIdentity(source.compatibility)
+  const ratio = bound.prefixOutputBytes / bound.plannedSampleDurationSeconds / source.maximumVideoRate
+  if (!isFinitePositive(source.maximumVideoRate) || !isFinitePositive(bound.plannedSampleDurationSeconds) ||
+      !Number.isSafeInteger(bound.prefixOutputBytes) || !Number.isFinite(ratio) || ratio <= 1) {
+    throw new Error('Invalid OptimStream censored size receipt')
+  }
+  return ratio
+}
+
 function validateCandidate(value: unknown): value is CachedOptimStreamCandidate {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const candidate = value as Record<string, unknown>
@@ -437,12 +449,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const upsertSizeRejection = async (identity: string, source: OptimStreamWarmSource,
     bound: OptimStreamSizeLowerBound, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => {
     assertIdentity(identity)
-    assertIdentity(source.sourceSha256)
-    assertIdentity(source.compatibility)
-    if (!isFinitePositive(source.maximumVideoRate) || !isFinitePositive(bound.plannedSampleDurationSeconds) ||
-      !Number.isSafeInteger(bound.prefixOutputBytes) || bound.prefixOutputBytes / bound.plannedSampleDurationSeconds <= source.maximumVideoRate) {
-      throw new Error('Invalid OptimStream censored size receipt')
-    }
+    censoredSizeRateRatio(source, bound)
     const value: StoredSizeRejection = { source, bound, timingMode }
     await withDatabase(db => {
       db.prepare(`INSERT INTO size_rejections (identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload)
@@ -488,11 +495,10 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     for (const { payload } of rejected) {
       const row = JSON.parse(payload) as StoredSizeRejection
       const { bound, source: previous } = row
+      const ratio = censoredSizeRateRatio(previous, bound)
       const key = JSON.stringify([previous.sourceSha256, candidateEncodingKey(bound)])
       if (seen.has(key)) continue
       seen.add(key)
-      const ratio = bound.prefixOutputBytes / bound.plannedSampleDurationSeconds / previous.maximumVideoRate
-      if (!Number.isFinite(ratio) || ratio <= 1) throw new Error('Invalid stored censored size receipt')
       scored.push({ point: bound, sourceSha256: previous.sourceSha256, rateRatio: ratio,
         sourceRateRatio: previous.maximumVideoRate / source.maximumVideoRate, censored: true })
     }
