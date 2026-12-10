@@ -25,7 +25,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 67
+export const OPTIMIZATION_SEARCH_VERSION = 68
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -210,7 +210,7 @@ export function buildValidatedCalibrationEntries(evidence: CalibrationCandidateE
       const { rateLimitMin, rateLimitMax } = family[0]
       const candidates = family.map(entry => entry.candidate)
       const frontier = candidates[0].metricBasis?.qualityContract === 'uncalibrated'
-        ? measuredTradeoffFrontier(candidates, true)
+        ? measuredTradeoffFrontier(candidates, true, comparableStructuralVmaf(candidates))
         : getNonDominatedMeasuredCandidates('maximum_savings', candidates)
       for (const candidate of frontier) {
         const { encoder, gpuId, preset, quality, outputBytes, vmafMean, vmafP5, cambiMean, encodingDurationMs } = candidate
@@ -1147,12 +1147,11 @@ function comparableStructuralVmaf(rows: readonly MeasuredCandidate[]) {
 
 export function optimStreamGrainRankingBasis(rows: readonly MeasuredCandidate[]) {
   return comparableStructuralVmaf(rows)
-    ? { mode: 'symmetric-filtered', reason: 'native-grain-signalled-in-all-windows', percentile: 'worst-window-p5' } as const
-    : { mode: 'primary-reference', reason: 'no-comparable-native-grain-evidence' } as const
+    ? { mode: 'symmetric-filtered', reason: 'native-grain-signalled-in-all-windows', percentile: 'worst-window-p5', grainSimilarityEvaluated: false } as const
+    : { mode: 'primary-reference', reason: 'no-comparable-native-grain-evidence', grainSimilarityEvaluated: false } as const
 }
 
-function measuredCandidateOrder(rows: readonly MeasuredCandidate[]) {
-  const filtered = comparableStructuralVmaf(rows)
+function measuredCandidateOrder(filtered: ReturnType<typeof comparableStructuralVmaf>) {
   return (left: MeasuredCandidate, right: MeasuredCandidate) => {
     const a = filtered?.get(left), b = filtered?.get(right)
     return (a && b ? b.worstSceneP5 - a.worstSceneP5 || b.mean - a.mean : 0) ||
@@ -1169,8 +1168,7 @@ function measuredEncodeMillisecondsPerSecond(row: MeasuredCandidate): number | u
   return ms !== undefined && Number.isFinite(ms) && ms > 0 ? ms / row.sampledDurationSeconds : undefined
 }
 
-function measuredTradeoffFrontier(rows: readonly MeasuredCandidate[], includeBanding = false): MeasuredCandidate[] {
-  const filtered = comparableStructuralVmaf(rows)
+function measuredTradeoffFrontier(rows: readonly MeasuredCandidate[], includeBanding: boolean, filtered: ReturnType<typeof comparableStructuralVmaf>): MeasuredCandidate[] {
   const metrics = rows.map(row => ({
     row, size: measuredBytesPerSecond(row), time: measuredEncodeMillisecondsPerSecond(row), structural: filtered?.get(row),
   }))
@@ -1212,7 +1210,7 @@ export function bestInBudgetOptimStreamObservation(
   candidates: readonly MeasuredCandidate[], maximumOutputBytesPerSecond: number | undefined,
 ): MeasuredCandidate | undefined {
   const eligible = inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
-  return eligible.sort(measuredCandidateOrder(eligible))[0]
+  return eligible.sort(measuredCandidateOrder(comparableStructuralVmaf(eligible)))[0]
 }
 
 /** Discard a point only if another is at least as good on all measured axes and better on one. */
@@ -1221,7 +1219,8 @@ export function inBudgetOptimStreamTradeoffs(
 ): MeasuredCandidate[] {
   const timed = inBudgetOptimStreamObservations(candidates, maximumOutputBytesPerSecond)
     .filter(row => measuredEncodeMillisecondsPerSecond(row) !== undefined)
-  return measuredTradeoffFrontier(timed).sort(measuredCandidateOrder(timed))
+  const structural = comparableStructuralVmaf(timed)
+  return measuredTradeoffFrontier(timed, false, structural).sort(measuredCandidateOrder(structural))
 }
 
 /** Economic inputs refer to the whole source, not its tuning sample. An
@@ -1316,12 +1315,12 @@ function measuredKnee(rows: readonly MeasuredCandidate[], quality: (row: Measure
  * maximum savings uses the smallest candidate within the broad allowance.
  * Every later profile is at least as small as its predecessor. */
 function measuredProfileWinners(rows: readonly MeasuredCandidate[], cap?: number, economics?: OptimStreamEconomics) {
-  const order = measuredCandidateOrder(rows)
+  const structural = comparableStructuralVmaf(rows)
+  const order = measuredCandidateOrder(structural)
   const highest = [...rows].sort(order)[0]
   if (!highest) return undefined
   if (cap === undefined || !Number.isFinite(cap) || cap <= 0)
     return { transparent: highest, balanced: highest, maximum_savings: highest }
-  const structural = comparableStructuralVmaf(rows)
   const quality = (row: MeasuredCandidate) => structural?.get(row)?.worstSceneP5 ?? row.vmafP5
   const mean = (row: MeasuredCandidate) => structural?.get(row)?.mean ?? row.vmafMean
   const reference = QUALITY_GATES.transparent
@@ -1338,7 +1337,7 @@ function measuredProfileWinners(rows: readonly MeasuredCandidate[], cap?: number
   // perceptual thresholds. Use the actual feasible frontier endpoints
   // and knee; do not transfer legacy VMAF degradation bands.
   if (rows.some(row => row.metricBasis?.model === SDR_VMAF_V1_MODEL)) {
-    const feasible = measuredTradeoffFrontier(rows.filter(worthwhile), true)
+    const feasible = measuredTradeoffFrontier(rows.filter(worthwhile), true, structural)
     const fidelity = [...feasible].sort(order)[0]
     const saver = [...feasible].sort((a,b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a,b))[0]
     const balanced = feasible.length ? measuredKnee(feasible, quality, order) : undefined
@@ -1415,7 +1414,8 @@ function eligibleMeasuredFinalists(candidates: MeasuredCandidate[], maximumOutpu
 }
 
 function rankedMeasuredFrontier(eligible: MeasuredCandidate[]): MeasuredCandidate[] {
-  return measuredTradeoffFrontier(eligible, true).sort(measuredCandidateOrder(eligible))
+  const structural = comparableStructuralVmaf(eligible)
+  return measuredTradeoffFrontier(eligible, true, structural).sort(measuredCandidateOrder(structural))
 }
 
 export function getNonDominatedMeasuredCandidates(
@@ -1435,7 +1435,7 @@ export function rankAlternativeMeasuredFinalists(candidates: MeasuredCandidate[]
   const frontier = rankedMeasuredFrontier(eligible)
   const first = winner ? [winner, ...frontier.filter(row => candidateEncodingKey(row) !== candidateEncodingKey(winner))] : frontier
   const keys = new Set(first.map(candidateEncodingKey))
-  return [...first, ...eligible.filter(candidate => !keys.has(candidateEncodingKey(candidate))).sort(measuredCandidateOrder(eligible))]
+  return [...first, ...eligible.filter(candidate => !keys.has(candidateEncodingKey(candidate))).sort(measuredCandidateOrder(comparableStructuralVmaf(eligible)))]
 }
 
 function qualityChoiceCandidate(candidate: MeasuredCandidate) {
