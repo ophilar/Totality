@@ -1,4 +1,4 @@
-import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepParetoValuesSteps, type GaussianUtilityAxis } from '@fluxcommon/optimization'
+import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -41,6 +41,8 @@ export type OptimStreamEconomicSearch = {
   /** Empirical, prequential forecast errors learned during this ordinary run. */
   observedResiduals?: OptimStreamForecastResiduals
   observedForecasts?: number
+  /** Explicit experimental resolution and normalized utility tolerance. */
+  lookaheadRefinement?: Omit<ParetoRefinementOptions, 'observationMode'>
 }
 export type OptimStreamEconomicAssessment = {
   status: 'insufficient-evidence' | 'unknown-valuation' | 'quality-improvement-possible' |
@@ -63,7 +65,9 @@ export type OptimStreamEconomicAssessment = {
   probeCostBytes?: number
   netValueBytes?: number
   valueOfInformationCoordinate?: CandidateEncodingParameters
-  lookahead?: { horizon: 2; candidates: number; fantasies: number; continuationNetBytes: number; oneStepNetBytes: number; wallMs: number; restricted: true }
+  lookahead?: { horizon: 2; candidates: number; fantasies: number; continuationNetBytes: number; oneStepNetBytes: number;
+    wallMs: number; restricted: true;
+    refinement?: Pick<ParetoRefinementResult, 'status' | 'history' | 'rankingStable' | 'optimalityCertified'> }
   objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
@@ -592,8 +596,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const scale = axis === 3 ? 1 : 1 / Math.sqrt(12)
         return scale ** 2 * hierarchicalCovariance(a.x,b.x,{ shared: .5, bandwidth: 1 })
       }
-      const values = yield* twoStepParetoValuesSteps(evidence,
-        shortlist.map(row => ({ axes: row.axes, cost: row.cost / utilityScale })), covariance, fantasyCount)
+      const actions = shortlist.map(row => ({ axes: row.axes, cost: row.cost / utilityScale }))
+      const refinement = economic.lookaheadRefinement
+        ? yield* twoStepParetoRefinementSteps(evidence, actions, covariance, {
+          ...economic.lookaheadRefinement, observationMode: 'first-survival-censored',
+        }) : undefined
+      const values = refinement?.values ?? (yield* twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount))
       let selectedContinuation = 0, selectedImmediate = globalBest.net
       for (let i = 0; i < shortlist.length; i++) {
         const entry = shortlist[i], value = values[i]
@@ -611,16 +619,25 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           economicBest = { ...entry.proposal(), gainPerSecond: net / entry.seconds }
         }
       }
-      lookahead = { horizon: 2, candidates: shortlist.length, fantasies: fantasyCount,
+      lookahead = { horizon: 2, candidates: shortlist.length, fantasies: refinement?.fantasyCount ?? fantasyCount,
         continuationNetBytes: selectedContinuation, oneStepNetBytes: selectedImmediate,
-        wallMs: performance.now() - began, restricted: true }
+        wallMs: performance.now() - began, restricted: true,
+        ...(refinement ? { refinement: { status: refinement.status, history: refinement.history,
+          rankingStable: refinement.rankingStable, optimalityCertified: refinement.optimalityCertified } } : {}) }
     }
     const complete = calibrationEligible && evidence.length > 0 && !unknownCost &&
       economicForecastCount === forecastPoints.length && globalBest !== undefined
-    const canStop = complete && economicValue !== undefined && economicValue > 0 && globalBest!.net <= 0
+    // An explicitly refined but unresolved sign cannot authorize economic
+    // stopping. A supported negative sign is still only a restricted,
+    // model-based two-step estimate, not a global convergence certificate.
+    const refinementBlocksStop = lookahead?.refinement !== undefined &&
+      lookahead.refinement.status !== 'stop-supported'
+    const canStop = complete && economicValue !== undefined && economicValue > 0 &&
+      globalBest!.net <= 0 && !refinementBlocksStop
     const assessment: OptimStreamEconomicAssessment = {
       status: canStop ? 'economical-to-stop' : !evidence.length ? 'insufficient-evidence' :
-        unknownCost ? 'unknown-probe-cost' : complete ? 'benefit-exceeds-cost' : 'incomplete-evidence',
+        unknownCost ? 'unknown-probe-cost' :
+          complete && !(refinementBlocksStop && globalBest!.net <= 0) ? 'benefit-exceeds-cost' : 'incomplete-evidence',
       bytesPerComputeSecond: economicValue,
       valuationBasis: economic.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' : 'configured',
       observedForecasts: economic.observedForecasts, observedResiduals: economic.observedResiduals,
