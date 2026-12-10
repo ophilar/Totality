@@ -1,9 +1,40 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
+import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
+import { ChildProcessMeasurementRunner } from '@main/services/MeasuredOptimizationService'
 import { matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-encoder-adapter-'))
+  try {
+    const source = resolve(directory, 'source.mkv'), output = resolve(directory, 'sample.mkv')
+    const runner = new ChildProcessMeasurementRunner()
+    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=12',
+      '-t', '2', '-c:v', 'ffv1', '-threads', '1', source])
+    const adapter = new FfmpegMeasuredSampleEncoder(runner)
+    const environment = { getFFmpegPath: () => 'ffmpeg' }
+    const standard = new MeasuredOptimizationService(environment, runner)
+    const experimental = new MeasuredOptimizationService(environment, runner, { sampleEncoder: adapter })
+    const candidate = { encoder: 'x265', preset: 'ultrafast', quality: 24 }
+    const template = ['-v', 'error', '-i', '<input>', '-map', '0:v:0', '-c:v', 'libx265',
+      '-preset', candidate.preset, '-crf', String(candidate.quality), '-threads', '1', '<output>']
+    const window = { startSeconds: 0.25, durationSeconds: 1 }
+    const signal = new AbortController().signal
+    await experimental.verifyEncoderFrameProduction(candidate, template, source, window, signal)
+    const encoded = await adapter.encode({ binary: 'ffmpeg', candidate, template, inputPath: source, outputPath: output, window, signal })
+    expect(encoded.encodingDurationMs).toBeGreaterThan(0)
+    expect((await stat(output)).size).toBeGreaterThan(0)
+    await runner.run('ffmpeg', ['-v', 'error', '-xerror', '-i', output, '-map', '0:v:0', '-f', 'null', '-'])
+    const fingerprint = await experimental.getMeasurementFingerprint(signal)
+    expect(fingerprint).not.toBe(await standard.getMeasurementFingerprint(signal))
+    expect(await experimental.getMeasurementFingerprint(signal)).toBe(fingerprint)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 60_000)
 
 describe('control preflight real input', () => {
   it('keeps hardware input and filter options on the bounded measured sample', async () => {
