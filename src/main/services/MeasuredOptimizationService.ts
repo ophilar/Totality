@@ -23,6 +23,8 @@ import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/G
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
 import { independentValidationPlan } from './OptimizationFinalistValidation.mjs'
+import { planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
+export { planMeasuredSampleWindows, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
 
 export interface MeasurementProcessRunner {
@@ -103,6 +105,8 @@ export interface MeasuredSampleRequest {
   candidates: Array<MeasuredCandidate & { ffmpegArgs: string[] }>
   sampleDurationSeconds?: number
   samplePositions?: readonly number[]
+  /** Explicit resolved tuning windows; independent audits use the standard plan. */
+  sampleWindows?: readonly SampleWindow[]
   /** CLI sampled-projection pruning only; must not populate scored caches. */
   maximumSampleOutputBytesPerSecond?: number
 }
@@ -189,11 +193,6 @@ export const SDR_VMAF_V1_MODEL_VERSION = SDR_VMAF_V1_MODEL
 export const VMAF_MAXIMUM = VMAF_SCORE_MAXIMUM
 export const HDR_VMAF_MODEL_VERSION = HDR_VMAF_V1_MODEL
 
-export interface SampleWindow {
-  startSeconds: number
-  durationSeconds: number
-}
-
 function planDisjointAssessmentWindows(durationMs: number, positions: readonly number[], sampleDurationSeconds: number) {
   const plan = independentValidationPlan({ planMeasuredSampleWindows }, durationMs, positions, sampleDurationSeconds, [])
   // Never double-count overlapping windows. A full short clip fits the same aggregate sample budget.
@@ -202,20 +201,6 @@ function planDisjointAssessmentWindows(durationMs: number, positions: readonly n
   }
   return { windows: plan.independent ? plan.windows : [{ startSeconds: 0, durationSeconds: durationMs / 1000 }],
     windowCoverage: plan.independent ? 'disjoint-samples' as const : 'full-short-clip' as const }
-}
-
-export function planMeasuredSampleWindows(durationMs: number, positions: readonly number[], requestedWindowSeconds: number): SampleWindow[] {
-  if (!Number.isFinite(durationMs) || durationMs <= 0 || !positions.length ||
-      !Number.isFinite(requestedWindowSeconds) || requestedWindowSeconds <= 0 ||
-      positions.some(position => !Number.isFinite(position) || position < 0 || position > 1)) {
-    throw new Error('Invalid measured sample window plan')
-  }
-  const durationSeconds = durationMs / 1000
-  const duration = Math.min(requestedWindowSeconds, durationSeconds / positions.length)
-  return positions.map(position => ({
-    startSeconds: Math.max(0, Math.min(durationSeconds - duration, durationSeconds * position - duration / 2)),
-    durationSeconds: duration,
-  }))
 }
 
 /** Native showinfo evidence only: an absent printed record does not establish
@@ -450,10 +435,15 @@ export class MeasuredOptimizationService {
   constructor(
     private readonly environment: MeasurementEnvironment,
     private readonly processRunner: MeasurementProcessRunner = new ChildProcessMeasurementRunner(),
-    private readonly experiment: { skipPreliminaryScoring?: boolean; sampleEncoder?: MeasuredSampleEncoder; frameMetricScorer?: FrameMetricScorer } = {},
+    private readonly experiment: { skipPreliminaryScoring?: boolean; sampleEncoder?: MeasuredSampleEncoder; frameMetricScorer?: FrameMetricScorer; tuningWindowPlanner?: TuningWindowPlanner } = {},
   ) {
     this.sampleEncoder = experiment.sampleEncoder ?? new FfmpegMeasuredSampleEncoder(processRunner)
     this.frameMetricScorer = experiment.frameMetricScorer ?? new FfmpegFrameMetricScorer(processRunner)
+  }
+
+  /** Resolve once per run; pass the same windows to admission, scoring and identity. */
+  planTuningWindows(request: SampleWindowPlanRequest) {
+    return planTuningWindows(request, this.experiment.tuningWindowPlanner)
   }
 
   /** Admission and actual sample production use the same adapter. */
@@ -963,7 +953,11 @@ export class MeasuredOptimizationService {
     requireFfmpegFilters(filterListing, requiredFilters)
     request.signal?.throwIfAborted()
     const samplePositions = request.samplePositions ?? APP_CONFIG.transcoding.samplePositions
-    const windows = planMeasuredSampleWindows(request.durationMs, samplePositions, request.sampleDurationSeconds ?? APP_CONFIG.transcoding.sampleDurationSeconds)
+    const windowSeconds = request.sampleDurationSeconds ?? APP_CONFIG.transcoding.sampleDurationSeconds
+    const standardWindows = planMeasuredSampleWindows(request.durationMs, samplePositions, windowSeconds)
+    const windows = request.sampleWindows === undefined ? standardWindows :
+      resolveMeasuredSampleWindows(request.durationMs, samplePositions, windowSeconds, request.sampleWindows)
+    const alternativeWindows = windows.some((window, index) => window.startSeconds !== standardWindows[index].startSeconds)
     const length = windows[0].durationSeconds
     const starts = windows.map(window => window.startSeconds)
     await fs.mkdir(request.outputDirectory, { recursive: true })
@@ -976,7 +970,8 @@ export class MeasuredOptimizationService {
       referenceFilter: request.referenceFilter,
       referenceInputArgs: request.referenceInputArgs,
       samplePositions,
-      sampleDurationSeconds: request.sampleDurationSeconds ?? APP_CONFIG.transcoding.sampleDurationSeconds,
+      sampleDurationSeconds: windowSeconds,
+      ...(alternativeWindows ? { windows } : {}),
     })).digest('hex')
     const sourceSamples: Awaited<ReturnType<MeasuredOptimizationService['inspectWindow']>>[] = []
     const referenceSamples: Awaited<ReturnType<MeasuredOptimizationService['inspectWindow']>>[] = []
