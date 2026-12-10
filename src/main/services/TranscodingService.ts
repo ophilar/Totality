@@ -1,8 +1,10 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
-import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
+import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
+import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
+export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
-import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget } from './transcoding/FfmpegCpuBudget'
+import { ensureOptimStreamWindowsAffinity } from './transcoding/FfmpegCpuBudget'
 import * as fs from 'fs/promises'
 import { existsSync } from 'fs'
 import { app } from 'electron'
@@ -65,13 +67,6 @@ import { createOptimizationEngine, createOptimizationDeviceScheduler } from './O
 import { auditRankedFinalists, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from './OptimizationFinalistValidation.mjs'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
-
-export class TranscodeError extends Error {
-  constructor(message: string, public readonly exitCode?: number, public readonly stderr?: string) {
-    super(message)
-    this.name = 'TranscodeError'
-  }
-}
 
 export type { TranscodeOptions } from './transcoding/types'
 
@@ -419,7 +414,8 @@ export class TranscodingService {
   private sampleCachePrunePromise: Promise<void> | null = null
   private readonly sampleCacheUsers = new Map<string, number>()
 
-  constructor(private readonly capabilityService = createAppEncoderCapabilityService()) {
+  constructor(private readonly capabilityService = createAppEncoderCapabilityService(),
+    private readonly fullFileEncoder: FullFileEncoder = new FfmpegFullFileEncoder()) {
     // Initialization is deferred until first use to allow DB to be ready
   }
 
@@ -2247,7 +2243,9 @@ export class TranscodingService {
       tempPath = await reserveTranscodeOutput(tempBaseDir, outputExt)
 
       getLoggingService().info('[TranscodingService]', `Starting FFmpeg transcode: ${inputPath} -> ${tempPath}`)
-      const success = await this.runFFmpeg(inputPath, tempPath, params, options, (p) => {
+      const success = await this.fullFileEncoder.encode({ binary: getMediaFileAnalyzer().getFFmpegPath(),
+        inputPath, outputPath: tempPath, template: params.ffmpegArgs ?? [], outputMode: 'reserved',
+        maxOutputBytes: options.maxOutputBytes, signal: controller.signal, durationMs: timingAnalysis.durationMs, onProgress: (p) => {
           onProgress?.({
             percent: p.percent,
             fps: p.fps,
@@ -2255,7 +2253,7 @@ export class TranscodingService {
             eta: p.eta,
             status: 'encoding'
           })
-        }, controller.signal, timingAnalysis.durationMs)
+        } })
 
       if (!success) {
         if (controller.signal.aborted) {
@@ -3322,90 +3320,6 @@ export class TranscodingService {
     })
   }
 
-  private async runFFmpeg(
-    inputPath: string,
-    outputPath: string,
-    params: TranscodingParams,
-    options: TranscodeOptions,
-    onProgress: (p: TranscodeProgress) => void,
-    signal?: AbortSignal,
-    durationMs?: number,
-  ): Promise<boolean> {
-    signal?.throwIfAborted()
-    await ensureOptimStreamWindowsAffinity()
-    signal?.throwIfAborted()
-    const binary = PathUtils.resolveExecutablePath(getMediaFileAnalyzer().getFFmpegPath())
-    if (!params.ffmpegArgs?.length) throw new TranscodeError('Execution requires the planned FFmpeg command')
-    const args = params.ffmpegArgs.map(arg => arg === '<input>' ? inputPath : arg === '<output>' ? outputPath : arg)
-    const outputLimit = options.maxOutputBytes
-    const fileGuard = new AbortController()
-    const lifetime = signal ? AbortSignal.any([signal, fileGuard.signal]) : fileGuard.signal
-    let poll: ReturnType<typeof setTimeout> | undefined
-    let encoding = true
-    const checkOutput = async () => {
-      try {
-        const size = (await fs.stat(outputPath)).size
-        if (!encoding || lifetime.aborted) return
-        if (outputLimit !== undefined && size > outputLimit) {
-          fileGuard.abort(new TranscodeError(`FFmpeg output exceeded the configured maximum of ${outputLimit} bytes`))
-        } else poll = setTimeout(checkOutput, 1000)
-      } catch (error) {
-        if (encoding) fileGuard.abort(error)
-      }
-    }
-    if (outputLimit !== undefined) poll = setTimeout(checkOutput, 1000)
-
-    let pending = ''
-    let outputTimeUs = -Infinity
-    let frame = -1
-    let fps: number | undefined
-    let speed: string | undefined
-    try {
-      await runOptimStreamMediaProcess(binary, withOptimStreamCpuBudget([
-        '-nostdin', '-nostats', '-progress', 'pipe:1', ...args,
-      ]), lifetime, undefined, {
-        inactivityTimeoutMs: APP_CONFIG.transcoding.encodeProgressWatchdogMs,
-        stderrTailBytes: 256 * 1024,
-        onStdout(chunk, heartbeat) {
-          const lines = (pending + chunk.toString()).split(/\r?\n/)
-          pending = lines.pop()!
-          if (pending.length > 8192) throw new TranscodeError('Malformed FFmpeg progress stream')
-          for (const line of lines) {
-            const [key, value] = line.split('=', 2)
-            if (key === 'out_time_us' && value?.trim() && Number.isFinite(Number(value)) && Number(value) > outputTimeUs) {
-              outputTimeUs = Number(value)
-              heartbeat()
-            }
-            if (key === 'frame' && value?.trim() && Number.isFinite(Number(value)) && Number(value) > frame) {
-              frame = Number(value)
-              heartbeat()
-            }
-            if (key === 'fps' && Number.isFinite(Number(value))) fps = Number(value)
-            if (key === 'speed' && value?.endsWith('x')) speed = value.trim()
-            if (key === 'progress') {
-              const elapsedSeconds = Math.max(0, outputTimeUs / 1_000_000)
-              const durationSeconds = durationMs === undefined ? 0 : durationMs / 1000
-              const rate = Number.parseFloat(speed ?? '')
-              const secondsLeft = rate > 0 && durationSeconds > elapsedSeconds ? (durationSeconds - elapsedSeconds) / rate : undefined
-              const eta = secondsLeft === undefined ? undefined : `${Math.floor(secondsLeft / 60)}m ${Math.floor(secondsLeft % 60)}s`
-              onProgress({ percent: durationSeconds ? Math.min(99.9, elapsedSeconds * 100 / durationSeconds) : 0,
-                fps, speed, eta, status: 'encoding' })
-            }
-          }
-        },
-      })
-      return true
-    } catch (error) {
-      if (signal?.aborted && error === signal.reason) return false
-      if (error instanceof MediaProcessExitError) throw new TranscodeError(
-        `FFmpeg process failed with ${error.signal ?? `exit code ${error.code}`}`, error.code ?? undefined, error.stderr,
-      )
-      throw error
-    } finally {
-      encoding = false
-      clearTimeout(poll)
-    }
-  }
 
 }
 
