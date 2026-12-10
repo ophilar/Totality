@@ -733,7 +733,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // model-based two-step estimate, not a global convergence certificate.
     const refinementBlocksStop = lookahead?.refinement !== undefined &&
       lookahead.refinement.status !== 'stop-supported'
-    const coverageBlocksStop = strictCoverage && shortlistCoverage?.status === 'unresolved-omissions'
+    const coverageBlocksStop = strictCoverage && (!shortlistCoverage || shortlistCoverage.status === 'unresolved-omissions')
     const canStop = complete && economicValue !== undefined && economicValue > 0 &&
       globalBest!.net <= 0 && !refinementBlocksStop && !coverageBlocksStop
     const assessment: OptimStreamEconomicAssessment = {

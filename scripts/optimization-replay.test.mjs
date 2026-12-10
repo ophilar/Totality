@@ -13,6 +13,20 @@ import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStrea
 
 const fixtureResult = await replayOptimizationFixture()
 
+test('external benchmark requires distinct tools, pinned revisions and content identities', async () => {
+  const { parseExternalComparison, upstreamRevisions } = await import('./optimstream-external-comparison.mjs')
+  const artifact = (name, hash) => ({ path: path.resolve(name), sha256: hash.repeat(64) })
+  const source = artifact('source.mkv', 'a')
+  const contender = (tool, hash) => ({ tool, revision: upstreamRevisions[tool], executable: artifact(tool, 'b'),
+    nativeReceipt: artifact(tool + '.log', 'c'), output: artifact(tool + '.mkv', hash) })
+  const ab = contender('ab-av1', 'd'), enc = contender('encbench', 'e')
+  const valid = { source, contenders: [ab, enc] }
+  assert.deepEqual(parseExternalComparison(valid), valid)
+  assert.throws(() => parseExternalComparison({ ...valid, contenders: [ab, ab] }), /distinct tools/)
+  assert.throws(() => parseExternalComparison({ ...valid, contenders: [ab, { ...enc, revision: 'f'.repeat(40) }] }), /pinned comparison/)
+  assert.throws(() => parseExternalComparison({ ...valid, contenders: [ab, { ...enc, output: source }] }), /source copy/)
+})
+
 test('content SHA-256 binds exact bytes across identical copies and rejects stale stat', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'optimstream-source-bytes-'))
   try {
