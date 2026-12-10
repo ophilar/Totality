@@ -5,6 +5,7 @@ import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
+import { planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
@@ -57,6 +58,36 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('keeps the metric contract 
     await rm(directory, { recursive: true, force: true })
   }
 }, 60_000)
+
+describe('replaceable tuning-window plans', () => {
+  const request = { inputPath: 'source.mkv', durationMs: 10000, positions: [0.25, 0.75], windowSeconds: 2 }
+
+  it('preserves the standard sample windows and freezes the selected plan', async () => {
+    const standard = await planTuningWindows(request)
+    expect(standard).toEqual(planMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds))
+    expect(Object.isFrozen(standard)).toBe(true)
+    expect(standard.every(Object.isFrozen)).toBe(true)
+    const alternate = await planTuningWindows(request, { plan: () => [
+      { startSeconds: 0, durationSeconds: 2 }, { startSeconds: 8, durationSeconds: 2 },
+    ] })
+    expect(alternate.map(window => window.startSeconds)).toEqual([0, 8])
+    expect(resolveMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds, alternate)).toEqual(alternate)
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, undefined, {
+      tuningWindowPlanner: { plan: () => alternate },
+    })
+    expect(await service.planTuningWindows(request)).toEqual(alternate)
+  })
+
+  it('rejects a replacement that changes the fixed budget or leaves the source', async () => {
+    for (const windows of [
+      [{ startSeconds: 0, durationSeconds: 2 }],
+      [{ startSeconds: 0, durationSeconds: 1 }, { startSeconds: 8, durationSeconds: 2 }],
+      [{ startSeconds: 0, durationSeconds: 2 }, { startSeconds: 9, durationSeconds: 2 }],
+    ]) {
+      await expect(planTuningWindows(request, { plan: () => windows })).rejects.toThrow('match the declared sample count and duration')
+    }
+  })
+})
 
 describe('control preflight real input', () => {
   it('keeps hardware input and filter options on the bounded measured sample', async () => {
