@@ -249,7 +249,7 @@ export function replayOptimStreamBenchmark(input) {
   const data = z.strictObject({ catalogue: z.array(coordinate).min(1).max(2048),
     measurements: z.array(row).max(2048), qualityProfile, maximumOutputBytesPerSecond: z.number().positive(),
     probeLimit: z.number().int().min(1).max(2048), encodeBudgetMs: z.number().positive(),
-    costBasis: z.enum(['encode', 'probe-wall']).optional() }).parse(input)
+    costBasis: z.enum(['encode', 'probe-wall']).optional(), solverKinds: z.array(z.string()).min(1).optional() }).parse(input)
   return withPolicy((policy, _, encoders, _modules, solver) => {
     const bases = data.measurements.map(row => row.metricBasis)
     if (bases.some(basis => basis !== undefined && !policy.isOptimizationMetricBasis(basis)) ||
