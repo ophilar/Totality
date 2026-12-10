@@ -278,3 +278,7 @@ The actual staged output must reproduce or improve all three pooled finalist met
 ### Shared held-out selection
 
 The common finalist panel now re-ranks its complete feasible observations with the same profile selector as tuning. Tuning order is not treated as held-out evidence. Incomplete panels cannot qualify a relative winner; if every measured finalist definitively fails, the existing alternate-candidate audit may continue. Both app and CLI consume the same helper. The held-out comparison remains restricted to tested finalists, not a global optimum. Metric-contract mismatch fails closed.
+
+### Lookahead evaluation reuse
+
+Pinned FluxCommon 0.9.1 reuses the measured incumbent box partition, subtracting only each feasible fantasy, and computes the continuation of a repeated censored first-probe event once. This preserves the fixed-count two-step policy. The shared library also offers experimental adaptive numerical refinement; its synthetic accuracy evidence is not an OptimStream-specific tolerance. A measured full-domain replay and an explicit consumer accuracy/cost budget are still required before adopting refinement as a production decision criterion. Fixed 16-fantasy sign decisions can be wrong near zero; they are model-based estimates, not global or numerical certificates.
