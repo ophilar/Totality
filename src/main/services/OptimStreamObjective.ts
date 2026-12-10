@@ -1,4 +1,4 @@
-import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
+import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -394,7 +394,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // quadratic expansion of the hundreds-of-thousands coordinate catalogue.
   const strictCoverage = economic?.lookaheadRefinement?.requireCoverage === true
   const binLimit = strictCoverage ? 3 : 2
-  const laneBounds = new Map<string, { count: number; minCost: number; maxGain: number }>()
+  const laneBounds = new Map<string, { count: number; minCost: number; maxGain: number; sumPositiveGain: number; maxAdjustedNet: number }>()
   const lookaheadBins = new Map<string, LookaheadCandidate[]>()
   const cheapestByLane = new Map<string, LookaheadCandidate>()
   const fantasyCount = 16
@@ -493,10 +493,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // uncovered volume, so a first cost at or above that bound is
         // unprofitable even with perfect subsequent information.
         if (!budget && probeCost < utilityUpper) {
-          const bound = laneBounds.get(key) ?? { count: 0, minCost: Infinity, maxGain: 0 }
+          const bound = laneBounds.get(key) ?? { count: 0, minCost: Infinity, maxGain: 0, sumPositiveGain: 0, maxAdjustedNet: -Infinity }
           bound.count++
           bound.minCost = Math.min(bound.minCost, probeCost)
           bound.maxGain = Math.min(utilityUpper, Math.max(bound.maxGain, gain))
+          const perfectInformation = positiveGainUpperBound(utilityUpper, Math.min(utilityUpper, gain), probeCost)
+          bound.sumPositiveGain += perfectInformation
+          bound.maxAdjustedNet = Math.max(bound.maxAdjustedNet, net - perfectInformation)
           laneBounds.set(key, bound)
           const entry: LookaheadCandidate = { point: candidate, key, x, axes, cost: probeCost, net, seconds: expectedSeconds }
           const bin = JSON.stringify([key, Math.min(2, Math.floor(x.coordinate.numeric * 3))])
@@ -608,7 +611,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           const missing = bound.count - (covered.get(key) ?? 0)
           if (missing <= 0) continue
           omitted += missing
-          const value = twoStepNetUpperBound(utilityUpper, bound.maxGain, bound.minCost, bound.minCost)
+          // Perfect-information ceiling: sum the positive payoff bounds
+          // of all other actions, excluding the first action itself.
+          // The maximum adjusted first value permits a linear-time reduction.
+          const value = Math.min(twoStepNetUpperBound(utilityUpper, bound.maxGain, bound.minCost, bound.minCost),
+            bound.sumPositiveGain + bound.maxAdjustedNet)
           upper = Math.max(upper ?? -Infinity, value)
           // The analytic gain evaluation is approximate: retain a
           // conservative floating-point margin, not a numerical certificate.
