@@ -123,3 +123,30 @@ it('keeps explicitly injected capability evidence out of the native persisted sn
     run.mockReset()
   }
 })
+
+
+it.runIf(process.platform === 'win32')('uses one DirectX enumeration and retains distinct FFmpeg indices for same-name adapters', async () => {
+  const run = vi.mocked(runOptimStreamMediaProcess)
+  run.mockImplementation(async (_binary, args) => {
+    const index = args.find(arg => arg.startsWith('d3d11va=adapter:'))
+    if (index === 'd3d11va=adapter:0' || index === 'd3d11va=adapter:1') {
+      return { stdout: '', stderr: 'Using device 10de:1234 (NVIDIA GeForce Test GPU).' }
+    }
+    if (index === 'd3d11va=adapter:2') throw new MediaProcessExitError(1, null, '', 'No adapter')
+    throw new Error('Unexpected FFmpeg discovery command')
+  })
+  try {
+    const probe = new FfmpegEncoderCapabilityProbe({
+      getFFmpegPath: () => 'ffmpeg', isFFmpegAvailable: async () => true,
+    })
+    const gpus = await probe.discover({ refresh: true }, false)
+    expect(gpus.map(gpu => ({ id: gpu.id, selector: gpu.encoderDeviceSelector }))).toEqual([
+      { id: 'win-d3d11-0-10de-1234', selector: { kind: 'directx', index: 0 } },
+      { id: 'win-d3d11-1-10de-1234', selector: { kind: 'directx', index: 1 } },
+    ])
+    expect(run.mock.calls.map(([, args]) => args.find(arg => arg.startsWith('d3d11va=adapter:'))))
+      .toEqual(['d3d11va=adapter:0', 'd3d11va=adapter:1', 'd3d11va=adapter:2'])
+  } finally {
+    run.mockReset()
+  }
+})
