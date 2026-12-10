@@ -4,11 +4,12 @@ import { buildHdrMetadataArgs } from './HdrTranscodingPolicy'
 import { appendStreamMappingArgs } from './StreamSelectionPlan'
 import { finalizeVideoTranscodeArgs } from './TargetTranscodePlan'
 import { APP_CONFIG } from '@main/config'
+import { requireHardwareEncoderName } from '../TranscodingCapabilities'
 
 export class AmdCommandBuilder implements ITranscodeCommandBuilder {
   buildFFmpegArgs(input: string, output: string, options: TranscodeOptions, analysis: FileAnalysisResult): string[] {
     if (process.platform !== 'win32' || options.gpuDeviceSelector?.kind !== 'directx') throw new Error('Per-device AMD encoding requires a mapped DirectX adapter on Windows.')
-    const codec = options.targetCodec === 'av1' ? 'av1_amf' : 'hevc_amf'
+    const codec = requireHardwareEncoderName('AMD', options.targetCodec === 'av1' ? 'av1' : 'hevc')
     const quality = String(options.crf ?? APP_CONFIG.transcoding.defaultCrf)
     const args = [
       '-y',

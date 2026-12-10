@@ -5,7 +5,7 @@ import { APP_CONFIG } from '@main/config'
 import { PathUtils } from '../utils/PathUtils'
 import { GpuDetector, type GpuInfo } from '../utils/GpuDetector'
 import { getErrorMessage } from '../utils/errorUtils'
-import { ENCODER_PROBES } from '../TranscodingCapabilities'
+import { ENCODER_PROBES, encoderDeviceInitializationArgs } from '../TranscodingCapabilities'
 import type { EncoderCapabilityEnvironment } from './EncoderCapabilityService'
 
 export interface EncoderProbeOptions {
@@ -211,17 +211,7 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
   }
 
   private getEncoderDeviceInitializationArgs(gpu: GpuInfo): string[] | undefined {
-    if (gpu.vendor === 'Apple') return undefined
-    if (process.platform === 'linux' && gpu.vendor === 'NVIDIA' && gpu.encoderDeviceSelector?.kind === 'nvenc') return []
-    if (process.platform === 'win32') {
-      if (gpu.encoderDeviceSelector?.kind !== 'directx') return undefined
-      if (gpu.vendor === 'Intel') return ['-init_hw_device', `qsv=selected:hw,child_device=${gpu.encoderDeviceSelector.index},child_device_type=d3d11va`, '-filter_hw_device', 'selected']
-      if (gpu.vendor === 'NVIDIA' || gpu.vendor === 'AMD') return ['-init_hw_device', `d3d11va=selected:${gpu.encoderDeviceSelector.index}`, '-filter_hw_device', 'selected']
-    }
-    if (process.platform === 'linux' && gpu.vendor === 'Intel' && gpu.encoderDeviceSelector?.kind === 'drm') {
-      return ['-init_hw_device', `qsv=selected:hw,child_device=${gpu.encoderDeviceSelector.path}`, '-filter_hw_device', 'selected']
-    }
-    return undefined
+    return encoderDeviceInitializationArgs(gpu.vendor, gpu.encoderDeviceSelector)
   }
 
 }

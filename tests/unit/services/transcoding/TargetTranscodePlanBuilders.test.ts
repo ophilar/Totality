@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ENCODER_PROBES, encoderDeviceInitializationArgs } from '../../../../src/main/services/TranscodingCapabilities'
 import { GRAIN_REMOVAL_FILTER, grainReferenceFilter } from '../../../../src/main/services/transcoding/GrainPolicy'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -92,7 +93,25 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux')('maps one
   expect(flag(svt, '-pix_fmt')).toBe('yuv420p')
 })
 
+describe('encoder initialization authority', () => {
+  it('preserves device-pinned Windows and Linux initialization arguments', () => {
+    const directx = { kind: 'directx', index: 2 } as const
+    expect(encoderDeviceInitializationArgs('NVIDIA', directx, 'win32')).toEqual(['-init_hw_device', 'd3d11va=selected:2', '-filter_hw_device', 'selected'])
+    expect(encoderDeviceInitializationArgs('Intel', directx, 'win32')).toEqual(['-init_hw_device', 'qsv=selected:hw,child_device=2,child_device_type=d3d11va', '-filter_hw_device', 'selected'])
+    expect(encoderDeviceInitializationArgs('Intel', directx, 'win32', true)).toEqual(['-init_hw_device', 'd3d11va=selected:2', '-filter_hw_device', 'selected'])
+    expect(encoderDeviceInitializationArgs('Intel', { kind: 'drm', path: '/dev/dri/renderD129' }, 'linux')).toEqual(['-init_hw_device', 'qsv=selected:hw,child_device=/dev/dri/renderD129', '-filter_hw_device', 'selected'])
+    expect(encoderDeviceInitializationArgs('NVIDIA', { kind: 'nvenc', index: 1 }, 'linux')).toEqual([])
+    expect(encoderDeviceInitializationArgs('NVIDIA', directx, 'linux')).toBeUndefined()
+    expect(encoderDeviceInitializationArgs('Intel', undefined, 'win32')).toBeUndefined()
+  })
+})
+
 describe('target conversion command parity', () => {
+  it.each(builders)('%s uses the canonical encoder registry name', (_vendor, builder, encoder, gpuDeviceSelector) => {
+    const args = builder.buildFFmpegArgs('movie.mkv', 'movie.out.mkv', { targetCodec: 'hevc', encoder, gpuDeviceSelector }, analysis)
+    expect(args[args.indexOf('-c:v') + 1]).toBe(ENCODER_PROBES[encoder].ffmpegName)
+  })
+
   it.each(builders)('%s finalizes native container output without changing stream mappings', (_vendor, builder, encoder, gpuDeviceSelector) => {
     const options: TranscodeOptions = { targetCodec: 'hevc', encoder, gpuDeviceSelector, crf: 22, preset: 'quality',
       streamSelection: { audio: 'all', subtitle: 'all' } }
