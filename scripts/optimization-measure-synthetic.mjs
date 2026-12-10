@@ -745,7 +745,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (metricBasis && (metricBasis.domain === 'hdr10') !== (['HDR10', 'PQ'].includes(analysis.video.hdrFormat))) {
     throw new Error('Encoded input HDR signaling and the scoring route disagree')
   }
-  const approvalUnavailable = metricBasis?.qualityContract === 'uncalibrated'
+  const absoluteQualityUnestablished = metricBasis?.qualityContract === 'uncalibrated'
   const requestedCodec = modules.options.codec
   if (requestedCodec) modules.codec.assertVideoCodecConversion(analysis.video.codec, requestedCodec)
   const targetCodecs = (requestedCodec ? [requestedCodec] : modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value))
@@ -994,7 +994,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     signal = budget.validationSignal
     const startedAt = performance.now()
     trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
-      sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !approvalUnavailable, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
+      sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !absoluteQualityUnestablished, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       ...(adaptiveQualification ? { adaptiveQualification } : {}),
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     // Private trace-only seed: exact chronological replay inputs even if the
@@ -1023,12 +1023,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       })
     }
     if (modules.options.replaySeedOnly) return { decision: 'replay-seed-only', catalogueSize: catalogue.length, initialMeasurements: measured.length }
-    const requiresIndependentValidation = !capture && !approvalUnavailable
+    const requiresIndependentValidation = !capture && !qualification
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
     const auditPlan = !capture && !qualification ? independentValidationPlan(
       measurement, analysis.durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, tuningEvidence,
     ) : undefined
-    const currentFrontier = () => approvalUnavailable ? [] : policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
+    const currentFrontier = () => policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)
     const auditPreparation = { samples: [] }
     const finalistPanel = auditPlan?.independent && maximumOutputBytesPerSecond !== undefined ? createIndependentFinalistPanel(signal, async candidate => {
           const measure = () => measureRows([candidate], {
@@ -1149,11 +1149,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       throw new Error('The input changed during measurement; the result was discarded')
     }
     let selected, decision
-    if (approvalUnavailable) {
-      decision = measured.some(row => !row.incompleteMeasurement) ? 'observed-no-qualification' : 'no-comparable-model-observations'
-    } else try {
+    try {
       selected = policy.selectMeasuredCandidate(qualityProfile, measured, maximumOutputBytesPerSecond, economics)
-      decision = maximumOutputBytesPerSecond !== undefined ? 'sample-qualified-unverified-playback' : 'sample-quality-only-unknown-savings'
+      decision = maximumOutputBytesPerSecond !== undefined ? (absoluteQualityUnestablished ? 'sample-relative-recommendation' : 'sample-qualified-unverified-playback') : 'sample-quality-only-unknown-savings'
     } catch (error) {
       if (!(error instanceof policy.MeasuredQualityError)) throw error
       decision = partialSearch ? 'search-incomplete-no-sample-qualifier'
@@ -1170,7 +1168,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         : auditOutcome ?? { status: 'not-started-no-observed-qualifier', observations: [] }
       if (observedBest) {
         selected = validation.winner
-        decision = selected ? 'audit-qualified-unverified-playback' : validation.status
+        decision = selected ? (absoluteQualityUnestablished ? 'independently-measured-relative-recommendation' : 'audit-qualified-unverified-playback') : validation.status
       }
     }
     const postAuditSource = await lstat(sourcePath, { bigint: true })
@@ -1244,7 +1242,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
     }
     if (contentSha256 && !await sourceUnchanged()) throw new Error('The input changed during benchmark capture')
-    trace?.('file-result', { decision, qualityAcceptanceEvaluated: !approvalUnavailable,
+    trace?.('file-result', { decision, qualityAcceptanceEvaluated: !absoluteQualityUnestablished,
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {
       evidenceKind: 'local-file-sample', runtimeMeasured: true, hardwareMeasured: measured.some(row => row.gpuId !== undefined),
@@ -1258,7 +1256,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
         candidates: measured, complete: !partialSearch, sourceSize: Number(input.size),
         sourceDurationSeconds: analysis.durationMs / 1000, nonVideoBytesPerSecond: retainedBytesPerSecond,
-        unavailableReason: approvalUnavailable ? 'uncalibrated-model-quality-contract' : undefined,
       }),
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
@@ -1269,7 +1266,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       maximumOutputBytesPerSecond,
       ...(sampledSavingsRejections.length ? { sampledSavingsRejections } : {}),
       observedFrontier,
-      grainRankingBasis: policy.optimStreamGrainRankingBasis(approvalUnavailable ? [] : policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond)),
+      grainRankingBasis: policy.optimStreamGrainRankingBasis(policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond)),
       bestInBudgetSample,
       inBudgetTradeoffs: capture ? undefined : policy.inBudgetOptimStreamTradeoffs(measured, maximumOutputBytesPerSecond),
       diagnosticChoices,
@@ -1301,14 +1298,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         stop: searchStop,
         stopping,
       },
-      searchScope: approvalUnavailable ? 'read-only score observations; model-specific quality acceptance is not calibrated'
-        : 'observed feasible sample frontier only; not an exhaustive or full-file optimum',
+      searchScope: 'observed feasible sample frontier only; not an exhaustive or full-file optimum',
       scoringEvidence: metricBasis ?? { model: measurement.VMAF_MODEL_VERSION, domain: '8-bit SDR 4:2:0', qualityContract: 'legacy-audit' },
-      ...(approvalUnavailable ? {
+      ...(absoluteQualityUnestablished ? {
         observationChart: measured.map(row => ({ candidate: policy.candidateEncodingKey(row), model: metricBasis.model,
           bytes: row.outputBytes, durationSeconds: row.sampledDurationSeconds, encodeMs: row.encodingDurationMs,
           vmafMean: row.vmafMean, vmafP5: row.vmafP5, cambiMean: row.cambiMean, partial: row.incompleteMeasurement === true })),
-        qualityAcceptance: { evaluated: false, reason: 'uncalibrated-model-quality-contract' },
+        qualityAcceptance: { evaluated: false, reason: 'absolute-perceptual-equivalence-not-established' },
       } : {}),
       ...(!capture ? { controlPreflight } : {}),
       candidateBitDepths: { nativeSampleDepth: nativeBitDepth, measured: [...new Set(measured.map(row => row.measuredBitDepth).filter(Boolean))], crossDepth: 'not-qualified' },
@@ -1318,7 +1314,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       playbackScope: 'software sample decode only; no device or full-output validation',
       plexPlayback: { directPlay: 'unverified', serverTranscode: 'unverified', reason: 'no Plex server or client playback test' },
-      executionScope: output && !approvalUnavailable ? 'read-only input; explicitly requested distinct verified output only' : 'read-only input; isolated temporary samples; no final transcode or publication',
+      executionScope: output && !absoluteQualityUnestablished ? 'read-only input; explicitly requested distinct verified output only' : 'read-only input; isolated temporary samples; no final transcode or publication',
     }
   } catch (error) {
     terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
@@ -1337,7 +1333,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
 export function localEncodeEvidenceBlocker({
   finalOutputPlan, requiresIndependentValidation, validation, partialSearch, selected, maximumOutputBytesPerSecond, decision, metricBasis,
 }) {
-  if (metricBasis?.qualityContract === 'uncalibrated') return { reason: 'uncalibrated-model-quality-contract' }
+  if (metricBasis?.qualityContract === 'uncalibrated') return { reason: 'relative-recommendation-is-not-output-publication-authority' }
   if (requiresIndependentValidation && !finalOutputPlan) return { reason: 'final-output-validation-plan-unavailable' }
   if (finalOutputPlan && !finalOutputPlan.independent) {
     return { reason: 'final-output-validation-windows-overlap', outputQualityPlan: finalOutputPlan }

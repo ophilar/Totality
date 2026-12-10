@@ -195,7 +195,7 @@ describe('OptimStream search catalogue', () => {
     const v1 = { ...candidate, vmafMean: 99, vmafP5: 99, cambiMean: 0,
       metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated' } as const }
     expect(summarizeMeasuredOptimizationQualityChoices({ ...source, candidates: [v1] }).every(choice =>
-      choice.status === 'measurement_incomplete' && !choice.candidate && choice.reason === 'uncalibrated-model-quality-contract')).toBe(true)
+      choice.status === 'available' && choice.qualification === 'relative-sample-recommendation' && choice.candidate)).toBe(true)
   })
   it('offers registered control and depth lanes for every preset, without probing during catalogue construction', () => {
     const base = ['p4', 'p6', 'p7'].map(preset => ({ encoder: 'nvenc_h265', gpuId: 'gpu', preset, quality: 18, measuredBitDepth: 8 as const }))
@@ -974,8 +974,8 @@ describe('VMAF v1 model-qualified evidence', () => {
   const sdr: MeasuredCandidate = { ...old, metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
   const hdr: MeasuredCandidate = { ...old, metricBasis: { model: 'hdr_vmaf_v1.1.8_3d0h', domain: 'hdr10', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
 
-  it('does not authorize a perfect uncalibrated candidate or borrow gates across models', () => {
-    expect(() => selectMeasuredCandidate('balanced', [sdr])).toThrow('no calibrated quality contract')
+  it('recommends native measured candidates without borrowing gates across models', () => {
+    expect(selectMeasuredCandidate('balanced', [sdr])).toEqual(sdr)
     expect(() => selectMeasuredCandidate('balanced', [old, sdr])).toThrow('different VMAF models')
     expect(() => selectMeasuredCandidate('balanced', [sdr, hdr])).toThrow('different VMAF models')
     expect(getNonDominatedMeasuredCandidates('balanced', [old, sdr])).toEqual([])
@@ -1002,13 +1002,13 @@ describe('VMAF v1 model-qualified evidence', () => {
       const point = { encoder: source.encoder, preset: source.preset, quality: source.quality, measuredBitDepth: 10 as const }
       expect(eligibleCalibrationSeeds([point], priors, 'transparent', 'hevc', 200, 10, source.metricBasis)).toEqual([point])
       expect(eligibleCalibrationSeeds([point], priors, 'transparent', 'hevc', 200, 10)).toEqual([])
-      expect(() => selectMeasuredCandidate('balanced', observations.map(row => row.measuredCandidate), 200)).toThrow('no calibrated quality contract')
+      expect(selectMeasuredCandidate('balanced', observations.map(row => row.measuredCandidate), 200).metricBasis).toEqual(source.metricBasis)
       expect(buildValidatedCalibrationEntries(observations.slice(0, 2), '2026-12-05')).toEqual([])
     }
     expect(buildValidatedCalibrationEntries([...collect(sdr).slice(0, 2), collect(hdr)[2]], '2026-12-05')).toEqual([])
   })
 
-  it('uses comparable uncalibrated structural scores for proposals but never for output authorization', async () => {
+  it('uses comparable native structural scores for proposals and relative recommendations', async () => {
     const grain = { ...sdr, vmafP5: 90, grainDiagnostics: [{
       sampleIndex: 0, source: { status: 'measured' as const, signalledFrames: 2, sourceRemoved: {
         frames: 24, bitDepth: 8 as const, normalizedRms: { y: .01, u: .005, v: .005 } } },
@@ -1024,7 +1024,18 @@ describe('VMAF v1 model-qualified evidence', () => {
     })).toEqual(next)
     expect(basis).toBe('symmetric-filtered')
     expect(predictedP5).toBeCloseTo(98)
-    expect(() => selectMeasuredCandidate('balanced', [grain])).toThrow('no calibrated quality contract')
+    expect(selectMeasuredCandidate('balanced', [grain])).toEqual(grain)
+  })
+
+  it('uses native frontier endpoints and knee without legacy degradation thresholds', () => {
+    const fidelity = { ...sdr, quality: 20, outputBytes: 90, vmafP5: 97, vmafMean: 99 }
+    const knee = { ...sdr, quality: 25, outputBytes: 50, vmafP5: 96, vmafMean: 98 }
+    const smallest = { ...sdr, quality: 35, outputBytes: 20, vmafP5: 80, vmafMean: 88 }
+    const rows = [fidelity, knee, smallest]
+    expect(selectMeasuredCandidate('transparent', rows, 100)).toEqual(fidelity)
+    expect(selectMeasuredCandidate('balanced', rows, 100)).toEqual(knee)
+    expect(selectMeasuredCandidate('maximum_savings', rows, 100)).toEqual(smallest)
+    expect(selectMeasuredCandidate('maximum_savings', rows, 25)).toEqual(smallest)
   })
 
   it('does not hide conflicting model or duplicate evidence for attempted settings', async () => {

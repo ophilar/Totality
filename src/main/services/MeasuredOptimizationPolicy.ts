@@ -25,7 +25,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 32
-export const OPTIMIZATION_SEARCH_VERSION = 64
+export const OPTIMIZATION_SEARCH_VERSION = 65
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -1191,6 +1191,7 @@ function isComparableOptimStreamObservation(row: MeasuredCandidate): boolean {
   return row.incompleteMeasurement !== true && !row.qualityRejectedReason && !row.playbackBlockers?.length &&
     Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
     Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
+    Number.isFinite(row.cambiMean) && row.cambiMean >= 0 &&
     Number.isFinite(row.outputBytes) && row.outputBytes > 0 &&
     Number.isFinite(row.sampledDurationSeconds) && row.sampledDurationSeconds > 0
 }
@@ -1331,6 +1332,16 @@ function measuredProfileWinners(rows: readonly MeasuredCandidate[], cap?: number
   }
   const worthwhile = (row: MeasuredCandidate) => economics?.bytesPerComputeSecond === undefined ||
     measuredEconomics(row, cap, economics).worthEncoding === true
+  // Native VMAF measurements establish relative rankings, not absolute
+  // perceptual thresholds. Use the actual feasible frontier endpoints
+  // and knee; do not transfer legacy VMAF degradation bands.
+  if (rows.some(row => row.metricBasis?.model === SDR_VMAF_V1_MODEL)) {
+    const feasible = measuredTradeoffFrontier(rows.filter(worthwhile), true)
+    const fidelity = [...feasible].sort(order)[0]
+    const saver = [...feasible].sort((a,b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a,b))[0]
+    const balanced = feasible.length ? measuredKnee(feasible, quality, order) : undefined
+    return { transparent: fidelity, balanced, maximum_savings: saver }
+  }
   const narrow = allowed('balanced').filter(worthwhile)
   const broad = allowed('maximum_savings').filter(worthwhile)
   // With an explicit cost, every role may keep the original if its allowed
@@ -1372,14 +1383,12 @@ export function selectMeasuredCandidate(
 ): MeasuredCandidate {
   const observedModels = new Set(candidates.map(candidate => candidate.metricBasis?.model ?? LEGACY_VMAF_MODEL))
   if (observedModels.size > 1) throw new MeasuredQualityError('Measured candidates use different VMAF models and cannot share an acceptance contract.', 'incompatible')
-  if (candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) {
-    throw new MeasuredQualityError('Measured evidence has no calibrated quality contract; evidence cannot authorize output.', 'incompatible')
-  }
+  // Selection is a relative recommendation; output authorization is separate.
   const comparable = candidates.filter(isComparableOptimStreamObservation)
   if (!comparable.length) {
     const qualityRejected = candidates.some(candidate => !candidate.playbackBlockers?.length && candidate.qualityRejectedReason)
     throw new MeasuredQualityError(
-      'No complete, calibrated measured candidate is available.',
+      'No complete comparable measured candidate is available.',
       qualityRejected ? 'quality_threshold_unmet' : 'incompatible',
     )
   }
@@ -1390,7 +1399,7 @@ export function selectMeasuredCandidate(
     throw new MeasuredQualityError(
       eligible.length && economics?.bytesPerComputeSecond !== undefined
         ? 'No measured candidate for this profile justifies its estimated encoding cost.'
-        : `No complete, calibrated measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`,
+        : `No complete comparable measured candidate fits the size ceiling of ${maximumOutputBytesPerSecond} output bytes per second.`,
       'no_positive_savings',
     )
   }
@@ -1398,8 +1407,7 @@ export function selectMeasuredCandidate(
 }
 
 function eligibleMeasuredFinalists(candidates: MeasuredCandidate[], maximumOutputBytesPerSecond?: number): MeasuredCandidate[] {
-  if (new Set(candidates.map(candidate => candidate.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size > 1 ||
-      candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) return []
+  if (new Set(candidates.map(candidate => candidate.metricBasis?.model ?? LEGACY_VMAF_MODEL)).size > 1) return []
   return candidates.filter(candidate => isComparableOptimStreamObservation(candidate) &&
     (maximumOutputBytesPerSecond === undefined || measuredBytesPerSecond(candidate) <= maximumOutputBytesPerSecond))
 }
@@ -1442,6 +1450,7 @@ export interface OptimizationQualityChoice {
   label: string
   status: 'available' | 'quality_threshold_unmet' | 'no_positive_savings' | 'incompatible' | 'measurement_incomplete'
   reason?: string
+  qualification?: 'relative-sample-recommendation'
   estimatedSavingsBytes?: number
   candidate?: ReturnType<typeof qualityChoiceCandidate>
   alternatives?: Array<ReturnType<typeof qualityChoiceCandidate>>
@@ -1460,8 +1469,8 @@ export function summarizeMeasuredOptimizationQualityChoices(options: {
   const { candidates, complete, sourceSize, sourceDurationSeconds, nonVideoBytesPerSecond, searchedProfile } = options
   return OPTIMIZATION_QUALITY_PROFILES.map(profile => {
     const result = { profile, label: OPTIMIZATION_QUALITY_PROFILE_LABELS[profile] }
-    if (options.unavailableReason || candidates.some(candidate => candidate.metricBasis?.qualityContract === 'uncalibrated')) {
-      return { ...result, status: 'measurement_incomplete', reason: options.unavailableReason ?? 'uncalibrated-model-quality-contract' }
+    if (options.unavailableReason) {
+      return { ...result, status: 'measurement_incomplete', reason: options.unavailableReason }
     }
     if (!complete || !candidates.length || searchedProfile && searchedProfile !== profile) {
       return { ...result, status: 'measurement_incomplete', reason: 'insufficient-profile-measurements' }
@@ -1478,7 +1487,7 @@ export function summarizeMeasuredOptimizationQualityChoices(options: {
         bytesPerComputeSecond: configuredOptimStreamComputeValue(),
       })
       return {
-        ...result, status: 'available',
+        ...result, status: 'available', qualification: 'relative-sample-recommendation',
         estimatedSavingsBytes: projectMeasuredSavingsBytes(sourceSize, sourceDurationSeconds,
           candidate.outputBytes + nonVideoBytesPerSecond * candidate.sampledDurationSeconds, candidate.sampledDurationSeconds),
         candidate: qualityChoiceCandidate(candidate),
