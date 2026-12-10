@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest'
+import { createOptimizationSolver } from '@main/services/OptimizationSolver'
+import { candidateEncodingKey, type MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
+
+const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
+const observation = (quality: number, outputBytes: number): MeasuredCandidate => ({
+  ...catalogue.find(point => point.quality === quality)!, outputBytes, sampledDurationSeconds: 1,
+  encodingDurationMs: 100, vmafMean: 97, vmafP5: 96, cambiMean: 1, incompleteMeasurement: false,
+})
+const context = (measurements: MeasuredCandidate[]) => ({
+  catalogue, measurements, attempted: new Set(measurements.map(candidateEncodingKey)),
+  profile: 'balanced' as const, maximumOutputBytesPerSecond: 100,
+})
+
+describe('experimental size boundary solvers', () => {
+  it('proposes a legal in-bracket point using exact same-family size evidence', async () => {
+    const state = context([observation(30, 90), observation(20, 110)])
+    for (const kind of ['size-bracket-linear', 'size-bracket-quadratic'] as const) {
+      const solver = createOptimizationSolver(kind)
+      expect(await solver.nextProbe(undefined, state)).toEqual(catalogue[5])
+      expect(solver.selectFinal(state)).toEqual(state.measurements[0])
+    }
+  })
+
+  it('does not eliminate pending points when the observed bracket contradicts the model or closes', async () => {
+    const solver = createOptimizationSolver('size-bracket-quadratic')
+    for (const rows of [
+      [observation(30, 110), observation(20, 90)],
+      [observation(26, 90), observation(25, 110)],
+    ]) {
+      const state = context(rows)
+      const point = await solver.nextProbe(undefined, state)
+      expect(point).toBeDefined()
+      expect(state.attempted.has(candidateEncodingKey(point!))).toBe(false)
+    }
+  })
+
+  it('never proposes excluded or already attempted coordinates', async () => {
+    const state = context([observation(30, 90), observation(20, 110)])
+    const only = catalogue[3]
+    const point = await createOptimizationSolver('size-bracket-quadratic').nextProbe(undefined, {
+      ...state, probeOptions: { candidateKeys: new Set([candidateEncodingKey(only)]) },
+    })
+    expect(point).toEqual(only)
+  })
+})

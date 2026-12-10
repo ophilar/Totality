@@ -1159,7 +1159,7 @@ function measuredCandidateOrder(filtered: ReturnType<typeof comparableStructural
   }
 }
 
-function measuredBytesPerSecond(row: MeasuredCandidate): number {
+export function measuredBytesPerSecond(row: MeasuredCandidate): number {
   return row.outputBytes / row.sampledDurationSeconds
 }
 
@@ -1187,7 +1187,7 @@ function measuredTradeoffFrontier(rows: readonly MeasuredCandidate[], includeBan
   )).map(({ row }) => row)
 }
 
-function isComparableOptimStreamObservation(row: MeasuredCandidate): boolean {
+export function isComparableOptimStreamObservation(row: MeasuredCandidate): boolean {
   return row.incompleteMeasurement !== true && !row.qualityRejectedReason && !row.playbackBlockers?.length &&
     Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
     Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
