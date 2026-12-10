@@ -535,3 +535,24 @@ it('distinguishes observed AV1 synthesis from no observed pixel change and rejec
   expect(() => compareAv1DecodedGrain(displayed, { ...base, timestamps: [0, .75] })).toThrow('frame timing')
   expect(() => compareAv1DecodedGrain(displayed, video)).toThrow('complete decoded-frame evidence')
 })
+
+
+it('verifies actual output against the approved finalist on matched scenes without a calibration threshold', async () => {
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
+  const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
+  const plan = { independent: true, overlaps: [], positions: [.25,.65,.75],
+    windows: [{startSeconds:249.5,durationSeconds:1},{startSeconds:649.5,durationSeconds:1},{startSeconds:749.5,durationSeconds:1}] }
+  const measurement = { encoder:'x265',preset:'medium',quality:22,outputBytes:100,sampledDurationSeconds:3,
+    vmafMean:90,vmafP5:85,cambiMean:2,metricBasis:basis }
+  const request = { sourcePath:'source.mkv', outputPath:'output.mkv', outputDirectory:'unused',
+    durationMs:1000000,qualityProfile:'balanced' as const,approvedFinalist:{plan,measurement} }
+  const score = { evidenceKind:'completed-output-assessment' as const,metricBasis:basis,referenceFilter:undefined,
+    vmafMean:91,vmafP5:86,cambiMean:1,sampleCount:3,frameCount:72,windows:[],
+    measurementFingerprint:'fixture',acceptanceEvaluated:false as const,publicationQualified:false as const,windowCoverage:'disjoint-samples' as const }
+  const assess = vi.spyOn(service,'assessOutputQuality').mockResolvedValue(score)
+  await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({comparison:'no-observed-regression-on-matched-finalist-windows'})
+  expect(assess.mock.calls[0][0].samplePositions).toEqual(plan.positions)
+  expect(assess.mock.calls[0][1]).toBe(1)
+  assess.mockResolvedValue({...score,vmafP5:84})
+  await expect(service.verifyOutputQuality(request)).rejects.toThrow('regresses against approved finalist')
+})

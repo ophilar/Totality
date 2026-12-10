@@ -2178,7 +2178,9 @@ export class TranscodingService {
       }
       const encoderProfile = `${params.encoder}:${params.preset}:${params.crf}`
       const measured = params.measuredCandidate
-      if (measured?.metricBasis?.qualityContract === 'uncalibrated') throw new Error('Relative recommendation is not output publication authority; source preserved')
+      if (measured?.metricBasis?.qualityContract === 'uncalibrated' &&
+          (!measured.finalistValidation?.plan.independent || candidateEncodingKey(measured.finalistValidation.measurement) !== candidateEncodingKey(measured)))
+        throw new Error('Missing source-bound independent finalist for approved output; source preserved')
       const predictedOutputBytes = measured && sourceAnalysis.durationMs && !measured.incompleteMeasurement
         ? projectMeasuredOutputBytes(sourceAnalysis.durationMs / 1000, measured.outputBytes + plannedNonVideoBytesPerSecond(sourceAnalysis, options) * measured.sampledDurationSeconds, measured.sampledDurationSeconds)
         : null
@@ -2329,6 +2331,7 @@ export class TranscodingService {
           outputDirectory: verificationDirectory,
           durationMs: sourceVideo.durationMs,
           qualityProfile: options.qualityProfile,
+          approvedFinalist: params.measuredCandidate.finalistValidation,
           referenceFilter: grainReferenceFilter(options),
           referenceInputArgs: options.targetConversion?.inputArgs,
           signal: controller.signal,

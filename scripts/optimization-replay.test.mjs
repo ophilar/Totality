@@ -781,7 +781,7 @@ test('uncalibrated output is blocked irrespective of an old winner', async () =>
   const { localEncodeEvidenceBlocker } = await import('./optimization-measure-synthetic.mjs')
   const { optimizationResultExitCode } = await import('./optimization-replay.mjs')
   const block = localEncodeEvidenceBlocker({ metricBasis: { qualityContract: 'uncalibrated' }, selected: { quality: 20 } })
-  assert.equal(block.reason, 'relative-recommendation-is-not-output-publication-authority')
+  assert.equal(block.reason, 'missing-independent-native-finalist')
   assert.equal(optimizationResultExitCode({ decision: 'observed-no-qualification', partial: true }), 0)
   assert.equal(optimizationResultExitCode({ decision: 'no-comparable-model-observations' }), 2)
   assert.equal(optimizationResultExitCode({ decision: 'observed-no-qualification', encoding: { status: 'not-qualified' } }), 2)

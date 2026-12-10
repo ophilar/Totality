@@ -172,6 +172,7 @@ export function measuredSampleStem(candidate: Pick<MeasuredCandidate, 'encoder' 
 
 export interface OutputQualityVerificationRequest {
   samplePositions?: readonly number[]
+  approvedFinalist?: NonNullable<MeasuredCandidate['finalistValidation']>
   sourcePath: string
   outputPath: string
   outputDirectory: string
@@ -202,6 +203,8 @@ export interface OutputQualityVerificationResult {
   cambiMean: number
   sampleCount: number
   frameCount: number
+  matchedFinalist?: { vmafMean: number; vmafP5: number; cambiMean: number; sampleCount: number; frameCount: number }
+  comparison?: 'no-observed-regression-on-matched-finalist-windows'
 }
 
 export const VMAF_MODEL_VERSION = LEGACY_VMAF_MODEL
@@ -964,14 +967,41 @@ export class MeasuredOptimizationService {
 
   async verifyOutputQuality(request: OutputQualityVerificationRequest): Promise<OutputQualityVerificationResult> {
     request.signal?.throwIfAborted()
-    const binary = await this.environment.getFFmpegPath()
-    const [window] = planMeasuredSampleWindows(request.durationMs, request.samplePositions ?? APP_CONFIG.transcoding.samplePositions, APP_CONFIG.transcoding.sampleDurationSeconds)
-    const reference = await this.inspectWindow(binary, request.sourcePath, window, request.signal, request.referenceFilter, request.referenceInputArgs)
-    const output = await this.inspectWindow(binary, request.outputPath, window, request.signal)
-    const basis = resolveOptimizationMetricBasis(reference)
-    if (resolveOptimizationMetricBasis(output).model !== basis.model) throw new Error('Final output VMAF domain differs from its reference')
-    verifySampleFrameAlignment(reference, output)
-    throw new Error(`No calibrated ${request.qualityProfile} publication contract exists for ${basis.model}; refusing output activation`)
+    const approved = request.approvedFinalist
+    if (!approved?.plan.independent || !approved.plan.windows.length ||
+        approved.measurement.incompleteMeasurement || approved.measurement.qualityRejectedReason ||
+        approved.measurement.playbackBlockers?.length ||
+        !approved.measurement.metricBasis || approved.measurement.metricBasis.model !== SDR_VMAF_V1_MODEL ||
+        ![approved.measurement.vmafMean, approved.measurement.vmafP5].every(v => Number.isFinite(v) && v >= 0 && v <= 100) ||
+        !Number.isFinite(approved.measurement.cambiMean) || approved.measurement.cambiMean < 0) {
+      throw new Error('Missing complete independent approved native finalist; refusing output activation')
+    }
+    const duration = approved.plan.windows[0].durationSeconds
+    const expected = planMeasuredSampleWindows(request.durationMs, approved.plan.positions, duration)
+    if (JSON.stringify(expected) !== JSON.stringify(approved.plan.windows) ||
+        !independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, approved.plan.positions, duration, []).independent) {
+      throw new Error('Approved finalist window plan is inconsistent')
+    }
+    const matched = await this.assessOutputQuality({ ...request, samplePositions: approved.plan.positions }, duration)
+    if (!sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis) ||
+        matched.vmafMean < approved.measurement.vmafMean ||
+        matched.vmafP5 < approved.measurement.vmafP5 ||
+        matched.cambiMean > approved.measurement.cambiMean) {
+      throw new Error('Completed output regresses against approved finalist on matched scenes; refusing output activation')
+    }
+    const positions = request.samplePositions ?? [0.20, 0.40, 0.80]
+    const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions,
+      APP_CONFIG.transcoding.sampleDurationSeconds, approved.plan.windows.map((window,i)=>({ ...window, label: 'finalist-'+i })))
+    if (!plan.independent) throw new Error('Additional output verification windows overlap approved finalist')
+    const extra = await this.assessOutputQuality({ ...request, samplePositions: positions })
+    if (!sameOptimizationMetricContract(approved.measurement.metricBasis, extra.metricBasis))
+      throw new Error('Additional output verification changed metric basis')
+    return { vmafModel: extra.metricBasis.model, vmafMaximum: VMAF_MAXIMUM,
+      vmafMean: extra.vmafMean, vmafP5: extra.vmafP5, cambiMean: extra.cambiMean,
+      sampleCount: extra.sampleCount, frameCount: extra.frameCount,
+      matchedFinalist: { vmafMean: matched.vmafMean, vmafP5: matched.vmafP5, cambiMean: matched.cambiMean,
+        sampleCount: matched.sampleCount, frameCount: matched.frameCount },
+      comparison: 'no-observed-regression-on-matched-finalist-windows' }
   }
 
   async measure(request: MeasuredSampleRequest): Promise<MeasuredSampleResult> {
