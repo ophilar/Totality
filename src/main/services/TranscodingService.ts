@@ -38,7 +38,7 @@ import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
 import { decideOptimizationStopping, isOptimizationSearchComplete, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
-import { CandidateMeasurementError, planMeasuredSampleWindows, verifyOptimStreamEncoderFrameProduction, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
+import { CandidateMeasurementError, planMeasuredSampleWindows, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
 import { getTaskQueueService } from './TaskQueueService'
@@ -2620,14 +2620,13 @@ export class TranscodingService {
         : buildMeasuredSearchCatalogue(buildJointComparisonLadder(options.targetCodec, scopedDevices, true))
           .filter(point => !point.measuredRateControlMode || !options.targetConversion)
           .map(point => ({ ...point, measuredBitDepth: measurementDepth }))
-      const runner = new ChildProcessMeasurementRunner()
       const controlWindow = planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds)[0]
       const smoke = (candidate: CandidateEncodingParameters, requestSignal: AbortSignal) => {
         const options = optionsForCandidate(candidate)
         const gpu = capabilities.gpus.find(entry => entry.id === candidate.gpuId)
         const args = TranscodeCommandFactory.buildCommandTemplate(gpu?.vendor, options,
           { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv')
-        return verifyOptimStreamEncoderFrameProduction(runner, getMediaFileAnalyzer().getFFmpegPath(), args, filePath, controlWindow, requestSignal)
+        return this.measuredOptimizationService.verifyEncoderFrameProduction(candidate, args, filePath, controlWindow, requestSignal)
       }
       const metricEligibility = assessOptimizationMetricBasis(analysis.video)
       const ladder = searchContext?.calibration || !measurementDepth || options.targetConversion || !baseLadder.length || metricEligibility.status !== 'supported'
