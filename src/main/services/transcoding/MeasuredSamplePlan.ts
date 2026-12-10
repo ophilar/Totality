@@ -32,6 +32,24 @@ export function planMeasuredSampleWindows(durationMs: number, positions: readonl
   }))
 }
 
+/** Equal spacing of unsampled gaps, inspired by ab-av1's sample placement.
+ * Retains OptimStream's exact decoded windows, sample count and duration;
+ * does not copy or round stream-copy start times to keyframes. */
+export class EqualGapTuningWindowPlanner implements TuningWindowPlanner {
+  plan(request: SampleWindowPlanRequest): SampleWindow[] {
+    request.signal?.throwIfAborted()
+    const standard = planMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds)
+    const count = standard.length
+    const durationSeconds = standard[0].durationSeconds
+    const sourceSeconds = request.durationMs / 1000
+    const gap = Math.max(0, sourceSeconds - count * durationSeconds) / (count + 1)
+    return standard.map((_, index) => ({
+      startSeconds: Math.min(sourceSeconds - durationSeconds, gap * (index + 1) + durationSeconds * index),
+      durationSeconds,
+    }))
+  }
+}
+
 /** Resolve one explicit equal-budget plan; never silently clip or substitute
  * an invalid alternative. The caller passes the resolved windows to scoring. */
 export function resolveMeasuredSampleWindows(durationMs: number, positions: readonly number[],
