@@ -265,6 +265,7 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 - Profile import and transfer reads validate the same censored receipt contract, including timing mode and agreement of SQL index fields with the serialized evidence. Malformed imports fail transactionally; historical source databases are left intact.
 - Desktop and standalone measured candidate configuration share `TranscodeCommandFactory.resolveMeasuredCandidateOptions`. Registered codec, supported coordinate domain and device assignment are resolved together; caller-owned playback, stream, container, output and experimental policies remain separate. Inconsistent codec or physical-device assignments fail before command construction.
 - Measured command preparation and video-only admission now share `TranscodeCommandFactory.buildMeasuredCandidateTemplate` and `buildMeasuredAdmissionTemplate` across desktop and standalone execution. Registry-derived vendor selection and exact encoder assertion replace caller-side GPU vendor lookups; stream and publication policy remain caller-owned.
+- All six optimization strategies inherit the same measured final-selection contract. Lexicographic, hierarchical, Pareto and size-bracket strategies share pending-coordinate membership filtering while retaining their individual proposal, timing and evidence rules.
 - Current product acceptance remains open for real local-library/NAS disconnects and representative hardware transcodes. Passing unit tests does not establish runtime acceptance.
 
 ### Quality Analysis System
