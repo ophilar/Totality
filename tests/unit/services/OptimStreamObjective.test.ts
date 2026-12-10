@@ -126,11 +126,15 @@ describe('objective-driven OptimStream proposals', () => {
     }
     expect(valuation).toBeDefined()
     expect(stop).toHaveBeenCalled()
+    const automatic = assessment.mock.calls.at(-1)![0].lookahead
+    expect(automatic.refinement).toMatchObject({ status: 'stop-supported', basis: 'probe-cost-relative', optimalityCertified: false })
+    expect(automatic.fantasies).toBeGreaterThanOrEqual(64)
+    expect(automatic.fantasies).toBeLessThanOrEqual(256)
     stop.mockClear()
     expect(run(valuation!, { initialFantasyCount: 4, maxFantasyCount: 16, absoluteTolerance: 1 })?.point).toBeDefined()
     const receipt = assessment.mock.calls.at(-1)![0]
     expect(receipt.lookahead).toMatchObject({ fantasies: 16, restricted: true,
-      refinement: { status: 'unresolved', optimalityCertified: false } })
+      refinement: { status: 'unresolved', optimalityCertified: false, basis: 'explicit-replay', absoluteTolerance: 1 } })
     expect(stop).not.toHaveBeenCalled()
   })
 

@@ -41,7 +41,7 @@ export type OptimStreamEconomicSearch = {
   /** Empirical, prequential forecast errors learned during this ordinary run. */
   observedResiduals?: OptimStreamForecastResiduals
   observedForecasts?: number
-  /** Explicit experimental resolution and normalized utility tolerance. */
+  /** Optional explicit replay override for numerical resolution and normalized utility tolerance. */
   lookaheadRefinement?: Omit<ParetoRefinementOptions, 'observationMode'>
 }
 export type OptimStreamEconomicAssessment = {
@@ -67,7 +67,8 @@ export type OptimStreamEconomicAssessment = {
   valueOfInformationCoordinate?: CandidateEncodingParameters
   lookahead?: { horizon: 2; candidates: number; fantasies: number; continuationNetBytes: number; oneStepNetBytes: number;
     wallMs: number; restricted: true;
-    refinement?: Pick<ParetoRefinementResult, 'status' | 'history' | 'rankingStable' | 'optimalityCertified'> }
+    refinement?: Pick<ParetoRefinementResult, 'status' | 'history' | 'rankingStable' | 'optimalityCertified'> &
+      { absoluteTolerance: number; basis: 'explicit-replay' | 'probe-cost-relative' } }
   objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
@@ -597,9 +598,20 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         return scale ** 2 * hierarchicalCovariance(a.x,b.x,{ shared: .5, bandwidth: 1 })
       }
       const actions = shortlist.map(row => ({ axes: row.axes, cost: row.cost / utilityScale }))
-      const refinement = economic.lookaheadRefinement
+      // Positive immediate value already justifies continuing. When it
+      // does not, resolve the sign of the two-step continuation using
+      // nested refinement rather than a fixed 16-fantasy stopping test.
+      // Numerical resolution is in utility units, not a quality gate.
+      const positiveCosts = actions.map(action => action.cost).filter(cost => cost > 0)
+      const automaticTolerance = positiveCosts.length ? Math.min(...positiveCosts) / 100 : undefined
+      const automatic = globalBest.net <= 0 && automaticTolerance !== undefined &&
+        Number.isFinite(automaticTolerance) && automaticTolerance > 0
+        ? { initialFantasyCount: fantasyCount, maxFantasyCount: 256, absoluteTolerance: automaticTolerance }
+        : undefined
+      const refinementOptions = economic.lookaheadRefinement ?? automatic
+      const refinement = refinementOptions
         ? yield* twoStepParetoRefinementSteps(evidence, actions, covariance, {
-          ...economic.lookaheadRefinement, observationMode: 'first-survival-censored',
+          ...refinementOptions, observationMode: 'first-survival-censored',
         }) : undefined
       const values = refinement?.values ?? (yield* twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount))
       let selectedContinuation = 0, selectedImmediate = globalBest.net
@@ -623,11 +635,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         continuationNetBytes: selectedContinuation, oneStepNetBytes: selectedImmediate,
         wallMs: performance.now() - began, restricted: true,
         ...(refinement ? { refinement: { status: refinement.status, history: refinement.history,
-          rankingStable: refinement.rankingStable, optimalityCertified: refinement.optimalityCertified } } : {}) }
+          rankingStable: refinement.rankingStable, optimalityCertified: refinement.optimalityCertified,
+          absoluteTolerance: refinementOptions!.absoluteTolerance,
+          basis: economic.lookaheadRefinement ? 'explicit-replay' : 'probe-cost-relative' } } : {}) }
     }
     const complete = calibrationEligible && evidence.length > 0 && !unknownCost &&
       economicForecastCount === forecastPoints.length && globalBest !== undefined
-    // An explicitly refined but unresolved sign cannot authorize economic
+    // A refined but unresolved sign cannot authorize economic
     // stopping. A supported negative sign is still only a restricted,
     // model-based two-step estimate, not a global convergence certificate.
     const refinementBlocksStop = lookahead?.refinement !== undefined &&
