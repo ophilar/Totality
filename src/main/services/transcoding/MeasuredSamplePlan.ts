@@ -1,0 +1,58 @@
+export interface SampleWindow {
+  startSeconds: number
+  durationSeconds: number
+}
+
+export interface SampleWindowPlanRequest {
+  readonly inputPath: string
+  readonly durationMs: number
+  readonly positions: readonly number[]
+  readonly windowSeconds: number
+  readonly signal?: AbortSignal
+}
+
+/** Select tuning windows only; the independent audit plan stays canonical.
+ * A content-aware strategy can inspect inputPath and honor cancellation.
+ * Matching count and length isolate scene selection from sample-budget changes. */
+export interface TuningWindowPlanner {
+  plan(request: SampleWindowPlanRequest): readonly SampleWindow[] | Promise<readonly SampleWindow[]>
+}
+
+export function planMeasuredSampleWindows(durationMs: number, positions: readonly number[], requestedWindowSeconds: number): SampleWindow[] {
+  if (!Number.isFinite(durationMs) || durationMs <= 0 || !positions.length ||
+      !Number.isFinite(requestedWindowSeconds) || requestedWindowSeconds <= 0 ||
+      positions.some(position => !Number.isFinite(position) || position < 0 || position > 1)) {
+    throw new Error('Invalid measured sample window plan')
+  }
+  const durationSeconds = durationMs / 1000
+  const duration = Math.min(requestedWindowSeconds, durationSeconds / positions.length)
+  return positions.map(position => ({
+    startSeconds: Math.max(0, Math.min(durationSeconds - duration, durationSeconds * position - duration / 2)),
+    durationSeconds: duration,
+  }))
+}
+
+/** Resolve one explicit equal-budget plan; never silently clip or substitute
+ * an invalid alternative. The caller passes the resolved windows to scoring. */
+export function resolveMeasuredSampleWindows(durationMs: number, positions: readonly number[],
+  requestedWindowSeconds: number, proposed?: readonly SampleWindow[]): SampleWindow[] {
+  const standard = planMeasuredSampleWindows(durationMs, positions, requestedWindowSeconds)
+  if (proposed === undefined) return standard
+  const duration = standard[0].durationSeconds
+  if (proposed.length !== standard.length || proposed.some(window =>
+    !Number.isFinite(window.startSeconds) || window.startSeconds < 0 ||
+    window.startSeconds > durationMs / 1000 - duration || window.durationSeconds !== duration)) {
+    throw new Error('Alternative tuning windows must stay within the source and match the declared sample count and duration')
+  }
+  return proposed.map(window => ({ startSeconds: window.startSeconds, durationSeconds: window.durationSeconds }))
+}
+
+export async function planTuningWindows(request: SampleWindowPlanRequest, planner?: TuningWindowPlanner) {
+  request.signal?.throwIfAborted()
+  // Validate budget before a strategy performs source analysis.
+  planMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds)
+  const proposed = planner ? await planner.plan(request) : undefined
+  request.signal?.throwIfAborted()
+  const windows = resolveMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds, proposed)
+  return Object.freeze(windows.map(window => Object.freeze(window)))
+}
