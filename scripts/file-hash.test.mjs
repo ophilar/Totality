@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -66,6 +69,35 @@ test('shared hashing rejects a stale expected file identity before reading', asy
     await writeFile(file, 'longer replacement')
     await assert.rejects(hashFileIdentity(file, { expected }), /Source changed before content hashing/)
     assert.equal((await hashFileIdentity(file)).bytes, '18')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+
+test('NTFS qualification helper reports native evidence or an explicit unavailable result', { skip: process.platform !== 'win32' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'totality-ntfs-evidence-'))
+  try {
+    const file = join(dir, 'bytes.bin')
+    await writeFile(file, 'abcdefgh')
+    const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const script = fileURLToPath(new URL('./file-hash-ntfs-evidence.ps1', import.meta.url))
+    const execute = promisify(execFile)
+    const probe = async () => JSON.parse((await execute(shell, ['-NoProfile', '-NonInteractive', '-File', script, '-Source', file],
+      { windowsHide: true, timeout: 15000, maxBuffer: 16384 })).stdout)
+    const before = await probe()
+    assert.ok(['observed', 'unavailable'].includes(before.status))
+    if (before.status === 'observed') {
+      assert.equal(before.evidence.Bytes, '8')
+      assert.match(before.evidence.FileId, /^\d+$/)
+      assert.match(before.evidence.JournalId, /^\d+$/)
+      assert.equal(typeof before.evidence.CloseRecord, 'boolean')
+      await writeFile(file, 'abcdXXXX')
+      const after = await probe()
+      if (after.status === 'observed' && before.evidence.CloseRecord)
+        assert.notEqual(after.evidence.Usn, before.evidence.Usn)
+    }
+    assert.equal(await sha256File(file), createHash('sha256').update(await readFile(file)).digest('hex'))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
