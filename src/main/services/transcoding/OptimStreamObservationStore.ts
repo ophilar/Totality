@@ -7,7 +7,7 @@ import { candidateEncodingKey, type MeasuredCandidate } from '../MeasuredOptimiz
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
-import { isOptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
+import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
 import { canonicalTotalityDataDirectory } from './EncoderCapabilitySnapshotStore'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
@@ -84,10 +84,7 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
   if (!isString(candidate.encoder) || !candidate.encoder ||
       (candidate.gpuId !== undefined && !isString(candidate.gpuId)) ||
       !isString(candidate.preset) || !candidate.preset || !Number.isFinite(candidate.quality) ||
-      !isFinitePositive(candidate.outputBytes) || !isFinitePositive(candidate.sampledDurationSeconds) ||
-      !isFiniteNonnegative(candidate.vmafMean) || candidate.vmafMean > VMAF_SCORE_MAXIMUM ||
-      !isFiniteNonnegative(candidate.vmafP5) || candidate.vmafP5 > VMAF_SCORE_MAXIMUM ||
-      !isFiniteNonnegative(candidate.cambiMean) || (candidate.metricBasis !== undefined && !isOptimizationMetricBasis(candidate.metricBasis))) return false
+      !hasValidMeasuredCandidateMetrics(candidate) || (candidate.metricBasis !== undefined && !isOptimizationMetricBasis(candidate.metricBasis))) return false
   if (candidate.measuredBitDepth !== undefined && candidate.measuredBitDepth !== 8 && candidate.measuredBitDepth !== 10) return false
   if (candidate.measuredRateControlMode !== undefined && candidate.measuredRateControlMode !== 'nvenc-hevc-constqp') return false
   if (candidate.measuredEncoderControl !== undefined) {

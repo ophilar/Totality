@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { measuredSampleStem, type MeasurementSourcePreparation } from '../MeasuredOptimizationService'
 import { candidateEncodingKey, matchesCurrentMeasurementCacheScope, type CachedMeasurement, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
-import { resolveOptimizationMetricBasis, sameOptimizationMetricContract } from '../OptimizationMetricBasis'
+import { hasValidMeasuredCandidateMetrics, resolveOptimizationMetricBasis, sameOptimizationMetricContract } from '../OptimizationMetricBasis'
 
 const sameBasis = (left: unknown, right: Parameters<typeof sameOptimizationMetricContract>[0]) =>
   sameOptimizationMetricContract(right, left)
@@ -33,9 +33,7 @@ export function assertCurrentMeasurementCacheEvidence(
   const valid = matchesCurrentMeasurementCacheScope(cached, cacheKey, sourceSha256) &&
     Array.isArray(cached.sampleHashes) && Array.isArray(cached.partialSamples) && Array.isArray(cached.partialSampleHashes) &&
     validSourcePreparation &&
-    cached.candidates.every(candidate => Number.isFinite(candidate.outputBytes) && candidate.outputBytes > 0 &&
-      Number.isFinite(candidate.sampledDurationSeconds) && candidate.sampledDurationSeconds > 0 &&
-      Number.isFinite(candidate.encodingDurationMs) && candidate.encodingDurationMs! >= 0 &&
+    cached.candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs) && candidate.encodingDurationMs! >= 0 &&
       Array.isArray(candidate.samplePaths)) &&
     cached.partialSamples.every(sample => typeof sample.encoder === 'string' && typeof sample.preset === 'string' && Number.isFinite(sample.quality) && Number.isInteger(sample.sampleIndex) && sample.sampleIndex >= 0 &&
       (sample.screeningOnly === undefined || typeof sample.screeningOnly === 'boolean') &&
@@ -69,7 +67,7 @@ export function assertCurrentMeasurementCacheEvidence(
     const key = candidateEncodingKey(candidate)
     const count = paths.length
     if (seen.has(key) || !sameBasis(candidate.metricBasis, basis) ||
-        !bounded(candidate.vmafMean, basis.vmafMaximum) || !bounded(candidate.vmafP5, basis.vmafMaximum) || !nonnegative(candidate.cambiMean) ||
+        !hasValidMeasuredCandidateMetrics(candidate) ||
         (candidate.sourceSelfVmaf !== undefined && !bounded(candidate.sourceSelfVmaf, basis.vmafMaximum)) ||
         (candidate.sourceCambiMean !== undefined && !nonnegative(candidate.sourceCambiMean)) ||
         count < 1 || count > plannedWindows || (candidate.incompleteMeasurement !== true && count !== plannedWindows) ||
