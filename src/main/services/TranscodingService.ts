@@ -39,7 +39,7 @@ import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCa
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
-import { decideOptimizationStopping, isOptimizationSearchComplete, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
+import { isOptimizationSearchComplete, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
 import { CandidateMeasurementError, planMeasuredSampleWindows, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
@@ -2778,14 +2778,8 @@ export class TranscodingService {
       }
       const finalistPanel = createIndependentFinalistPanel(validationSignal, measureFinalist)
       const fromCompletedCache = measurementComplete
-      const stoppingEvidence = () => decideOptimizationStopping({
-        catalogueSize: ladder.length,
-        resolvedCount: countResolvedOptimizationCoordinates(ladder, measuredCandidates, [], search.unsupportedKeys),
-        searchTimedOut: budgetReached() && !search.noProbeFits,
-        noProbeFitsRemainingBudget: search.noProbeFits,
-        noPredictedFeasibleCoordinate: search.noSafeProbe, economicStop: search.economicStop,
-        ...search.calibratedStoppingBound,
-      })
+      const stoppingEvidence = () => search.stoppingEvidence(ladder.length, resolvedCoordinateCount(),
+        budgetReached() && !search.noProbeFits)
       const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates, [], search.unsupportedKeys)
       const finishMeasurement = async (complete: boolean) => {
         measurementComplete = complete
