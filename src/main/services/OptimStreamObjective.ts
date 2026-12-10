@@ -71,7 +71,7 @@ export type OptimStreamEconomicAssessment = {
       { absoluteTolerance: number; basis: 'explicit-replay' | 'probe-cost-relative' } }
   shortlistCoverage?: { status: 'enumerated' | 'bounded-omissions' | 'unresolved-omissions'; omitted: number;
     expanded: number; maxOmittedLaneUpperBytes?: number; strictReplay: boolean }
-  objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number }
+  objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number; cachedChannels: number; freshChannels: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
@@ -132,7 +132,7 @@ export function createOptimStreamPosteriorCache() {
     full: factor(),
     quality: factor(),
     transferKernels: new Map<string, { shared: number; bandwidth: number }>(),
-    hierarchical: new Map<string, { signature: string; predictions: Map<string, HierarchicalChannels> }>(),
+    hierarchical: new Map<string, { signatures: Record<keyof HierarchicalChannels, string>; predictions: Map<string, Partial<HierarchicalChannels>> }>(),
   }
 }
 
@@ -331,7 +331,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     banding?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
     time?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never }
   const fits = new Map<string, Fit>()
-  const laneCache = new Map<string, { signature: string; predictions: Map<string, HierarchicalChannels> }>()
+  const laneCache = new Map<string, { signatures: Record<keyof HierarchicalChannels, string>; predictions: Map<string, Partial<HierarchicalChannels>> }>()
+  const channelNames = ['rate', 'q', 'cost', 'mean', 'banding'] as const
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
   const forecasts: OptimStreamAdaptiveForecast[] = []
   let economicForecastCount = 0
@@ -404,7 +405,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let economicBest: HierarchicalPrediction | undefined
   let bestEligibleNet = -Infinity
   let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number; gainIsUpperBound: boolean } | undefined
-  let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0
+  let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0, cachedChannels = 0, freshChannels = 0
   let unknownCost = false
   let maximumQualityUpper = 0, maximumQualityCoordinate: CandidateEncodingParameters | undefined
   let maximumQualityForecast: OptimStreamEconomicAssessment['maximumQualityForecast']
@@ -418,25 +419,46 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const priors = priorsFor(key)
     let cached = laneCache.get(key)
     if (!cached) {
-      // Every fitted channel, source and normalized coordinate participates in invalidation.
-      const signature = JSON.stringify([g, priors], (name, value) => name === 'controls' ? [...value].sort() : value)
+      // Only model inputs participate in the signature. Measurement
+      // diagnostics, output fingerprints and unrelated channels cannot
+      // change this channel's fitted posterior.
+      const signature = (rows: HierarchicalRow[], prior?: Gaussian) => JSON.stringify([
+        rows.map(row => [row.source, row.logCapRatio, row.coordinate.numeric,
+          row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored)]), prior,
+      ])
+      const signatures = { rate: signature(g.rate), q: signature(g.quality, priors.quality),
+        cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding) }
       const previous = cache.hierarchical.get(key)
-      cached = previous?.signature === signature ? previous : { signature, predictions: new Map() }
+      if (previous) {
+        const changed = channelNames.filter(channel => previous.signatures[channel] !== signatures[channel])
+        if (changed.length === channelNames.length) previous.predictions.clear()
+        else if (changed.length) {
+          for (const prediction of previous.predictions.values()) {
+            for (const channel of changed) delete prediction[channel]
+          }
+        }
+        previous.signatures = signatures
+      }
+      cached = previous ?? { signatures, predictions: new Map() }
       cache.hierarchical.set(key, cached)
       laneCache.set(key, cached)
     }
     const predictionKey = JSON.stringify([encodingKey, x.coordinate.numeric])
-    let channels = cached.predictions.get(predictionKey)
-    if (!channels) {
+    const channels = cached.predictions.get(predictionKey) ?? {}
+    const missing = channelNames.filter(channel => !Object.hasOwn(channels, channel))
+    cachedChannels += channelNames.length - missing.length
+    freshChannels += missing.length
+    if (missing.length) {
       freshPredictions++
       const fit = yield* fitFor(key)
       const predictStart = performance.now()
-      channels = { rate: fit.rate.predict(x), q: fit.quality?.predict(x), cost: fit.time?.predict(x),
-        mean: fit.mean?.predict(x), banding: fit.banding?.predict(x) }
+      // Undefined is itself a cached prediction for unavailable channels.
+      const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding }
+      for (const channel of missing) channels[channel] = models[channel]?.predict(x)
       cached.predictions.set(predictionKey, channels)
       predictionMs += performance.now() - predictStart
     } else cachedPredictions++
-    const { rate, q, cost, mean, banding } = channels
+    const { rate, q, cost, mean, banding } = channels as HierarchicalChannels
     const z = 1.6448536269514722
     const forecast = { point: candidate, logRateLower: rate.mean - z * rate.sd,
       logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
@@ -723,7 +745,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       expectedAdditionalUtilityBytes: globalBest?.gainIsUpperBound ? undefined : globalBest?.gain,
       gainIsUpperBound: globalBest?.gainIsUpperBound, optimisticAdditionalBytes: globalBest?.gainIsUpperBound ? globalBest.gain : undefined,
       probeCostBytes: globalBest?.cost,
-      objectiveTiming: { fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions },
+      objectiveTiming: { fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions, cachedChannels, freshChannels },
       netValueBytes: globalBest?.net, valueOfInformationCoordinate: globalBest?.point, lookahead, shortlistCoverage,
     }
     policy.onEconomicAssessment?.(assessment)
