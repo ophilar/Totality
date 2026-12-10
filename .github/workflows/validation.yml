@@ -67,6 +67,9 @@ jobs:
           assert.ok(binaries.some(p=>p.endsWith(path.join('better-sqlite3','prebuilds',target))), 'Packaged SQLite prebuild is missing')
           assert.ok(!binaries.some(p=>p.endsWith('better_sqlite3.node')), 'Unexpected locally compiled SQLite binary')
           NODE
+      - name: Sanitize artifact text
+        if: always()
+        run: node .github/scripts/sanitize-artifact-text.mjs
       - name: Upload qualified installers
         uses: actions/upload-artifact@v4
         with:
