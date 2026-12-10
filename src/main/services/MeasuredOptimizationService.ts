@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { tmpdir } from 'node:os'
 import { PathUtils } from './utils/PathUtils'
 import { APP_CONFIG } from '@main/config'
 import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQualityReason, VMAF_LOW_PERCENTILE, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, type GrainSourceEvidence, type GrainWindowEvidence, type Av1SynthesisEvidence, type OptimizationQualityProfile } from './MeasuredOptimizationPolicy'
@@ -17,6 +16,7 @@ export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './
 
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
+import { FfmpegFrameMetricScorer, type FrameMetricScorer, type VmafScoringOptions } from './transcoding/FrameMetricScorer'
 export { buildMeasuredCandidateArgs, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode } from './transcoding/MeasuredSampleEncoder'
 import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
@@ -445,13 +445,15 @@ export class MeasuredOptimizationService {
   private readonly sourcePreparations = new Map<string, MeasurementSourcePreparation>()
 
   private readonly sampleEncoder: MeasuredSampleEncoder
+  private readonly frameMetricScorer: FrameMetricScorer
 
   constructor(
     private readonly environment: MeasurementEnvironment,
     private readonly processRunner: MeasurementProcessRunner = new ChildProcessMeasurementRunner(),
-    private readonly experiment: { skipPreliminaryScoring?: boolean; sampleEncoder?: MeasuredSampleEncoder } = {},
+    private readonly experiment: { skipPreliminaryScoring?: boolean; sampleEncoder?: MeasuredSampleEncoder; frameMetricScorer?: FrameMetricScorer } = {},
   ) {
     this.sampleEncoder = experiment.sampleEncoder ?? new FfmpegMeasuredSampleEncoder(processRunner)
+    this.frameMetricScorer = experiment.frameMetricScorer ?? new FfmpegFrameMetricScorer(processRunner)
   }
 
   /** Admission and actual sample production use the same adapter. */
@@ -512,11 +514,13 @@ export class MeasuredOptimizationService {
     const fingerprint = (async () => {
       const version = await this.processRunner.run(binary, ['-version'], budget)
       const ffmpegVersion = ffmpegVersionEvidence(version, required)
-      const filterHelp = await this.processRunner.run(binary, ['-hide_banner', '-h', 'filter=libvmaf'], budget)
+      const filterHelp = await this.frameMetricScorer.fingerprint(binary, budget)
+      if (this.experiment.frameMetricScorer && !filterHelp.trim()) throw new Error('Experimental frame scorer requires an executable/configuration fingerprint')
       const encoderFingerprint = this.experiment.sampleEncoder ? await this.sampleEncoder.fingerprint(binary, budget) : undefined
       if (this.experiment.sampleEncoder && !encoderFingerprint?.trim()) throw new Error('Experimental sample encoder requires an executable/configuration fingerprint')
       return { ffmpegVersion, fingerprint: createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, LEGACY_VMAF_MODEL], maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1',
-        ...(encoderFingerprint === undefined ? {} : { encoderFingerprint }) })).digest('hex') }
+        ...(encoderFingerprint === undefined ? {} : { encoderFingerprint }),
+        ...(this.experiment.frameMetricScorer ? { experimentalFrameScorer: true } : {}) })).digest('hex') }
     })().catch(error => {
       if (this.measurementFingerprints.get(key)?.value === fingerprint) this.measurementFingerprints.delete(key)
       throw error
@@ -635,64 +639,20 @@ export class MeasuredOptimizationService {
     distortedStartSeconds?: number,
     referenceFilter?: string,
     referenceInputArgs: string[] = [],
-    metric: { model: typeof VMAF_MODEL_VERSION | typeof SDR_VMAF_V1_MODEL_VERSION | typeof HDR_VMAF_MODEL_VERSION; preprocessing?: 'format=yuv420p10le'; scaling?: string; threads?: 1 } = { model: VMAF_MODEL_VERSION },
+    metric: VmafScoringOptions = { model: VMAF_MODEL_VERSION },
     distortedInputArgs: readonly string[] = [],
     distortedFilter?: string,
   ): Promise<{ vmafScores: number[]; cambiScores: number[] }> {
-    // Native libvmaf is constrained by Windows MAX_PATH even for a relative
-    // name in the final cache directory. Score in an exclusively owned short
-    // directory when needed, then move the JSON back through Node's filesystem.
-    const absoluteLogPath = path.resolve(logPath)
-    const metricDirectory = process.platform === 'win32' && absoluteLogPath.length >= 260
-      ? await fs.mkdtemp(path.join(tmpdir(), 'ttl-vmaf-'))
-      : undefined
-    const metricLogPath = metricDirectory ? path.join(metricDirectory, 'score.json') : absoluteLogPath
-    const escapedPath = path.basename(metricLogPath).replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "'\\\\''")
-    const prefix = `trim=duration=${window.durationSeconds},setpts=PTS-STARTPTS,`
-    const limit = frameLimit === undefined ? '' : `trim=end_frame=${frameLimit},`
-    const normalize = metric.preprocessing ? `${metric.preprocessing},` : ''
-    const scaling = metric.scaling ? `${metric.scaling},` : ''
-    const threads = metric.threads ? `:n_threads=${metric.threads}` : ''
-    const hdrModel = metric.model === HDR_VMAF_MODEL_VERSION
-    // Native HDR model owns its PQ-aware CAMBI feature; do not add an SDR one.
-    const cambiFeature = hdrModel ? '' : ':feature=name=cambi'
-    const graph = `[0:v]${prefix}${distortedFilter ? `${distortedFilter},` : ''}${scaling}${normalize}${limit}settb=AVTB,setpts=N[d];[1:v]${prefix}${referenceFilter ? `${referenceFilter},` : ''}${scaling}${normalize}${limit}settb=AVTB,setpts=N[r];[d][r]libvmaf=model=version=${metric.model}${threads}:shortest=1:repeatlast=0${cambiFeature}:log_fmt=json:log_path='${escapedPath}'`
-    let terminationUnconfirmed = false
-    try {
-      if (process.platform === 'win32' && metricLogPath.length >= 260) throw new Error('FFmpeg metric log requires a shorter Windows temporary directory')
-      await this.processRunner.run(binary, [
-        '-v', 'error', ...distortedInputArgs,
-        ...(distortedStartSeconds === undefined ? [] : ['-ss', String(distortedStartSeconds)]),
-        '-i', PathUtils.sanitizeAbsolutePath(distortedPath),
-        ...referenceInputArgs,
-        '-ss', String(window.startSeconds), '-i', PathUtils.sanitizeAbsolutePath(referencePath),
-        '-filter_complex', graph, '-fps_mode', 'passthrough', '-an', '-sn', '-f', 'null', '-',
-      ], signal, path.dirname(metricLogPath))
-      if (metricDirectory) await fs.copyFile(metricLogPath, absoluteLogPath)
-    } catch (error) {
-      terminationUnconfirmed = error instanceof OptimStreamTerminationError
-      if (terminationUnconfirmed) throw error
-      signal?.throwIfAborted()
-      if (hdrModel && /source colorimetry|model (?:could not|cannot|can.t) be loaded|could not load.*model|zimg.*(?:disabled|not enabled|not built)/i.test(getErrorMessage(error))) {
-        throw new Error('HDR VMAF is unavailable in this FFmpeg/libvmaf build. It needs the native HDR model, zimg, and per-frame colorimetry forwarding; no SDR fallback was used.', { cause: error })
-      }
-      throw error
-    } finally {
-      if (metricDirectory && !terminationUnconfirmed) {
-        await fs.rm(metricLogPath, { force: true })
-        await fs.rmdir(metricDirectory)
-      }
+    const { vmafScores, cambiScores } = await this.frameMetricScorer.score({
+      binary, distortedPath, referencePath, logPath, expectedFrames, window, signal, frameLimit,
+      distortedStartSeconds, referenceFilter, referenceInputArgs, metric, distortedInputArgs, distortedFilter,
+    })
+    if (vmafScores.length !== expectedFrames) throw new Error(`VMAF scored ${vmafScores.length} of ${expectedFrames} source frames`)
+    if (cambiScores.length !== expectedFrames ||
+        vmafScores.some(score => !Number.isFinite(score) || score < 0 || score > VMAF_MAXIMUM) ||
+        cambiScores.some(score => !Number.isFinite(score) || score < 0)) {
+      throw new Error('Measured frame scores are incomplete or outside the model range')
     }
-    const log = JSON.parse(await fs.readFile(absoluteLogPath, 'utf8')) as { pooled_metrics: Record<string, { mean: number }>; frames: Array<{ metrics: Record<string, number> }> }
-    const bandingKeys = hdrModel ? Object.keys(log.pooled_metrics).filter(name => /^cambi(?:_|$)/.test(name)) : ['cambi']
-    const [banding] = bandingKeys
-    if (bandingKeys.length !== 1 || !Number.isFinite(log.pooled_metrics.vmaf?.mean) || !Number.isFinite(log.pooled_metrics[banding]?.mean)) {
-      throw new Error('VMAF/CAMBI measurements are incomplete')
-    }
-    if (log.frames.length !== expectedFrames) throw new Error(`VMAF scored ${log.frames.length} of ${expectedFrames} source frames`)
-    const vmafScores = log.frames.map(frame => frame.metrics.vmaf)
-    const cambiScores = log.frames.map(frame => frame.metrics[banding])
-    if (vmafScores.some(score => !Number.isFinite(score) || score < 0 || score > VMAF_MAXIMUM) || cambiScores.some(score => !Number.isFinite(score) || score < 0)) throw new Error('Measured frame scores are incomplete or outside the model range')
     return { vmafScores, cambiScores }
   }
 
@@ -783,7 +743,7 @@ export class MeasuredOptimizationService {
   async compareGrainVmaf(binary: string, reference: string, distorted: string, directory: string, start: number, signal?: AbortSignal, av1 = true, durationSeconds = APP_CONFIG.transcoding.searchSampleDurationSeconds) {
     if (!Number.isFinite(start) || start < 0 || !Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new Error('Grain assessment requires a finite non-negative start and positive duration')
     signal?.throwIfAborted()
-    requireFfmpegFilters(await this.getFilterListing(binary, signal), ['libvmaf', GRAIN_REMOVAL_FILTER_NAME, 'psnr', 'metadata'])
+    requireFfmpegFilters(await this.getFilterListing(binary, signal), [...this.frameMetricScorer.requiredFilters, GRAIN_REMOVAL_FILTER_NAME, 'psnr', 'metadata'])
     const window = { startSeconds: start, durationSeconds }
     const original = await this.inspectWindow(binary, reference, window, signal)
     const denoised = await this.inspectWindow(binary, reference, window, signal, GRAIN_REMOVAL_FILTER)
@@ -887,7 +847,7 @@ export class MeasuredOptimizationService {
     request.signal?.throwIfAborted()
     const binary = await this.environment.getFFmpegPath()
     requireFfmpegFilters(await this.getFilterListing(binary, request.signal), [
-      'libvmaf', ...(request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : []),
+      ...this.frameMetricScorer.requiredFilters, ...(request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : []),
       ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []),
     ])
     const positions = request.samplePositions ?? APP_CONFIG.transcoding.samplePositions
@@ -999,7 +959,7 @@ export class MeasuredOptimizationService {
     const filterListing = await this.getFilterListing(binary, request.signal)
     const availableFilters = new Set(parseFfmpegFilterNames(filterListing))
     const grainFiltersAvailable = [GRAIN_REMOVAL_FILTER_NAME, 'psnr', 'metadata'].every(name => availableFilters.has(name))
-    const requiredFilters = ['libvmaf', ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []), ...(request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : [])]
+    const requiredFilters = [...this.frameMetricScorer.requiredFilters, ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []), ...(request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : [])]
     requireFfmpegFilters(filterListing, requiredFilters)
     request.signal?.throwIfAborted()
     const samplePositions = request.samplePositions ?? APP_CONFIG.transcoding.samplePositions
