@@ -438,7 +438,7 @@ async function main() {
 /** A complete keep-original verdict is successful; incomplete evidence is not. */
 export function optimizationResultExitCode(result) {
   if (result.evidenceKind === 'matched-recorded-search-comparison') return result.comparisonComplete ? 0 : 2
-  if (result.replayStop === 'missing-recorded-outcome') return 2
+  if (typeof result.replayComplete === 'boolean') return result.replayComplete ? 0 : 2
   if (result.encoding?.status === 'verified-output') return 0
   if (result.encoding?.status === 'not-qualified' || result.decision === 'no-comparable-model-observations' ||
     result.decision === 'unsupported-scoring-domain') return 2

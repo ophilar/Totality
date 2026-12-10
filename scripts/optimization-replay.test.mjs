@@ -97,6 +97,8 @@ test('seeded replay uses the full domain and reports the first missing observati
     warmStarts: [], transferHistory: [], sizeLowerBounds: [] }
   const incomplete = await replayOptimStreamSeed([start, seed])
   assert.equal(incomplete.replayStop, 'missing-recorded-outcome')
+  assert.equal(incomplete.replayComplete, false)
+  assert.equal(optimizationResultExitCode(incomplete), 2)
   assert.equal(incomplete.missing.quality, 21)
   assert.equal(incomplete.consumedOutcomes, 0)
   assert.equal(incomplete.lookaheadRefinement, undefined)
@@ -116,6 +118,10 @@ test('seeded replay uses the full domain and reports the first missing observati
   const complete = await replayOptimStreamSeed([start, seed, { event: 'probe-result', phase: 'tuning',
     point: {...p, quality: 21}, scores: [{...observation, quality: 21}], dispatchWallMs: 100 }])
   assert.equal(complete.replayStop, 'catalogue-exhausted')
+  assert.equal(complete.replayComplete, true)
+  assert.equal(optimizationResultExitCode(complete), 0)
+  assert.equal(optimizationResultExitCode({ replayComplete: false, replayStop: 'no-predicted-feasible-coordinate' }), 2)
+  assert.equal(optimizationResultExitCode({ replayComplete: false, replayStop: 'unresolved-measurements' }), 2)
   assert.equal(complete.consumedOutcomes, 1)
   await assert.rejects(replayOptimStreamSeed([start]), /replay seed/)
 })
