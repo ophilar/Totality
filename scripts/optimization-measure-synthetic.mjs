@@ -1304,8 +1304,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           encoding = { status: 'verified-output', output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
             outputQuality: quality, outputQualityPlan: { heldOut, windows: heldOut ? heldOutWindows :
               measurement.planMeasuredSampleWindows(analysis.durationMs, validationPositions, validationSeconds) }, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
+        } catch (error) {
+          terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
+          throw error
         } finally {
-          await cleanMeasurementDirectory(encodeScratch)
+          if (!terminationUnconfirmed) await cleanMeasurementDirectory(encodeScratch)
         }
       }
     }
