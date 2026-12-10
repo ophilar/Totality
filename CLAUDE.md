@@ -246,7 +246,7 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 - Canonical defaults and bounds: `src/main/config/defaults.json` exposed through `APP_CONFIG`; FFprobe scan batching and measured-sample retention are owned there. The persisted `ffprobe_batch_size` setting may override the default only within the validated range.
 - Codec and encoder policy: `src/main/services/transcoding/OptimizationCodecPolicy.ts`, `OptimizationEncoderPolicy.ts`, and `TranscodingCapabilities.ts`. Do not hard-code codec/encoder identities in call sites.
 - File evidence: `ValidatedFileAnalysisCache.ts` is bounded transient reuse; `QualityAnalyzer.ts` owns persisted evidence. Both validate the same `FileIdentity.ts` semantics.
-- Measured samples: `TranscodingService.ts` verifies reuse by content hashes; `MeasuredSampleCacheRetention.ts` evicts only eligible unreferenced cache entries. internal workflow requires SSOT, no duplicate caches, and behavioral/performance evidence rather than speculative memoization.
+- Measured samples: `TranscodingService.ts` verifies reuse by content hashes; `MeasuredSampleCacheRetention.ts` evicts only eligible unreferenced cache entries. engineering governance requires SSOT, no duplicate caches, and behavioral/performance evidence rather than speculative memoization.
 - Current product acceptance remains open for real local-library/NAS disconnects and representative hardware transcodes. Passing unit tests does not establish runtime acceptance.
 
 ### Quality Analysis System
