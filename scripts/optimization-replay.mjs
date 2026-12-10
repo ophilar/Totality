@@ -100,6 +100,7 @@ async function withPolicy(run, measure = false, localFile = null, replayEngine =
         packetScanner: await vite.ssrLoadModule('/src/main/services/utils/ffprobePacketScanner.ts'),
         codec: await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationCodecPolicy.ts'),
         command: await vite.ssrLoadModule('/src/main/services/transcoding/TranscodeCommandFactory.ts'),
+        fullFileEncoder: new (await vite.ssrLoadModule('/src/main/services/transcoding/FullFileEncoder.ts')).FfmpegFullFileEncoder(),
         verify: await vite.ssrLoadModule('/src/main/services/transcoding/VerifyPlannedStreams.ts'),
         eligibility: await vite.ssrLoadModule('/src/main/services/transcoding/OptimizationEncoderPolicy.ts'),
         registry: await vite.ssrLoadModule('/src/main/services/TranscodingCapabilities.ts'),
