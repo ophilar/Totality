@@ -333,9 +333,7 @@ export async function replaySeededSearch(policy, engineModule, events, lookahead
     attempted.delete(keyOf(missing))
   }
   const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, bounds)
-  const stopping = policy.decideOptimizationStopping({ catalogueSize: catalogue.length, resolvedCount,
-    searchTimedOut: false, noProbeFitsRemainingBudget: search.noProbeFits, noPredictedFeasibleCoordinate: search.noSafeProbe,
-    economicStop: search.economicStop, ...search.calibratedStoppingBound })
+  const stopping = search.stoppingEvidence(catalogue.length, resolvedCount, false)
   const replayComplete = !missing && (policy.isOptimizationSearchComplete(stopping) || stopping.reason === 'estimated-economic-stop')
   return {
     evidenceKind: 'recorded-evidence', sourceBinding: 'exact', recordedSearchVersion: seed.searchVersion,
@@ -1208,11 +1206,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
     const panelOutcome = profileValidation ? selectIndependentPanelFinalist(policy, qualityProfile, maximumOutputBytesPerSecond, economics, profileValidation) : undefined
     const auditOutcome = panelOutcome && panelOutcome.status !== 'no-audited-qualifier' ? panelOutcome : ranked.length ? await audit(ranked) : undefined
-    const stopping = policy.decideOptimizationStopping({
-      catalogueSize: catalogue.length, resolvedCount: resolvedCount,
-      searchTimedOut, noProbeFitsRemainingBudget: search.noProbeFits, noPredictedFeasibleCoordinate: search.noSafeProbe, economicStop: search.economicStop,
-      ...search.calibratedStoppingBound,
-    })
+    const stopping = search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
     const partialSearch = !policy.isOptimizationSearchComplete(stopping)
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason

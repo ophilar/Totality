@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest'
+import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDispatchBudgetBlock } from '@main/services/OptimizationStoppingDecision'
 import { isOptimizationSearchComplete as isCliSearchComplete } from '@main/services/MeasuredOptimizationPolicy'
 
 describe('decideOptimizationStopping', () => {
+  it('reports current engine state through the shared stopping authority', () => {
+    const engine = createOptimizationEngine(Infinity)
+    expect(engine.stoppingEvidence(10, 4, false).reason).toBe('unresolved-measurements')
+    expect(engine.stoppingEvidence(10, 10, false).reason).toBe('catalogue-exhausted')
+    expect(engine.stoppingEvidence(10, 4, true).reason).toBe('operational-budget')
+    expect(engine.checkDispatch(0)).toBe('deadline')
+    expect(engine.stoppingEvidence(10, 4, false).reason).toBe('no-probe-fits-remaining-budget')
+    expect(isOptimizationSearchComplete(engine.stoppingEvidence(10, 4, false))).toBe(false)
+  })
+
   it('rechecks dispatch budget using fresh wall time and preserves unknown-cost exploration', () => {
     expect(optimStreamDispatchBudgetBlock(579, 53173)).toBe('predicted-no-fit')
     expect(optimStreamDispatchBudgetBlock(579, 579)).toBeUndefined()

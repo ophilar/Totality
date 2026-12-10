@@ -2,7 +2,7 @@ import { activeOptimStreamSearchCatalogue, candidateEncodingKey, type CandidateE
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
 import { runMeasuredSearchRounds } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
-import { optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
+import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 /** A shared per-process device admission queue. CPU-only jobs run exclusively;
@@ -112,6 +112,15 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
     get economicStop() { return economicStop },
     get calibratedStoppingBound() { return { calibratedOptimalityGapUpperBound, optimalityGapTolerance } },
     get dispatchEstimateMs() { return dispatchEstimateMs },
+    /** Interpret the engine's own stopping state consistently across execution and replay. */
+    stoppingEvidence(catalogueSize: number, resolvedCount: number, searchTimedOut: boolean) {
+      return decideOptimizationStopping({
+        catalogueSize, resolvedCount, searchTimedOut,
+        noProbeFitsRemainingBudget: noProbeFits,
+        noPredictedFeasibleCoordinate: noSafeProbe,
+        economicStop, calibratedOptimalityGapUpperBound, optimalityGapTolerance,
+      })
+    },
     async nextRound(
       signal: AbortSignal | undefined,
       context: OptimizationSolverContext,
