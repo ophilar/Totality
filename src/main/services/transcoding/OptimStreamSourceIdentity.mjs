@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { sha256File } from '../utils/FileHash.mjs'
 import { stat } from 'node:fs/promises'
+
+export { sha256File } from '../utils/FileHash.mjs'
 
 const sourceStatFields = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']
 
@@ -13,12 +15,6 @@ function requireSourceStat(stat) {
 export function sameOptimStreamSourceStat(a, b) {
   requireSourceStat(a)
   return b?.isFile?.() === true && sourceStatFields.every(field => a[field] === b[field])
-}
-
-export async function sha256File(filePath, signal) {
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(filePath, { signal })) hash.update(chunk)
-  return hash.digest('hex')
 }
 
 /** Content identity for exact measurement reuse; stat only guards the read. */
