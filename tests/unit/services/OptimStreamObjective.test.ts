@@ -19,9 +19,18 @@ describe('objective-driven OptimStream proposals', () => {
     const nvenc = { ...point('p5', 31.5), encoder: 'nvenc_av1', gpuId: 'nvidia' }
     const nvencNext = { ...nvenc, quality: 40 }
     const domain = [qsv, qsvNext, nvenc, nvencNext]
-    const warmStarts = [{ candidateKey: candidateEncodingKey(nvenc), probeWallMs: 1000, sameSource: true as const }]
+    const crossSource = { candidateKey: candidateEncodingKey(qsv), probeWallMs: 1000 }
+    const warmStarts = [crossSource, { candidateKey: candidateEncodingKey(nvenc), probeWallMs: 1000, sameSource: true as const }]
     const options = { warmStarts, feasibilityPolicy: { history: [] }, maximumOutputBytesPerSecond: 100 }
     expect(await nextOptimStreamProbeAsync(undefined, domain, [], new Set(), options)).toEqual(nvenc)
+    const onDecision = vi.fn()
+    const cold = await nextOptimStreamProbeAsync(undefined, domain, [], new Set(), { ...options, warmStarts: [] })
+    expect(await nextOptimStreamProbeAsync(undefined, domain, [], new Set(),
+      { ...options, warmStarts: [crossSource], onDecision })).toEqual(cold)
+    expect(onDecision.mock.calls[0][0].reason).not.toBe('objective-warm-start')
+    const exact = new Set([candidateEncodingKey(nvenc)])
+    expect(await nextOptimStreamProbeAsync(undefined, domain, [measured(nvenc)], exact,
+      { ...options, firstProbe: true })).toMatchObject({ encoder: 'qsv_h265' })
     const priorQsv = measured(qsv)
     const attempted = new Set([candidateEncodingKey(qsv)])
     expect(await nextOptimStreamProbeAsync(undefined, domain, [priorQsv], attempted,

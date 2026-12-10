@@ -1025,9 +1025,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceIdentity.sha256,
           maximumOutputBytesPerSecond)
       }
-      if (timingMode === 'isolated' && !measured.some(candidate => candidate.gpuId !== undefined) && warmSource) {
-        warmStarts.push(...await modules.observationStore.readWarmStarts(warmSource))
-      }
+      // Ordinary adaptive search admits only same-source warm starts.
+      // Other titles enter the hierarchical posterior through transfer evidence.
       if (warmSource) transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode)
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length })
     }
