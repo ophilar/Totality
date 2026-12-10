@@ -139,6 +139,27 @@ describe('objective-driven OptimStream proposals', () => {
     expect(stop).not.toHaveBeenCalled()
   })
 
+  it('preserves unchanged posterior channels when other-lane quality priors change', () => {
+    const a = point('a', 20), b = point('a', 22)
+    const gpu = { ...point('other', 24), encoder: 'nvenc_av1', gpuId: 'nvidia' }
+    const gpuNext = { ...gpu, quality: 26 }
+    const domain = [a,b,gpu,gpuNext]
+    const cache = createOptimStreamPosteriorCache()
+    const receipt = vi.fn()
+    const seen = [{ point: measured(a), probeMs: 1000 }]
+    const run = (rows: typeof seen, posteriorCache = cache) =>
+      solveOptimStreamProbe(domain, domain.filter(p => !rows.some(r => candidateEncodingKey(r.point) === candidateEncodingKey(p))),
+        rows.map(r=>r.point), rows, 100, undefined, false, posteriorCache, [],
+        { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: .01 }, onEconomicAssessment: receipt })
+    run(seen)
+    const next = [...seen, { point: measured(b, { vmafP5: 91, vmafMean: 97 }), probeMs: 1000 }]
+    const warm = run(next)
+    const timing = receipt.mock.calls.at(-1)![0].objectiveTiming
+    expect(timing.cachedChannels).toBeGreaterThan(0)
+    expect(timing.freshChannels).toBeGreaterThan(0)
+    expect(warm).toEqual(run(next, createOptimStreamPosteriorCache()))
+  })
+
   it('keeps rate and banding residuals from inflating the P5 forecast, and identifies the maximum-quality blocker', () => {
     const a = point('a', 20), b = point('a', 22), c = point('a', 24)
     const seen = [
