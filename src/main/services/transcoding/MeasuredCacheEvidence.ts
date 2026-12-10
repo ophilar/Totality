@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { measuredSampleStem, type MeasurementSourcePreparation } from '../MeasuredOptimizationService'
-import { candidateEncodingKey, matchesCurrentMeasurementCacheScope, type CachedMeasurement, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import { candidateEncodingKey, isComparableOptimStreamObservation, matchesCurrentMeasurementCacheScope, type CachedMeasurement, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
 import { hasValidMeasuredCandidateMetrics, resolveOptimizationMetricBasis, sameOptimizationMetricContract } from '../OptimizationMetricBasis'
 
 const sameBasis = (left: unknown, right: Parameters<typeof sameOptimizationMetricContract>[0]) =>
@@ -103,7 +103,7 @@ export function hasQualifiedCachedCandidate(
 ): boolean {
   const row = cached?.candidates[index]
   if (!row || !paths.length || cached?.sampleHashes[index]?.length !== paths.length ||
-      row.incompleteMeasurement === true || row.qualityRejectedReason || row.playbackBlockers?.length ||
+      !isComparableOptimStreamObservation(row) ||
       candidateEncodingKey(row) !== candidateEncodingKey(selected) ||
       JSON.stringify(row.samplePaths) !== JSON.stringify(paths)) return false
   if (cached?.complete) return true
@@ -113,8 +113,7 @@ export function hasQualifiedCachedCandidate(
     cached?.sourcePreparation?.samples.length === paths.length &&
     cached?.sampleHashes[index].every(isDigest) && audit?.plan.independent &&
     audit.plan.windows.length > 0 && audit.plan.overlaps.length === 0 &&
-    audit.measurement.incompleteMeasurement === false && !audit.measurement.qualityRejectedReason &&
-    !audit.measurement.playbackBlockers?.length &&
+    audit.measurement.incompleteMeasurement === false && isComparableOptimStreamObservation(audit.measurement) &&
     isDigest(audit.measurement.sampleResponseFingerprint) &&
     candidateEncodingKey(audit.measurement) === candidateEncodingKey(selected) &&
     row.metricBasis && sameBasis(audit.measurement.metricBasis, row.metricBasis))
