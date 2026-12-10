@@ -2620,7 +2620,9 @@ export class TranscodingService {
         : buildMeasuredSearchCatalogue(buildJointComparisonLadder(options.targetCodec, scopedDevices, true))
           .filter(point => !point.measuredRateControlMode || !options.targetConversion)
           .map(point => ({ ...point, measuredBitDepth: measurementDepth }))
-      const controlWindow = planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds)[0]
+      const searchWindows = await this.measuredOptimizationService.planTuningWindows({ inputPath: filePath, durationMs,
+        positions: samplePositions, windowSeconds: sampleDurationSeconds, signal })
+      const controlWindow = searchWindows[0]
       const smoke = (candidate: CandidateEncodingParameters, requestSignal: AbortSignal) => {
         const options = optionsForCandidate(candidate)
         const gpu = capabilities.gpus.find(entry => entry.id === candidate.gpuId)
@@ -2650,7 +2652,7 @@ export class TranscodingService {
           sourceSha256: optimSourceIdentity.sha256, measurementVersion: MEASUREMENT_VERSION,
           capabilityFingerprint: legacyCapabilityFingerprint, measurementFingerprint,
           metricBasis: metricEligibility.metricBasis,
-          windows: planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds),
+          windows: searchWindows,
           outputExtension, grainPolicy: grainPolicy(options), referenceFilter: grainReferenceFilter(options),
         }) : undefined
       const warmSource = observationScope && grainPolicy(options) === 'preserve' && metricEligibility.status === 'supported'
@@ -2747,7 +2749,7 @@ export class TranscodingService {
       }
       const auditPlan = searchContext?.calibration ? undefined : independentValidationPlan(
         { planMeasuredSampleWindows }, durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS,
-        planMeasuredSampleWindows(durationMs, samplePositions, sampleDurationSeconds).map((window, index) => ({ ...window, label: `tuning-${index + 1}` })),
+        searchWindows.map((window, index) => ({ ...window, label: `tuning-${index + 1}` })),
       )
       const auditPreparation: MeasurementSourcePreparation = { samples: [] }
       const measureFinalist = async (candidate: MeasuredCandidate) => {
@@ -2863,6 +2865,7 @@ export class TranscodingService {
             onCandidateMeasured: async roundCandidates => onMeasuredCandidates?.([...measuredCandidates.slice(0, roundStart), ...roundCandidates], false, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints),
             sampleDurationSeconds,
             samplePositions,
+            sampleWindows: searchWindows,
           }).catch(error => {
             if (searchSignal?.aborted || !(error instanceof CandidateMeasurementError)) throw error
             failedProbes += 1
