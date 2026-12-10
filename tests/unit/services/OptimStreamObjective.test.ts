@@ -104,6 +104,36 @@ describe('objective-driven OptimStream proposals', () => {
     expect(receipt.netValueBytes).toBeCloseTo(receipt.lookahead.oneStepNetBytes + receipt.lookahead.continuationNetBytes)
   })
 
+  it('keeps unresolved experimental lookahead from authorizing an economic stop', () => {
+    const a = point('a', 20), b = point('a', 22), c = point('a', 24)
+    const seen = [{ point: measured(a, { outputBytes: 90, vmafP5: 90, vmafMean: 95 }), probeMs: 1000 }]
+    const assessment = vi.fn(), stop = vi.fn()
+    const run = (bytesPerComputeSecond: number, lookaheadRefinement?: {
+      initialFantasyCount: number; maxFantasyCount: number; absoluteTolerance: number
+    }) => solveOptimStreamProbe([a,b,c], [b,c], [a], seen, 100, undefined, false, undefined, [],
+        { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond, lookaheadRefinement },
+          onEconomicAssessment: assessment, onEconomicStop: stop })
+    // Locate a negative-value, still-shortlisted fixture. Costs above the
+    // uncovered-volume bound bypass quadrature and do not test this gate.
+    let valuation: number | undefined
+    for (const candidate of [1000, 2000, 4000, 8000, 16000, 32000, 50000, 70000]) {
+      const result = run(candidate)
+      const receipt = assessment.mock.calls.at(-1)![0]
+      if (result === undefined && receipt.lookahead && receipt.netValueBytes < 0) {
+        valuation = candidate
+        break
+      }
+    }
+    expect(valuation).toBeDefined()
+    expect(stop).toHaveBeenCalled()
+    stop.mockClear()
+    expect(run(valuation!, { initialFantasyCount: 4, maxFantasyCount: 16, absoluteTolerance: 1 })?.point).toBeDefined()
+    const receipt = assessment.mock.calls.at(-1)![0]
+    expect(receipt.lookahead).toMatchObject({ fantasies: 16, restricted: true,
+      refinement: { status: 'unresolved', optimalityCertified: false } })
+    expect(stop).not.toHaveBeenCalled()
+  })
+
   it('keeps rate and banding residuals from inflating the P5 forecast, and identifies the maximum-quality blocker', () => {
     const a = point('a', 20), b = point('a', 22), c = point('a', 24)
     const seen = [

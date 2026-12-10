@@ -219,7 +219,20 @@ export async function replayEconomicStopping(policy, report, events) {
 /** Counterfactual replay of the actual production engine. The oracle may
  * reveal a recorded result only after the engine requests that coordinate.
  * An unavailable result stops replay, never becomes a simulated measurement. */
-export async function replaySeededSearch(policy, engineModule, events) {
+export async function replaySeededSearch(policy, engineModule, events, lookaheadRefinement) {
+  if (lookaheadRefinement !== undefined) {
+    const keys = ['initialFantasyCount', 'maxFantasyCount', 'absoluteTolerance']
+    if (!lookaheadRefinement || typeof lookaheadRefinement !== 'object' ||
+        Object.keys(lookaheadRefinement).length !== keys.length ||
+        keys.some(key => !Object.hasOwn(lookaheadRefinement, key)) ||
+        !Number.isSafeInteger(lookaheadRefinement.initialFantasyCount) ||
+        lookaheadRefinement.initialFantasyCount < 2 || lookaheadRefinement.initialFantasyCount % 2 ||
+        !Number.isSafeInteger(lookaheadRefinement.maxFantasyCount) ||
+        lookaheadRefinement.maxFantasyCount < 4 * lookaheadRefinement.initialFantasyCount ||
+        !Number.isInteger(Math.log2(lookaheadRefinement.maxFantasyCount / lookaheadRefinement.initialFantasyCount)) ||
+        !Number.isFinite(lookaheadRefinement.absoluteTolerance) || lookaheadRefinement.absoluteTolerance <= 0)
+      throw new Error('Invalid explicit lookahead refinement options')
+  }
   const starts = events.filter(row => row.event === 'search-start')
   const seeds = events.filter(row => row.event === 'search-replay-seed')
   const seed = seeds[0], start = starts[0]
@@ -244,7 +257,8 @@ export async function replaySeededSearch(policy, engineModule, events) {
       [...attempted].some(key => !legal.has(key)) || new Set(initial).size !== initial.length ||
       attempted.size !== initial.length)
     throw new Error('Replay seed contains unmatched or unresolved initial evidence')
-  const economics = { sourceDurationSeconds: duration, bytesPerComputeSecond: seed.bytesPerComputeSecond ?? undefined }
+  const economics = { sourceDurationSeconds: duration, bytesPerComputeSecond: seed.bytesPerComputeSecond ?? undefined,
+    ...(lookaheadRefinement === undefined ? {} : { lookaheadRefinement }) }
   if (seed.bytesPerComputeSecond !== null && (!Number.isFinite(seed.bytesPerComputeSecond) || seed.bytesPerComputeSecond < 0))
     throw new Error('Missing captured compute valuation')
   const oracle = new Map()
@@ -301,6 +315,7 @@ export async function replaySeededSearch(policy, engineModule, events) {
   return {
     evidenceKind: 'recorded-evidence', sourceBinding: 'exact', recordedSearchVersion: seed.searchVersion,
     searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, catalogueSize: catalogue.length,
+    ...(lookaheadRefinement === undefined ? {} : { lookaheadRefinement }),
     initialMeasurements: seed.measurements.length, availableOutcomes: oracle.size, consumedOutcomes: liveCount,
     replayStop: missing ? 'missing-recorded-outcome' : stopping.reason, missing,
     recordedProbeMs, replayWallMs: performance.now() - began, stopping,
