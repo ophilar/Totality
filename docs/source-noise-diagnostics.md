@@ -66,7 +66,7 @@ Run `node scripts/optimization-replay.mjs --assess-hdr-grain-removal <absolute-o
 
 ### Intel QSV SDR removal path
 
-The measured candidate catalogue permits verified Intel HEVC/AV1 encoders for explicit SDR removal. The canonical wavelet filter runs on software-decoded native frames before NV12/P010 conversion and upload to the already selected QSV device. Preserve mode retains the existing hardware-decoding path. Linux uses Intel's documented fixed QSV surface pool (https://github.com/Intel-Media-SDK/MediaSDK/wiki/Build-FFmpeg-QSV). On Windows, upload dynamically to the selected D3D11 adapter and derive QSV on that adapter; a fixed texture array can fail even when encoder detection succeeds. Current-source measurement, output validation and publication gates remain authoritative; actual measurement host QSV operation requires device verification.
+The measured candidate catalogue permits verified Intel HEVC/AV1 encoders for explicit SDR removal. The canonical wavelet filter runs on software-decoded native frames before NV12/P010 conversion and upload to the already selected QSV device. Preserve mode retains the existing hardware-decoding path. Linux uses Intel's documented fixed QSV surface pool (https://github.com/Intel-Media-SDK/MediaSDK/wiki/Build-FFmpeg-QSV). On Windows, upload dynamically to the selected D3D11 adapter and derive QSV on that adapter; a fixed texture array can fail even when encoder detection succeeds. Current-source measurement, output validation and publication gates remain authoritative; actual benchmark workstation QSV operation requires device verification.
 
 ### Symmetric denoised structural VMAF
 
@@ -88,7 +88,7 @@ Grain diagnostics now use the same SDR domain resolver and full-window preproces
 
 ### Native diagnostic failure isolation
 
-Failure reports retain the failed window position and, for an actual media process exit, its exit code and bounded native stderr. Missing frame/plane records remain explicitly unavailable, not zero noise. Run the existing source-noise test suite with `TOTALITY_FFMPEG_SMOKE=1` to compare eight lossless flat/textured and clean/noisy controls in native 8-bit and expanded 10-bit formats. This tests the existing detector and FFmpeg build; it does not establish a baked-in grain classifier or select a denoising strength. Local FFmpeg 7.1.5 produced complete native metadata for all eight controls; the measurement host FFmpeg build requires the same check and its own actual diagnostic results. Compare the same frames against upstream libaom `noise_model` using the existing grain filter, without adding another estimator implementation.
+Failure reports retain the failed window position and, for an actual media process exit, its exit code and bounded native stderr. Missing frame/plane records remain explicitly unavailable, not zero noise. Run the existing source-noise test suite with `TOTALITY_FFMPEG_SMOKE=1` to compare eight lossless flat/textured and clean/noisy controls in native 8-bit and expanded 10-bit formats. This tests the existing detector and FFmpeg build; it does not establish a baked-in grain classifier or select a denoising strength. Local FFmpeg 7.1.5 produced complete native metadata for all eight controls; the benchmark workstation FFmpeg build requires the same check and its own actual diagnostic results. Compare the same frames against upstream libaom `noise_model` using the existing grain filter, without adding another estimator implementation.
 
 ### Upstream libaom comparison on the same sampled frames
 
