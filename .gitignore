@@ -26,9 +26,10 @@ release
 
 # Environment
 .env
-.env.local
-.env.production
-.env.development
+.env.*
+!.env.example
+!.env.template
+!.env.sample
 
 # Database
 *.db
@@ -59,3 +60,6 @@ release-notes-*.txt
 # Audit prompts and reports
 *audit-prompt.md
 *AUDIT-REPORT.md
+
+# Local credentials and machine metadata
+Desktop.ini
