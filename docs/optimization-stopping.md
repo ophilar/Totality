@@ -33,7 +33,7 @@ source. Ordinary interactive measurements do not require a manifest.
 
 ## Offline replay evidence
 
-The existing Paris observations can compare stopping policies using
+The existing benchmark E observations can compare stopping policies using
 `scripts/optimization-replay.mjs`. Replay is evidence about recorded points only:
 it must not claim an unmeasured candidate was evaluated or that a replayed policy
 proved the global optimum. A cost-aware replay can report the first point at
@@ -41,7 +41,7 @@ which the recorded best was found, total recorded encode/probe-wall cost, and
 whether the pinned catalogue was fully covered. It must retain the distinction
 between `near-optimal-certified` and operational termination.
 
-Paris read-only replay of the recorded observation sequence: operator stop,
+benchmark E read-only replay of the recorded observation sequence: operator stop,
 225 attempts, 212 resolved out of 282,052 coordinates (281,840 unscored).
 The best recorded feasible p5 (94.83, HEVC CQ22) first appeared at resolved
 observation 196. That hindsight cannot certify a decision at observation 196.
@@ -59,20 +59,20 @@ marks whether the full categorical combination was observed and always marks
 these outputs unvalidated. These are marginal estimates, not a joint bound.
 Untimed/coverage-only selections and warm-start replays do not supply forecasts.
 
-Static Paris replay fit on the first 104 complete scored observations and
+Static benchmark E replay fit on the first 104 complete scored observations and
 evaluated on the next 104 using the recorded coordinate range. All 104 held-out
 settings had unseen categorical combinations. MAE: 1.264 VMAF p5 points,
 64,094 bytes/s and 832 ms probe wall time. This is same-title temporal
 validation, not held-out title or scene calibration; adaptive stopping remains
 disabled. The point estimates do not authorize output or change proposal order.
 
-Reproduce the Paris diagnostic without FFmpeg:
+Reproduce the benchmark E diagnostic without FFmpeg:
 `node scripts/optimstream-forecast-replay.mjs <result.json> <trace.jsonl>`.
 
 ## Next calibration capture (not authorized by a readiness marker)
 
-* Pin two non-overlapping three-second windows per title (B5, Lower Decks,
-  Kiki), near 25% and 75% of runtime. Inspect the actual frames before freezing
+* Pin two non-overlapping three-second windows per title (benchmark A, animation benchmark B,
+  animation benchmark D), near 25% and 75% of runtime. Inspect the actual frames before freezing
   the starts: avoid credits, black frames and cuts within windows; use distinct
   visual complexity. Store exact starts, frame rate and source fingerprint; run
   each scene separately so p5 and byte rates are scene-level, not averaged.
@@ -118,7 +118,7 @@ byte count, timestamp or score is not proof of source identity.
 
 ## Windows device availability recovery (2026-12-06)
 
-On measurement host the first pinned B5 capture found no verified hardware. A direct synthetic A/B confirmed that DirectX adapter 0 is Intel and cannot frame-produce NVENC, while adapter 1 is NVIDIA and produced AV1. A fresh capability-service run in the same Windows desktop session found NVENC AV1/H.264/HEVC; QSV still failed its live probe. The old service persisted a matching software-only snapshot and could then skip the re-probe after a transient all-device failure.
+On benchmark workstation the first pinned benchmark A capture found no verified hardware. A direct synthetic A/B confirmed that DirectX adapter 0 is Intel and cannot frame-produce NVENC, while adapter 1 is NVIDIA and produced AV1. A fresh capability-service run in the same Windows desktop session found NVENC AV1/H.264/HEVC; QSV still failed its live probe. The old service persisted a matching software-only snapshot and could then skip the re-probe after a transient all-device failure.
 
 When mapped GPUs exist, the app and CLI now neither persist nor reuse a snapshot with zero verified hardware encoders. Nonempty verified snapshots still reuse the same environment fingerprint; hardware changes do not rewrite previous scored observations. The in-process lifetime and explicit refresh controls are unchanged. This handles recovery from all-device unavailability; it does not reinterpret a failed QSV admission as success.
 
@@ -152,7 +152,7 @@ The shared SQLite store retains distinct coordinate/command/timing observations 
 
 ### Ephemeral native reference reuse
 
-Normal standalone and desktop searches now prepare lossless FFV1 scoring references once per exact source/window scope within a file operation. Each clip must preserve the complete native frame count, decoded timing and color/geometry evidence, and the full per-frame SHA-256 sequence from FFmpeg's native framehash muxer. A mismatch uses the original source explicitly. Raw and symmetric denoised scoring reuse the verified clip; encoder candidate inputs remain the original file, so hardware decode and encoder admission are unchanged. Private clip files are released at operation end, never serialized into the durable observation store; unconfirmed process termination preserves files. Fixed benchmark captures and calibration continue to use their original input route. Native FFmpeg 7.1.5 control checks on 8/10-bit CFR/VFR sources yielded identical frame hashes (41 CFR or 35 VFR frames per sampled window). Integration coverage exercises the shared service and memoized clip reuse; full VMAF equivalence and measurement host throughput are still required. The extra lossless preparation cost is not a measured speedup.
+Normal standalone and desktop searches now prepare lossless FFV1 scoring references once per exact source/window scope within a file operation. Each clip must preserve the complete native frame count, decoded timing and color/geometry evidence, and the full per-frame SHA-256 sequence from FFmpeg's native framehash muxer. A mismatch uses the original source explicitly. Raw and symmetric denoised scoring reuse the verified clip; encoder candidate inputs remain the original file, so hardware decode and encoder admission are unchanged. Private clip files are released at operation end, never serialized into the durable observation store; unconfirmed process termination preserves files. Fixed benchmark captures and calibration continue to use their original input route. Native FFmpeg 7.1.5 control checks on 8/10-bit CFR/VFR sources yielded identical frame hashes (41 CFR or 35 VFR frames per sampled window). Integration coverage exercises the shared service and memoized clip reuse; full VMAF equivalence and benchmark workstation throughput are still required. The extra lossless preparation cost is not a measured speedup.
 
 ### Rejected seeds and finalist alternatives (search v44)
 
@@ -160,7 +160,7 @@ Lexicographic excludes attempted coordinates before proposing a probe. A rejecti
 
 ### Target FFmpeg release verification
 
-For final measurement host evidence launch the existing CLI or desktop process with `TOTALITY_FFMPEG_REQUIRED_VERSION=9.1` (PowerShell: `$env:TOTALITY_FFMPEG_REQUIRED_VERSION='9.1'`). The shared measurement fingerprint probe checks the actual executable release before accepting measurement evidence; 9.1 patch and vendor builds are accepted, other releases and unidentified snapshots are rejected. CLI measurement reports include the exact FFmpeg build token alongside the existing binary fingerprint. Earlier FFmpeg 7.1.5 native controls remain preliminary. This guard does not install or replace FFmpeg and does not establish hardware throughput or publication calibration.
+For final benchmark workstation evidence launch the existing CLI or desktop process with `TOTALITY_FFMPEG_REQUIRED_VERSION=9.1` (PowerShell: `$env:TOTALITY_FFMPEG_REQUIRED_VERSION='9.1'`). The shared measurement fingerprint probe checks the actual executable release before accepting measurement evidence; 9.1 patch and vendor builds are accepted, other releases and unidentified snapshots are rejected. CLI measurement reports include the exact FFmpeg build token alongside the existing binary fingerprint. Earlier FFmpeg 7.1.5 native controls remain preliminary. This guard does not install or replace FFmpeg and does not establish hardware throughput or publication calibration.
 
 ### Reference scoring authority (v28)
 
@@ -188,7 +188,7 @@ Resolution is model eligibility evidence, not perceptual calibration. Native SDR
 
 ### Search 49 — censored sampled-size feedback
 
-A prefix whose bytes already exceed the full sampled size ceiling is a proven infeasible coordinate, not an exact rate or a quality observation. The shared acquisition objective now discounts local proposals using kernel-weighted feasibility evidence from these censored rejections, including during untimed coverage. The CLI passes its existing live rejection list through the shared engine; it may prune proven size failures even while quality acceptance is uncalibrated. No settings are removed based on neighboring rejections, no quality is imputed, and no calibrated stopping certificate is claimed. This is a first-pass acquisition heuristic; B5 trace replay and matched measurement host runs must establish its effect on rejection rate and time to best observed candidate.
+A prefix whose bytes already exceed the full sampled size ceiling is a proven infeasible coordinate, not an exact rate or a quality observation. The shared acquisition objective now discounts local proposals using kernel-weighted feasibility evidence from these censored rejections, including during untimed coverage. The CLI passes its existing live rejection list through the shared engine; it may prune proven size failures even while quality acceptance is uncalibrated. No settings are removed based on neighboring rejections, no quality is imputed, and no calibrated stopping certificate is claimed. This is a first-pass acquisition heuristic; benchmark A trace replay and matched benchmark workstation runs must establish its effect on rejection rate and time to best observed candidate.
 
 ### Search 50 — feasibility-first transfer
 
@@ -212,7 +212,7 @@ The shared selector uses the exact measured feasible quality maximum as its refe
 
 ### Revision 56: economic exploration stop and adaptive knee prominence
 
-Knee prominence adapts to distinct skyline resolution (half median normalized quality spacing times configured `transcoding.kneeSensitivity`, default unit multiplier); straight-line floating-point cancellation cannot create a knee. A positive explicit bytes-per-compute-second valuation enables a whole-catalogue model-based economic stop. It compares the largest optimistic incremental byte-equivalent gain at equal-or-better P5 against the cheapest predicted next probe, preserves exploration for possible peak-quality improvements and unknown timing, and reports `estimated-economic-stop` separately from calibrated convergence. It is disabled during qualification/calibrated replay; no unqualified stop becomes a certified optimum. The optional resource valuation remains unset by default; live B5 and independent title tuning remain required.
+Knee prominence adapts to distinct skyline resolution (half median normalized quality spacing times configured `transcoding.kneeSensitivity`, default unit multiplier); straight-line floating-point cancellation cannot create a knee. A positive explicit bytes-per-compute-second valuation enables a whole-catalogue model-based economic stop. It compares the largest optimistic incremental byte-equivalent gain at equal-or-better P5 against the cheapest predicted next probe, preserves exploration for possible peak-quality improvements and unknown timing, and reports `estimated-economic-stop` separately from calibrated convergence. It is disabled during qualification/calibrated replay; no unqualified stop becomes a certified optimum. The optional resource valuation remains unset by default; live benchmark A and independent title tuning remain required.
 
 ### Revision 57: ordinary-run economic convergence
 
@@ -241,7 +241,7 @@ An explicit NVENC weighted-prediction hardware refusal now excludes the requeste
 
 ### Revision 61: Bayesian stopping-directed acquisition
 
-Ordinary economic search prioritizes unresolved joint-quality corners, then unknown probe costs, then potential storage improvement. It ranks within each category using posterior binary decision entropy per predicted probe second (observed mean probe duration when the lane has no timing), accounting for deadline completion probability. Gaussian marginals and maximum single-incumbent coverage approximate feasible novelty; this is a local information-gain proxy, not full joint GP entropy search or a stopping certificate. The same joint quality/net-storage comparison is used for acquisition and stopping. Predicted oversize does not prevent probing a potentially feasible blocking corner. Unchanged encoder/device evidence reuses exact posterior predictions; a change to any fitted channel invalidates that lane. Measured Pareto evidence is reduced only by joint dominance. Measurement version remains unchanged; search and calibration revision advance. Validate against saved B5 trace and independent GPU finalists before relying on runtime performance.
+Ordinary economic search prioritizes unresolved joint-quality corners, then unknown probe costs, then potential storage improvement. It ranks within each category using posterior binary decision entropy per predicted probe second (observed mean probe duration when the lane has no timing), accounting for deadline completion probability. Gaussian marginals and maximum single-incumbent coverage approximate feasible novelty; this is a local information-gain proxy, not full joint GP entropy search or a stopping certificate. The same joint quality/net-storage comparison is used for acquisition and stopping. Predicted oversize does not prevent probing a potentially feasible blocking corner. Unchanged encoder/device evidence reuses exact posterior predictions; a change to any fitted channel invalidates that lane. Measured Pareto evidence is reduced only by joint dominance. Measurement version remains unchanged; search and calibration revision advance. Validate against saved benchmark A trace and independent GPU finalists before relying on runtime performance.
 
 The independent-Gaussian rectangle probability and decision entropy are supplied by the pinned FluxCommon optimization package. Media-specific incumbent rectangles, clipping and timing remain in the OptimStream adapter. Where measured wall time is unavailable, use measured encode duration rather than a fabricated time constant.
 
@@ -257,13 +257,13 @@ The same adaptive residuals now widen their corresponding Gaussian standard devi
 
 Run `node scripts/optimization-replay.mjs --measure-file <absolute-path> --replay-seed-only 2> seed.jsonl` to export the current source-bound cached state and full legal catalogue after preflight, without dispatching tuning or finalist probes. Then `node scripts/optimization-replay.mjs --replay-search seed.jsonl` evaluates the live production engine offline. With a complete trace, recorded measurements are revealed only when the engine asks for that exact coordinate. Missing outcomes stop replay explicitly; exit code 2 identifies incomplete counterfactual coverage. A seed-only snapshot of a later cache is not the original interrupted run's initial evidence. Ordinary unbounded isolated search only; other modes are rejected. Replay choices are diagnostic, not independent validation.
 
-The fixed per-round frontier is compiled once by FluxCommon; each distinct marginal interval is integrated once per candidate, preserving the same Pareto box sum. Timing measurements remain required to quantify improvement on B5.
+The fixed per-round frontier is compiled once by FluxCommon; each distinct marginal interval is integrated once per candidate, preserving the same Pareto box sum. Timing measurements remain required to quantify improvement on benchmark A.
 
 ### Endpoint reuse and matched-title qualification
 
 The pinned FluxCommon 0.7.2 evaluator reuses Gaussian endpoint moments within each marginal and retains the last identical marginal between successive candidates. The same Pareto utility and stopping decision remain authoritative. Profile actual scoring wall time before claiming speedup.
 
-Momo's watchdog-limited full-title run (13 probes, 10 NVIDIA HEVC, best sampled P5 89.03) is not an estimate of attainable peak quality. For controlled qualification, freeze the full-title source identity, three production tuning windows, VMAF v1 model, bit depth, hardware and byte-rate ceiling. Capture the incumbent NVENC HEVC P6 CQ30 and higher-fidelity CQ28/26/24 anchors, plus NVENC AV1 P5 CQ30/28/26/24 anchors, where legal on the verified device and depth. This is a separate measurement-only comparison, not a new production acquisition schedule. Apply the same size ceiling to measured rates; compare only complete, matching scores. Independently audit the feasible quality/savings leaders on disjoint scenes using the existing finalist path. Report measured quality, size and timing alongside the adaptive run, and keep the source unchanged. No acceptance-floor calibration is implied by relative score comparison.
+Animation benchmark C's watchdog-limited full-title run (13 probes, 10 NVIDIA HEVC, best sampled P5 89.03) is not an estimate of attainable peak quality. For controlled qualification, freeze the full-title source identity, three production tuning windows, VMAF v1 model, bit depth, hardware and byte-rate ceiling. Capture the incumbent NVENC HEVC P6 CQ30 and higher-fidelity CQ28/26/24 anchors, plus NVENC AV1 P5 CQ30/28/26/24 anchors, where legal on the verified device and depth. This is a separate measurement-only comparison, not a new production acquisition schedule. Apply the same size ceiling to measured rates; compare only complete, matching scores. Independently audit the feasible quality/savings leaders on disjoint scenes using the existing finalist path. Report measured quality, size and timing alongside the adaptive run, and keep the source unchanged. No acceptance-floor calibration is implied by relative score comparison.
 
 ### Revision 63: cross-encoder title prior
 
@@ -317,7 +317,7 @@ FluxCommon JS 0.9.5 tightens the perfect-information ceiling by allocating probe
 
 Run `node scripts/optimization-replay.mjs --compare-search trace.jsonl options.json` to compare ordinary production search with explicit refinement/coverage options against the same source-bound recorded outcome oracle. Both runs start from independent solver state. Report common decision prefix and separate preparation/objective timing receipts; the first divergence includes each decision (or null), and both full results preserve missing outcomes, choices and stop reasons. Subsequent different decisions are not a matched timing or quality comparison. Exit 2 if either trajectory lacks complete stopping evidence; no output is encoded. Timing is exploratory single-run timing, not a repeated benchmark or a device throughput claim. Seeded replay preserves the engine's actual stopping inputs, including a missing feasible proposal. Both standalone and matched replay use the same `replayComplete` outcome: exhaustive, calibrated or estimated economic termination with no missing requested observation. Other outcomes return exit 2. This is replay completion, not optimality or independent output qualification.
 
-### Posterior cache invalidation from full B5 trace
+### Posterior cache invalidation from full benchmark A trace
 
 The interrupted revision-66 full-episode run had 13 selection decisions, 336.14 s total selection time, 267.90 s posterior prediction and 0.96 s two-step lookahead; every decision reported zero fully cached predictions. Changing empirical quality priors invalidated unrelated rate, cost and banding channels. Cache entries now use separate signatures of actual model inputs per channel; unchanged predictions (including unavailable channels) survive another channel's update. `cachedChannels` and `freshChannels` expose partial reuse. The fitted models, scoring, measurement identity and search revision are unchanged. A cold-cache/warm-cache regression covers a changing other-lane prior. Full-title runtime improvement must be measured. The trace also has a different SHA-256 from the queue's expected source and contains only cross-source historical observations; do not weaken content identity to reuse them as exact measurements.
 
@@ -325,4 +325,4 @@ The interrupted revision-66 full-episode run had 13 selection decisions, 336.14 
 
 The CLI now loads ranked warm-start parameters only for the exact source digest. Cross-source evidence is loaded once as hierarchical transfer observations, not as unused candidate-only suggestions. The existing `compatibleWarmStarts` trace count therefore counts same-source seeds for new CLI runs. Exact cached coordinates are excluded from fresh proposals.
 
-The full B5 revision-66 run demonstrated that the initial hardware coverage condition stopped applying immediately after one feasible QSV observation. The remaining legal NVIDIA lanes received no measurements while software tuning continued. Revision 67 reuses the existing encoder/device/depth seed restriction until each eligible hardware lane has been attempted. During the restricted seed round the canonical hierarchical objective forecasts only eligible seed coordinates, uses the existing immediate acquisition, and cannot issue a global economic stop. Ordinary full-domain economic lookahead resumes after coverage. If the restricted objective has no proposal, existing unrestricted fallback remains. Explicit same-source warm starts still take precedence; cross-source measurements remain priors, not current incumbents. This intentionally spends one probe per eligible hardware depth lane even when the model predicts negative immediate gain. The change addresses coverage starvation, not guaranteed quality or speed. Measurement identity remains v32.
+The full benchmark A revision-66 run demonstrated that the initial hardware coverage condition stopped applying immediately after one feasible QSV observation. The remaining legal NVIDIA lanes received no measurements while software tuning continued. Revision 67 reuses the existing encoder/device/depth seed restriction until each eligible hardware lane has been attempted. During the restricted seed round the canonical hierarchical objective forecasts only eligible seed coordinates, uses the existing immediate acquisition, and cannot issue a global economic stop. Ordinary full-domain economic lookahead resumes after coverage. If the restricted objective has no proposal, existing unrestricted fallback remains. Explicit same-source warm starts still take precedence; cross-source measurements remain priors, not current incumbents. This intentionally spends one probe per eligible hardware depth lane even when the model predicts negative immediate gain. The change addresses coverage starvation, not guaranteed quality or speed. Measurement identity remains v32.
