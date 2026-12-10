@@ -828,6 +828,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const explicitFirstProbe = chooseOptimStreamFirstProbe(policy, catalogue, modules.options.firstProbe, nativeBitDepth)
   const qualification = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1'
   const calibrationPath = process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION
+  const experimentalMeasurement = modules.measurementExperiment
+  if (experimentalMeasurement && (capture || output || qualification || calibrationPath)) {
+    throw new Error('Experimental measurement components are restricted to measurement-only search')
+  }
   if (qualification || calibrationPath) {
     if (qualification && calibrationPath || capture || output || modules.deviceScheduler ||
       modules.options.timeoutSeconds !== undefined || modules.options.solverKind || explicitFirstProbe || grainPolicy !== 'preserve') {
@@ -875,7 +879,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return ffmpegRunner.run(binary, executionArgs, requestSignal ?? signal, cwd)
       },
     }
-    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, runner)
+    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, runner, experimentalMeasurement)
     trace?.('preflight', { stage: 'measurement-fingerprint' })
     const { fingerprint: measurementFingerprint, ffmpegVersion } = await service.getMeasurementToolEvidence(signal)
     const optionsFor = row => {
@@ -890,7 +894,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         encoderPolicy: device ? 'hardware' : 'software',
       }
     }
-    const controlWindow = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)[0]
+    const searchWindows = await service.planTuningWindows({ inputPath: sourcePath, durationMs: analysis.durationMs,
+      positions: samplePositions, windowSeconds: sampleDurationSeconds, signal })
+    const controlWindow = searchWindows[0]
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
       const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
@@ -917,8 +923,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const softwareDecodeByProbe = []
     const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning' }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
-      const windows = rows.length === 1
-        ? measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds) : []
+      const windows = phase === 'tuning' ? searchWindows :
+        measurement.planMeasuredSampleWindows(analysis.durationMs, positions, durationSeconds)
       const checks = []
       try {
         const result = await service.measure({
@@ -937,7 +943,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             trace('sample-scores', { phase, point: policy.candidateEncodingKey(rows[0]), sampleIndex, window: windows[sampleIndex],
               model: metricBasis?.model, outputBytes, encodingDurationMs, screeningOnly, vmafScores, cambiScores, sourceSelfVmaf, sourceCambiMean, grainDiagnostic })
           }),
-          samplePositions: positions, sampleDurationSeconds: durationSeconds, qualityProfile, retainSamples: false,
+          samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: false,
           maximumSampleOutputBytesPerSecond: maximumSampleRate,
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
           async validateSample(filePath) {
@@ -976,14 +982,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     let measurementKey, warmSource
     let warmStarts = []
     let transferHistory = []
-    const searchWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
     const measurementScope = optimStreamMeasurementScope({
       sourceSha256: sourceIdentity.sha256, measurementVersion: policy.MEASUREMENT_VERSION,
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows: searchWindows,
       outputExtension, grainPolicy, referenceFilter,
     })
     // Cached metrics may inform diagnostics only, never approve an output.
-    if (!capture && !output && modules.observationStore) {
+    if (!capture && !output && !experimentalMeasurement && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
         if (!await sourceUnchanged()) throw new Error('source changed after hashing')
