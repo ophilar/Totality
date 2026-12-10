@@ -86,9 +86,11 @@ async function withPolicy(run, measure = false, localFile = null, replayEngine =
       const snapshot = await probe.getCapabilities({ refresh: localFile.refreshCapabilities })
       return { snapshot, fingerprint: probe.getCapabilitySnapshotFingerprint(snapshot) }
     })()
-    const measurementExperiment = localFile?.experiment ? {
-      ...(localFile.experiment.sampling === 'equal-gap' ? { tuningWindowPlanner: new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() } : {}),
-    } : undefined
+    const measurementExperiment = localFile?.experiment
+      ? localFile.experiment.sampling === 'equal-gap'
+        ? { tuningWindowPlanner: new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() }
+        : {}
+      : undefined
     const solver = await vite.ssrLoadModule('/src/main/services/OptimizationSolver.ts')
     if (localFile?.solverKind && !solver.optimizationSolverKinds.includes(localFile.solverKind)) {
       throw new Error('Unknown solver; choose ' + solver.optimizationSolverKinds.join(', '))

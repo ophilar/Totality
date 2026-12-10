@@ -165,6 +165,28 @@ test('replay selects registered solvers and records complete coordinates and sep
   await assert.rejects(replayOptimStreamBenchmark({ ...input, solverKinds: ['lexicographic', 'lexicographic'] }), /distinct registered solver kinds/)
 })
 
+test('all six solvers share one finite oracle and recorded probe-wall budget', async () => {
+  const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
+  const measurements = catalogue.map(point => ({ ...point, outputBytes: 150 - 2 * point.quality,
+    sampledDurationSeconds: 1, encodingDurationMs: 5, probeWallMs: 10,
+    vmafMean: 100 - point.quality / 10, vmafP5: 99 - point.quality / 10, cambiMean: 1 }))
+  const solverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family',
+    'size-bracket-linear', 'size-bracket-quadratic']
+  const result = await replayOptimStreamBenchmark({ catalogue, measurements, qualityProfile: 'balanced',
+    maximumOutputBytesPerSecond: 100, probeLimit: 11, encodeBudgetMs: 50, costBasis: 'probe-wall', solverKinds })
+  assert.equal(result.oracleScope, 'entire-pinned-catalogue')
+  assert.deepEqual(Object.keys(result.strategies), ['lexicographic', 'currentAdaptive', 'constrainedPareto',
+    'hierarchicalFamily', 'sizeBracketLinear', 'sizeBracketQuadratic'])
+  for (const run of Object.values(result.strategies)) {
+    assert.ok(run.trace.length > 0)
+    assert.ok(run.encodeMs <= 50)
+    assert.equal(run.encodeMs, run.trace.length * 10)
+    assert.equal(new Set(run.trace.map(row => row.candidateKey)).size, run.trace.length)
+    assert.ok(run.trace.every(row => catalogue.some(point => candidateEncodingKey(point) === row.candidateKey)))
+    if (run.best) assert.ok(run.best.outputBytes / run.best.sampledDurationSeconds <= 100)
+  }
+})
+
 test('OS benchmark replays the production first probe and keeps current-model results observational', async () => {
   const catalogue = [10, 11, 20, 30].map(quality => ({
     encoder: 'nvenc_h265', gpuId: 'fixture', preset: 'p7', quality,
