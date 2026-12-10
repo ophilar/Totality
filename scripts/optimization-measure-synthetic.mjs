@@ -1229,6 +1229,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const quality = await service.verifyOutputQuality({
             sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch,
             durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
+            approvedFinalist: auditPlan && validation?.winner ? { plan: auditPlan, measurement: validation.winner } : undefined,
           })
           const finalSource = await lstat(sourcePath, { bigint: true })
           if (!sameOptimStreamSourceStat(input, finalSource)) throw new Error('The input changed during encoding; verification was discarded')
@@ -1314,7 +1315,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       },
       playbackScope: 'software sample decode only; no device or full-output validation',
       plexPlayback: { directPlay: 'unverified', serverTranscode: 'unverified', reason: 'no Plex server or client playback test' },
-      executionScope: output && !absoluteQualityUnestablished ? 'read-only input; explicitly requested distinct verified output only' : 'read-only input; isolated temporary samples; no final transcode or publication',
+      executionScope: output ? 'read-only input; explicitly requested distinct verified output only' : 'read-only input; isolated temporary samples; no final transcode or publication',
     }
   } catch (error) {
     terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
@@ -1333,7 +1334,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
 export function localEncodeEvidenceBlocker({
   finalOutputPlan, requiresIndependentValidation, validation, partialSearch, selected, maximumOutputBytesPerSecond, decision, metricBasis,
 }) {
-  if (metricBasis?.qualityContract === 'uncalibrated') return { reason: 'relative-recommendation-is-not-output-publication-authority' }
+  if (metricBasis?.qualityContract === 'uncalibrated' && !requiresIndependentValidation) return { reason: 'missing-independent-native-finalist' }
   if (requiresIndependentValidation && !finalOutputPlan) return { reason: 'final-output-validation-plan-unavailable' }
   if (finalOutputPlan && !finalOutputPlan.independent) {
     return { reason: 'final-output-validation-windows-overlap', outputQualityPlan: finalOutputPlan }

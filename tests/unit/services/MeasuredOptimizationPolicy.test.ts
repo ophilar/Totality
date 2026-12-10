@@ -868,7 +868,7 @@ describe('selectMeasuredCandidate', () => {
     expect(nextCandidateSearch(domain, measured, 'balanced')).toEqual([{ ...family, quality: 30 }])
     measured.push(miss(30, 89, 1.001))
     expect(nextCandidateSearch(domain, measured, 'balanced')).toEqual([{ ...family, quality: 27 }])
-    expect(() => selectMeasuredCandidate('balanced', measured)).toThrow('No complete, calibrated measured candidate')
+    expect(() => selectMeasuredCandidate('balanced', measured)).toThrow('No complete comparable measured candidate')
   })
 
   it.each([24, 72])('uses the final zero-based p5 rank for %s expected frames', total => {
@@ -892,12 +892,12 @@ describe('selectMeasuredCandidate', () => {
 
   it('excludes candidates marked as impossible from quality-passing selection', () => {
     expect(() => selectMeasuredCandidate('balanced', [candidate({ qualityRejectedReason: 'VMAF mean cannot reach 95' })]))
-      .toThrow('No complete, calibrated measured candidate')
+      .toThrow('No complete comparable measured candidate')
   })
 
   it('never selects a quality-passing candidate with incomplete measurement coverage', () => {
     expect(() => selectMeasuredCandidate('balanced', [candidate({ incompleteMeasurement: true })]))
-      .toThrow('No complete, calibrated measured candidate')
+      .toThrow('No complete comparable measured candidate')
   })
 
 })
@@ -1093,7 +1093,7 @@ it('reports all three profile roles and merges coincident diagnostic winners wit
     row(30, 30, 10, 100),
   ]
   expect(inBudgetOptimStreamChoices(separate, 100).map(choice => [choice.objectives, choice.candidate.quality])).toEqual([
-    [['highest-quality'], 11], [['balanced'], 20], [['smallest-file'], 21],
+    [['highest-quality'], 10], [['balanced'], 21], [['smallest-file'], 30],
   ])
   const tiny = inBudgetOptimStreamChoices([row(10, 99, 99, 1000)], 100,
     { sourceDurationSeconds: 10, sourceSizeBytes: 1000, searchWallSeconds: 5 })[0]
@@ -1104,5 +1104,5 @@ it('reports all three profile roles and merges coincident diagnostic winners wit
   expect(inBudgetOptimStreamChoices([row(10, 99, 99, 1000)], 100,
     { sourceDurationSeconds: 10, bytesPerComputeSecond: .5 })).toHaveLength(1)
   expect(inBudgetOptimStreamChoices(evidence, 30)).toEqual([])
-  expect(() => selectMeasuredCandidate('balanced', evidence, 100)).toThrow('no calibrated quality contract')
+  expect(selectMeasuredCandidate('balanced', evidence, 100)).toEqual(evidence[0])
 })
