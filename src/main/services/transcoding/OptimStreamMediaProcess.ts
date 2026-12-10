@@ -30,12 +30,15 @@ type MediaProcessMonitoring = {
   onStdout?: (chunk: Buffer, heartbeat: () => void) => void
   inactivityTimeoutMs?: number
   stderrTailBytes?: number
+  /** External tools that spawn ordinary children need a dedicated Unix process group. */
+  processGroup?: boolean
 }
 
-/** Run a direct media child, with no shell or interactive stdin. Do not release its files before close. */
+/** Run a media child without a shell. For opted-in Unix groups, require both leader close and group disappearance. */
 export function runOptimStreamMediaProcess(binary: string, args: readonly string[], signal?: AbortSignal, cwd?: string, monitoring: MediaProcessMonitoring = {}): Promise<{ stdout: string; stderr: string }> {
   if (terminationFailure) throw terminationFailure
-  const { inactivityTimeoutMs, onStdout, stderrTailBytes } = monitoring
+  const { inactivityTimeoutMs, onStdout, stderrTailBytes, processGroup } = monitoring
+  if (processGroup && process.platform === 'win32') throw new Error('External process-group supervision requires Unix; Windows Job Object qualification is pending')
   if (inactivityTimeoutMs !== undefined && (!onStdout || !Number.isSafeInteger(inactivityTimeoutMs) || inactivityTimeoutMs <= 0)) {
     throw new Error('An FFmpeg progress watchdog requires a positive interval and a progress reader')
   }
@@ -43,29 +46,57 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
   const lifetime = signal && deadline ? AbortSignal.any([signal, deadline]) : signal ?? deadline
   lifetime?.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, windowsHide: true })
+    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, windowsHide: true, detached: processGroup === true })
     const stdout: Buffer[] = [], stderr: Buffer[] = []
     let bytes = 0
     let failure: { reason: unknown } | undefined
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     let idleTimer: ReturnType<typeof setTimeout> | undefined
     let stderrTail = Buffer.alloc(0)
+    let escalationTimer: ReturnType<typeof setTimeout> | undefined
+    let groupPoll: ReturnType<typeof setInterval> | undefined
+    let settled = false
 
-    const stop = (reason: unknown) => {
-      if (failure) return
-      failure = { reason }
+    const cleanup = () => {
+      clearTimeout(stopTimer)
       clearTimeout(idleTimer)
-      // The OS may not return an exit notification, e.g. a driver or filesystem stall.
-      // That case is a fatal infrastructure error, not a candidate rejection or a retry.
-      stopTimer = setTimeout(() => {
-        abortListener?.[Symbol.dispose]()
-        child.stdout.destroy()
-        child.stderr.destroy()
-        child.unref()
-        terminationFailure = new OptimStreamTerminationError(reason)
-        reject(terminationFailure)
-      }, TERMINATION_TIME_LIMIT_MS)
-      child.kill('SIGKILL')
+      clearTimeout(escalationTimer)
+      clearInterval(groupPoll)
+      abortListener?.[Symbol.dispose]()
+    }
+    const unconfirmed = (reason: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      child.stdout.destroy()
+      child.stderr.destroy()
+      child.unref()
+      terminationFailure = new OptimStreamTerminationError(reason)
+      reject(terminationFailure)
+    }
+    // Negative PID addresses the isolated process group, not every process
+    // on the host. ESRCH is the only affirmative absence receipt.
+    const signalGroup = (signal: NodeJS.Signals | 0) => {
+      if (!child.pid) return false
+      try { process.kill(-child.pid, signal); return true }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+        unconfirmed(error)
+        return true
+      }
+    }
+    const stop = (reason: unknown) => {
+      if (settled || stopTimer) return
+      failure ??= { reason }
+      clearTimeout(idleTimer)
+      // The OS may not confirm process termination, e.g. a driver stall.
+      // Never start another measurement or release scratch in that case.
+      stopTimer = setTimeout(() => unconfirmed(reason), TERMINATION_TIME_LIMIT_MS)
+      if (processGroup) {
+        // Allow the launcher to reap descendants before hard escalation.
+        escalationTimer = setTimeout(() => signalGroup('SIGKILL'), TERMINATION_TIME_LIMIT_MS / 2)
+        signalGroup('SIGTERM')
+      } else child.kill('SIGKILL')
     }
     const abortListener = lifetime && addAbortListener(lifetime, () => stop(lifetime.reason === deadline?.reason
       ? new DOMException('Media process exceeded its 30-minute hard limit', 'TimeoutError') : lifetime.reason))
@@ -94,13 +125,23 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
       failure ??= { reason: error }
     })
     child.once('close', (code, exitSignal) => {
-      clearTimeout(stopTimer)
-      clearTimeout(idleTimer)
-      abortListener?.[Symbol.dispose]()
-      if (failure) { reject(failure.reason); return }
-      const output = { stdout: Buffer.concat(stdout).toString(), stderr: (stderrTailBytes === undefined ? Buffer.concat(stderr) : stderrTail).toString() }
-      if (code === 0) resolve(output)
-      else reject(new MediaProcessExitError(code, exitSignal, output.stdout, output.stderr))
+      if (settled) return
+      const finish = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        if (failure) { reject(failure.reason); return }
+        const output = { stdout: Buffer.concat(stdout).toString(), stderr: (stderrTailBytes === undefined ? Buffer.concat(stderr) : stderrTail).toString() }
+        if (code === 0) resolve(output)
+        else reject(new MediaProcessExitError(code, exitSignal, output.stdout, output.stderr))
+      }
+      if (!processGroup || !signalGroup(0)) { finish(); return }
+      if (settled) return
+      // A leader that exits while its group remains is not successful.
+      stop(new Error('External media launcher exited with descendants still running'))
+      if (!settled) groupPoll = setInterval(() => {
+        if (!signalGroup(0)) finish()
+      }, 25)
     })
   })
 }
