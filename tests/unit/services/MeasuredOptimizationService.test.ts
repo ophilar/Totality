@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
-import { ChildProcessMeasurementRunner } from '@main/services/MeasuredOptimizationService'
-import { matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
+import { ChildProcessMeasurementRunner, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-encoder-adapter-'))
@@ -31,6 +31,28 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding 
     const fingerprint = await experimental.getMeasurementFingerprint(signal)
     expect(fingerprint).not.toBe(await standard.getMeasurementFingerprint(signal))
     expect(await experimental.getMeasurementFingerprint(signal)).toBe(fingerprint)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 60_000)
+
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('keeps the metric contract and independent fingerprint when injecting a real frame scorer', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-frame-scorer-'))
+  try {
+    const source = resolve(directory, 'source.mkv')
+    const runner = new ChildProcessMeasurementRunner()
+    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      'testsrc2=size=320x1080:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+      '-t', '1', '-pix_fmt', 'yuv420p', '-c:v', 'ffv1', '-threads', '1', source])
+    const environment = { getFFmpegPath: () => 'ffmpeg' }
+    const standard = new MeasuredOptimizationService(environment, runner)
+    const experimental = new MeasuredOptimizationService(environment, runner, { frameMetricScorer: new FfmpegFrameMetricScorer(runner) })
+    const baseline = await standard.compareSdrVmafModels('ffmpeg', source, source, directory, 0)
+    const replacement = await experimental.compareSdrVmafModels('ffmpeg', source, source, directory, 0)
+    expect(replacement).toEqual(baseline)
+    expect(replacement.frames).toBe(4)
+    expect(replacement.acceptanceEvaluated).toBe(false)
+    expect(await experimental.getMeasurementFingerprint()).not.toBe(await standard.getMeasurementFingerprint())
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
