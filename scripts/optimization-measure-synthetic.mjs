@@ -1262,8 +1262,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           const options = optionsFor(selected)
           const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
           const template = modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, analysis, outputExtension)
-          const command = template.map(arg => arg === '<input>' ? sourcePath : arg === '<output>' ? staged : arg === '-y' ? '-n' : arg)
-          await runner.run(modules.ffmpeg, command)
+          const encoded = await modules.fullFileEncoder.encode({ binary: modules.ffmpeg, inputPath: sourcePath,
+            outputPath: staged, template, outputMode: 'new', inputArgs: localInput,
+            maxOutputBytes: Number(input.size), durationMs: analysis.durationMs, signal })
+          if (!encoded) signal.throwIfAborted()
+          if (!encoded) throw new Error('Full-file encoding did not complete')
           const stagedStat = await stat(staged, { bigint: true })
           if (stagedStat.size <= 0n || stagedStat.size > input.size) throw new Error('Encoded result is empty or exceeds the original size')
           const stagedMetadata = await probe(staged)
