@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EncoderCapabilityService } from '@main/services/transcoding/EncoderCapabilityService'
+import { FfmpegEncoderCapabilityProbe } from '@main/services/transcoding/EncoderCapabilityProbe'
 import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { ENCODER_CAPABILITY_SNAPSHOT_KEY } from '@main/services/transcoding/EncoderCapabilitySnapshotStore'
 
@@ -11,11 +12,11 @@ vi.mock('@main/services/transcoding/OptimStreamMediaProcess', async importOrigin
 // Test the capability cache independently from OS device discovery and adapter mapping.
 const gpu = { id: 'gpu', name: 'Test GPU', vendor: 'NVIDIA', encoderDeviceSelector: process.platform === 'win32' ? { kind: 'directx', index: 1 } : { kind: 'nvenc', index: 1 } } as const
 function mappedService(service: EncoderCapabilityService) {
-  const seam = service as unknown as {
+  const seam = (service as unknown as { probe: {
     detectGpus: () => Promise<Array<typeof gpu>>
     resolveGpuEncoderDevices: () => Promise<Array<typeof gpu>>
     getEncoderDeviceInitializationArgs: () => string[] | undefined
-  }
+  } }).probe
   vi.spyOn(seam, 'detectGpus').mockResolvedValue([gpu])
   vi.spyOn(seam, 'resolveGpuEncoderDevices').mockResolvedValue([gpu])
   // macOS does not support NVENC; this suite exercises cache behavior for an already mapped device.
@@ -92,4 +93,33 @@ describe('persisted OptimStream GPU probing', () => {
       run.mockReset()
     }
   })
+})
+
+it('keeps explicitly injected capability evidence out of the native persisted snapshot', async () => {
+  const run = vi.mocked(runOptimStreamMediaProcess)
+  const stored = new Map<string, string>()
+  run.mockImplementation(async (_binary, args) => {
+    if (args.includes('-version')) return { stdout: 'fixture-ffmpeg', stderr: '' }
+    if (args.includes('-encoders')) return { stdout: ' V..... libx264\n V..... libx265\n', stderr: '' }
+    return { stdout: '', stderr: '' }
+  })
+  const environment = {
+    getFFmpegPath: () => 'ffmpeg', isFFmpegAvailable: async () => true, softwareOnly: true,
+    storage: { get: async (key: string) => stored.get(key), set: async (key: string, value: string) => { stored.set(key, value) } },
+  }
+  try {
+    const native = new EncoderCapabilityService(environment)
+    const baseline = await native.getCapabilities()
+    const original = stored.get(ENCODER_CAPABILITY_SNAPSHOT_KEY)
+    expect(original).toBeDefined()
+    const alternative = new EncoderCapabilityService(environment, new FfmpegEncoderCapabilityProbe(environment))
+    run.mockClear()
+    const experimental = await alternative.getCapabilities()
+    expect(run.mock.calls.some(([, args]) => args.includes('-encoders'))).toBe(true)
+    expect(experimental.deviceEncoders).toEqual(baseline.deviceEncoders)
+    expect(alternative.getCapabilitySnapshotFingerprint(experimental)).not.toBe(native.getCapabilitySnapshotFingerprint(baseline))
+    expect(stored.get(ENCODER_CAPABILITY_SNAPSHOT_KEY)).toBe(original)
+  } finally {
+    run.mockReset()
+  }
 })
