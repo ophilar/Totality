@@ -1151,3 +1151,33 @@ test('finalist panel rejects identical but missing metric contracts', async () =
   }))
   await assert.rejects(panel.auditChoices([{ candidate, objectives: ['highest-quality'], qualification: 'diagnostic-only' }], [candidate]), /metric contract mismatch/)
 })
+
+test('shared finalist qualification preserves incomplete panels and reuses previously measured coordinates', async () => {
+  const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
+  const a = { encoder: 'x265', preset: 'medium', quality: 18, metricBasis }
+  const b = { ...a, quality: 24 }
+  class MeasuredQualityError extends Error {
+    decisionStatus = 'no_positive_savings'
+  }
+  const policy = { MeasuredQualityError, selectMeasuredCandidate: (_profile, rows) => {
+    const row = rows.find(point => point.outputBytes < 100)
+    if (!row) throw new MeasuredQualityError()
+    return row
+  } }
+  const calls = []
+  const panel = createIndependentFinalistPanel(new AbortController().signal, async point => {
+    calls.push(point.quality)
+    return { candidates: [{ ...point, outputBytes: point === a ? 150 : 50, sampledDurationSeconds: 1,
+      vmafMean: 96, vmafP5: 95, cambiMean: 0, incompleteMeasurement: false }] }
+  })
+  const diagnostics = await panel.auditChoices([{ candidate: a, objectives: ['highest-quality'], qualification: 'diagnostic-only' }], [a,b])
+  const incomplete = await panel.qualify(policy, 'balanced', 100, undefined, { ...diagnostics, status: 'panel-incomplete' },
+    () => assert.fail('Incomplete comparison cannot promote a lower-ranked candidate'))
+  assert.equal(incomplete.status, 'insufficient-validation')
+  const winner = await panel.qualify(policy, 'balanced', 100, undefined, diagnostics, () => [a,b])
+  assert.equal(winner.status, 'validated')
+  assert.equal(winner.winner.quality, 24)
+  assert.deepEqual(calls, [18,24])
+  assert.equal(await panel.qualify(policy, 'balanced', 100, undefined, diagnostics, () => undefined), undefined)
+  assert.equal((await panel.qualify(policy, 'balanced', 100, undefined, diagnostics, () => [])).status, 'no-audited-qualifier')
+})

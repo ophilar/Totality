@@ -255,6 +255,7 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 - Cached finalist qualification reuses `isComparableOptimStreamObservation` for both tuning and held-out measurements. Partial-search reuse still requires explicit complete independent audit evidence, matching coordinates and fingerprints; invalid aggregate metrics cannot qualify a cached candidate.
 - `OptimizationMetricContract.mjs` is the shared metric identity and comparison authority for desktop, standalone and finalist panels. Both operands must carry valid color/range provenance; different valid provenance routes do not change scoring-contract equality. Cache identities, metric models and approval floors remain unchanged.
 - The existing `OptimizationEngine` owns assembly of stopping evidence for desktop, live CLI and seeded engine replay. Callers retain their deadline and evidence-coverage policies; chronological trace-only replay uses the same stopping decision function directly. Search order and cache formats remain unchanged.
+- `createIndependentFinalistPanel.qualify` owns the common panel-first selection and ranked-audit fallback. Incomplete diagnostic panels remain authoritative; the shared per-coordinate measurement cache is reused. Desktop and CLI retain their existing no-audit reporting, publication checks and deadline contracts.
 - Current product acceptance remains open for real local-library/NAS disconnects and representative hardware transcodes. Passing unit tests does not establish runtime acceptance.
 
 ### Quality Analysis System

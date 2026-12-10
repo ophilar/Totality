@@ -66,7 +66,7 @@ import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
-import { auditRankedFinalists, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from './OptimizationFinalistValidation.mjs'
+import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, createIndependentFinalistPanel } from './OptimizationFinalistValidation.mjs'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
@@ -2989,13 +2989,9 @@ export class TranscodingService {
       }
       if (!searchContext?.calibration) {
         if (!auditPlan?.independent) throw new MeasuredQualityError('Independent finalist validation windows overlap tuning evidence.', 'incompatible')
-        const panelOutcome = panel ? selectIndependentPanelFinalist({ selectMeasuredCandidate, MeasuredQualityError },
-          options.qualityProfile, maximumOutputBytesPerSecond, economics, panel) : undefined
-        const outcome = panelOutcome && panelOutcome.status !== 'no-audited-qualifier' ? panelOutcome : await auditRankedFinalists(rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond, options.qualityProfile, economics), validationSignal, async candidate => {
-          const result = await finalistPanel.measure(candidate)
-          return evaluateFinalistMeasurement({ selectMeasuredCandidate, MeasuredQualityError }, options.qualityProfile!, maximumOutputBytesPerSecond,
-            result)
-        })
+        const outcome = await finalistPanel.qualify({ selectMeasuredCandidate, MeasuredQualityError },
+          options.qualityProfile, maximumOutputBytesPerSecond, economics, panel,
+          () => rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond, options.qualityProfile, economics))
         signal?.throwIfAborted()
         getLoggingService().info('[TVOptimization]', 'Independent finalist validation completed', { event: 'candidate-search.finalist-validation', plan: auditPlan, ...outcome })
         if (outcome.status !== 'validated') throw new MeasuredQualityError(`Independent finalist validation did not qualify a candidate: ${outcome.status}`, 'incompatible')

@@ -45,14 +45,22 @@ export type DiagnosticProfileObservation = DiagnosticProfileChoice & (
   | { status: 'rejected'; reason: string; measurement?: MeasuredCandidate }
   | { status: 'insufficient'; reason: string }
 )
+type FinalistPolicy = Pick<typeof import('./MeasuredOptimizationPolicy'), 'selectMeasuredCandidate' | 'MeasuredQualityError'>
+type FinalistEconomics = Parameters<typeof import('./MeasuredOptimizationPolicy').selectMeasuredCandidate>[3]
+type ProfilePanel = { status: 'panel-observed' | 'panel-incomplete'; observations: DiagnosticProfileObservation[] }
+
 export function createIndependentFinalistPanel(
   signal: AbortSignal,
   measureOne: (candidate: MeasuredCandidate) => Promise<import('./MeasuredOptimizationService').MeasuredSampleResult | undefined>,
 ): {
   measure(candidate: MeasuredCandidate): Promise<import('./MeasuredOptimizationService').MeasuredSampleResult | undefined>
-  auditChoices(choices: readonly DiagnosticProfileChoice[], tuningCandidates: readonly MeasuredCandidate[]): Promise<{
-    status: 'panel-observed' | 'panel-incomplete'; observations: DiagnosticProfileObservation[]
-  }>
+  qualify(policy: FinalistPolicy, profile: import('./MeasuredOptimizationPolicy').OptimizationQualityProfile,
+    cap: number, economics: FinalistEconomics, diagnostics: ProfilePanel | undefined,
+    ranked: () => readonly MeasuredCandidate[]): Promise<FinalistOutcome>
+  qualify(policy: FinalistPolicy, profile: import('./MeasuredOptimizationPolicy').OptimizationQualityProfile,
+    cap: number, economics: FinalistEconomics, diagnostics: ProfilePanel | undefined,
+    ranked: () => readonly MeasuredCandidate[] | undefined): Promise<FinalistOutcome | undefined>
+  auditChoices(choices: readonly DiagnosticProfileChoice[], tuningCandidates: readonly MeasuredCandidate[]): Promise<ProfilePanel>
 }
 
 export function selectIndependentPanelFinalist(
