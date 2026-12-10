@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -238,4 +238,33 @@ it('reads same-title parameters across historical profiles without accepting obs
   expect(await store.readSameSourceWarmStarts(source.sourceSha256, 300)).toEqual([])
   expect(await createOptimStreamObservationStore(current, {}, old).read(identity)).toHaveLength(1)
   expect(await historic.read(identity)).toHaveLength(1)
+})
+
+
+it('applies the same censored-size numeric contract to writes and persisted transfer receipts', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-censored-contract-'))
+  const store = createOptimStreamObservationStore(directory)
+  const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
+  const current = { ...source, sourceSha256: 'c'.repeat(64) }
+  const bound = { ...candidate, prefixOutputBytes: 2400, plannedSampleDurationSeconds: 3 }
+  try {
+    await store.upsertSizeRejection(identity, source, bound)
+    expect(await store.readTransferObservations(current)).toMatchObject([{ censored: true, rateRatio: 1.6 }])
+    for (const invalid of [
+      { ...bound, prefixOutputBytes: 2400.5 },
+      { ...bound, prefixOutputBytes: 1500 },
+      { ...bound, plannedSampleDurationSeconds: -3 },
+      { ...bound, plannedSampleDurationSeconds: Number.MIN_VALUE },
+    ]) {
+      await expect(store.upsertSizeRejection(identity, source, invalid)).rejects.toThrow('Invalid OptimStream censored size receipt')
+      const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
+      try {
+        db.prepare('UPDATE size_rejections SET payload = ? WHERE identity = ?')
+          .run(JSON.stringify({ source, bound: invalid, timingMode: 'isolated' }), identity)
+      } finally { db.close() }
+      await expect(store.readTransferObservations(current)).rejects.toThrow('Invalid OptimStream censored size receipt')
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
