@@ -312,6 +312,23 @@ describe('objective-driven OptimStream proposals', () => {
   it('computes the normal expected improvement truncated at the upper metric bound', () => {
     expect(boundedQualityImprovement(.9, .9, .1)).toBeCloseTo(.0315627, 6)
   })
+  it('covers unmeasured NVIDIA lanes before economic refinement or stopping', async () => {
+    const qsv = { ...point('slow', 20), encoder: 'qsv_h265', gpuId: 'intel', measuredBitDepth: 8 as const }
+    const nv = { ...point('p5', 24), encoder: 'nvenc_av1', gpuId: 'nvidia', measuredBitDepth: 8 as const }
+    const cpu = { ...point('6', 24), encoder: 'svt_av1', gpuId: undefined, measuredBitDepth: 8 as const }
+    const domain = [qsv, { ...qsv, quality: 22 }, nv, cpu]
+    const seen = [measured(qsv)]
+    const onDecision = vi.fn()
+    const result = await nextOptimStreamProbeAsync(undefined, domain, seen,
+      new Set([candidateEncodingKey(qsv)]), { firstProbe: false, maximumOutputBytesPerSecond: 100,
+        probeWallMs: new Map([[candidateEncodingKey(qsv), 1000]]),
+        feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 1, bytesPerComputeSecond: 1000 } },
+        onDecision })
+    expect(result).toEqual(nv)
+    expect(onDecision.mock.calls.at(-1)?.[0].economicStop).toBeUndefined()
+    expect(onDecision.mock.calls.at(-1)?.[0].economicAssessment?.objectiveTiming?.freshPredictions).toBe(1)
+  })
+
   it('continues hierarchical coverage when the first family has no eligible time allocation', async () => {
     const first = point('a', 20), second = point('b', 20)
     const onDecision = vi.fn()

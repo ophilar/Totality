@@ -78,6 +78,8 @@ export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minim
 export type OptimStreamFeasibilityPolicy = {
   history: readonly OptimStreamTransferObservation[]
   unsupportedKeys?: ReadonlySet<string>
+  /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
+  coverageOnly?: boolean
   /** The caller must validate the independent-title receipt against the full
    * catalogue, fixed training history and exact measurement contract. */
   calibration?: OptimStreamAdaptiveCalibration
@@ -665,7 +667,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         omitted: final.omitted, expanded: shortlist.length - initialCount,
         maxOmittedLaneUpperBytes: final.upper, strictReplay: strictCoverage }
     }
-    if (shortlist.length > 1 && utilityScale > 0 && globalBest) {
+    if (!policy.coverageOnly && shortlist.length > 1 && utilityScale > 0 && globalBest) {
       const began = performance.now()
       // Rebuild a fit only if its predictions were cached but its
       // cross-covariance is now needed for the shortlisted coordinates.
@@ -877,12 +879,12 @@ export function* optimStreamObjectiveSteps(
     const bounds = sizeLowerBounds.filter(row => range.has(row.encoder) && row.plannedSampleDurationSeconds > 0)
     const resolved = new Set([...measured.map(row => candidateEncodingKey(row.point)),
       ...bounds.filter(row => row.prefixOutputBytes / row.plannedSampleDurationSeconds > byteRateCap).map(candidateEncodingKey)])
-    const forecastPoints = feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics
+    const forecastPoints = !feasibilityPolicy.coverageOnly && (feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics)
       ? catalogue.filter(point => !resolved.has(candidateEncodingKey(point)) &&
         !feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point))) : candidates
     // No certificate after an unresolved failed probe or a budget-restricted
     // trajectory; those runs differ from the qualification replay.
-    const eligible = !budget && attempted.every(point => resolved.has(candidateEncodingKey(point)) || feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point))) &&
+    const eligible = !feasibilityPolicy.coverageOnly && !budget && attempted.every(point => resolved.has(candidateEncodingKey(point)) || feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point))) &&
       (!feasibilityPolicy.calibration || !feasibilityPolicy.unsupportedKeys?.size)
     return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, history, byteRateCap, budget,
       posteriorCache, forecastPoints, feasibilityPolicy, eligible)
