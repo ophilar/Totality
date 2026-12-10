@@ -3,6 +3,17 @@ export const SDR_VMAF_V1_MODEL = 'vmaf_v1.0.16_3d0h'
 export const HDR_VMAF_V1_MODEL = 'hdr_vmaf_v1.1.8_3d0h'
 export const VMAF_SCORE_MAXIMUM = 100 as const
 
+/** Shared numeric contract for aggregate candidate evidence, independent of approval and cache ownership. */
+export function hasValidMeasuredCandidateMetrics(candidate: {
+  outputBytes?: unknown; sampledDurationSeconds?: unknown; vmafMean?: unknown; vmafP5?: unknown; cambiMean?: unknown
+}): boolean {
+  const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
+  const nonnegative = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
+  const vmaf = (value: unknown) => nonnegative(value) && value <= VMAF_SCORE_MAXIMUM
+  return positive(candidate.outputBytes) && positive(candidate.sampledDurationSeconds) &&
+    vmaf(candidate.vmafMean) && vmaf(candidate.vmafP5) && nonnegative(candidate.cambiMean)
+}
+
 export type OptimizationMetricBasis =
   | { model: typeof LEGACY_VMAF_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'legacy-audit'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }
   | { model: typeof SDR_VMAF_V1_MODEL; domain: 'sdr'; vmafMaximum: 100; qualityContract: 'uncalibrated' | 'calibrated'; colorEvidence: 'embedded' | 'inferred' | 'ambiguous'; rangeEvidence: 'embedded' | 'measured' | 'unknown' }

@@ -3,7 +3,7 @@ import { CandidateMeasurementError, UnsupportedEncoderControlError } from './tra
 import type { OptimizationStoppingDecision } from './OptimizationStoppingDecision'
 import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment } from './OptimStreamObjective'
-import { isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
 
@@ -1199,11 +1199,7 @@ function measuredTradeoffFrontier(rows: readonly MeasuredCandidate[], includeBan
 
 export function isComparableOptimStreamObservation(row: MeasuredCandidate): boolean {
   return row.incompleteMeasurement !== true && !row.qualityRejectedReason && !row.playbackBlockers?.length &&
-    Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
-    Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
-    Number.isFinite(row.cambiMean) && row.cambiMean >= 0 &&
-    Number.isFinite(row.outputBytes) && row.outputBytes > 0 &&
-    Number.isFinite(row.sampledDurationSeconds) && row.sampledDurationSeconds > 0
+    hasValidMeasuredCandidateMetrics(row)
 }
 
 function inBudgetOptimStreamObservations(
@@ -1534,8 +1530,7 @@ function supportsHoldoutSearchPrior(candidate: MeasuredCandidate): boolean {
   if (candidate.measuredEncoderControl !== undefined) return false
   if (candidate.metricBasis?.qualityContract !== 'uncalibrated') return isMeasuredCandidateValidForCalibration(candidate, 'maximum_savings')
   return isOptimizationMetricBasis(candidate.metricBasis) && candidate.measuredRateControlMode === undefined &&
-    candidate.incompleteMeasurement === false && isComparableOptimStreamObservation(candidate) &&
-    Number.isFinite(candidate.cambiMean) && candidate.cambiMean >= 0
+    candidate.incompleteMeasurement === false && isComparableOptimStreamObservation(candidate)
 }
 
 /** Returns whether a measured candidate has complete, quality-passing, playback-compatible evidence. */
