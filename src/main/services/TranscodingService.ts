@@ -2625,9 +2625,7 @@ export class TranscodingService {
       const controlWindow = searchWindows[0]
       const smoke = (candidate: CandidateEncodingParameters, requestSignal: AbortSignal) => {
         const options = optionsForCandidate(candidate)
-        const gpu = capabilities.gpus.find(entry => entry.id === candidate.gpuId)
-        const args = TranscodeCommandFactory.buildCommandTemplate(gpu?.vendor, options,
-          { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv')
+        const args = TranscodeCommandFactory.buildMeasuredAdmissionTemplate(options, analysis)
         return this.measuredOptimizationService.verifyEncoderFrameProduction(candidate, args, filePath, controlWindow, requestSignal)
       }
       const metricEligibility = assessOptimizationMetricBasis(analysis.video)
@@ -2709,8 +2707,7 @@ export class TranscodingService {
       const budgetReached = () => !searchContext?.calibration && (search.noProbeFits || !admission.hasMeasurementSlot(maximumCandidates) && attempted.size < ladder.length)
       const buildCandidates = (parameters: CandidateEncodingParameters[]) => parameters.map(candidate => {
         const candidateOptions = optionsForCandidate(candidate)
-        const gpu = capabilities.gpus.find(entry => entry.id === candidate.gpuId)
-        return { ...candidate, outputBytes: 0, sampledDurationSeconds: 0, encodingDurationMs: 0, vmafMean: 0, vmafP5: 0, cambiMean: 0, ffmpegArgs: TranscodeCommandFactory.buildCommandTemplate(gpu?.vendor, candidateOptions, analysis, resolveOutputExtension(filePath, candidateOptions)) }
+        return { ...candidate, outputBytes: 0, sampledDurationSeconds: 0, encodingDurationMs: 0, vmafMean: 0, vmafP5: 0, cambiMean: 0, ffmpegArgs: TranscodeCommandFactory.buildMeasuredCandidateTemplate(candidateOptions, analysis, resolveOutputExtension(filePath, candidateOptions)) }
       })
       const validateSample = async (samplePath: string, requestSignal = searchSignal): Promise<string[]> => {
         const sample = await getMediaFileAnalyzer().analyzeCompleteFile(samplePath, { scanBitrate: true, detectVolume: false, signal: requestSignal })

@@ -107,6 +107,17 @@ describe('encoder initialization authority', () => {
 })
 
 describe('target conversion command parity', () => {
+  it.each(builders)('%s shares canonical encoder templates for measurement and admission', (vendor, _builder, encoder, gpuDeviceSelector) => {
+    const options: TranscodeOptions = { targetCodec: 'hevc', encoder, gpuDeviceSelector, useGpu: gpuDeviceSelector !== undefined, preset: 'quality', crf: 22 }
+    const factory = TranscodeCommandFactory
+    const hardwareVendor = gpuDeviceSelector === undefined ? undefined : vendor
+    expect(factory.buildMeasuredCandidateTemplate(options, analysis, '.mkv')).toEqual(factory.buildCommandTemplate(hardwareVendor, options, analysis, '.mkv'))
+    const admission = factory.buildMeasuredAdmissionTemplate(options, analysis)
+    expect(admission).toEqual(factory.buildCommandTemplate(hardwareVendor, options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv'))
+    expect(admission).not.toContain('-c:a')
+    expect(admission.at(-1)).toBe('<output>')
+  })
+
   it.each(builders)('%s uses the canonical encoder registry name', (_vendor, builder, encoder, gpuDeviceSelector) => {
     const args = builder.buildFFmpegArgs('movie.mkv', 'movie.out.mkv', { targetCodec: 'hevc', encoder, gpuDeviceSelector }, analysis)
     expect(args[args.indexOf('-c:v') + 1]).toBe(ENCODER_PROBES[encoder].ffmpegName)
