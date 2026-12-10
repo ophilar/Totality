@@ -65,6 +65,20 @@ export class TranscodeCommandFactory {
     if (videoFlags.length !== 1 || args[videoFlags[0]] !== '-c:v' || args[videoFlags[0] + 1] !== probe.ffmpegName) throw new Error('Reviewed command does not match its approved video encoder')
   }
 
+  /** Build a measured command from the resolved coordinate's canonical encoder. */
+  static buildMeasuredCandidateTemplate(options: TranscodeOptions, analysis: FileAnalysisResult, outputExtension: string): string[] {
+    const encoder = options.encoder === undefined ? undefined : ENCODER_PROBES[options.encoder]
+    if (!encoder || encoder.codec !== options.targetCodec) throw new Error('Measured candidate has no matching target encoder')
+    const args = this.buildCommandTemplate(encoder.vendor, options, analysis, outputExtension)
+    this.assertEncodingCommand(args, options.encoder, options.targetCodec)
+    return args
+  }
+
+  /** Admission exercises the same measured encoder on video only. */
+  static buildMeasuredAdmissionTemplate(options: TranscodeOptions, analysis: FileAnalysisResult): string[] {
+    return this.buildMeasuredCandidateTemplate(options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv')
+  }
+
   /** Build the exact reviewed command using the actual container extension. */
   static buildCommandTemplate(vendor: string | undefined, options: TranscodeOptions, analysis: FileAnalysisResult, outputExtension: string): string[] {
     const remux = options.optimizationMode === 'remux_only' || options.encoder === 'remux' || options.encoder === 'copy'

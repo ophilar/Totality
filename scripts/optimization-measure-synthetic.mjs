@@ -902,9 +902,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const controlWindow = searchWindows[0]
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
-      const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
       return service.verifyEncoderFrameProduction(point,
-        modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv'),
+        modules.command.TranscodeCommandFactory.buildMeasuredAdmissionTemplate(options, analysis),
         sourcePath, controlWindow, requestSignal)
     }
     if (explicitFirstProbe && !(Number.isFinite(maximumOutputBytesPerSecond) && maximumOutputBytesPerSecond > 0)) {
@@ -913,8 +912,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const families = Map.groupBy(catalogue, policy.candidateFamilyKey)
     const commandFor = row => {
       const options = optionsFor(row)
-      const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
-      return modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, analysis, outputExtension)
+      return modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
     }
     const observableCandidate = candidate => {
       const evidence = { ...candidate }
@@ -1260,8 +1258,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         signal = AbortSignal.timeout(10 * 60_000)
         try {
           const options = optionsFor(selected)
-          const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
-          const template = modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, analysis, outputExtension)
+          const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
           const encoded = await modules.fullFileEncoder.encode({ binary: modules.ffmpeg, inputPath: sourcePath,
             outputPath: staged, template, outputMode: 'new', inputArgs: localInput,
             maxOutputBytes: Number(input.size), durationMs: analysis.durationMs, signal })
