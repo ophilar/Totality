@@ -26,7 +26,7 @@
     "release:minor": "commit-and-tag-version --release-as minor",
     "release:major": "commit-and-tag-version --release-as major",
     "test:native": "node scripts/test-native.cjs",
-    "test:benchmark": "node --test scripts/benchmark-resources.test.mjs scripts/benchmark-gpu-resources.test.mjs scripts/calibration-output-evaluation.test.mjs scripts/calibration-benchmark-cleanup.test.mjs scripts/optimization-replay.test.mjs",
+    "test:benchmark": "node --test scripts/file-hash.test.mjs scripts/benchmark-resources.test.mjs scripts/benchmark-gpu-resources.test.mjs scripts/calibration-output-evaluation.test.mjs scripts/calibration-benchmark-cleanup.test.mjs scripts/optimization-replay.test.mjs",
     "verify": "npm run typecheck && npm run lint && npm run test:run && npm run test:native && npm run test:benchmark"
   },
   "keywords": [

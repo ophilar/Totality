@@ -11,17 +11,17 @@ import { getLoggingService } from './LoggingService'
  */
 
 import { spawn } from 'child_process'
-import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'node:path'
 import * as http from 'http'
 import AdmZip from 'adm-zip'
 import * as https from 'https'
 import { app } from 'electron'
-import { createWriteStream, mkdirSync, readFileSync } from 'fs'
+import { createWriteStream, mkdirSync } from 'fs'
 import { pipeline } from 'stream/promises'
 import { scanFFprobePacketMetrics } from './utils/ffprobePacketScanner'
 import { PathUtils } from './utils/PathUtils'
+import { sha256File } from './utils/FileHash.mjs'
 import { probeFileMetadata } from './utils/ffprobeMetadataRunner'
 import { probeGeneratedVideoPacketIdentity, type VideoPacketIdentity } from './utils/ffprobeVideoPacketIdentity'
 
@@ -446,7 +446,7 @@ export class MediaFileAnalyzer {
       onProgress?.({ stage: 'Verifying installation...', percent: 90 })
 
       // Compute and log SHA-256 hash of extracted binary for audit
-      const binaryHash = this.computeFileHash(finalPath)
+      const binaryHash = await sha256File(finalPath)
       console.log(`[MediaFileAnalyzer] FFprobe binary SHA-256: ${binaryHash}`)
 
       // Verify minimum binary size (real FFprobe is at least 1MB)
@@ -1037,14 +1037,6 @@ export class MediaFileAnalyzer {
         resolve(false)
       })
     })
-  }
-
-  /**
-   * Compute SHA-256 hash of a file (for audit logging)
-   */
-  private computeFileHash(filePath: string): string {
-    const data = readFileSync(filePath)
-    return crypto.createHash('sha256').update(data).digest('hex')
   }
 
   /**
