@@ -890,15 +890,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const { fingerprint: measurementFingerprint, ffmpegVersion } = await service.getMeasurementToolEvidence(signal)
     const optionsFor = row => {
       if (legacyCapture && row.measuredBitDepth !== nativeBitDepth) throw new Error('The candidate depth is outside the verified native-depth lane')
-      const device = snapshot.gpus.find(gpu => gpu.id === row.gpuId)
-      if (row.gpuId && !device?.encoderDeviceSelector) throw new Error('Verified encoder is missing its physical-device selector')
-      return {
-        targetCodec: modules.registry.ENCODER_PROBES[row.encoder].codec, encoder: row.encoder, preset: row.preset, grainPolicy,
-        crf: row.quality, measuredRateControlMode: row.measuredRateControlMode, measuredEncoderControl: row.measuredEncoderControl,
-        measuredBitDepth: row.measuredBitDepth, useGpu: Boolean(device), gpuId: device?.id, gpuDeviceSelector: device?.encoderDeviceSelector,
-        targetContainer: outputExtension.slice(1), optimizationMode: 'transcode',
-        encoderPolicy: device ? 'hardware' : 'software',
-      }
+      return modules.command.TranscodeCommandFactory.resolveMeasuredCandidateOptions(row, snapshot.gpus, {
+        grainPolicy, targetContainer: outputExtension.slice(1), optimizationMode: 'transcode',
+        encoderPolicy: row.gpuId === undefined ? 'software' : 'hardware',
+      })
     }
     const planningStarted = performance.now()
     const searchWindows = await service.planTuningWindows({ inputPath: sourcePath, durationMs: analysis.durationMs,

@@ -53,3 +53,32 @@ describe('TranscodeCommandFactory reviewed encoding command', () => {
     expect(() => TranscodeCommandFactory.assertEncodingCommand(args, 'nvenc_h265', 'hevc')).toThrow('Reviewed command does not match its approved video encoder')
   })
 })
+
+
+describe('shared measured candidate configuration', () => {
+  const gpu = { id: 'gpu-1', name: 'NVIDIA', vendor: 'NVIDIA' as const, encoderDeviceSelector: { kind: 'nvenc' as const, index: 1 } }
+  const hardware = { encoder: 'nvenc_h265', gpuId: gpu.id, preset: 'p6', quality: 24, measuredBitDepth: 10 as const }
+  it('maps a measured coordinate while preserving caller-owned options', () => {
+    expect(TranscodeCommandFactory.resolveMeasuredCandidateOptions(hardware, [gpu], {
+      targetCodec: 'hevc', encoderPolicy: 'automatic', grainPolicy: 'preserve', outputMode: 'copy', crf: 18,
+    })).toMatchObject({
+      encoder: 'nvenc_h265', useGpu: true, gpuId: gpu.id, gpuDeviceSelector: gpu.encoderDeviceSelector,
+      targetCodec: 'hevc', preset: 'p6', crf: 24, measuredBitDepth: 10,
+      encoderPolicy: 'automatic', grainPolicy: 'preserve', outputMode: 'copy',
+    })
+  })
+  it('clears stale hardware options for a software coordinate', () => {
+    const result = TranscodeCommandFactory.resolveMeasuredCandidateOptions({ encoder: 'x265', preset: 'slow', quality: 22 }, [gpu],
+      { useGpu: true, gpuId: gpu.id, gpuDeviceSelector: gpu.encoderDeviceSelector })
+    expect(result).toMatchObject({ encoder: 'x265', useGpu: false, targetCodec: 'hevc', crf: 22 })
+    expect(result.gpuId).toBeUndefined()
+    expect(result.gpuDeviceSelector).toBeUndefined()
+  })
+  it('rejects inconsistent codec and device assignments', () => {
+    expect(() => TranscodeCommandFactory.resolveMeasuredCandidateOptions(hardware, [gpu], { targetCodec: 'av1' })).toThrow('matching target encoder')
+    expect(() => TranscodeCommandFactory.resolveMeasuredCandidateOptions(hardware, [], {})).toThrow('verified device assignment')
+    expect(() => TranscodeCommandFactory.resolveMeasuredCandidateOptions(hardware, [{ ...gpu, encoderDeviceSelector: undefined }], {})).toThrow('verified device assignment')
+    expect(() => TranscodeCommandFactory.resolveMeasuredCandidateOptions(hardware, [{ ...gpu, vendor: 'Intel' }], {})).toThrow('verified device assignment')
+    expect(() => TranscodeCommandFactory.resolveMeasuredCandidateOptions({ ...hardware, encoder: 'x265' }, [gpu], {})).toThrow('verified device assignment')
+  })
+})

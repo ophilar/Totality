@@ -2701,21 +2701,7 @@ export class TranscodingService {
       const probeWallMs = new Map<string, number>()
       let failedProbes = 0
       function optionsForCandidate(candidate: CandidateEncodingParameters): TranscodeOptions {
-        const useGpu = !isMeasuredSoftwareEncoder(candidate.encoder)
-        const candidateGpu = candidate.gpuId ? capabilities?.gpus.find(gpu => gpu.id === candidate.gpuId) : undefined
-        if (useGpu && !candidateGpu) throw new Error(`Measured candidate ${candidate.encoder} has no verified GPU assignment.`)
-        return {
-          ...options,
-          useGpu,
-          gpuId: useGpu ? candidateGpu?.id : undefined,
-          gpuDeviceSelector: useGpu ? candidateGpu?.encoderDeviceSelector : undefined,
-          encoder: candidate.encoder,
-          crf: candidate.quality,
-          preset: candidate.preset,
-          measuredRateControlMode: candidate.measuredRateControlMode,
-          measuredBitDepth: candidate.measuredBitDepth,
-          measuredEncoderControl: candidate.measuredEncoderControl,
-        }
+        return TranscodeCommandFactory.resolveMeasuredCandidateOptions(candidate, capabilities.gpus, options)
       }
       const admission = probeAdmission = createOptimStreamControlVerification(smoke, previouslyMeasured, measurementDepth, outcome => {
         getLoggingService().info('[TVOptimization]', 'Encoder combination verification', { event: 'candidate-search.combination-preflight', ...outcome })
