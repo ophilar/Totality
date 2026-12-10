@@ -102,3 +102,38 @@ test('NTFS qualification helper reports native evidence or an explicit unavailab
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+
+test('APFS generation evidence is read-only and rejects unsupported or invalid counters', { skip: process.platform !== 'darwin' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'totality-apfs-evidence-'))
+  try {
+    const file = join(dir, 'bytes.bin')
+    const executable = join(dir, 'apfs-evidence')
+    const source = fileURLToPath(new URL('./file-hash-apfs-evidence.c', import.meta.url))
+    const execute = promisify(execFile)
+    await execute('/usr/bin/cc', ['-Wall', '-Wextra', '-Werror', '-O2', source, '-o', executable], { timeout: 30000 })
+    const probe = async () => JSON.parse((await execute(executable, [file], { timeout: 5000, maxBuffer: 4096 })).stdout)
+    await writeFile(file, 'abcdefgh')
+    const before = await probe()
+    assert.ok(['observed', 'unavailable'].includes(before.status))
+    const first = await sha256File(file)
+    if (before.status === 'observed') {
+      assert.equal(before.evidence.bytes, '8')
+      assert.ok(Number.isSafeInteger(before.evidence.generation) && before.evidence.generation > 0)
+      const unchanged = await probe()
+      assert.deepEqual(unchanged, before)
+      await writeFile(file, 'abcdXXXX')
+      const after = await probe()
+      if (after.status === 'observed') {
+        assert.equal(after.evidence.inode, before.evidence.inode)
+        assert.notEqual(after.evidence.generation, before.evidence.generation)
+      }
+    } else {
+      await writeFile(file, 'abcdXXXX')
+    }
+    assert.notEqual(await sha256File(file), first)
+    assert.equal(await sha256File(file), createHash('sha256').update('abcdXXXX').digest('hex'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
