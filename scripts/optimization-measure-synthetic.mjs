@@ -312,13 +312,15 @@ export async function replaySeededSearch(policy, engineModule, events, lookahead
   }
   const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, bounds)
   const stopping = policy.decideOptimizationStopping({ catalogueSize: catalogue.length, resolvedCount,
-    searchTimedOut: false, noProbeFitsRemainingBudget: false, economicStop: search.economicStop })
+    searchTimedOut: false, noProbeFitsRemainingBudget: search.noProbeFits, noPredictedFeasibleCoordinate: search.noSafeProbe,
+    economicStop: search.economicStop, ...search.calibratedStoppingBound })
+  const replayComplete = !missing && (policy.isOptimizationSearchComplete(stopping) || stopping.reason === 'estimated-economic-stop')
   return {
     evidenceKind: 'recorded-evidence', sourceBinding: 'exact', recordedSearchVersion: seed.searchVersion,
     searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, catalogueSize: catalogue.length,
     ...(lookaheadRefinement === undefined ? {} : { lookaheadRefinement }),
     initialMeasurements: seed.measurements.length, availableOutcomes: oracle.size, consumedOutcomes: liveCount,
-    replayStop: missing ? 'missing-recorded-outcome' : stopping.reason, missing,
+    replayStop: missing ? 'missing-recorded-outcome' : stopping.reason, replayComplete, missing,
     recordedProbeMs, replayWallMs: performance.now() - began, stopping,
     optimalityCertified: false, independentValidationPerformed: false,
     decisions, choices: policy.inBudgetOptimStreamChoices(measured, cap, economics),
@@ -342,9 +344,8 @@ export async function compareSeededSearchPolicies(policy, engineModule, events, 
     return { count: timed.length, totalMs: timed.reduce((sum,row)=>sum+row.selectionTiming.totalMs,0),
       objectiveMs: timed.reduce((sum,row)=>sum+row.selectionTiming.objectiveMs,0) }
   }
-  const complete = row => ['catalogue-exhausted','estimated-economic-stop','near-optimal-certified'].includes(row.replayStop)
   return { evidenceKind: 'matched-recorded-search-comparison', sourceBinding: 'exact',
-    comparisonComplete: complete(baseline) && complete(experimental),
+    comparisonComplete: baseline.replayComplete && experimental.replayComplete,
     commonDecisionPrefix: prefix, commonPrefixTiming: { baseline: timing(a.slice(0,prefix)), experimental: timing(b.slice(0,prefix)) },
     firstDivergence: prefix<a.length || prefix<b.length ? { baseline: a[prefix] ?? null, experimental: b[prefix] ?? null } : null,
     baseline, experimental, optimalityCertified: false, independentValidationPerformed: false }
