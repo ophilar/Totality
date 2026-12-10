@@ -248,6 +248,7 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 - File evidence: `ValidatedFileAnalysisCache.ts` is bounded transient reuse; `QualityAnalyzer.ts` owns persisted evidence. Both validate the same `FileIdentity.ts` semantics.
 - Measured samples: `TranscodingService.ts` verifies reuse by content hashes; `MeasuredSampleCacheRetention.ts` evicts only eligible unreferenced cache entries. engineering governance requires SSOT, no duplicate caches, and behavioral/performance evidence rather than speculative memoization.
 - File content SHA-256: `src/main/services/utils/FileHash.mjs` is the single bounded-memory digest implementation for FFprobe installation audit and OptimStream; source-stat checks and persisted measurement keys retain their separate contracts. The installation hash is an audit log, not upstream authenticity verification. The portable benchmark suite exercises exact bytes and cancellation.
+- Persisted media-analysis identity validation is owned by `utils/PersistedFileAnalysis.ts`; quality analysis, episode optimization preflight and remux preflight delegate to it. Preflight additionally checks size and required streams; episode inspection rechecks the live stat after analysis. Persisted identities and cache versions are unchanged.
 - Current product acceptance remains open for real local-library/NAS disconnects and representative hardware transcodes. Passing unit tests does not establish runtime acceptance.
 
 ### Quality Analysis System

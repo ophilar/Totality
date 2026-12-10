@@ -57,6 +57,7 @@ import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisC
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
 import { assertCurrentMeasurementCacheEvidence, hasQualifiedCachedCandidate } from './transcoding/MeasuredCacheEvidence'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
+import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
 import { collectProtectedSampleKeys, pruneAbandonedCalibrationSamples, pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
 import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '@shared/settingKeys'
@@ -807,8 +808,8 @@ export class TranscodingService {
         const { analysis } = await getQualityAnalyzer().analyzeMediaItemFileEvidence(episode, operation?.signal, operation?.calibration || operation?.parameterPreview ? { persist: false } : {})
         const video = analysis.video
         operation?.signal.throwIfAborted()
-        if (!analysis.success || !PathUtils.arePathsEqual(analysis.filePath, episode.file_path) || analysis.fileSizeBytes !== stat.size || !video ||
-            !matchesFileIdentity(analysis.fileAnalysisFingerprint, stat) || !matchesFileIdentity(stat, await fs.stat(episode.file_path))) {
+        if (await validatePersistedFileAnalysis(analysis, episode.file_path, stat) !== null || analysis.fileSizeBytes !== stat.size || !video ||
+            !matchesFileIdentity(stat, await fs.stat(episode.file_path))) {
           throw new Error(`File analysis is incomplete or stale for "${formatMediaDisplayName(episode, request.seriesTitle)}"`)
         }
         this.analysisCache.set(episode.file_path, stat, analysis)
@@ -1544,7 +1545,7 @@ export class TranscodingService {
     const stat = await fs.stat(file)
     if (!item.deep_analysis) throw new Error('Persisted file analysis is missing; analyze the item before stream pruning')
     const analysis = JSON.parse(item.deep_analysis) as FileAnalysisResult
-    if (!analysis.success || !PathUtils.arePathsEqual(analysis.filePath, file) || analysis.fileSizeBytes !== stat.size || !matchesFileIdentity(analysis.fileAnalysisFingerprint, stat) || !analysis.audioTracks.length) throw new Error('Persisted file analysis is stale; analyze the item before stream pruning')
+    if (await validatePersistedFileAnalysis(analysis, file, stat) !== null || analysis.fileSizeBytes !== stat.size || !analysis.audioTracks.length) throw new Error('Persisted file analysis is stale; analyze the item before stream pruning')
     const retained = analysis.audioTracks.filter(track => track.isDefault || track.isCommentary || track.isAudioDescription || track.isAccessibility || track.hasObjectAudio).map(track => track.index)
     if (retained.length === 0) throw new Error('No audio stream is safe to retain automatically; choose retained streams in the review plan.')
     if (retained.length === analysis.audioTracks.length) throw new Error('No safe stream pruning operation is available; every audio stream must be retained')
