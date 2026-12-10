@@ -894,8 +894,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         encoderPolicy: device ? 'hardware' : 'software',
       }
     }
+    const planningStarted = performance.now()
     const searchWindows = await service.planTuningWindows({ inputPath: sourcePath, durationMs: analysis.durationMs,
       positions: samplePositions, windowSeconds: sampleDurationSeconds, signal })
+    const samplingPlanWallMs = performance.now() - planningStarted
     const controlWindow = searchWindows[0]
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
@@ -1050,7 +1052,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (warmSource) transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode)
       trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length })
     }
-    if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
+    if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
+    else if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
     else if (modules.options.solverKind) trace?.('measurement-cache', { readsSkipped: 'isolated-solver-comparison' })
     const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs)
     const { tuningDeadline: deadline, reserveMs: finalistValidationReserveMs, searchSignal } = budget
@@ -1059,6 +1062,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !absoluteQualityUnestablished, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       ...(adaptiveQualification ? { adaptiveQualification } : {}),
+      ...(modules.options.experiment ? { experiment: modules.options.experiment, samplingPlanWallMs } : {}),
       families: [...families].map(([key, points]) => ({ key, coordinates: points.length })) })
     // Private trace-only seed: exact chronological replay inputs even if the
     // process is interrupted before the final report is written.
@@ -1312,7 +1316,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       }
     }
-    if (contentSha256 && !await sourceUnchanged()) throw new Error('The input changed during benchmark capture')
+    if ((contentSha256 || experimentalMeasurement) && !await sourceUnchanged()) throw new Error('The input changed during benchmark measurement')
     trace?.('file-result', { decision, qualityAcceptanceEvaluated: !absoluteQualityUnestablished,
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {
@@ -1331,7 +1335,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       ...(capture ? { benchmarkCapture: catalogue, benchmarkCaptureMetric: capture.metric } : {}),
       ...(adaptiveQualification ? { adaptiveQualification: { ...adaptiveQualification, catalogue } } : {}),
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
-        startsSeconds: searchWindows.map(window => window.startSeconds) },
+        startsSeconds: searchWindows.map(window => window.startSeconds),
+        ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}) },
+      ...(modules.options.experiment ? { experiment: { ...modules.options.experiment, solverKind: search.solverKind }, totalWallMs: performance.now() - traceStarted } : {}),
       retainedRateEvidence,
       savingsBasis: maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample projection before encode; actual savings are reported only for a verified encoded output',
       maximumOutputBytesPerSecond,
