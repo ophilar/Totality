@@ -253,6 +253,7 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 - `MeasuredCacheEvidence.ts` owns desktop measurement receipt structure, source-window timing, path containment and model semantics. The cache reader delegates once, then verifies on-disk byte totals and SHA-256. Repeated numeric score checks were removed; current model bounds and source-window frame counts remain mandatory.
 - `hasValidMeasuredCandidateMetrics` in `OptimizationMetricBasis.ts` is the common aggregate numeric contract for the observation store, search comparability and desktop cache receipts. Acceptance gates, strict completion, source-window evidence and optional provenance checks remain specific to their boundaries.
 - Cached finalist qualification reuses `isComparableOptimStreamObservation` for both tuning and held-out measurements. Partial-search reuse still requires explicit complete independent audit evidence, matching coordinates and fingerprints; invalid aggregate metrics cannot qualify a cached candidate.
+- `OptimizationMetricContract.mjs` is the shared metric identity and comparison authority for desktop, standalone and finalist panels. Both operands must carry valid color/range provenance; different valid provenance routes do not change scoring-contract equality. Cache identities, metric models and approval floors remain unchanged.
 - Current product acceptance remains open for real local-library/NAS disconnects and representative hardware transcodes. Passing unit tests does not establish runtime acceptance.
 
 ### Quality Analysis System

@@ -1,4 +1,5 @@
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
 
 /** Held-out panel and budget are identical in both live entry points. */
 export const FINALIST_VALIDATION_POSITIONS = Object.freeze([0.25, 0.65, 0.75])
@@ -122,7 +123,7 @@ export function createIndependentFinalistPanel(signal, measureOne) {
         observations.push({ ...choice, status: 'rejected', reason: row.qualityRejectedReason ?? row.playbackBlockers.join('; '), measurement: row })
       } else {
         if (candidateEncodingKey(row) !== candidateEncodingKey(candidate)) throw new Error('Finalist observation coordinate mismatch')
-        if (['model','domain','vmafMaximum','qualityContract'].some(key => row.metricBasis?.[key] !== candidate.metricBasis?.[key]))
+        if (!sameOptimizationMetricContract(candidate.metricBasis, row.metricBasis))
           throw new Error('Finalist observation metric contract mismatch')
         observations.push({ ...choice, status: 'observed', measurement: row })
       }
