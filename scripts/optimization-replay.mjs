@@ -4,6 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { z } from 'zod'
+import { isDeepStrictEqual } from 'node:util'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
@@ -246,7 +247,27 @@ const replayQualityProfile = z.enum(['balanced', 'transparent', 'maximum_savings
 const replayPoint = candidate.pick({ encoder: true, gpuId: true, preset: true, quality: true }).extend({ quality: z.number() })
 const replayCoordinate = replayPoint.extend({ measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(),
     measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(), measuredEncoderControl: z.string().optional() })
+const grainSourceFields = { signalledFrames: z.number().int().nonnegative().optional(), nativeNoise: z.unknown().optional() }
+const grainFrameCount = z.number().int().positive()
+const grainVmaf = z.number().min(0).max(100)
+const grainWindow = z.union([
+  z.strictObject({ sampleIndex: z.number().int().nonnegative(), acceptanceEvaluated: z.literal(false),
+    source: z.strictObject({ ...grainSourceFields, status: z.literal('unavailable'), reason: z.enum(['unsupported-filter', 'unsupported-reference-transform', 'unsupported-metric']) }) }),
+  z.strictObject({ sampleIndex: z.number().int().nonnegative(), acceptanceEvaluated: z.literal(false),
+    source: z.strictObject({ ...grainSourceFields, status: z.literal('measured'), sourceRemoved: z.strictObject({ frames: grainFrameCount,
+      bitDepth: z.union([z.literal(8), z.literal(10)]), normalizedRms: z.strictObject({ y: z.number().nonnegative(), u: z.number().nonnegative(), v: z.number().nonnegative() }) }) }),
+    structural: z.strictObject({ frames: grainFrameCount, vmafMean: grainVmaf, vmafP5: grainVmaf, cambiMean: z.number().nonnegative() }),
+    synthesis: z.union([z.strictObject({ status: z.literal('measured'), frames: grainFrameCount, observedAv1GrainSideDataRecords: z.number().int().nonnegative(), differingDecodedFrameChecksums: z.number().int().nonnegative() }),
+      z.strictObject({ status: z.literal('unavailable'), reason: z.literal('decoder-unavailable') })]).optional() }),
+])
+const replayBound = replayCoordinate.extend({ reason: z.literal('sampled-projection-proven-no-savings'),
+  prefixOutputBytes: z.number().positive(), plannedSampleDurationSeconds: z.number().positive(),
+  maximumSampleOutputBytesPerSecond: z.number().positive(), encodedWindows: z.number().int().positive(), scoredWindows: z.number().int().nonnegative(),
+})
+const replayCensored = replayBound.extend({ probeWallMs: z.number().nonnegative().optional() })
 const replayRow = replayCoordinate.extend({
+    grainDiagnostics: z.array(grainWindow).optional(),
+    sourceSelfVmaf: grainVmaf.optional(), sourceCambiMean: z.number().nonnegative().optional(),
     outputBytes: z.number().positive(), sampledDurationSeconds: z.number().positive(), encodingDurationMs: z.number().nonnegative().optional(),
     vmafMean: z.number(), vmafP5: z.number(), cambiMean: z.number().nonnegative(),
     incompleteMeasurement: z.boolean().optional(), qualityRejectedReason: z.string().optional(),
@@ -256,7 +277,7 @@ const replayRow = replayCoordinate.extend({
 const replayBudget = z.strictObject({ probeLimit: z.number().int().min(1).max(2048), encodeBudgetMs: z.number().positive(),
   costBasis: z.enum(['encode', 'probe-wall']), solverKinds: z.array(z.string()).min(1).optional() })
 const replayManifest = z.strictObject({ catalogue: z.array(replayCoordinate).min(1).max(2048),
-    measurements: z.array(replayRow).max(2048), qualityProfile: replayQualityProfile, maximumOutputBytesPerSecond: z.number().positive(),
+    measurements: z.array(replayRow).max(2048), sizeLowerBounds: z.array(replayCensored).max(2048).optional(), qualityProfile: replayQualityProfile, maximumOutputBytesPerSecond: z.number().positive(),
     ...replayBudget.shape, costBasis: replayBudget.shape.costBasis.optional() })
 
 export function replayOptimStreamBenchmark(input) {
@@ -271,7 +292,7 @@ export function replayOptimStreamBenchmark(input) {
         !(bases.length && bases.every(basis => basis?.domain === 'sdr' && basis.qualityContract === 'uncalibrated'))) {
       throw new Error('OptimStream replay requires one candidate-depth scoring scope; cross-depth evidence is not calibrated')
     }
-    for (const point of [...data.catalogue, ...data.measurements]) if (point.measuredEncoderControl) {
+    for (const point of [...data.catalogue, ...data.measurements, ...(data.sizeLowerBounds ?? [])]) if (point.measuredEncoderControl) {
       encoders.parseMeasuredEncoderControl(point.measuredEncoderControl, point.encoder)
     }
     return compareOptimStreamReplay(policy, { ...data, solverModule: solver })
@@ -288,32 +309,44 @@ export async function replayOptimStreamCapture(report, events, options) {
   if (report.evidenceKind !== 'local-file-sample' || report.runtimeMeasured !== true ||
       report.executionMode !== 'isolated-search' || report.benchmarkCaptureMetric !== 'v1' ||
       !Array.isArray(report.benchmarkCapture) || !report.benchmarkCapture.length ||
-      !Array.isArray(report.measurements) || !report.measurements.length)
+      !Array.isArray(report.measurements) || (!report.measurements.length && !report.sampledSavingsRejections?.length))
     throw new Error('Capture replay requires isolated v1 fixed-catalogue measurement evidence')
   const catalogue = report.benchmarkCapture.map(point => replayCoordinate.strip().parse(point))
   const keys = new Set(catalogue.map(candidateEncodingKey))
-  const observed = new Map()
+  const observed = new Map(), censored = new Map(), attempted = new Set()
   for (const event of events.filter(event => event.event === 'probe-result' && event.phase === 'tuning')) {
-    if (!Array.isArray(event.scores) || event.scores.length > 1) throw new Error('Expected isolated single-coordinate probe evidence')
-    if (!event.scores.length) continue
-    const raw = event.scores[0]
-    if (raw.grainDiagnostics?.length) throw new Error('Capture replay does not yet support structural grain-ranking evidence')
-    const row = replayRow.strip().parse({ ...raw, probeWallMs: event.probeWallMs })
-    const key = candidateEncodingKey(row)
-    if (key !== candidateEncodingKey(event.point) || !keys.has(key) || observed.has(key))
-      throw new Error('Duplicate or mismatched capture trace coordinate')
-    observed.set(key, row)
+    const rejections = event.savingsRejections ?? []
+    if (!Array.isArray(event.scores) || !Array.isArray(rejections) || event.scores.length + rejections.length > 1)
+      throw new Error('Expected isolated single-coordinate probe evidence')
+    const key = candidateEncodingKey(event.point)
+    if (!keys.has(key) || attempted.has(key)) throw new Error('Duplicate or mismatched capture trace coordinate')
+    attempted.add(key)
+    if (event.scores.length) {
+      const row = replayRow.strip().parse({ ...event.scores[0], probeWallMs: event.probeWallMs })
+      if (candidateEncodingKey(row) !== key) throw new Error('Duplicate or mismatched capture trace coordinate')
+      observed.set(key, row)
+    } else if (rejections.length) {
+      const bound = replayBound.strip().parse(rejections[0])
+      if (candidateEncodingKey(bound) !== key) throw new Error('Duplicate or mismatched capture trace coordinate')
+      censored.set(key, { bound, probeWallMs: event.probeWallMs })
+    }
   }
   const measurements = report.measurements.map(raw => {
-    if (raw.grainDiagnostics?.length) throw new Error('Capture replay does not yet support structural grain-ranking evidence')
     const row = replayRow.strip().parse(raw)
     const traceRow = observed.get(candidateEncodingKey(row))
-    if (!traceRow || JSON.stringify(row) !== JSON.stringify(traceRow))
+    if (!traceRow || !isDeepStrictEqual(row, traceRow))
       throw new Error('Capture report measurements disagree with trace')
     return row
   })
   if (observed.size !== measurements.length) throw new Error('Capture trace contains unreported measurements')
-  const result = await replayOptimStreamBenchmark({ ...budget, catalogue, measurements,
+  const sizeLowerBounds = (report.sampledSavingsRejections ?? []).map(raw => {
+    const bound = replayBound.strip().parse(raw)
+    const receipt = censored.get(candidateEncodingKey(bound))
+    if (!receipt || !isDeepStrictEqual(bound, receipt.bound)) throw new Error('Capture report size rejections disagree with trace')
+    return { ...bound, probeWallMs: receipt.probeWallMs }
+  })
+  if (censored.size !== sizeLowerBounds.length) throw new Error('Capture trace contains unreported size rejections')
+  const result = await replayOptimStreamBenchmark({ ...budget, catalogue, measurements, sizeLowerBounds,
     qualityProfile: report.qualityProfile, maximumOutputBytesPerSecond: report.maximumOutputBytesPerSecond })
   return { ...result, evidenceKind: 'recorded-fixed-capture-replay', sourceBinding: 'exact',
     sourceIdentity: report.sourceIdentity, measurementScope: report.measurementScope,

@@ -72,5 +72,16 @@ export async function planTuningWindows(request: SampleWindowPlanRequest, planne
   const proposed = planner ? await planner.plan(request) : undefined
   request.signal?.throwIfAborted()
   const windows = resolveMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds, proposed)
+  if (planner) {
+    const disjoint = (rows: readonly SampleWindow[]) => {
+      const ordered = [...rows].sort((a, b) => a.startSeconds - b.startSeconds)
+      // Allow endpoint roundoff, not a repeated interval.
+      const tolerance = Number.EPSILON * Math.max(1, request.durationMs / 1000) * 4
+      return ordered.every((window, index) => !index || window.startSeconds + tolerance >=
+        ordered[index - 1].startSeconds + ordered[index - 1].durationSeconds)
+    }
+    if (!disjoint(windows) || !disjoint(planMeasuredSampleWindows(request.durationMs, request.positions, request.windowSeconds)))
+      throw new Error('Comparative tuning plans require disjoint windows in both native and alternative plans')
+  }
   return Object.freeze(windows.map(window => Object.freeze(window)))
 }

@@ -190,7 +190,8 @@ test('all six solvers share one finite oracle and recorded probe-wall budget', a
 test('capture replay binds source, exact recorded observations and a sparse fixed catalogue', async () => {
   const catalogue = [20, 21, 22].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
   const row = { ...catalogue[1], outputBytes: 90, sampledDurationSeconds: 1, encodingDurationMs: 5,
-    probeWallMs: 10, vmafMean: 97, vmafP5: 96, cambiMean: 1 }
+    probeWallMs: 10, vmafMean: 97, vmafP5: 96, cambiMean: 1,
+    grainDiagnostics: [{ sampleIndex: 0, source: { status: 'unavailable', reason: 'unsupported-filter' }, acceptanceEvaluated: false }] }
   // Synthetic protocol fixture: this tests binding, not media measurement.
   const binding = { sourceIdentity: { sha256: 'a'.repeat(64), bytes: '12345' }, measurementScope: 'b'.repeat(64) }
   const report = { ...binding, evidenceKind: 'local-file-sample', runtimeMeasured: true,
@@ -209,6 +210,32 @@ test('capture replay binds source, exact recorded observations and a sparse fixe
   await assert.rejects(replayOptimStreamCapture({ ...report, measurements: [{ ...row, outputBytes: 91 }] }, events, budget), /disagree/)
   await assert.rejects(replayOptimStreamCapture(report, [...events, events[1]], budget), /Duplicate or mismatched/)
   await assert.rejects(replayOptimStreamCapture({ ...report, executionMode: 'throughput-capture' }, events, budget), /isolated v1/)
+  await assert.rejects(replayOptimStreamCapture({ ...report, measurements: [{ ...row, grainDiagnostics: [] }] }, events, budget), /disagree/)
+  const bound = { ...catalogue[0], reason: 'sampled-projection-proven-no-savings', prefixOutputBytes: 101,
+    plannedSampleDurationSeconds: 1, maximumSampleOutputBytesPerSecond: 100, encodedWindows: 1, scoredWindows: 0 }
+  const boundEvents = [...events, { event: 'probe-result', phase: 'tuning', point: catalogue[0], scores: [], savingsRejections: [bound], probeWallMs: 7 }]
+  const boundReport = { ...report, sampledSavingsRejections: [bound] }
+  const withBound = await replayOptimStreamCapture(boundReport, boundEvents, budget)
+  assert.equal(withBound.censoredCount, 1)
+  await assert.rejects(replayOptimStreamCapture({ ...boundReport, sampledSavingsRejections: [{ ...bound, prefixOutputBytes: 102 }] }, boundEvents, budget), /disagree/)
+  const onlyBound = await replayOptimStreamCapture({ ...boundReport, benchmarkCapture: [catalogue[0]], measurements: [] }, [events[0], boundEvents[2]], budget)
+  assert.equal(onlyBound.strategies.lexicographic.trace[0].outcome, 'size-censored')
+  assert.equal(onlyBound.strategies.lexicographic.encodeMs, 7)
+  assert.equal(onlyBound.strategies.lexicographic.best, undefined)
+  assert.equal(onlyBound.oracleScope, 'entire-pinned-catalogue')
+  assert.equal(onlyBound.qualityAcceptanceEvaluated, false)
+  const unknownEncodeCost = await replayOptimStreamCapture({ ...boundReport, benchmarkCapture: [catalogue[0]], measurements: [] }, [events[0], boundEvents[2]], { ...budget, costBasis: 'encode' })
+  assert.equal(unknownEncodeCost.strategies.lexicographic.stop, 'missing-encode-time')
+  assert.equal(unknownEncodeCost.replayComplete, false)
+  const structural = { ...row, metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+    qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' },
+    grainDiagnostics: [{ sampleIndex: 0, acceptanceEvaluated: false, source: { status: 'measured', signalledFrames: 12,
+      sourceRemoved: { frames: 12, bitDepth: 8, normalizedRms: { y: 0.02, u: 0.01, v: 0.01 } } },
+      structural: { frames: 12, vmafMean: 99, vmafP5: 98, cambiMean: 1 } }] }
+  const structuralRun = await replayOptimStreamCapture({ ...report, benchmarkCapture: [catalogue[1]], measurements: [structural] },
+    [events[0], { ...events[1], scores: [structural] }], budget)
+  assert.deepEqual(structuralRun.bestKnown.grainDiagnostics, structural.grainDiagnostics)
+  assert.equal(structuralRun.qualityAcceptanceEvaluated, false)
 })
 
 test('OS benchmark replays the production first probe and keeps current-model results observational', async () => {

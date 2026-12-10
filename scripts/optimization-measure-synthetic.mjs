@@ -53,25 +53,29 @@ async function readProbeMetadata(measurement, binary, args, signal) {
 
 /** Replay two policies against the same measured points. No outcome is
  * invented for an unrecorded point, and an unavailable timer stays unknown. */
-export async function compareOptimStreamReplay(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode', solverModule, solverKinds }) {
+export async function compareOptimStreamReplay(policy, { catalogue, measurements, sizeLowerBounds = [], qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode', solverModule, solverKinds }) {
   const kinds = solverKinds ?? solverModule?.optimizationSolverKinds ?? []
   if (solverKinds !== undefined && (!solverModule || !kinds.length ||
       new Set(kinds).size !== kinds.length || kinds.some(kind => !solverModule.optimizationSolverKinds.includes(kind))))
     throw new Error('Replay requires distinct registered solver kinds')
   const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
   const observed = new Map(measurements.map(point => [policy.candidateEncodingKey(point), point]))
-  if (!catalogue.length || byKey.size !== catalogue.length || observed.size !== measurements.length ||
-      [...observed.keys()].some(key => !byKey.has(key))) throw new Error('Replay requires unique evidence inside one pinned catalogue')
+  const censored = new Map(sizeLowerBounds.map(point => [policy.candidateEncodingKey(point), point]))
+  if (!catalogue.length || byKey.size !== catalogue.length || observed.size !== measurements.length || censored.size !== sizeLowerBounds.length ||
+      [...observed.keys()].some(key => !byKey.has(key)) || [...censored].some(([key, bound]) =>
+        !byKey.has(key) || observed.has(key) || bound.maximumSampleOutputBytesPerSecond !== maximumOutputBytesPerSecond ||
+        !(bound.prefixOutputBytes / bound.plannedSampleDurationSeconds > maximumOutputBytesPerSecond)))
+    throw new Error('Replay requires unique evidence and valid size bounds inside one pinned catalogue')
   const select = rows => {
     try { return policy.selectMeasuredCandidate(qualityProfile, rows, maximumOutputBytesPerSecond) }
     catch (error) { if (!(error instanceof policy.MeasuredQualityError)) throw error }
   }
-  const qualityAcceptanceEvaluated = !measurements.some(row => row.metricBasis?.qualityContract === 'uncalibrated')
+  const qualityAcceptanceEvaluated = measurements.length > 0 && !measurements.some(row => row.metricBasis?.qualityContract === 'uncalibrated')
   const best = rows => qualityAcceptanceEvaluated ? select(rows) : policy.bestInBudgetOptimStreamObservation(rows, maximumOutputBytesPerSecond)
   const bestKnown = best(measurements)
   const bestKey = bestKnown && policy.candidateEncodingKey(bestKnown)
   const run = async propose => {
-    const seen = new Set(), rows = [], trace = []
+    const seen = new Set(), rows = [], bounds = [], trace = []
     const probeWallMs = new Map()
     let encodeMs = 0, selectionMs = 0
     let stop = 'probe-limit'
@@ -80,26 +84,29 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
     while (trace.length < probeLimit) {
       if (encodeMs >= encodeBudgetMs) { stop = costBasis === 'probe-wall' ? 'recorded-probe-wall-budget' : 'recorded-encode-budget'; break }
       const selectionStarted = performance.now()
-      const point = await propose(rows, seen, probeWallMs, encodeBudgetMs - encodeMs)
+      const point = await propose(rows, seen, probeWallMs, encodeBudgetMs - encodeMs, bounds)
       selectionMs += performance.now() - selectionStarted
       if (!point) { stop = 'policy-stopped'; break }
       const key = policy.candidateEncodingKey(point)
       if (!byKey.has(key) || seen.has(key)) { stop = 'out-of-catalogue-or-repeat'; missing = point; break }
       const measured = observed.get(key)
-      if (!measured) { stop = 'missing-measurement'; missing = point; break }
-      const work = costBasis === 'probe-wall' ? measured.probeWallMs : measured.encodingDurationMs
+      const bound = censored.get(key)
+      const outcome = measured ?? bound
+      if (!outcome) { stop = 'missing-measurement'; missing = point; break }
+      const work = costBasis === 'probe-wall' ? outcome.probeWallMs : measured?.encodingDurationMs
       if (!Number.isFinite(work) || work < 0) {
         stop = costBasis === 'probe-wall' ? 'missing-probe-wall-time' : 'missing-encode-time'; missing = point; break
       }
       if (encodeMs + work > encodeBudgetMs) { stop = costBasis === 'probe-wall' ? 'recorded-probe-wall-budget' : 'recorded-encode-budget'; break }
       seen.add(key)
-      if (Number.isFinite(measured.probeWallMs) && measured.probeWallMs > 0) probeWallMs.set(key, measured.probeWallMs)
-      rows.push(measured)
+      if (Number.isFinite(outcome.probeWallMs) && outcome.probeWallMs > 0) probeWallMs.set(key, outcome.probeWallMs)
+      if (measured) rows.push(measured)
+      else bounds.push(bound)
       encodeMs += work
       if (key === bestKey) firstBestProbe = trace.length + 1
       const leader = best(rows)
       trace.push({ candidateKey: key, encoder: point.encoder, preset: point.preset, quality: point.quality, encodeMs, selectionMs,
-        feasible: qualityAcceptanceEvaluated && leader ? policy.candidateEncodingKey(leader) : undefined })
+        ...(bound ? { outcome: 'size-censored' } : {}), feasible: qualityAcceptanceEvaluated && leader ? policy.candidateEncodingKey(leader) : undefined })
     }
     return { stop, missing, encodeMs, selectionMs, firstBestProbe, trace, best: best(rows) }
   }
@@ -107,20 +114,20 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
   // Proposal time is separate from the historical encode/probe cost.
   const runSolver = async kind => {
     const solver = solverModule.createOptimizationSolver(kind)
-    return run((rows, seen, probeWallMs, remainingMs) => solver.nextProbe(undefined, {
+    return run((rows, seen, probeWallMs, remainingMs, bounds) => solver.nextProbe(undefined, {
       catalogue, measurements: rows, attempted: seen, profile: qualityProfile, maximumOutputBytesPerSecond,
-      probeOptions: { probeWallMs, ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}) },
+      probeOptions: { probeWallMs, sizeLowerBounds: bounds, ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}) },
     }))
   }
   const result = {
-    catalogueCount: catalogue.length, recordedCount: measurements.length,
-    oracleScope: measurements.length === catalogue.length ? 'entire-pinned-catalogue' : 'recorded-points-only',
+    catalogueCount: catalogue.length, recordedCount: measurements.length, censoredCount: sizeLowerBounds.length,
+    oracleScope: measurements.length + sizeLowerBounds.length === catalogue.length ? 'entire-pinned-catalogue' : 'recorded-points-only',
     probeLimit, encodeBudgetMs, costBasis, bestKnown, qualityAcceptanceEvaluated,
     ...(solverKinds === undefined ? {
-      legacy: await run(rows => policy.nextCandidateSearch(catalogue, rows, qualityProfile)[0]),
-      optimStream: await run((rows, seen, probeWallMs, remainingMs) => policy.nextOptimStreamProbeAsync(
+      legacy: await run((rows, seen) => policy.nextCandidateSearch(catalogue, rows, qualityProfile, undefined, undefined, seen)[0]),
+      optimStream: await run((rows, seen, probeWallMs, remainingMs, bounds) => policy.nextOptimStreamProbeAsync(
         undefined, catalogue, rows, seen, {
-          maximumOutputBytesPerSecond, probeWallMs,
+          maximumOutputBytesPerSecond, probeWallMs, sizeLowerBounds: bounds,
           ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}),
         },
       )),

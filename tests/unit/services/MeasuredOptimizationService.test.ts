@@ -89,6 +89,15 @@ describe('replaceable tuning-window plans', () => {
     expect(await service.planTuningWindows(request)).toEqual(alternate)
   })
 
+  it('rejects overlapping comparative tuning windows without changing native planning', async () => {
+    await expect(planTuningWindows(request, { plan: () => [
+      { startSeconds: 1, durationSeconds: 2 }, { startSeconds: 2, durationSeconds: 2 },
+    ] })).rejects.toThrow('disjoint windows')
+    const overlappingNative = { ...request, positions: [0.25, 0.25] }
+    expect(await planTuningWindows(overlappingNative)).toEqual(planMeasuredSampleWindows(10000, overlappingNative.positions, 2))
+    await expect(planTuningWindows(overlappingNative, new EqualGapTuningWindowPlanner())).rejects.toThrow('disjoint windows')
+  })
+
   it('rejects a replacement that changes the fixed budget or leaves the source', async () => {
     for (const windows of [
       [{ startSeconds: 0, durationSeconds: 2 }],
