@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { expect, it } from 'vitest'
-import { isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
+import { hasMediaInfrastructureFailure, isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 
 const node = (script: string, args: string[] = [], signal?: AbortSignal) =>
   runOptimStreamMediaProcess(process.execPath, ['-e', script, ...args], signal)
@@ -123,4 +123,16 @@ it.skipIf(process.platform === 'win32')('supervises a real launcher and descenda
 it.skipIf(process.platform !== 'win32')('rejects Unix process-group execution on Windows before spawning', () => {
   expect(() => runOptimStreamMediaProcess(process.execPath, ['-e', 'process.exit(99)'], undefined, undefined,
     { processGroup: true })).toThrow('Windows Job Object qualification is pending')
+})
+
+it('retains infrastructure failure precedence for actual failed child diagnostics', async () => {
+  for (const diagnostic of ['No space left on device', 'Disk quota exceeded', 'Permission denied',
+    'Input/output error', 'Failed to allocate memory', 'Out of memory']) {
+    const failure = await node('console.error(process.argv[1]); process.exitCode = 1',
+      ['Error while decoding stream: ' + diagnostic]).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(MediaProcessExitError)
+    expect(hasMediaInfrastructureFailure((failure as MediaProcessExitError).stderr)).toBe(true)
+    expect(isMediaDecodeFailure(failure)).toBe(false)
+  }
+  expect(hasMediaInfrastructureFailure('Error setting option: unsupported preset')).toBe(false)
 })

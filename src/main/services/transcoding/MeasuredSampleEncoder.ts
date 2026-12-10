@@ -2,7 +2,7 @@ import type { CandidateEncodingParameters } from '../MeasuredOptimizationPolicy'
 import type { MeasurementProcessRunner, SampleWindow } from '../MeasuredOptimizationService'
 import { PathUtils } from '../utils/PathUtils'
 import { getErrorMessage } from '../utils/errorUtils'
-import { MediaProcessExitError } from './OptimStreamMediaProcess'
+import { MediaProcessExitError, hasMediaInfrastructureFailure } from './OptimStreamMediaProcess'
 import { CandidateMeasurementError, UnsupportedEncoderControlError } from './CandidateMeasurementError'
 
 export interface SampleEncoderRequest {
@@ -50,7 +50,7 @@ export async function verifyOptimStreamEncoderFrameProduction(
     progress = await runner.run(binary, ['-v', 'warning', '-xerror', ...args,
       '-frames:v', '36', '-progress', 'pipe:1', '-f', 'null', '-'], signal)
   } catch (error) {
-    if (!(error instanceof MediaProcessExitError) || error.code === null || /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr)) throw error
+    if (!(error instanceof MediaProcessExitError) || error.code === null || hasMediaInfrastructureFailure(error.stderr)) throw error
     // Only an explicit NVENC capability message for a requested control
     // is independent of the CQ coordinate. Generic initialization failures,
     // busy devices, driver failures and zero-frame exits are inconclusive.
@@ -100,8 +100,7 @@ export class FfmpegMeasuredSampleEncoder implements MeasuredSampleEncoder {
       diagnostics = await this.runner.run(request.binary, args, request.signal)
     } catch (error) {
       const stderr = typeof error === 'object' && error && 'stderr' in error ? String(error.stderr) : getErrorMessage(error)
-      const infrastructureFailure = /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(stderr)
-      if (!infrastructureFailure && /(Error (initializing|while opening) (the )?(output stream|encoder|output encoder)|Error setting option|Unrecognized option|Undefined constant or missing)/i.test(stderr)) {
+      if (!hasMediaInfrastructureFailure(stderr) && /(Error (initializing|while opening) (the )?(output stream|encoder|output encoder)|Error setting option|Unrecognized option|Undefined constant or missing)/i.test(stderr)) {
         throw new CandidateMeasurementError(error)
       }
       throw error

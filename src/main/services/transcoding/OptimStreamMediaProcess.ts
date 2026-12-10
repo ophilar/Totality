@@ -20,9 +20,14 @@ export class MediaProcessExitError extends Error {
   }
 }
 
+/** Diagnostics indicating infrastructure failure, never candidate-local rejection evidence. */
+export function hasMediaInfrastructureFailure(diagnostics: string): boolean {
+  return /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(diagnostics)
+}
+
 export function isMediaDecodeFailure(error: unknown): error is MediaProcessExitError {
   return error instanceof MediaProcessExitError && error.code !== null &&
-    !/no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr) &&
+    !hasMediaInfrastructureFailure(error.stderr) &&
     /invalid data found|error while decoding|error submitting a packet|corrupt(?:ed)? (?:frame|packet)|invalid nal unit|invalid frame/i.test(error.stderr)
 }
 
