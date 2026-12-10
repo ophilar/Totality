@@ -268,3 +268,35 @@ it('applies the same censored-size numeric contract to writes and persisted tran
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+
+it('validates indexed censored receipts on transfer and profile import without altering the original database', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-indexed-receipts-'))
+  const previous = path.join(directory, 'previous')
+  const current = path.join(directory, 'current')
+  const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
+  const target = { ...source, sourceSha256: 'c'.repeat(64) }
+  const bound = { ...candidate, prefixOutputBytes: 2400, plannedSampleDurationSeconds: 3 }
+  const store = createOptimStreamObservationStore(previous)
+  const filename = path.join(previous, 'optimstream-observations.sqlite3')
+  try {
+    await store.upsertSizeRejection(identity, source, bound)
+    const imported = createOptimStreamObservationStore(current, {}, previous)
+    expect(await imported.readTransferObservations(target)).toMatchObject([{ censored: true, rateRatio: 1.6 }])
+    await expect(store.upsertSizeRejection(identity, source, bound, 'unknown' as never)).rejects.toThrow('Invalid OptimStream censored size receipt')
+    const changed = JSON.stringify({ source: target, bound, timingMode: 'isolated' })
+    const db = new Database(filename)
+    try {
+      db.prepare('UPDATE size_rejections SET payload = ? WHERE identity = ?').run(changed, identity)
+    } finally { db.close() }
+    await expect(store.readTransferObservations(target)).rejects.toThrow('differs from its payload')
+    await expect(createOptimStreamObservationStore(path.join(directory, 'other'), {}, previous)
+      .readTransferObservations(target)).rejects.toThrow('differs from its payload')
+    const original = new Database(filename, { readonly: true })
+    try {
+      expect(original.prepare('SELECT payload FROM size_rejections WHERE identity = ?').get(identity)).toEqual({ payload: changed })
+    } finally { original.close() }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

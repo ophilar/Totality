@@ -88,6 +88,30 @@ function censoredSizeRateRatio(source: OptimStreamWarmSource, bound: OptimStream
   return ratio
 }
 
+type IndexedSizeRejection = { identity: string; candidate_key: string; timing_mode: string; compatibility: string; source_sha256: string; source_rate: number; payload: string }
+
+function validateCensoredSizeReceipt(value: StoredSizeRejection): number {
+  if (!value || !value.source || !value.bound ||
+      !isString(value.source.sourceSha256) || !isString(value.source.compatibility) ||
+      !['isolated', 'parallel-devices', 'desktop-review'].includes(value.timingMode)) {
+    throw new Error('Invalid OptimStream censored size receipt')
+  }
+  return censoredSizeRateRatio(value.source, value.bound)
+}
+
+/** Query indexes are projections of the payload, not independent evidence. */
+function decodeIndexedSizeRejection(row: IndexedSizeRejection) {
+  assertIdentity(row.identity)
+  const value = JSON.parse(row.payload) as StoredSizeRejection
+  const ratio = validateCensoredSizeReceipt(value)
+  if (row.candidate_key !== candidateEncodingKey(value.bound) ||
+      row.timing_mode !== value.timingMode || row.compatibility !== value.source.compatibility ||
+      row.source_sha256 !== value.source.sourceSha256 || row.source_rate !== value.source.maximumVideoRate) {
+    throw new Error('Indexed OptimStream censored size receipt differs from its payload')
+  }
+  return { value, ratio }
+}
+
 function validateCandidate(value: unknown): value is CachedOptimStreamCandidate {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const candidate = value as Record<string, unknown>
@@ -228,10 +252,13 @@ export function createOptimStreamObservationStore(directory: string, options: Op
             for (const row of rows) archive.run(row.identity,row.candidate_key,row.payload,row.reason)
           }
           if (tables.has('size_rejections')) {
-            const rows = previous.prepare<[], { identity: string; candidate_key: string; timing_mode: string; compatibility: string; source_sha256: string; source_rate: number; payload: string }>(
+            const rows = previous.prepare<[], IndexedSizeRejection>(
               'SELECT identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload FROM size_rejections').all()
             const insert = db.prepare('INSERT OR IGNORE INTO size_rejections VALUES (?,?,?,?,?,?,?)')
-            for (const row of rows) insert.run(row.identity,row.candidate_key,row.timing_mode,row.compatibility,row.source_sha256,row.source_rate,row.payload)
+            for (const row of rows) {
+              decodeIndexedSizeRejection(row)
+              insert.run(row.identity,row.candidate_key,row.timing_mode,row.compatibility,row.source_sha256,row.source_rate,row.payload)
+            }
           }
           db.prepare('INSERT INTO imported_observation_profiles VALUES (?)').run(filename)
         }).immediate()
@@ -449,8 +476,8 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const upsertSizeRejection = async (identity: string, source: OptimStreamWarmSource,
     bound: OptimStreamSizeLowerBound, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => {
     assertIdentity(identity)
-    censoredSizeRateRatio(source, bound)
     const value: StoredSizeRejection = { source, bound, timingMode }
+    validateCensoredSizeReceipt(value)
     await withDatabase(db => {
       db.prepare(`INSERT INTO size_rejections (identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload)
         VALUES (?,?,?,?,?,?,?) ON CONFLICT(identity,candidate_key,timing_mode) DO UPDATE SET payload=excluded.payload,
@@ -487,15 +514,14 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         probeSecondsPerSampleSecond: probeWallMs / 1000 / candidate.sampledDurationSeconds }]
     })
     const rejected = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
-      { payload: string }>(`SELECT payload FROM size_rejections WHERE compatibility=@compatibility
+      IndexedSizeRejection>(`SELECT identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload FROM size_rejections WHERE compatibility=@compatibility
       AND source_sha256<>@sourceSha256 AND timing_mode=@timingMode
       ORDER BY max(source_rate/@rate,@rate/source_rate), identity,candidate_key LIMIT @limit`)
       .all({ compatibility: source.compatibility, sourceSha256: source.sourceSha256, rate: source.maximumVideoRate,
         limit: Math.min(maxEntries, DEFAULT_WARM_START_LIMIT), timingMode })
-    for (const { payload } of rejected) {
-      const row = JSON.parse(payload) as StoredSizeRejection
-      const { bound, source: previous } = row
-      const ratio = censoredSizeRateRatio(previous, bound)
+    for (const row of rejected) {
+      const { value, ratio } = decodeIndexedSizeRejection(row)
+      const { bound, source: previous } = value
       const key = JSON.stringify([previous.sourceSha256, candidateEncodingKey(bound)])
       if (seen.has(key)) continue
       seen.add(key)
