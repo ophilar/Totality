@@ -54,3 +54,10 @@ export function createIndependentFinalistPanel(
     status: 'panel-observed' | 'panel-incomplete'; observations: DiagnosticProfileObservation[]
   }>
 }
+
+export function selectIndependentPanelFinalist(
+  policy: Pick<typeof import('./MeasuredOptimizationPolicy'), 'selectMeasuredCandidate' | 'MeasuredQualityError'>,
+  profile: import('./MeasuredOptimizationPolicy').OptimizationQualityProfile, cap: number | undefined,
+  economics: Parameters<typeof import('./MeasuredOptimizationPolicy').selectMeasuredCandidate>[3],
+  panel: Awaited<ReturnType<ReturnType<typeof createIndependentFinalistPanel>['auditChoices']>>,
+): FinalistOutcome

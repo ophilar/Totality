@@ -122,6 +122,8 @@ export function createIndependentFinalistPanel(signal, measureOne) {
         observations.push({ ...choice, status: 'rejected', reason: row.qualityRejectedReason ?? row.playbackBlockers.join('; '), measurement: row })
       } else {
         if (candidateEncodingKey(row) !== candidateEncodingKey(candidate)) throw new Error('Finalist observation coordinate mismatch')
+        if (['model','domain','vmafMaximum','qualityContract'].some(key => row.metricBasis?.[key] !== candidate.metricBasis?.[key]))
+          throw new Error('Finalist observation metric contract mismatch')
         observations.push({ ...choice, status: 'observed', measurement: row })
       }
     }
@@ -129,4 +131,29 @@ export function createIndependentFinalistPanel(signal, measureOne) {
       ? 'panel-observed' : 'panel-incomplete', observations }
   }
   return { measure, auditChoices }
+}
+
+
+/** Select from the common held-out panel, not from tuning order. An
+ * incomplete panel cannot establish a relative winner among its finalists.
+ * Definitive rejections may be excluded; no unmeasured row is promoted. */
+export function selectIndependentPanelFinalist(policy, profile, cap, economics, panel) {
+  const observations = panel.observations.map(row => {
+    const result = row.status === 'observed'
+      ? evaluateFinalistMeasurement(policy, profile, cap, { candidates: [row.measurement] })
+      : { status: row.status, reason: row.reason, ...(row.measurement ? { measurement: row.measurement } : {}) }
+    return { candidate: auditCoordinate(row.candidate), ...result }
+  })
+  if (panel.status !== 'panel-observed' || observations.some(row => row.status === 'insufficient')) {
+    return { status: 'insufficient-validation', reason: 'independent-profile-panel-incomplete', observations }
+  }
+  const eligible = observations.filter(row => row.status === 'passed').map(row => row.measurement)
+  if (!eligible.length) return { status: 'no-audited-qualifier', observations }
+  try {
+    const winner = policy.selectMeasuredCandidate(profile, eligible, cap, economics)
+    return { status: 'validated', winner, observations }
+  } catch (error) {
+    if (!(error instanceof policy.MeasuredQualityError)) throw error
+    return { status: 'no-audited-qualifier', observations }
+  }
 }

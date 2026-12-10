@@ -1,7 +1,7 @@
 import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync } from 'node:fs'
@@ -939,4 +939,25 @@ test('desktop and standalone use the same scope independently of client and solv
   assert.equal(key, optimStreamMeasurementScope({ ...input, client: 'desktop', solver: 'different' }))
   assert.notEqual(key, optimStreamMeasurementScope({ ...input, grainPolicy: 'remove', referenceFilter: 'vaguedenoiser' }))
   assert.notEqual(key, optimStreamMeasurementScope({ ...input, windows: [{ startSeconds: 3, durationSeconds: 1 }] }))
+})
+
+
+test('independent panel re-ranks finalists and never promotes a winner from an incomplete comparison', async () => {
+  const a = { encoder: 'x265', preset: 'medium', quality: 18 }
+  const b = { ...a, quality: 24 }
+  const choices = [{ candidate: a, objectives: ['highest-quality'], qualification: 'diagnostic-only' },
+    { candidate: b, objectives: ['balanced', 'smallest-file'], qualification: 'diagnostic-only' }]
+  class MeasuredQualityError extends Error {}
+  const policy = { MeasuredQualityError, selectMeasuredCandidate: (_profile, rows) =>
+    [...rows].sort((a,b)=>b.vmafP5-a.vmafP5)[0] }
+  const panel = createIndependentFinalistPanel(new AbortController().signal, async point => ({
+    candidates: [{ ...point, outputBytes: 50, sampledDurationSeconds: 1, vmafP5: point === a ? 85 : 97, incompleteMeasurement: false }]
+  }))
+  const measured = await panel.auditChoices(choices,[a,b])
+  const outcome = selectIndependentPanelFinalist(policy,'transparent',100,undefined,measured)
+  assert.equal(outcome.status,'validated')
+  assert.equal(outcome.winner.quality,24)
+  const partial = selectIndependentPanelFinalist(policy,'transparent',100,undefined,{...measured,status:'panel-incomplete'})
+  assert.equal(partial.status,'insufficient-validation')
+  assert.equal(partial.winner,undefined)
 })
