@@ -4,7 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { z } from 'zod'
-import { calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
+import { calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { buildAliases } from '../buildAliases.mts'
 
@@ -272,6 +272,11 @@ export function replayOptimStreamSeed(events, lookaheadRefinement) {
     replaySeededSearch(policy, engine, events, lookaheadRefinement), false, null, true)
 }
 
+export function compareOptimStreamSeedPolicies(events, refinement) {
+  return withPolicy((policy, _measurement, _encoderPolicy, _modules, _solver, engine) =>
+    compareSeededSearchPolicies(policy, engine, events, refinement), false, null, true)
+}
+
 export function replayOptimStreamStopping(report, events) {
   return withPolicy(policy => replayEconomicStopping(policy, report, events))
 }
@@ -309,7 +314,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -409,6 +414,10 @@ async function main() {
     const refinement = args.length === 4 ? JSON.parse(await readFile(args[3], 'utf8')) : undefined
     result = await replayOptimStreamSeed(events, refinement)
   }
+  else if (args.length === 3 && args[0] === '--compare-search') {
+    const events = (await readFile(args[1], 'utf8')).split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+    result = await compareOptimStreamSeedPolicies(events, JSON.parse(await readFile(args[2], 'utf8')))
+  }
   else if (args.length === 3 && args[0] === '--replay-stopping') {
     const report = JSON.parse(await readFile(args[1], 'utf8'))
     const events = (await readFile(args[2], 'utf8')).split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
@@ -423,6 +432,7 @@ async function main() {
 
 /** A complete keep-original verdict is successful; incomplete evidence is not. */
 export function optimizationResultExitCode(result) {
+  if (result.evidenceKind === 'matched-recorded-search-comparison') return result.comparisonComplete ? 0 : 2
   if (result.replayStop === 'missing-recorded-outcome') return 2
   if (result.encoding?.status === 'verified-output') return 0
   if (result.encoding?.status === 'not-qualified' || result.decision === 'no-comparable-model-observations' ||

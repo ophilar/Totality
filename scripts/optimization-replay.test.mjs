@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed } from './optimization-replay.mjs'
+import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode } from './optimization-replay.mjs'
 
 const fixtureResult = await replayOptimizationFixture()
 
@@ -106,6 +106,12 @@ test('seeded replay uses the full domain and reports the first missing observati
   const strict = await replayOptimStreamSeed([start, seed], { ...options, requireCoverage: true })
   assert.deepEqual(strict.lookaheadRefinement, { ...options, requireCoverage: true })
   assert.equal(refined.replayStop, 'missing-recorded-outcome')
+  const comparison = await compareOptimStreamSeedPolicies([start, seed], { ...options, requireCoverage: true })
+  assert.equal(comparison.comparisonComplete, false)
+  assert.equal(comparison.baseline.missing.quality, 21)
+  assert.equal(comparison.experimental.missing.quality, 21)
+  assert.equal(comparison.firstDivergence, null)
+  assert.equal(optimizationResultExitCode(comparison), 2)
   await assert.rejects(replayOptimStreamSeed([start, seed], { ...options, maxFantasyCount: 80 }), /Invalid explicit lookahead/)
   const complete = await replayOptimStreamSeed([start, seed, { event: 'probe-result', phase: 'tuning',
     point: {...p, quality: 21}, scores: [{...observation, quality: 21}], dispatchWallMs: 100 }])
