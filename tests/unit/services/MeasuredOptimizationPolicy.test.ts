@@ -1,10 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import { CandidateMeasurementError } from '@main/services/transcoding/CandidateMeasurementError'
 import { applyMeasuredEncoderControl } from '@main/services/transcoding/OptimizationEncoderPolicy'
-import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices } from '@main/services/MeasuredOptimizationPolicy'
+import { optimStreamGrainRankingBasis, rankAlternativeMeasuredFinalists, summarizeMeasuredOptimizationQualityChoices, matchesCurrentMeasurementCacheScope, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '@main/services/MeasuredOptimizationPolicy'
 import { createOptimizationEngine } from '@main/services/OptimizationEngine'
 import { createOptimizationSolver, optimizationSolverKinds, LexicographicOptimizationSolver, CurrentAdaptiveOptimizationSolver, ConstrainedParetoOptimizationSolver, HierarchicalFamilyOptimizationSolver } from '@main/services/OptimizationSolver'
 import { activeOptimStreamSearchCatalogue, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, bestInBudgetOptimStreamObservation, inBudgetOptimStreamTradeoffs, inBudgetOptimStreamChoices, buildMeasuredSearchCatalogue, nextOptimStreamProbeAsync, buildJointComparisonLadder, eligibleCalibrationSeeds, buildAvailableCandidateLadder, buildCandidateLadder, isCompleteCalibrationObservation, calibrationInventoryKey, candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, buildValidatedCalibrationEntries, summarizeCalibrationCoverage, findLongestContinuousLowVmafRun, getImpossibleQualityReason, getNonDominatedMeasuredCandidates, isMeasuredCandidateValidForCalibration, isValidOptimizationCalibrationEntry, nextCandidateSearch, scopedCalibrationEntries, selectCalibrationRepresentatives, selectMeasuredCandidate, type CalibrationCandidateEvidence, type CandidateEncodingParameters, type MeasuredCandidate, type OptimizationCalibrationEntry } from '@main/services/MeasuredOptimizationPolicy'
+
+describe('measurement cache scope', () => {
+  const cacheKey = 'a'.repeat(64), sourceSha256 = 'b'.repeat(64)
+  const record = { version: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, cacheKey, sourceSha256, complete: false, candidates: [] }
+  it('matches the same current scope for completed and resumable records', () => {
+    expect(matchesCurrentMeasurementCacheScope(record, cacheKey, sourceSha256)).toBe(true)
+    expect(matchesCurrentMeasurementCacheScope({ ...record, complete: true }, cacheKey, sourceSha256)).toBe(true)
+  })
+  it('rejects incompatible versions, source, key and malformed record headers', () => {
+    for (const invalid of [null, undefined, {}, { ...record, version: MEASUREMENT_VERSION - 1 }, { ...record, searchVersion: OPTIMIZATION_SEARCH_VERSION - 1 },
+      { ...record, cacheKey: 'c'.repeat(64) }, { ...record, sourceSha256: 'd'.repeat(64) }, { ...record, complete: undefined }, { ...record, candidates: undefined }]) {
+      expect(matchesCurrentMeasurementCacheScope(invalid, cacheKey, sourceSha256)).toBe(false)
+    }
+    expect(matchesCurrentMeasurementCacheScope(record, cacheKey, undefined)).toBe(false)
+  })
+})
 
 describe('OptimStream search catalogue', () => {
   it('exposes both depth lanes and activates controls only after a root is attempted', () => {

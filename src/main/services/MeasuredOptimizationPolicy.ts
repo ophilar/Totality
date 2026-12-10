@@ -312,6 +312,16 @@ export interface CachedMeasurement {
   partialSampleHashes: string[]
 }
 
+/** Shared record scope for scoring and sample reuse. This is not a receipt or byte-integrity check. */
+export function matchesCurrentMeasurementCacheScope(
+  cached: Partial<CachedMeasurement> | null | undefined, cacheKey: string, sourceSha256: string | undefined,
+): boolean {
+  return Boolean(cached && typeof sourceSha256 === 'string' &&
+    cached.version === MEASUREMENT_VERSION && cached.searchVersion === OPTIMIZATION_SEARCH_VERSION &&
+    cached.cacheKey === cacheKey && cached.sourceSha256 === sourceSha256 &&
+    typeof cached.complete === 'boolean' && Array.isArray(cached.candidates))
+}
+
 /** Observational grain evidence shares the measured sample's identity and frame domain.
  * A spatial residual does not establish film-grain provenance. */
 export type GrainSourceEvidence = ({ nativeNoise?: SourceNoiseEvidence; signalledFrames?: number }) & (

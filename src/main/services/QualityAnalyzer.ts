@@ -20,7 +20,7 @@ import { FFPROBE_METADATA_VERSION } from './utils/ffprobeParser'
 import { isSameVideoCodec, preservesVideoForSavings } from './transcoding/OptimizationCodecPolicy'
 import { getVideoResolutionTier } from './VideoResolutionTier'
 import { AudioCodecRanker } from './AudioCodecRanker'
-import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, MEASUREMENT_SETTING_PREFIX, SHOW_PREFLIGHT_SETTING_PREFIX, MeasuredQualityError, selectMeasuredCandidate, type CachedMeasurement } from './MeasuredOptimizationPolicy'
+import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, MEASUREMENT_SETTING_PREFIX, SHOW_PREFLIGHT_SETTING_PREFIX, MeasuredQualityError, selectMeasuredCandidate, matchesCurrentMeasurementCacheScope, type CachedMeasurement } from './MeasuredOptimizationPolicy'
 import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
@@ -446,7 +446,7 @@ export class QualityAnalyzer {
       if (!reviewedSourceSha256) getLoggingService().debug('[QualityAnalyzer]', `Measurement review no longer applies: mediaItem=${mediaItem.id}, cacheKey=${measurement.cacheKey}`)
       if (raw) {
         const cached = parsePersistedJson<CachedMeasurement>(raw, `optimization measurement ${measurement.cacheKey}`)
-        if (cached.version === MEASUREMENT_VERSION && cached.searchVersion === OPTIMIZATION_SEARCH_VERSION && cached.complete && cached.cacheKey === measurement.cacheKey && cached.sourceSha256 === reviewedSourceSha256 && Array.isArray(cached.candidates) && cached.candidates.length > 0) {
+        if (matchesCurrentMeasurementCacheScope(cached, measurement.cacheKey, reviewedSourceSha256) && cached.complete && cached.candidates.length > 0) {
           const source = await stat(mediaItem.file_path)
           if (measurement.sourceSize === source.size && measurement.sourceMtimeMs === source.mtimeMs &&
               matchesFileIdentity(measurementAnalysis.fileAnalysisFingerprint, source)) {
