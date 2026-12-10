@@ -892,7 +892,8 @@ test('finalist audit uses the final canonical order after tuning, including cach
 })
 
 test('independent profile panel measures distinct choices once and exposes holdout rejections', async () => {
-  const a = { encoder: 'x265', preset: 'medium', quality: 18 }
+  const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
+  const a = { encoder: 'x265', preset: 'medium', quality: 18, metricBasis }
   const b = { ...a, quality: 24 }
   const choices = [{ candidate: a, objectives: ['highest-quality', 'balanced'], qualification: 'diagnostic-only' },
     { candidate: b, objectives: ['smallest-file'], qualification: 'diagnostic-only' }]
@@ -1123,7 +1124,8 @@ test('desktop and standalone use the same scope independently of client and solv
 
 
 test('independent panel re-ranks finalists and never promotes a winner from an incomplete comparison', async () => {
-  const a = { encoder: 'x265', preset: 'medium', quality: 18 }
+  const metricBasis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
+  const a = { encoder: 'x265', preset: 'medium', quality: 18, metricBasis }
   const b = { ...a, quality: 24 }
   const choices = [{ candidate: a, objectives: ['highest-quality'], qualification: 'diagnostic-only' },
     { candidate: b, objectives: ['balanced', 'smallest-file'], qualification: 'diagnostic-only' }]
@@ -1140,4 +1142,12 @@ test('independent panel re-ranks finalists and never promotes a winner from an i
   const partial = selectIndependentPanelFinalist(policy,'transparent',100,undefined,{...measured,status:'panel-incomplete'})
   assert.equal(partial.status,'insufficient-validation')
   assert.equal(partial.winner,undefined)
+})
+
+test('finalist panel rejects identical but missing metric contracts', async () => {
+  const candidate = { encoder: 'x265', preset: 'medium', quality: 18 }
+  const panel = createIndependentFinalistPanel(new AbortController().signal, async point => ({
+    candidates: [{ ...point, incompleteMeasurement: false }],
+  }))
+  await assert.rejects(panel.auditChoices([{ candidate, objectives: ['highest-quality'], qualification: 'diagnostic-only' }], [candidate]), /metric contract mismatch/)
 })

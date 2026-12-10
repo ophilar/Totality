@@ -1,7 +1,5 @@
-export const LEGACY_VMAF_MODEL = 'vmaf_v0.6.1'
-export const SDR_VMAF_V1_MODEL = 'vmaf_v1.0.16_3d0h'
-export const HDR_VMAF_V1_MODEL = 'hdr_vmaf_v1.1.8_3d0h'
-export const VMAF_SCORE_MAXIMUM = 100 as const
+import { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM } from './OptimizationMetricContract.mjs'
+export { LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, isOptimizationMetricBasis, sameOptimizationMetricContract } from './OptimizationMetricContract.mjs'
 
 /** Shared numeric contract for aggregate candidate evidence, independent of approval and cache ownership. */
 export function hasValidMeasuredCandidateMetrics(candidate: {
@@ -21,24 +19,6 @@ export type OptimizationMetricBasis =
 
 export const LEGACY_VMAF_AUDIT: OptimizationMetricBasis =
   { model: LEGACY_VMAF_MODEL, domain: 'sdr', vmafMaximum: VMAF_SCORE_MAXIMUM, qualityContract: 'legacy-audit', colorEvidence: 'embedded', rangeEvidence: 'embedded' }
-
-/** Validate the metric identity at persisted and replay evidence boundaries. */
-export function isOptimizationMetricBasis(value: unknown): value is OptimizationMetricBasis {
-  if (!value || typeof value !== 'object') return false
-  const m = value as Partial<OptimizationMetricBasis>
-  return m.vmafMaximum === VMAF_SCORE_MAXIMUM && (
-    (m.model === LEGACY_VMAF_MODEL && m.domain === 'sdr' && m.qualityContract === 'legacy-audit') ||
-    (m.model === SDR_VMAF_V1_MODEL && m.domain === 'sdr' && ['uncalibrated', 'calibrated'].includes(m.qualityContract as string))) &&
-    ['embedded', 'inferred', 'ambiguous'].includes(m.colorEvidence as string) &&
-    ['embedded', 'measured', 'unknown'].includes(m.rangeEvidence as string)
-}
-
-/** Compare the scoring contract, not the route by which color tags were established. */
-export function sameOptimizationMetricContract(expected: OptimizationMetricBasis, observed: unknown): boolean {
-  return isOptimizationMetricBasis(expected) && isOptimizationMetricBasis(observed) &&
-    expected.model === observed.model && expected.domain === observed.domain &&
-    expected.vmafMaximum === observed.vmafMaximum && expected.qualityContract === observed.qualityContract
-}
 
 interface MetricFrameEvidence {
   width?: number
