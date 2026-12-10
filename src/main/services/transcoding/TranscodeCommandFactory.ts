@@ -1,6 +1,8 @@
 
 import type { ITranscodeCommandBuilder, TranscodeOptions } from './types'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
+import type { CandidateEncodingParameters } from '../MeasuredOptimizationPolicy'
+import type { GpuInfo } from '../utils/GpuDetector'
 import { NvidiaCommandBuilder } from './NvidiaCommandBuilder'
 import { IntelCommandBuilder } from './IntelCommandBuilder'
 import { AmdCommandBuilder } from './AmdCommandBuilder'
@@ -9,7 +11,7 @@ import { SoftwareCommandBuilder } from './SoftwareCommandBuilder'
 import { StreamRemuxCommandBuilder } from './StreamRemuxCommandBuilder'
 import { assertVideoCodecConversion, type OptimizationVideoCodec } from './OptimizationCodecPolicy'
 import { ENCODER_PROBES } from '../TranscodingCapabilities'
-import { applyMeasuredEncoderControl } from './OptimizationEncoderPolicy'
+import { applyMeasuredEncoderControl, measuredOptimizationEncoderSpec } from './OptimizationEncoderPolicy'
 import { applyGrainPolicy } from './GrainPolicy'
 
 export class TranscodeCommandFactory {
@@ -18,6 +20,31 @@ export class TranscodeCommandFactory {
     'Intel': () => new IntelCommandBuilder(),
     'AMD': () => new AmdCommandBuilder(),
     'Apple': () => new AppleCommandBuilder(),
+  }
+
+  /** Resolve a measured coordinate against the registered encoder and physical device.
+   * Caller-owned stream, playback, output and quality policies remain intact. */
+  static resolveMeasuredCandidateOptions(
+    candidate: CandidateEncodingParameters, gpus: readonly GpuInfo[], base: TranscodeOptions,
+  ): TranscodeOptions {
+    const probe = ENCODER_PROBES[candidate.encoder]
+    if (!probe || (probe.codec !== 'hevc' && probe.codec !== 'av1') ||
+        (base.targetCodec !== undefined && base.targetCodec !== probe.codec)) {
+      throw new Error('Measured candidate has no matching target encoder')
+    }
+    measuredOptimizationEncoderSpec(candidate.encoder, probe.codec)
+    const gpu = candidate.gpuId === undefined ? undefined : gpus.find(entry => entry.id === candidate.gpuId)
+    if (probe.vendor ? (!gpu?.encoderDeviceSelector || gpu.vendor !== probe.vendor) : candidate.gpuId !== undefined) {
+      throw new Error(`Measured candidate ${candidate.encoder} has no matching verified device assignment.`)
+    }
+    return {
+      ...base, targetCodec: probe.codec,
+      useGpu: Boolean(probe.vendor), gpuId: gpu?.id, gpuDeviceSelector: gpu?.encoderDeviceSelector,
+      encoder: candidate.encoder, crf: candidate.quality, preset: candidate.preset,
+      measuredRateControlMode: candidate.measuredRateControlMode,
+      measuredBitDepth: candidate.measuredBitDepth,
+      measuredEncoderControl: candidate.measuredEncoderControl,
+    }
   }
 
   static resolveOutputMode(
