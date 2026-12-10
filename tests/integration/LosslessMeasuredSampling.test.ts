@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { TranscodingService, type TranscodeProgress } from '@main/services/TranscodingService'
+import { FfmpegFullFileEncoder, type FullFileEncodingProgress } from '@main/services/transcoding/FullFileEncoder'
 import { buildMeasuredCandidateArgs, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache } from '@main/services/MeasuredOptimizationService'
 
 const toolsAvailable = ['ffmpeg', 'ffprobe'].every(binary => spawnSync(binary, ['-version'], { stdio: 'ignore', timeout: 5000, killSignal: 'SIGKILL' }).status === 0)
@@ -34,12 +34,14 @@ describe.skipIf(!toolsAvailable)('direct-source measured video sampling (real FF
   it('drives desktop encode progress from real FFmpeg and observes cancellation', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'totality-desktop-process-'))
     try {
-      const service = new TranscodingService()
-      const progress: TranscodeProgress[] = []
-      const encode = (duration: string, signal: AbortSignal) => service['runFFmpeg']('-', join(dir, 'output.mkv'),
-        { summary: 'generated clip', ffmpegArgs: ['-y', '-v', 'error', '-re', '-f', 'lavfi',
-          '-i', 'testsrc2=size=96x72:rate=12', '-t', duration, '-c:v', 'ffv1', '<output>'] },
-        {}, entry => progress.push(entry), signal, Number(duration) * 1000)
+      const encoder = new FfmpegFullFileEncoder()
+      const progress: FullFileEncodingProgress[] = []
+      const encode = (duration: string, signal: AbortSignal) => encoder.encode({
+        binary: 'ffmpeg', inputPath: '-', outputPath: join(dir, 'output.mkv'), outputMode: 'reserved',
+        template: ['-y', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc2=size=96x72:rate=12',
+          '-t', duration, '-c:v', 'ffv1', '<output>'], durationMs: Number(duration) * 1000,
+        onProgress: entry => progress.push(entry), signal,
+      })
       await expect(encode('1', AbortSignal.timeout(6_000))).resolves.toBe(true)
       expect(progress.some(entry => entry.status === 'encoding' && entry.percent > 0)).toBe(true)
       await expect(encode('60', AbortSignal.timeout(800))).resolves.toBe(false)
