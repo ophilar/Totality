@@ -2178,6 +2178,7 @@ export class TranscodingService {
       }
       const encoderProfile = `${params.encoder}:${params.preset}:${params.crf}`
       const measured = params.measuredCandidate
+      if (measured?.metricBasis?.qualityContract === 'uncalibrated') throw new Error('Relative recommendation is not output publication authority; source preserved')
       const predictedOutputBytes = measured && sourceAnalysis.durationMs && !measured.incompleteMeasurement
         ? projectMeasuredOutputBytes(sourceAnalysis.durationMs / 1000, measured.outputBytes + plannedNonVideoBytesPerSecond(sourceAnalysis, options) * measured.sampledDurationSeconds, measured.sampledDurationSeconds)
         : null
