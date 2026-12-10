@@ -5,7 +5,7 @@ import { APP_CONFIG } from '@main/config'
 import { PathUtils } from '../utils/PathUtils'
 import { GpuDetector, type GpuInfo } from '../utils/GpuDetector'
 import { getErrorMessage } from '../utils/errorUtils'
-import { ENCODER_PROBES, encoderDeviceInitializationArgs } from '../TranscodingCapabilities'
+import { ENCODER_PROBES, encoderDeviceInitializationArgs, type EncoderProbeDefinition } from '../TranscodingCapabilities'
 import type { EncoderCapabilityEnvironment } from './EncoderCapabilityService'
 
 export interface EncoderProbeOptions {
@@ -25,6 +25,18 @@ export interface EncoderCapabilityProbe {
   discover(options: EncoderProbeOptions, cacheFresh: boolean): Promise<GpuInfo[]>
   fingerprint(ffmpegAvailable: boolean, gpus: GpuInfo[]): Promise<string>
   probe(gpus: GpuInfo[]): Promise<EncoderProbeResult>
+}
+
+/** One synthetic one-frame capability command; real-input admission uses the measured sample encoder. */
+export function buildEncoderCapabilityProbeArgs(
+  device: EncoderProbeDefinition, initializationArgs: readonly string[] = [], encoderArgs: readonly string[] = [],
+): string[] {
+  return [
+    '-v', 'error', ...initializationArgs,
+    '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`,
+    '-frames:v', '1', '-c:v', device.ffmpegName,
+    ...encoderArgs, ...(device.arguments ?? []), '-f', 'null', '-',
+  ]
 }
 
 export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
@@ -180,13 +192,11 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
       for (const encoder of encoderNames) {
         const device = ENCODER_PROBES[encoder]
         if (device.vendor !== gpu.vendor) continue
-        const result = await this.runCapabilityProcess(ffmpegPath, [
-          '-v', 'error', ...encoderInitializationArgs,
-          '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`,
-          '-frames:v', '1', '-c:v', device.ffmpegName,
-          ...(process.platform === 'linux' && gpu.vendor === 'NVIDIA' ? ['-gpu', String(gpu.encoderDeviceSelector?.kind === 'nvenc' ? gpu.encoderDeviceSelector.index : ''), '-vf', 'format=nv12'] : ['-vf', 'format=nv12,hwupload']),
-          ...(device.arguments ?? []), '-f', 'null', '-'
-        ], 30000).catch(error => {
+        const encoderArgs = process.platform === 'linux' && gpu.vendor === 'NVIDIA'
+          ? ['-gpu', String(gpu.encoderDeviceSelector?.kind === 'nvenc' ? gpu.encoderDeviceSelector.index : ''), '-vf', 'format=nv12']
+          : ['-vf', 'format=nv12,hwupload']
+        const result = await this.runCapabilityProcess(ffmpegPath,
+          buildEncoderCapabilityProbeArgs(device, encoderInitializationArgs, encoderArgs), 30000).catch(error => {
           // Only a confirmed timeout is candidate-local. Unconfirmed termination is fatal.
           if (!(error instanceof DOMException && error.name === 'TimeoutError')) throw error
           hardwareTimedOut = true
@@ -201,7 +211,7 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
     for (const encoder of encoderNames) {
       const device = ENCODER_PROBES[encoder]
       if (device.vendor) continue
-      const result = await this.runCapabilityProcess(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${APP_CONFIG.transcoding.encoderProbeWidth}x${APP_CONFIG.transcoding.encoderProbeHeight}`, '-frames:v', '1', '-c:v', device.ffmpegName, ...(device.arguments ?? []), '-f', 'null', '-'], 30000)
+      const result = await this.runCapabilityProcess(ffmpegPath, buildEncoderCapabilityProbeArgs(device), 30000)
       if (result.code === 0) softwareEncoders.push(encoder)
       else failures.push(`Encoder ${encoder} (software): ${result.output || `FFmpeg exited with code ${result.code}`}`)
     }

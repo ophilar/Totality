@@ -259,6 +259,7 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 - `finalizeVideoTranscodeArgs` in `TargetTranscodePlan.ts` owns container finalization for NVIDIA, Intel, AMD and software video builders. Encoder-specific settings, stream mapping, HDR metadata and remux-specific restrictions retain their existing authorities. Argument ordering is preserved.
 - Windows encoder discovery enumerates FFmpeg DirectX adapters once; each returned device retains its observed adapter index and vendor/device identity. Linux PCI/DRM/NVENC mapping and per-encoder live verification remain independent checks. Snapshot fingerprints and device IDs retain their existing schema.
 - NVIDIA and Intel production builders and capability probes share `encoderDeviceInitializationArgs`; the Intel grain-upload route retains its explicit DirectX initialization. NVIDIA, Intel and AMD resolve FFmpeg encoder names through the canonical registry. AMD's distinct production AMF derivation remains pending hardware qualification. Existing command arguments and snapshot schemas are preserved.
+- Synthetic software and hardware capability probes share one command builder in `EncoderCapabilityProbe.ts`. The one-frame input, argument order and timeout contracts are unchanged. Real-input admission and encoding remain governed by the measured sample adapter.
 - Current product acceptance remains open for real local-library/NAS disconnects and representative hardware transcodes. Passing unit tests does not establish runtime acceptance.
 
 ### Quality Analysis System
