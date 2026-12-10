@@ -1,4 +1,4 @@
-import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
+import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -42,7 +42,7 @@ export type OptimStreamEconomicSearch = {
   observedResiduals?: OptimStreamForecastResiduals
   observedForecasts?: number
   /** Optional explicit replay override for numerical resolution and normalized utility tolerance. */
-  lookaheadRefinement?: Omit<ParetoRefinementOptions, 'observationMode'>
+  lookaheadRefinement?: Omit<ParetoRefinementOptions, 'observationMode'> & { requireCoverage?: boolean }
 }
 export type OptimStreamEconomicAssessment = {
   status: 'insufficient-evidence' | 'unknown-valuation' | 'quality-improvement-possible' |
@@ -69,6 +69,8 @@ export type OptimStreamEconomicAssessment = {
     wallMs: number; restricted: true;
     refinement?: Pick<ParetoRefinementResult, 'status' | 'history' | 'rankingStable' | 'optimalityCertified'> &
       { absoluteTolerance: number; basis: 'explicit-replay' | 'probe-cost-relative' } }
+  shortlistCoverage?: { status: 'enumerated' | 'bounded-omissions' | 'unresolved-omissions'; omitted: number;
+    expanded: number; maxOmittedLaneUpperBytes?: number; strictReplay: boolean }
   objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
@@ -390,10 +392,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // Two best immediate-value anchors per compression tercile of each lane,
   // plus its cheapest measurement. Keep diverse sequences without a
   // quadratic expansion of the hundreds-of-thousands coordinate catalogue.
+  const strictCoverage = economic?.lookaheadRefinement?.requireCoverage === true
+  const binLimit = strictCoverage ? 3 : 2
+  const laneBounds = new Map<string, { count: number; minCost: number; maxGain: number }>()
   const lookaheadBins = new Map<string, LookaheadCandidate[]>()
   const cheapestByLane = new Map<string, LookaheadCandidate>()
   const fantasyCount = 16
   let lookahead: OptimStreamEconomicAssessment['lookahead']
+  let shortlistCoverage: OptimStreamEconomicAssessment['shortlistCoverage']
   let economicBest: HierarchicalPrediction | undefined
   let bestEligibleNet = -Infinity
   let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number; gainIsUpperBound: boolean } | undefined
@@ -487,13 +493,18 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // uncovered volume, so a first cost at or above that bound is
         // unprofitable even with perfect subsequent information.
         if (!budget && probeCost < utilityUpper) {
+          const bound = laneBounds.get(key) ?? { count: 0, minCost: Infinity, maxGain: 0 }
+          bound.count++
+          bound.minCost = Math.min(bound.minCost, probeCost)
+          bound.maxGain = Math.min(utilityUpper, Math.max(bound.maxGain, gain))
+          laneBounds.set(key, bound)
           const entry: LookaheadCandidate = { point: candidate, key, x, axes, cost: probeCost, net, seconds: expectedSeconds }
           const bin = JSON.stringify([key, Math.min(2, Math.floor(x.coordinate.numeric * 3))])
           const entries = lookaheadBins.get(bin) ?? []
-          if (entries.length < 2 || net > entries[entries.length - 1].net) {
+          if (entries.length < binLimit || net > entries[entries.length - 1].net) {
             entries.push(entry)
             entries.sort((a,b) => b.net - a.net)
-            if (entries.length > 2) entries.pop()
+            if (entries.length > binLimit) entries.pop()
             lookaheadBins.set(bin, entries)
             lookaheadEntry = entry
           }
@@ -580,7 +591,48 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
   }
   if (economic) {
-    const shortlist = [...new Set([...lookaheadBins.values()].flat().concat([...cheapestByLane.values()]))]
+    const shortlist = [...new Set([...lookaheadBins.values()].flatMap(entries => entries.slice(0, 2)).concat([...cheapestByLane.values()]))]
+    // Across lanes the posterior marginals are independent. If every
+    // immediate net value is nonpositive, independent second actions
+    // cannot yield positive continuation after any first observation.
+    // For a lane with omitted cost-admissible actions, conservatively
+    // bound every first action in that lane using its max gain and min cost.
+    // Cost >= remaining utility excludes either position in a positive sequence.
+    if (!budget && globalBest && globalBest.net <= 0) {
+      const unresolved = (entries: readonly LookaheadCandidate[]) => {
+        const covered = new Map<string, number>()
+        for (const entry of entries) covered.set(entry.key, (covered.get(entry.key) ?? 0) + 1)
+        let omitted = 0, upper: number | undefined
+        const lanes = new Set<string>()
+        for (const [key, bound] of laneBounds) {
+          const missing = bound.count - (covered.get(key) ?? 0)
+          if (missing <= 0) continue
+          omitted += missing
+          const value = twoStepNetUpperBound(utilityUpper, bound.maxGain, bound.minCost, bound.minCost)
+          upper = Math.max(upper ?? -Infinity, value)
+          // The analytic gain evaluation is approximate: retain a
+          // conservative floating-point margin, not a numerical certificate.
+          if (value >= -64 * Number.EPSILON * Math.max(1, utilityUpper)) lanes.add(key)
+        }
+        return { omitted, upper, lanes }
+      }
+      const initialCount = shortlist.length
+      const initial = unresolved(shortlist)
+      if (strictCoverage && initial.lanes.size) {
+        const existing = new Set(shortlist)
+        for (const entries of lookaheadBins.values()) {
+          const extra = entries[2]
+          if (extra && initial.lanes.has(extra.key) && !existing.has(extra)) {
+            shortlist.push(extra)
+            existing.add(extra)
+          }
+        }
+      }
+      const final = unresolved(shortlist)
+      shortlistCoverage = { status: final.omitted === 0 ? 'enumerated' : final.lanes.size ? 'unresolved-omissions' : 'bounded-omissions',
+        omitted: final.omitted, expanded: shortlist.length - initialCount,
+        maxOmittedLaneUpperBytes: final.upper, strictReplay: strictCoverage }
+    }
     if (shortlist.length > 1 && utilityScale > 0 && globalBest) {
       const began = performance.now()
       // Rebuild a fit only if its predictions were cached but its
@@ -646,12 +698,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // model-based two-step estimate, not a global convergence certificate.
     const refinementBlocksStop = lookahead?.refinement !== undefined &&
       lookahead.refinement.status !== 'stop-supported'
+    const coverageBlocksStop = strictCoverage && shortlistCoverage?.status === 'unresolved-omissions'
     const canStop = complete && economicValue !== undefined && economicValue > 0 &&
-      globalBest!.net <= 0 && !refinementBlocksStop
+      globalBest!.net <= 0 && !refinementBlocksStop && !coverageBlocksStop
     const assessment: OptimStreamEconomicAssessment = {
       status: canStop ? 'economical-to-stop' : !evidence.length ? 'insufficient-evidence' :
         unknownCost ? 'unknown-probe-cost' :
-          complete && !(refinementBlocksStop && globalBest!.net <= 0) ? 'benefit-exceeds-cost' : 'incomplete-evidence',
+          complete && !((refinementBlocksStop || coverageBlocksStop) && globalBest!.net <= 0) ? 'benefit-exceeds-cost' : 'incomplete-evidence',
       bytesPerComputeSecond: economicValue,
       valuationBasis: economic.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' : 'configured',
       observedForecasts: economic.observedForecasts, observedResiduals: economic.observedResiduals,
@@ -661,7 +714,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       gainIsUpperBound: globalBest?.gainIsUpperBound, optimisticAdditionalBytes: globalBest?.gainIsUpperBound ? globalBest.gain : undefined,
       probeCostBytes: globalBest?.cost,
       objectiveTiming: { fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions },
-      netValueBytes: globalBest?.net, valueOfInformationCoordinate: globalBest?.point, lookahead,
+      netValueBytes: globalBest?.net, valueOfInformationCoordinate: globalBest?.point, lookahead, shortlistCoverage,
     }
     policy.onEconomicAssessment?.(assessment)
     if (canStop) {
