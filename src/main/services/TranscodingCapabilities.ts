@@ -53,6 +53,35 @@ export function getHardwareEncoder(vendor: GpuInfo['vendor'], codec: EncodingCod
   return Object.entries(ENCODER_PROBES).find(([, probe]) => probe.vendor === vendor && probe.codec === codec)?.[0]
 }
 
+/** Resolve the registered FFmpeg name for a supported hardware encoder. */
+export function requireHardwareEncoderName(vendor: GpuInfo['vendor'], codec: EncodingCodec): string {
+  const id = getHardwareEncoder(vendor, codec)
+  if (!id) throw new Error(`No registered hardware encoder for ${vendor}/${codec}`)
+  return ENCODER_PROBES[id].ffmpegName
+}
+
+/** Device initialization common to capability probes and native encode commands.
+ * AMD production encoding has a distinct AMF derivation; the probe retains
+ * its existing DirectX route until that path is qualified on hardware. */
+export function encoderDeviceInitializationArgs(
+  vendor: GpuInfo['vendor'], selector: GpuInfo['encoderDeviceSelector'],
+  platform: NodeJS.Platform = process.platform, qsvD3d11Upload = false,
+): string[] | undefined {
+  if (platform === 'linux' && vendor === 'NVIDIA' && selector?.kind === 'nvenc') return []
+  if (platform === 'win32' && selector?.kind === 'directx') {
+    if (vendor === 'Intel' && !qsvD3d11Upload) {
+      return ['-init_hw_device', `qsv=selected:hw,child_device=${selector.index},child_device_type=d3d11va`, '-filter_hw_device', 'selected']
+    }
+    if (vendor === 'NVIDIA' || vendor === 'AMD' || vendor === 'Intel') {
+      return ['-init_hw_device', `d3d11va=selected:${selector.index}`, '-filter_hw_device', 'selected']
+    }
+  }
+  if (platform === 'linux' && vendor === 'Intel' && selector?.kind === 'drm') {
+    return ['-init_hw_device', `qsv=selected:hw,child_device=${selector.path}`, '-filter_hw_device', 'selected']
+  }
+  return undefined
+}
+
 export function resolveSelectedGpuId(gpus: GpuInfo[], persistedGpuId?: string | null): string | null {
   if (persistedGpuId && gpus.some(gpu => gpu.id === persistedGpuId)) return persistedGpuId
   return null

@@ -5,6 +5,7 @@ import { buildHdrMetadataArgs } from './HdrTranscodingPolicy'
 import { appendStreamMappingArgs } from './StreamSelectionPlan'
 import { finalizeVideoTranscodeArgs } from './TargetTranscodePlan'
 import { APP_CONFIG } from '@main/config'
+import { requireHardwareEncoderName, encoderDeviceInitializationArgs } from '../TranscodingCapabilities'
 import { NVENC_HEVC_CONSTQP } from './OptimizationEncoderPolicy'
 import { getEncoderBitDepth } from './EncoderPixelFormat'
 
@@ -17,11 +18,11 @@ export class NvidiaCommandBuilder implements ITranscodeCommandBuilder {
     const bitDepth = getEncoderBitDepth(analysis, options)
     const args: string[] = [
       '-y',
-      ...(process.platform === 'win32' ? ['-init_hw_device', `d3d11va=selected:${options.gpuDeviceSelector?.kind === 'directx' ? options.gpuDeviceSelector.index : ''}`, '-filter_hw_device', 'selected'] : []),
+      ...encoderDeviceInitializationArgs('NVIDIA', options.gpuDeviceSelector)!,
       '-i', input,
       '-fps_mode', 'passthrough'
     ]
-    const codec = options.targetCodec === 'av1' ? 'av1_nvenc' : 'hevc_nvenc'
+    const codec = requireHardwareEncoderName('NVIDIA', options.targetCodec === 'av1' ? 'av1' : 'hevc')
     const cq = (options.crf ?? APP_CONFIG.transcoding.defaultCrf).toString()
     const preset = options.preset || APP_CONFIG.transcoding.defaultPreset
     const constQp = options.measuredRateControlMode === 'nvenc-hevc-constqp'
