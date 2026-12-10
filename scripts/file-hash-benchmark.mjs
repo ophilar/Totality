@@ -12,28 +12,36 @@ if (!input || typeof input.source !== 'string' || !path.isAbsolute(input.source)
     !Number.isSafeInteger(input.trials) || input.trials < 1)
   throw new Error('Benchmark requires an absolute local source and explicit positive trial count')
 const execute = promisify(execFile)
-async function ntfsEvidence() {
-  if (!input.ntfsEvidence || process.platform !== 'win32') return undefined
-  const root = process.env.SystemRoot
-  if (!root || !path.isAbsolute(root)) return { status: 'unavailable' }
-  const shell = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  const script = fileURLToPath(new URL('./file-hash-ntfs-evidence.ps1', import.meta.url))
+// The platform probes are diagnostic only. The exact read below is unchanged.
+async function nativeEvidence() {
+  let binary, args
+  if (process.platform === 'win32' && input.ntfsEvidence) {
+    const root = process.env.SystemRoot
+    if (!root || !path.isAbsolute(root)) return { kind: 'ntfs', status: 'unavailable' }
+    binary = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const script = fileURLToPath(new URL('./file-hash-ntfs-evidence.ps1', import.meta.url))
+    args = ['-NoProfile', '-NonInteractive', '-File', script, '-Source', input.source]
+  } else if (process.platform === 'darwin' && input.apfsEvidenceExecutable) {
+    binary = input.apfsEvidenceExecutable
+    if (!path.isAbsolute(binary)) throw new Error('APFS evidence executable must be an absolute trusted path')
+    args = [input.source]
+  } else return undefined
+  const kind = process.platform === 'win32' ? 'ntfs' : 'apfs'
   const started = performance.now()
   try {
-    const { stdout } = await execute(shell, ['-NoProfile', '-NonInteractive', '-File', script, '-Source', input.source],
-      { windowsHide: true, timeout: 15000, maxBuffer: 16384 })
+    const { stdout } = await execute(binary, args, { windowsHide: true, timeout: 15000, maxBuffer: 16384 })
     const result = JSON.parse(stdout)
     if (!['observed', 'unavailable'].includes(result.status)) throw new Error('Invalid native evidence')
-    return { ...result, wallMs: performance.now() - started }
+    return { kind, ...result, wallMs: performance.now() - started }
   } catch (error) {
-    return { status: 'unavailable', diagnostic: error.message, wallMs: performance.now() - started }
+    return { kind, status: 'unavailable', diagnostic: error.message, wallMs: performance.now() - started }
   }
 }
 
 let priorReceipt = input.priorReceiptFile ? JSON.parse(await readFile(input.priorReceiptFile, 'utf8')).receipt : undefined
 const results = []
 for (let trial = 0; trial < input.trials; trial++) {
-  const ntfsBefore = await ntfsEvidence()
+  const nativeBefore = await nativeEvidence()
   const started = performance.now()
   const exact = await hashFileIdentity(input.source, { fsverityExecutable: input.fsverityExecutable, priorReceipt })
   const exactWallMs = performance.now() - started
@@ -45,8 +53,8 @@ for (let trial = 0; trial < input.trials; trial++) {
     const began = performance.now()
     sparse = { ...(await sparseFileFingerprint(input.source, input.ranges)), wallMs: performance.now() - began }
   }
-  const ntfsAfter = await ntfsEvidence()
-  results.push({ trial, exact, exactWallMs, ...(sparse ? { sparse } : {}), ...(ntfsBefore ? { ntfsBefore, ntfsAfter } : {}) })
+  const nativeAfter = await nativeEvidence()
+  results.push({ trial, exact, exactWallMs, ...(sparse ? { sparse } : {}), ...(nativeBefore ? { nativeBefore, nativeAfter } : {}) })
 }
 console.log(JSON.stringify({ platform: process.platform, source: input.source, results,
   ...(priorReceipt ? { receipt: priorReceipt } : {}) }, null, 2))
