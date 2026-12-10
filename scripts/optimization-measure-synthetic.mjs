@@ -53,7 +53,11 @@ async function readProbeMetadata(measurement, binary, args, signal) {
 
 /** Replay two policies against the same measured points. No outcome is
  * invented for an unrecorded point, and an unavailable timer stays unknown. */
-export async function compareOptimStreamReplay(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode', solverModule }) {
+export async function compareOptimStreamReplay(policy, { catalogue, measurements, qualityProfile, maximumOutputBytesPerSecond, probeLimit, encodeBudgetMs, costBasis = 'encode', solverModule, solverKinds }) {
+  const kinds = solverKinds ?? solverModule?.optimizationSolverKinds ?? []
+  if (solverKinds !== undefined && (!solverModule || !kinds.length ||
+      new Set(kinds).size !== kinds.length || kinds.some(kind => !solverModule.optimizationSolverKinds.includes(kind))))
+    throw new Error('Replay requires distinct registered solver kinds')
   const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
   const observed = new Map(measurements.map(point => [policy.candidateEncodingKey(point), point]))
   if (!catalogue.length || byKey.size !== catalogue.length || observed.size !== measurements.length ||
@@ -69,13 +73,15 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
   const run = async propose => {
     const seen = new Set(), rows = [], trace = []
     const probeWallMs = new Map()
-    let encodeMs = 0
+    let encodeMs = 0, selectionMs = 0
     let stop = 'probe-limit'
     let missing
     let firstBestProbe
     while (trace.length < probeLimit) {
       if (encodeMs >= encodeBudgetMs) { stop = costBasis === 'probe-wall' ? 'recorded-probe-wall-budget' : 'recorded-encode-budget'; break }
+      const selectionStarted = performance.now()
       const point = await propose(rows, seen, probeWallMs, encodeBudgetMs - encodeMs)
+      selectionMs += performance.now() - selectionStarted
       if (!point) { stop = 'policy-stopped'; break }
       const key = policy.candidateEncodingKey(point)
       if (!byKey.has(key) || seen.has(key)) { stop = 'out-of-catalogue-or-repeat'; missing = point; break }
@@ -92,33 +98,41 @@ export async function compareOptimStreamReplay(policy, { catalogue, measurements
       encodeMs += work
       if (key === bestKey) firstBestProbe = trace.length + 1
       const leader = best(rows)
-      trace.push({ encoder: point.encoder, preset: point.preset, quality: point.quality, encodeMs,
+      trace.push({ candidateKey: key, encoder: point.encoder, preset: point.preset, quality: point.quality, encodeMs, selectionMs,
         feasible: qualityAcceptanceEvaluated && leader ? policy.candidateEncodingKey(leader) : undefined })
     }
-    return { stop, missing, encodeMs, firstBestProbe, trace, best: best(rows) }
+    return { stop, missing, encodeMs, selectionMs, firstBestProbe, trace, best: best(rows) }
   }
-  const runSolver = solverModule && (kind => run((rows, seen, probeWallMs, remainingMs) => solverModule.createOptimizationSolver(kind).nextProbe(undefined, {
-    catalogue, measurements: rows, attempted: seen, profile: qualityProfile, maximumOutputBytesPerSecond,
-    probeOptions: { probeWallMs, ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}) },
-  })))
-  return {
+  // A solver instance owns its whole trajectory, as in the live engine.
+  // Proposal time is separate from the historical encode/probe cost.
+  const runSolver = async kind => {
+    const solver = solverModule.createOptimizationSolver(kind)
+    return run((rows, seen, probeWallMs, remainingMs) => solver.nextProbe(undefined, {
+      catalogue, measurements: rows, attempted: seen, profile: qualityProfile, maximumOutputBytesPerSecond,
+      probeOptions: { probeWallMs, ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}) },
+    }))
+  }
+  const result = {
     catalogueCount: catalogue.length, recordedCount: measurements.length,
     oracleScope: measurements.length === catalogue.length ? 'entire-pinned-catalogue' : 'recorded-points-only',
     probeLimit, encodeBudgetMs, costBasis, bestKnown, qualityAcceptanceEvaluated,
-    legacy: await run(rows => policy.nextCandidateSearch(catalogue, rows, qualityProfile)[0]),
-    optimStream: await run((rows, seen, probeWallMs, remainingMs) => policy.nextOptimStreamProbeAsync(
-      undefined, catalogue, rows, seen, {
-        maximumOutputBytesPerSecond, probeWallMs,
-        ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}),
-      },
-    )),
-    ...(runSolver ? { strategies: {
-      lexicographic: await runSolver('lexicographic'),
-      currentAdaptive: await runSolver('current-adaptive'),
-      constrainedPareto: await runSolver('constrained-pareto'),
-      hierarchicalFamily: await runSolver('hierarchical-family'),
-    } } : {}),
+    ...(solverKinds === undefined ? {
+      legacy: await run(rows => policy.nextCandidateSearch(catalogue, rows, qualityProfile)[0]),
+      optimStream: await run((rows, seen, probeWallMs, remainingMs) => policy.nextOptimStreamProbeAsync(
+        undefined, catalogue, rows, seen, {
+          maximumOutputBytesPerSecond, probeWallMs,
+          ...(costBasis === 'probe-wall' ? { timeBudget: { remainingMs } } : {}),
+        },
+      )),
+    } : {}),
   }
+  if (solverModule) {
+    const strategies = {}
+    // Serial proposals avoid CPU contention between compared strategies.
+    for (const kind of kinds) strategies[kind.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = await runSolver(kind)
+    return { ...result, strategies }
+  }
+  return result
 }
 
 /** Counterfactual stopping on a chronological, recorded-coordinate subset.
