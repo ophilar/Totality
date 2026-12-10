@@ -35,7 +35,7 @@ import { OptimizationCandidateService, type OptimizationCandidateReason } from '
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, configuredOptimStreamComputeValue, optimStreamEconomicSearch, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, matchesCurrentMeasurementCacheScope, scopedCalibrationEntries, eligibleCalibrationSeeds, inBudgetOptimStreamChoices, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
+import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, configuredOptimStreamComputeValue, optimStreamEconomicSearch, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, inBudgetOptimStreamChoices, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
@@ -3123,45 +3123,7 @@ export class TranscodingService {
     if (!raw) return undefined
     try {
       const cached = JSON.parse(raw) as CachedMeasurement
-      const hasFiniteValues = (values: number[]) => values.length > 0 && values.every(Number.isFinite)
-      const hasValidTimingEvidence = (evidence: MeasurementSourcePreparation['samples'][number]['source']) =>
-        Number.isInteger(evidence.frames) && evidence.frames > 0 && Array.isArray(evidence.timestamps) && evidence.timestamps.length === evidence.frames &&
-        evidence.timestamps.every((timestamp, index) => Number.isFinite(timestamp) && (index === 0 || timestamp > evidence.timestamps[index - 1])) && Number.isFinite(evidence.timestampPrecisionSeconds) && evidence.timestampPrecisionSeconds > 0 &&
-        Number.isFinite(evidence.durationSeconds) && evidence.durationSeconds > 0 &&
-        ['width', 'height'].every(key => evidence[key as 'width' | 'height'] === undefined || Number.isFinite(evidence[key as 'width' | 'height'])) &&
-        ['pixelFormat', 'colorRange', 'colorSpace', 'colorTransfer', 'colorPrimaries'].every(key => evidence[key as 'pixelFormat' | 'colorRange' | 'colorSpace' | 'colorTransfer' | 'colorPrimaries'] === undefined || typeof evidence[key as 'pixelFormat' | 'colorRange' | 'colorSpace' | 'colorTransfer' | 'colorPrimaries'] === 'string')
-      const isWithinSampleDirectory = (samplePath: string) => {
-        const relative = path.relative(path.resolve(sampleDirectory), path.resolve(samplePath))
-        return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-      }
-      const validSourcePreparation = cached.sourcePreparation === undefined ||
-        Array.isArray(cached.sourcePreparation.samples) && cached.sourcePreparation.samples.length === sampleCount && cached.sourcePreparation.samples.every(sample =>
-          hasValidTimingEvidence(sample.source) && hasValidTimingEvidence(sample.reference) &&
-          Number.isFinite(sample.sourceSelfVmaf) && Number.isFinite(sample.sourceCambiMean))
-      const valid = matchesCurrentMeasurementCacheScope(cached, cacheKey, sourceSha256) &&
-        Array.isArray(cached.sampleHashes) && Array.isArray(cached.partialSamples) && Array.isArray(cached.partialSampleHashes) &&
-        validSourcePreparation &&
-        cached.candidates.every(candidate => Number.isFinite(candidate.outputBytes) && candidate.outputBytes > 0 &&
-          Number.isFinite(candidate.sampledDurationSeconds) && candidate.sampledDurationSeconds > 0 &&
-          Number.isFinite(candidate.vmafMean) && Number.isFinite(candidate.vmafP5) && Number.isFinite(candidate.cambiMean) &&
-          Number.isFinite(candidate.encodingDurationMs) && candidate.encodingDurationMs! >= 0 &&
-          (candidate.sourceSelfVmaf === undefined || Number.isFinite(candidate.sourceSelfVmaf)) &&
-          (candidate.sourceCambiMean === undefined || Number.isFinite(candidate.sourceCambiMean)) &&
-          Array.isArray(candidate.samplePaths) && candidate.samplePaths.length > 0) &&
-        cached.partialSamples.every(sample => typeof sample.encoder === 'string' && typeof sample.preset === 'string' && Number.isFinite(sample.quality) && Number.isInteger(sample.sampleIndex) && sample.sampleIndex >= 0 &&
-          (sample.screeningOnly === undefined || typeof sample.screeningOnly === 'boolean') &&
-          Number.isFinite(sample.outputBytes) && sample.outputBytes > 0 && Number.isFinite(sample.sampledDurationSeconds) && sample.sampledDurationSeconds > 0 &&
-          Number.isFinite(sample.encodingDurationMs) && sample.encodingDurationMs >= 0 && hasFiniteValues(sample.vmafScores) && hasFiniteValues(sample.cambiScores) &&
-          Number.isFinite(sample.sourceSelfVmaf) && Number.isFinite(sample.sourceCambiMean) && typeof sample.samplePath === 'string') &&
-        (cached.candidates.length > 0 || cached.partialSamples.length > 0 || (cached.sourcePreparation?.samples.length ?? 0) > 0) && cached.candidates.every((candidate, candidateIndex) => {
-          const paths = candidate.samplePaths ?? []
-          return paths.length > 0 && cached.sampleHashes[candidateIndex]?.length === paths.length && paths.every(isWithinSampleDirectory)
-        }) && cached.sampleHashes.length === cached.candidates.length &&
-        cached.partialSamples.length === cached.partialSampleHashes.length && cached.partialSamples.every(sample => {
-          return isWithinSampleDirectory(sample.samplePath)
-        })
-      if (!valid) throw new Error('Cached measurement record does not match its source or cache directory')
-      assertCurrentMeasurementCacheEvidence(cached, sampleCount)
+      assertCurrentMeasurementCacheEvidence(cached, sampleCount, sampleDirectory, cacheKey, sourceSha256)
       // Each cache validation reads current bytes afresh. Shared paths are
       // hashed once, but concurrent disk reads are bounded for slow NAS volumes.
       const hasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)

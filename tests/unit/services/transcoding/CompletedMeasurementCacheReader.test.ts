@@ -78,7 +78,7 @@ describe('desktop completed measurement cache', () => {
     await expect(read()).resolves.toEqual(cached)
   })
 
-  it.each(['missing-model', 'different-model', 'out-of-range', 'missing-window', 'source-model-mismatch', 'changed-sample', 'wrong-byte-total', 'stale-version'] as const)
+  it.each(['missing-model', 'different-model', 'out-of-range', 'missing-window', 'source-model-mismatch', 'changed-sample', 'wrong-byte-total', 'stale-version', 'invalid-timing', 'nonfinite-duration', 'invalid-source-score', 'empty-paths', 'invalid-hash', 'out-of-directory'] as const)
     ('does not reuse or delete evidence for %s', async kind => {
       const candidate = cached.candidates[0]
       const originalFirstPath = candidate.samplePaths![0]
@@ -90,6 +90,12 @@ describe('desktop completed measurement cache', () => {
       if (kind === 'changed-sample') await fs.writeFile(originalFirstPath, 'changed')
       if (kind === 'wrong-byte-total') candidate.outputBytes = 5
       if (kind === 'stale-version') cached.version--
+      if (kind === 'invalid-timing') cached.sourcePreparation!.samples[0].source.timestamps = [0, 0]
+      if (kind === 'nonfinite-duration') candidate.encodingDurationMs = -1
+      if (kind === 'invalid-source-score') candidate.sourceSelfVmaf = 101
+      if (kind === 'empty-paths') { candidate.samplePaths = []; cached.sampleHashes[0] = [] }
+      if (kind === 'invalid-hash') cached.sampleHashes[0][0] = 'not-a-digest'
+      if (kind === 'out-of-directory') candidate.samplePaths![0] = path.join(root, path.basename(originalFirstPath))
       await expect(read()).resolves.toBeUndefined()
       expect(deleteSetting).not.toHaveBeenCalled()
       await expect(fs.readFile(originalFirstPath, 'utf8')).resolves.toBe(kind === 'changed-sample' ? 'changed' : '0')
