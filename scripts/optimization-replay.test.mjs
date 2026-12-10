@@ -143,6 +143,28 @@ test('OptimStream replay separates missing observations from quality failures un
   assert.equal(complete.optimStream.best.quality, 20)
 })
 
+test('replay selects registered solvers and records complete coordinates and separate proposal time', async () => {
+  const point = quality => ({ encoder: 'x265', preset: 'medium', quality })
+  const catalogue = [18, 19, 20].map(point)
+  const measurements = catalogue.map(p => ({ ...p, outputBytes: 100 - p.quality, sampledDurationSeconds: 1,
+    encodingDurationMs: 5, vmafMean: 97, vmafP5: 96, cambiMean: 1 }))
+  const input = { catalogue, measurements, qualityProfile: 'balanced', maximumOutputBytesPerSecond: 200,
+    probeLimit: 3, encodeBudgetMs: 30, solverKinds: ['lexicographic', 'current-adaptive'] }
+  const result = await replayOptimStreamBenchmark(input)
+  assert.deepEqual(Object.keys(result.strategies), ['lexicographic', 'currentAdaptive'])
+  assert.equal(result.legacy, undefined)
+  assert.equal(result.optimStream, undefined)
+  for (const run of Object.values(result.strategies)) {
+    assert.ok(run.trace.length > 0)
+    assert.equal(run.encodeMs, run.trace.length * 5)
+    assert.ok(Number.isFinite(run.selectionMs) && run.selectionMs >= 0)
+    assert.ok(run.trace.every(row => typeof row.candidateKey === 'string' && row.selectionMs <= run.selectionMs))
+    assert.equal(new Set(run.trace.map(row => row.candidateKey)).size, run.trace.length)
+  }
+  await assert.rejects(replayOptimStreamBenchmark({ ...input, solverKinds: ['unknown'] }), /distinct registered solver kinds/)
+  await assert.rejects(replayOptimStreamBenchmark({ ...input, solverKinds: ['lexicographic', 'lexicographic'] }), /distinct registered solver kinds/)
+})
+
 test('OS benchmark replays the production first probe and keeps current-model results observational', async () => {
   const catalogue = [10, 11, 20, 30].map(quality => ({
     encoder: 'nvenc_h265', gpuId: 'fixture', preset: 'p7', quality,
