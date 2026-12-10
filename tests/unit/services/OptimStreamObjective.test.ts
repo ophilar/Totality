@@ -145,19 +145,28 @@ describe('objective-driven OptimStream proposals', () => {
     const gpuNext = { ...gpu, quality: 26 }
     const domain = [a,b,gpu,gpuNext]
     const cache = createOptimStreamPosteriorCache()
-    const receipt = vi.fn()
     const seen = [{ point: measured(a), probeMs: 1000 }]
-    const run = (rows: typeof seen, posteriorCache = cache) =>
-      solveOptimStreamProbe(domain, domain.filter(p => !rows.some(r => candidateEncodingKey(r.point) === candidateEncodingKey(p))),
+    const run = (rows: typeof seen, posteriorCache = cache, bytesPerComputeSecond = .01) => {
+      const receipt = vi.fn(), forecast = vi.fn(), stop = vi.fn()
+      const decision = solveOptimStreamProbe(domain, domain.filter(p => !rows.some(r => candidateEncodingKey(r.point) === candidateEncodingKey(p))),
         rows.map(r=>r.point), rows, 100, undefined, false, posteriorCache, [],
-        { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: .01 }, onEconomicAssessment: receipt })
+        { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond },
+          onForecast: forecast, onEconomicAssessment: receipt, onEconomicStop: stop })
+      const assessment = receipt.mock.calls[0][0]
+      return { timing: assessment.objectiveTiming, evidence: { decision, forecasts: forecast.mock.calls,
+        stop: stop.mock.calls, assessment: { ...assessment, objectiveTiming: undefined,
+          lookahead: assessment.lookahead && { ...assessment.lookahead, wallMs: undefined } } } }
+    }
     run(seen)
     const next = [...seen, { point: measured(b, { vmafP5: 91, vmafMean: 97 }), probeMs: 1000 }]
     const warm = run(next)
-    const timing = receipt.mock.calls.at(-1)![0].objectiveTiming
-    expect(timing.cachedChannels).toBeGreaterThan(0)
-    expect(timing.freshChannels).toBeGreaterThan(0)
-    expect(warm).toEqual(run(next, createOptimStreamPosteriorCache()))
+    expect(warm.timing).toMatchObject({ cachedChannels: 6, freshChannels: 4 })
+    expect(warm.evidence).toEqual(run(next, createOptimStreamPosteriorCache()).evidence)
+    const costly = run(next, cache, 1e9)
+    expect(costly.timing).toMatchObject({ cachedChannels: 10, freshChannels: 0 })
+    expect(costly.evidence.decision).toBeUndefined()
+    expect(costly.evidence.stop).toHaveLength(1)
+    expect(costly.evidence).toEqual(run(next, createOptimStreamPosteriorCache(), 1e9).evidence)
   })
 
   it('keeps rate and banding residuals from inflating the P5 forecast, and identifies the maximum-quality blocker', () => {
