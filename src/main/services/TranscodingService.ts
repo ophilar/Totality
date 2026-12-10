@@ -62,7 +62,7 @@ import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
-import { auditRankedFinalists, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement, createIndependentFinalistPanel } from './OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from './OptimizationFinalistValidation.mjs'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
@@ -2971,9 +2971,9 @@ export class TranscodingService {
         diagnosticChoices: inBudgetOptimStreamChoices(measuredCandidates, maximumOutputBytesPerSecond, economics),
       })
       const candidatesForSelection = measuredCandidates
-      if (auditPlan?.independent) {
-        const panel = await finalistPanel.auditChoices(
-          inBudgetOptimStreamChoices(candidatesForSelection, maximumOutputBytesPerSecond, economics), candidatesForSelection)
+      const panel = auditPlan?.independent ? await finalistPanel.auditChoices(
+          inBudgetOptimStreamChoices(candidatesForSelection, maximumOutputBytesPerSecond, economics), candidatesForSelection) : undefined
+      if (panel) {
         const heldOutChoices = inBudgetOptimStreamChoices(panel.observations.flatMap(row =>
           row.status === 'observed' ? [row.measurement] : []), maximumOutputBytesPerSecond, economics)
         getLoggingService().info('[TVOptimization]', 'Independent profile diagnostics', {
@@ -2993,7 +2993,9 @@ export class TranscodingService {
       }
       if (!searchContext?.calibration) {
         if (!auditPlan?.independent) throw new MeasuredQualityError('Independent finalist validation windows overlap tuning evidence.', 'incompatible')
-        const outcome = await auditRankedFinalists(rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond, options.qualityProfile, economics), validationSignal, async candidate => {
+        const panelOutcome = panel ? selectIndependentPanelFinalist({ selectMeasuredCandidate, MeasuredQualityError },
+          options.qualityProfile, maximumOutputBytesPerSecond, economics, panel) : undefined
+        const outcome = panelOutcome && panelOutcome.status !== 'no-audited-qualifier' ? panelOutcome : await auditRankedFinalists(rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond, options.qualityProfile, economics), validationSignal, async candidate => {
           const result = await finalistPanel.measure(candidate)
           return evaluateFinalistMeasurement({ selectMeasuredCandidate, MeasuredQualityError }, options.qualityProfile!, maximumOutputBytesPerSecond,
             result)

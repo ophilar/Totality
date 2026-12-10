@@ -1,4 +1,4 @@
-import { independentValidationPlan, isAbortFrom, auditRankedFinalists, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentValidationPlan, isAbortFrom, auditRankedFinalists, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -1131,7 +1131,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       row.status === 'observed' ? [row.measurement] : []), maximumOutputBytesPerSecond, economics) : undefined
     if (profileValidation) trace?.('profile-validation', { ...profileValidation, heldOutChoices })
     const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
-    const auditOutcome = ranked.length ? await audit(ranked) : undefined
+    const panelOutcome = profileValidation ? selectIndependentPanelFinalist(policy, qualityProfile, maximumOutputBytesPerSecond, economics, profileValidation) : undefined
+    const auditOutcome = panelOutcome && panelOutcome.status !== 'no-audited-qualifier' ? panelOutcome : ranked.length ? await audit(ranked) : undefined
     const stopping = policy.decideOptimizationStopping({
       catalogueSize: catalogue.length, resolvedCount: resolvedCount,
       searchTimedOut, noProbeFitsRemainingBudget: search.noProbeFits, noPredictedFeasibleCoordinate: search.noSafeProbe, economicStop: search.economicStop,

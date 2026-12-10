@@ -274,3 +274,7 @@ Native VMAF v1 is usable for relative ranking directly on the current title: hig
 ### Final-output verification without calibration
 
 The actual staged output must reproduce or improve all three pooled finalist metrics (mean, P5 and CAMBI) on the exact approved held-out windows. This conservative zero-regression comparison is a deliberate policy choice rather than an absolute quality threshold; real whole-file encoder context can cause a rejection. A separate additional panel is measured and reported, with exact frame alignment and matching native scoring contract, without cross-scene score thresholds. Existing explicit review, stream, decode, savings, source identity and publication checks remain in force. Unsupported or missing finalist evidence fails closed. Native scores do not establish perceptual equivalence on all unseen scenes. Device execution remains to be qualified.
+
+### Shared held-out selection
+
+The common finalist panel now re-ranks its complete feasible observations with the same profile selector as tuning. Tuning order is not treated as held-out evidence. Incomplete panels cannot qualify a relative winner; if every measured finalist definitively fails, the existing alternate-candidate audit may continue. Both app and CLI consume the same helper. The held-out comparison remains restricted to tested finalists, not a global optimum. Metric-contract mismatch fails closed.
