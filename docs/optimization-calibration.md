@@ -1068,3 +1068,10 @@ Strict experimental stopping now requires an actual shortlist coverage receipt, 
 ### Isolated strict-coverage qualification
 
 Use `--compare-search <trace.jsonl> <options.json>` with exactly `{"requireCoverage":true}` to vary only shortlist coverage and preserve the production adaptive numerical refinement and probe-cost-relative tolerance. Explicit fantasy-count/tolerance overrides remain supported for numerical studies. Incomplete overrides are rejected. A strict replay receipt is not production qualification; compare common decision prefixes and collect additional measured outcomes when the trajectories diverge. No production stopping or measurement-version change. External execution remains operator-supervised pending platform-specific descendant termination validation.
+
+
+### External process lifetime boundary
+
+The existing shared media runner now supports opt-in isolated Unix process groups for ordinary descendant-spawning launchers. Cancellation targets the group, allows the launcher to reap children, escalates to SIGKILL within the existing termination interval, and requires leader close plus group absence before returning. Unconfirmed termination is fatal. This is not containment of descendants that deliberately escape their group. Windows rejects this mode before spawn pending a tested Job Object implementation; native FFmpeg direct-child behavior is unchanged. Regression coverage uses real Node parent/child processes and checks both PIDs. External execution adapters still require the verified platform boundary; no unattended Windows launch or production change.
+
+Exact-source local verification: Git blob `7ce18e5f5e6396ccb647cb56aaf765972cfeb8f6` matched the copied runner; Node 22.16.0 on Linux passed real direct-child output, launcher/descendant cancellation, group and descendant ESRCH checks, and a subsequent successful group execution. Full repository CI and Windows containment remain separate gates. The concurrent artifact workflow YAML repair was preserved.

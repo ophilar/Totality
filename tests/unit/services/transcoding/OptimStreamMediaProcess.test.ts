@@ -82,3 +82,45 @@ it('only treats evidenced media corruption as a decode rejection', () => {
   expect(isMediaDecodeFailure(new MediaProcessExitError(null, 'SIGKILL', '', 'Invalid data found'))).toBe(false)
   expect(isMediaDecodeFailure(new OptimStreamTerminationError('invalid frame'))).toBe(false)
 })
+
+
+it.skipIf(process.platform === 'win32')('supervises a real launcher and descendant in one Unix process group', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'os-group-stop-'))
+  const ready = path.join(directory, 'ready')
+  const request = new AbortController()
+  const deadline = AbortSignal.timeout(3000)
+  const signal = AbortSignal.any([request.signal, deadline])
+  const script = 'const { spawn } = require("node:child_process"); const fs = require("node:fs"); ' +
+    'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]); ' +
+    'process.on("SIGTERM", () => {}); child.on("exit", () => process.exit(0)); ' +
+    'fs.writeFileSync(process.argv[1] + ".tmp", JSON.stringify([process.pid, child.pid])); fs.renameSync(process.argv[1] + ".tmp", process.argv[1]);'
+  const result = runOptimStreamMediaProcess(process.execPath, ['-e', script, ready], signal, undefined,
+    { processGroup: true }).catch((error: unknown) => error)
+  try {
+    let pids: number[]
+    for (;;) {
+      deadline.throwIfAborted()
+      try { pids = JSON.parse(await readFile(ready, 'utf8')); break }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        await delay(10, undefined, { signal: deadline })
+      }
+    }
+    const reason = new DOMException('external benchmark cancelled', 'AbortError')
+    request.abort(reason)
+    expect(await result).toBe(reason)
+    expect(() => process.kill(-pids[0], 0)).toThrow()
+    expect(() => process.kill(pids[1], 0)).toThrow()
+    await expect(runOptimStreamMediaProcess(process.execPath, ['-e', 'console.log("ready")'], undefined, undefined,
+      { processGroup: true })).resolves.toEqual({ stdout: 'ready\n', stderr: '' })
+  } finally {
+    request.abort()
+    await result
+    await rm(directory, { recursive: true })
+  }
+})
+
+it.skipIf(process.platform !== 'win32')('rejects Unix process-group execution on Windows before spawning', () => {
+  expect(() => runOptimStreamMediaProcess(process.execPath, ['-e', 'process.exit(99)'], undefined, undefined,
+    { processGroup: true })).toThrow('Windows Job Object qualification is pending')
+})
