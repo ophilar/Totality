@@ -1,4 +1,4 @@
-import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
+import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -393,6 +393,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // plus its cheapest measurement. Keep diverse sequences without a
   // quadratic expansion of the hundreds-of-thousands coordinate catalogue.
   const strictCoverage = economic?.lookaheadRefinement?.requireCoverage === true
+  const strictPayoffBound = strictCoverage ? preparePositiveParetoPayoffBound(boxes, 4) : undefined
   const binLimit = strictCoverage ? 3 : 2
   const laneBounds = new Map<string, { count: number; minCost: number; maxGain: number; sumPositiveGain: number; maxAdjustedNet: number }>()
   const lookaheadBins = new Map<string, LookaheadCandidate[]>()
@@ -497,7 +498,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           bound.count++
           bound.minCost = Math.min(bound.minCost, probeCost)
           bound.maxGain = Math.min(utilityUpper, Math.max(bound.maxGain, gain))
-          const perfectInformation = positiveGainUpperBound(utilityUpper, Math.min(utilityUpper, gain), probeCost)
+          const chord = positiveGainUpperBound(utilityUpper, Math.min(utilityUpper, gain), probeCost)
+          const perfectInformation = strictPayoffBound && utilityScale > 0
+            ? Math.min(chord, strictPayoffBound(axes, probeCost / utilityScale) * utilityScale) : chord
           bound.sumPositiveGain += perfectInformation
           bound.maxAdjustedNet = Math.max(bound.maxAdjustedNet, net - perfectInformation)
           laneBounds.set(key, bound)
