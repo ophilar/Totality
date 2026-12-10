@@ -119,7 +119,7 @@ describe('objective-driven OptimStream proposals', () => {
     const assessment = vi.fn(), stop = vi.fn()
     const run = (bytesPerComputeSecond: number, lookaheadRefinement?: {
       initialFantasyCount: number; maxFantasyCount: number; absoluteTolerance: number
-    }) => solveOptimStreamProbe([a,b,c], [b,c], [a], seen, 100, undefined, false, undefined, [],
+    } | { requireCoverage: true }) => solveOptimStreamProbe([a,b,c], [b,c], [a], seen, 100, undefined, false, undefined, [],
         { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond, lookaheadRefinement },
           onEconomicAssessment: assessment, onEconomicStop: stop })
     // Locate a negative-value, still-shortlisted fixture. Costs above the
@@ -140,6 +140,11 @@ describe('objective-driven OptimStream proposals', () => {
     expect(automatic.fantasies).toBeGreaterThanOrEqual(64)
     expect(automatic.fantasies).toBeLessThanOrEqual(256)
     expect(assessment.mock.calls.at(-1)![0].shortlistCoverage).toMatchObject({ status: 'enumerated', omitted: 0, strictReplay: false })
+    stop.mockClear()
+    expect(run(valuation!, { requireCoverage: true })).toBeUndefined()
+    expect(stop).toHaveBeenCalled()
+    expect(assessment.mock.calls.at(-1)![0].shortlistCoverage).toMatchObject({ status: 'enumerated', omitted: 0, strictReplay: true })
+    expect(assessment.mock.calls.at(-1)![0].lookahead.refinement).toMatchObject({ status: 'stop-supported', basis: 'probe-cost-relative' })
     stop.mockClear()
     expect(run(valuation!, { initialFantasyCount: 4, maxFantasyCount: 16, absoluteTolerance: 1 })?.point).toBeDefined()
     const receipt = assessment.mock.calls.at(-1)![0]
