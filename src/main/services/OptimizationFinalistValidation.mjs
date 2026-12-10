@@ -131,7 +131,17 @@ export function createIndependentFinalistPanel(signal, measureOne) {
     return { status: observations.length === choices.length && observations.every(row => row.status !== 'insufficient')
       ? 'panel-observed' : 'panel-incomplete', observations }
   }
-  return { measure, auditChoices }
+  // An incomplete comparison is authoritative: only a completed panel with no
+  // qualifier permits a ranked audit. Reuse the same coordinate measurements.
+  const qualify = async (policy, profile, cap, economics, diagnostics, ranked) => {
+    const outcome = diagnostics ? selectIndependentPanelFinalist(policy, profile, cap, economics, diagnostics) : undefined
+    if (outcome && outcome.status !== 'no-audited-qualifier') return outcome
+    const candidates = ranked()
+    if (candidates === undefined) return undefined
+    return auditRankedFinalists(candidates, signal, async candidate =>
+      evaluateFinalistMeasurement(policy, profile, cap, await measure(candidate)))
+  }
+  return { measure, auditChoices, qualify }
 }
 
 

@@ -1,4 +1,4 @@
-import { independentValidationPlan, isAbortFrom, auditRankedFinalists, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -1117,8 +1117,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (result) traceScores('audit', candidate, result)
         return result
     }) : undefined
-    const audit = requiresIndependentValidation && finalistPanel ? async ranked => auditRankedFinalists(ranked, signal, async candidate =>
-      evaluateFinalistMeasurement(policy, qualityProfile, maximumOutputBytesPerSecond, await finalistPanel.measure(candidate))) : undefined
+    const audit = requiresIndependentValidation && Boolean(finalistPanel)
     const probeAdmission = policy.createOptimStreamControlVerification(smokeControl, measured, nativeBitDepth, ({ point, ...outcome }) => {
       const row = { ...point, ...outcome }
       controlPreflight.push(row)
@@ -1204,8 +1203,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       row.status === 'observed' ? [row.measurement] : []), maximumOutputBytesPerSecond, economics) : undefined
     if (profileValidation) trace?.('profile-validation', { ...profileValidation, heldOutChoices })
     const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
-    const panelOutcome = profileValidation ? selectIndependentPanelFinalist(policy, qualityProfile, maximumOutputBytesPerSecond, economics, profileValidation) : undefined
-    const auditOutcome = panelOutcome && panelOutcome.status !== 'no-audited-qualifier' ? panelOutcome : ranked.length ? await audit(ranked) : undefined
+    const auditOutcome = await finalistPanel?.qualify(policy, qualityProfile, maximumOutputBytesPerSecond, economics,
+      profileValidation, () => ranked.length ? ranked : undefined)
     const stopping = search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
     const partialSearch = !policy.isOptimizationSearchComplete(stopping)
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
