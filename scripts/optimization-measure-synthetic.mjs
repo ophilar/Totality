@@ -2,7 +2,7 @@ import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, F
 import { link, lstat, mkdtemp, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
-import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function optimStreamReportBinding(report, trace) {
   const complete = record => /^[a-f0-9]{64}$/.test(record?.sourceIdentity?.sha256 ?? '') &&
@@ -1162,11 +1162,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             throw new Error('The input changed before OptimStream could store measurements')
           }
           if (measurementKey) for (const candidate of result.candidates) {
-            if (candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length) continue
             try {
-              await modules.observationStore.upsert(measurementKey, { candidate: observableCandidate(candidate), probeWallMs, timingMode,
-                commandFingerprint: optimStreamCommandFingerprint(commandFor(candidate)), warmSource })
-              measurementCache.saved++
+              if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { probeWallMs, timingMode, warmSource },
+                () => commandFor(candidate))) measurementCache.saved++
             } catch (error) {
               throw new Error('Could not persist OptimStream observations: ' + error.message, { cause: error })
             }

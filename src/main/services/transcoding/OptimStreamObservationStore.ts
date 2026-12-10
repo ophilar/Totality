@@ -8,6 +8,7 @@ import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
+import { optimStreamCommandFingerprint } from './OptimStreamSourceIdentity.mjs'
 import { canonicalTotalityDataDirectory } from './EncoderCapabilitySnapshotStore'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
@@ -405,6 +406,18 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   const upsert = (identity: string, observation: OptimStreamObservation) => upsertMany(identity, [observation])
 
+  /** Persist only complete current measured evidence, without run-local sample paths.
+   * Callers still verify source identity and own timing, scheduling and playback policy. */
+  const upsertMeasured = async (identity: string, measured: MeasuredCandidate,
+    evidence: Omit<OptimStreamObservation, 'candidate' | 'commandFingerprint'>,
+    command: () => readonly string[]): Promise<boolean> => {
+    if (measured.incompleteMeasurement !== false || measured.qualityRejectedReason ||
+        measured.playbackBlockers?.length || !measured.metricBasis) return false
+    const { samplePaths: _samplePaths, ...candidate } = measured
+    await upsert(identity, { ...evidence, candidate, commandFingerprint: optimStreamCommandFingerprint(command()) })
+    return true
+  }
+
   /** Same-source parameters survive metric/version invalidation. Old scores
    * only rank suggestions; they never become current measurements. */
   const readSameSourceWarmStarts = async (sourceSha256: string, maximumVideoRate: number): Promise<Array<{ candidateKey: string; probeWallMs: number; sameSource: true }>> => {
@@ -534,5 +547,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
     'SELECT count(*) AS count FROM archived_observations').get()!.count)
 
-  return { read, upsert, upsertMany, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, archivedObservationCount }
+  return { read, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, archivedObservationCount }
 }
