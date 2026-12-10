@@ -118,3 +118,13 @@ export function applyTargetTranscodePlan(args: string[], options: Pick<Transcode
   }
   if (plan.container === 'mp4') args.splice(args.length - 1, 0, '-movflags', '+faststart')
 }
+
+/** Finish a video encode command after encoder-specific options and stream mapping. */
+export function finalizeVideoTranscodeArgs(args: string[], output: string, options: TranscodeOptions): string[] {
+  if (!options.targetConversion && output.toLowerCase().endsWith('.mp4')) {
+    args.push('-movflags', '+faststart')
+  }
+  args.push(output)
+  applyTargetTranscodePlan(args, options)
+  return args
+}

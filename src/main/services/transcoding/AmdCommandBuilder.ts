@@ -2,7 +2,7 @@ import type { ITranscodeCommandBuilder, TranscodeOptions } from './types'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { buildHdrMetadataArgs } from './HdrTranscodingPolicy'
 import { appendStreamMappingArgs } from './StreamSelectionPlan'
-import { applyTargetTranscodePlan } from './TargetTranscodePlan'
+import { finalizeVideoTranscodeArgs } from './TargetTranscodePlan'
 import { APP_CONFIG } from '@main/config'
 
 export class AmdCommandBuilder implements ITranscodeCommandBuilder {
@@ -23,9 +23,6 @@ export class AmdCommandBuilder implements ITranscodeCommandBuilder {
 
     appendStreamMappingArgs(args, analysis, options)
     args.push(...buildHdrMetadataArgs(analysis, options))
-    if (!options.targetConversion && output.toLowerCase().endsWith('.mp4')) args.push('-movflags', '+faststart')
-    args.push(output)
-    applyTargetTranscodePlan(args, options)
-    return args
+    return finalizeVideoTranscodeArgs(args, output, options)
   }
 }
