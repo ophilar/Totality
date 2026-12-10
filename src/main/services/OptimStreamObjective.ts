@@ -42,7 +42,7 @@ export type OptimStreamEconomicSearch = {
   observedResiduals?: OptimStreamForecastResiduals
   observedForecasts?: number
   /** Optional explicit replay override for numerical resolution and normalized utility tolerance. */
-  lookaheadRefinement?: Omit<ParetoRefinementOptions, 'observationMode'> & { requireCoverage?: boolean }
+  lookaheadRefinement?: (Omit<ParetoRefinementOptions, 'observationMode'> & { requireCoverage?: boolean }) | { requireCoverage: true }
 }
 export type OptimStreamEconomicAssessment = {
   status: 'insufficient-evidence' | 'unknown-valuation' | 'quality-improvement-possible' |
@@ -695,7 +695,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         Number.isFinite(automaticTolerance) && automaticTolerance > 0
         ? { initialFantasyCount: fantasyCount, maxFantasyCount: 256, absoluteTolerance: automaticTolerance }
         : undefined
-      const refinementOptions = economic.lookaheadRefinement ?? automatic
+      const explicitRefinement = economic.lookaheadRefinement && 'initialFantasyCount' in economic.lookaheadRefinement
+        ? economic.lookaheadRefinement : undefined
+      const refinementOptions = explicitRefinement ?? automatic
       const refinement = refinementOptions
         ? yield* twoStepParetoRefinementSteps(evidence, actions, covariance, {
           ...refinementOptions, observationMode: 'first-survival-censored',
@@ -724,7 +726,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         ...(refinement ? { refinement: { status: refinement.status, history: refinement.history,
           rankingStable: refinement.rankingStable, optimalityCertified: refinement.optimalityCertified,
           absoluteTolerance: refinementOptions!.absoluteTolerance,
-          basis: economic.lookaheadRefinement ? 'explicit-replay' : 'probe-cost-relative' } } : {}) }
+          basis: explicitRefinement ? 'explicit-replay' : 'probe-cost-relative' } } : {}) }
     }
     const complete = calibrationEligible && evidence.length > 0 && !unknownCost &&
       economicForecastCount === forecastPoints.length && globalBest !== undefined

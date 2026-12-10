@@ -243,7 +243,8 @@ export async function replayEconomicStopping(policy, report, events) {
 export async function replaySeededSearch(policy, engineModule, events, lookaheadRefinement) {
   if (lookaheadRefinement !== undefined) {
     const keys = ['initialFantasyCount', 'maxFantasyCount', 'absoluteTolerance']
-    if (!lookaheadRefinement || typeof lookaheadRefinement !== 'object' ||
+    const coverageOnly = lookaheadRefinement?.requireCoverage === true && Object.keys(lookaheadRefinement).length === 1
+    if (!coverageOnly && (!lookaheadRefinement || typeof lookaheadRefinement !== 'object' ||
         Object.keys(lookaheadRefinement).some(key => !keys.includes(key) && key !== 'requireCoverage') ||
         (Object.hasOwn(lookaheadRefinement, 'requireCoverage') && typeof lookaheadRefinement.requireCoverage !== 'boolean') ||
         keys.some(key => !Object.hasOwn(lookaheadRefinement, key)) ||
@@ -252,7 +253,7 @@ export async function replaySeededSearch(policy, engineModule, events, lookahead
         !Number.isSafeInteger(lookaheadRefinement.maxFantasyCount) ||
         lookaheadRefinement.maxFantasyCount < 4 * lookaheadRefinement.initialFantasyCount ||
         !Number.isInteger(Math.log2(lookaheadRefinement.maxFantasyCount / lookaheadRefinement.initialFantasyCount)) ||
-        !Number.isFinite(lookaheadRefinement.absoluteTolerance) || lookaheadRefinement.absoluteTolerance <= 0)
+        !Number.isFinite(lookaheadRefinement.absoluteTolerance) || lookaheadRefinement.absoluteTolerance <= 0))
       throw new Error('Invalid explicit lookahead refinement options')
   }
   const starts = events.filter(row => row.event === 'search-start')
