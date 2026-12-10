@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
+import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
 import { buildAliases } from '../buildAliases.mts'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -402,7 +403,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -414,6 +415,10 @@ async function main() {
   else if (args.length === 1 && args[0] === '--measure-synthetic') result = await withPolicy((policy, measurement) => measureSyntheticCatalogue(policy, measurement), true)
   else if (args.length === 1 && args[0] === '--measure-mixed') result = await withPolicy((policy, measurement) => measureSyntheticCatalogue(policy, measurement, 'mixed'), true)
   else if (args.length === 1 && args[0] === '--benchmark-prefix') result = await withPolicy((policy, measurement) => benchmarkPrefixScoring(policy, measurement), true)
+  else if (args.length === 2 && args[0] === '--compare-external-outputs') {
+    const manifest = await readEvidence(args[1])
+    result = await withPolicy((_, measurement, _encoderPolicy, modules) => compareExternalOutputs(measurement, modules, manifest), true, { software: true })
+  }
   else if (args[0] === '--assess-output' && (args.length === 3 || args.length === 4 && ['preserve', 'remove'].includes(args[3]))) {
     result = await withPolicy((_, measurement, _encoderPolicy, modules) =>
       calibrateLocalVmaf(measurement, modules, args[1], args[2], 0, false, false, args[3] ?? 'preserve'), true, { software: true })
