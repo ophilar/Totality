@@ -894,7 +894,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
       const device = snapshot.gpus.find(gpu => gpu.id === options.gpuId)
-      return measurement.verifyOptimStreamEncoderFrameProduction(runner, modules.ffmpeg,
+      return service.verifyEncoderFrameProduction(point,
         modules.command.TranscodeCommandFactory.buildCommandTemplate(device?.vendor, options, { ...analysis, audioTracks: [], subtitleTracks: [] }, '.mkv'),
         sourcePath, controlWindow, requestSignal)
     }
