@@ -68,6 +68,31 @@ describe('desktop completed measurement cache', () => {
     expect(cached.complete).toBe(false)
   })
 
+  it('rejects noncomparable tuning or held-out metrics at the cached qualification boundary', () => {
+    const row = cached.candidates[0]
+    const paths = row.samplePaths!
+    const plan = { independent: true, overlaps: [], positions: [.25], windows: [{ startSeconds: 4, durationSeconds: 1 }] }
+    const selected = { ...row, finalistValidation: { plan, measurement: { ...row, samplePaths: undefined } } }
+    expect(hasQualifiedCachedCandidate(cached, 0, selected, paths)).toBe(true)
+    cached.complete = false
+    expect(hasQualifiedCachedCandidate(cached, 0, selected, paths)).toBe(true)
+    for (const invalid of [
+      { vmafMean: 101 }, { vmafP5: -1 }, { cambiMean: NaN },
+      { outputBytes: 0 }, { sampledDurationSeconds: Infinity },
+      { qualityRejectedReason: 'failed audit' }, { playbackBlockers: ['decode failed'] },
+    ]) {
+      expect(hasQualifiedCachedCandidate(cached, 0, {
+        ...selected, finalistValidation: { plan, measurement: { ...selected.finalistValidation.measurement, ...invalid } },
+      }, paths)).toBe(false)
+      cached.candidates[0] = { ...row, ...invalid }
+      expect(hasQualifiedCachedCandidate(cached, 0, selected, paths)).toBe(false)
+      cached.complete = true
+      expect(hasQualifiedCachedCandidate(cached, 0, selected, paths)).toBe(false)
+      cached.complete = false
+      cached.candidates[0] = row
+    }
+  })
+
   it('preserves explicitly incomplete candidate evidence without inventing coverage', async () => {
     const row = cached.candidates[0]
     row.incompleteMeasurement = true
