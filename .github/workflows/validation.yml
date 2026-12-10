@@ -70,9 +70,10 @@ jobs:
       - name: Upload qualified installers
         uses: actions/upload-artifact@v4
         with:
+\          include-hidden-files: false
           name: totality-0.9.0-${{ matrix.os }}-${{ github.sha }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
           path: |
             release/*.exe
             release/*.exe.blockmap
