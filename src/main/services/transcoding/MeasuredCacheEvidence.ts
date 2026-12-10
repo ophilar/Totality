@@ -1,6 +1,6 @@
 import path from 'node:path'
-import { measuredSampleStem } from '../MeasuredOptimizationService'
-import { candidateEncodingKey, type CachedMeasurement, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import { measuredSampleStem, type MeasurementSourcePreparation } from '../MeasuredOptimizationService'
+import { candidateEncodingKey, matchesCurrentMeasurementCacheScope, type CachedMeasurement, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
 import { resolveOptimizationMetricBasis, sameOptimizationMetricContract } from '../OptimizationMetricBasis'
 
 const sameBasis = (left: unknown, right: Parameters<typeof sameOptimizationMetricContract>[0]) =>
@@ -12,9 +12,44 @@ const matchesSampleFilename = (file: string, candidate: CandidateEncodingParamet
   path.basename(file, path.extname(file)) === measuredSampleStem(candidate, index)
 
 /** Semantic receipt check for the current desktop automatic model only.
- * Paths and current file contents are checked separately by the cache reader.
+ * Includes record shape, scope, path containment and metric semantics. The reader separately verifies current file contents.
  */
-export function assertCurrentMeasurementCacheEvidence(cached: CachedMeasurement, plannedWindows: number): void {
+export function assertCurrentMeasurementCacheEvidence(
+  cached: CachedMeasurement, plannedWindows: number, sampleDirectory: string, cacheKey: string, sourceSha256: string,
+): void {
+  const hasValidTimingEvidence = (evidence: MeasurementSourcePreparation['samples'][number]['source']) =>
+    Number.isInteger(evidence.frames) && evidence.frames > 0 && Array.isArray(evidence.timestamps) && evidence.timestamps.length === evidence.frames &&
+    evidence.timestamps.every((timestamp, index) => Number.isFinite(timestamp) && (index === 0 || timestamp > evidence.timestamps[index - 1])) && Number.isFinite(evidence.timestampPrecisionSeconds) && evidence.timestampPrecisionSeconds > 0 &&
+    Number.isFinite(evidence.durationSeconds) && evidence.durationSeconds > 0 &&
+    ['width', 'height'].every(key => evidence[key as 'width' | 'height'] === undefined || Number.isFinite(evidence[key as 'width' | 'height'])) &&
+    ['pixelFormat', 'colorRange', 'colorSpace', 'colorTransfer', 'colorPrimaries'].every(key => evidence[key as 'pixelFormat' | 'colorRange' | 'colorSpace' | 'colorTransfer' | 'colorPrimaries'] === undefined || typeof evidence[key as 'pixelFormat' | 'colorRange' | 'colorSpace' | 'colorTransfer' | 'colorPrimaries'] === 'string')
+  const isWithinSampleDirectory = (samplePath: string) => {
+    const relative = path.relative(path.resolve(sampleDirectory), path.resolve(samplePath))
+    return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+  }
+  const validSourcePreparation = cached.sourcePreparation === undefined ||
+    Array.isArray(cached.sourcePreparation.samples) && cached.sourcePreparation.samples.length === plannedWindows && cached.sourcePreparation.samples.every(sample =>
+      hasValidTimingEvidence(sample.source) && hasValidTimingEvidence(sample.reference))
+  const valid = matchesCurrentMeasurementCacheScope(cached, cacheKey, sourceSha256) &&
+    Array.isArray(cached.sampleHashes) && Array.isArray(cached.partialSamples) && Array.isArray(cached.partialSampleHashes) &&
+    validSourcePreparation &&
+    cached.candidates.every(candidate => Number.isFinite(candidate.outputBytes) && candidate.outputBytes > 0 &&
+      Number.isFinite(candidate.sampledDurationSeconds) && candidate.sampledDurationSeconds > 0 &&
+      Number.isFinite(candidate.encodingDurationMs) && candidate.encodingDurationMs! >= 0 &&
+      Array.isArray(candidate.samplePaths)) &&
+    cached.partialSamples.every(sample => typeof sample.encoder === 'string' && typeof sample.preset === 'string' && Number.isFinite(sample.quality) && Number.isInteger(sample.sampleIndex) && sample.sampleIndex >= 0 &&
+      (sample.screeningOnly === undefined || typeof sample.screeningOnly === 'boolean') &&
+      Number.isFinite(sample.outputBytes) && sample.outputBytes > 0 && Number.isFinite(sample.sampledDurationSeconds) && sample.sampledDurationSeconds > 0 &&
+      Number.isFinite(sample.encodingDurationMs) && sample.encodingDurationMs >= 0 && Array.isArray(sample.vmafScores) && Array.isArray(sample.cambiScores) &&
+      typeof sample.samplePath === 'string') &&
+    (cached.candidates.length > 0 || cached.partialSamples.length > 0 || (cached.sourcePreparation?.samples.length ?? 0) > 0) && cached.candidates.every((candidate, candidateIndex) => {
+      const paths = candidate.samplePaths ?? []
+      return cached.sampleHashes[candidateIndex]?.length === paths.length && paths.every(isWithinSampleDirectory)
+    }) && cached.sampleHashes.length === cached.candidates.length &&
+    cached.partialSamples.length === cached.partialSampleHashes.length && cached.partialSamples.every(sample => {
+      return isWithinSampleDirectory(sample.samplePath)
+    })
+  if (!valid) throw new Error('Cached measurement record does not match its source or cache directory')
   const preparation = cached.sourcePreparation
   const basis = preparation?.metricBasis
   if (!preparation || !basis || preparation.samples.length !== plannedWindows) {
