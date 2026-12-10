@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode } from './optimization-replay.mjs'
+import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode } from './optimization-replay.mjs'
 
 const fixtureResult = await replayOptimizationFixture()
 
@@ -185,6 +185,30 @@ test('all six solvers share one finite oracle and recorded probe-wall budget', a
     assert.ok(run.trace.every(row => catalogue.some(point => candidateEncodingKey(point) === row.candidateKey)))
     if (run.best) assert.ok(run.best.outputBytes / run.best.sampledDurationSeconds <= 100)
   }
+})
+
+test('capture replay binds source, exact recorded observations and a sparse fixed catalogue', async () => {
+  const catalogue = [20, 21, 22].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
+  const row = { ...catalogue[1], outputBytes: 90, sampledDurationSeconds: 1, encodingDurationMs: 5,
+    probeWallMs: 10, vmafMean: 97, vmafP5: 96, cambiMean: 1 }
+  // Synthetic protocol fixture: this tests binding, not media measurement.
+  const binding = { sourceIdentity: { sha256: 'a'.repeat(64), bytes: '12345' }, measurementScope: 'b'.repeat(64) }
+  const report = { ...binding, evidenceKind: 'local-file-sample', runtimeMeasured: true,
+    executionMode: 'isolated-search', benchmarkCaptureMetric: 'v1', benchmarkCapture: catalogue,
+    measurements: [row], qualityProfile: 'balanced', maximumOutputBytesPerSecond: 100 }
+  const events = [{ ...binding, event: 'search-start' },
+    { event: 'probe-result', phase: 'tuning', point: catalogue[1], scores: [row], probeWallMs: 10 }]
+  const budget = { probeLimit: 3, encodeBudgetMs: 30, costBasis: 'probe-wall', solverKinds: ['lexicographic'] }
+  const result = await replayOptimStreamCapture(report, events, budget)
+  assert.equal(result.sourceBinding, 'exact')
+  assert.equal(result.oracleScope, 'recorded-points-only')
+  assert.equal(result.recordedCount, 1)
+  assert.equal(result.strategies.lexicographic.stop, 'missing-measurement')
+  assert.equal(result.replayComplete, false)
+  await assert.rejects(replayOptimStreamCapture({ ...report, measurementScope: 'c'.repeat(64) }, events, budget), /source-bound/)
+  await assert.rejects(replayOptimStreamCapture({ ...report, measurements: [{ ...row, outputBytes: 91 }] }, events, budget), /disagree/)
+  await assert.rejects(replayOptimStreamCapture(report, [...events, events[1]], budget), /Duplicate or mismatched/)
+  await assert.rejects(replayOptimStreamCapture({ ...report, executionMode: 'throughput-capture' }, events, budget), /isolated v1/)
 })
 
 test('OS benchmark replays the production first probe and keeps current-model results observational', async () => {

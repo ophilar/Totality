@@ -4,7 +4,8 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { z } from 'zod'
-import { calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
+import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { buildAliases } from '../buildAliases.mts'
 
@@ -241,22 +242,25 @@ export function replayOptimizationFixture() {
   return withPolicy((policy, _, encoderPolicy) => replayWithPolicy(policy, encoderPolicy, hardwareFixture(policy)))
 }
 
-export function replayOptimStreamBenchmark(input) {
-  const qualityProfile = z.enum(['balanced', 'transparent', 'maximum_savings'])
-  const point = candidate.pick({ encoder: true, gpuId: true, preset: true, quality: true }).extend({ quality: z.number() })
-  const coordinate = point.extend({ measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(),
+const replayQualityProfile = z.enum(['balanced', 'transparent', 'maximum_savings'])
+const replayPoint = candidate.pick({ encoder: true, gpuId: true, preset: true, quality: true }).extend({ quality: z.number() })
+const replayCoordinate = replayPoint.extend({ measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(),
     measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(), measuredEncoderControl: z.string().optional() })
-  const row = coordinate.extend({
+const replayRow = replayCoordinate.extend({
     outputBytes: z.number().positive(), sampledDurationSeconds: z.number().positive(), encodingDurationMs: z.number().nonnegative().optional(),
     vmafMean: z.number(), vmafP5: z.number(), cambiMean: z.number().nonnegative(),
     incompleteMeasurement: z.boolean().optional(), qualityRejectedReason: z.string().optional(),
     playbackBlockers: z.array(z.string()).optional(), probeWallMs: z.number().nonnegative().optional(),
     metricBasis: z.unknown().optional(), sampleResponseFingerprint: z.string().optional(),
   })
-  const data = z.strictObject({ catalogue: z.array(coordinate).min(1).max(2048),
-    measurements: z.array(row).max(2048), qualityProfile, maximumOutputBytesPerSecond: z.number().positive(),
-    probeLimit: z.number().int().min(1).max(2048), encodeBudgetMs: z.number().positive(),
-    costBasis: z.enum(['encode', 'probe-wall']).optional(), solverKinds: z.array(z.string()).min(1).optional() }).parse(input)
+const replayBudget = z.strictObject({ probeLimit: z.number().int().min(1).max(2048), encodeBudgetMs: z.number().positive(),
+  costBasis: z.enum(['encode', 'probe-wall']), solverKinds: z.array(z.string()).min(1).optional() })
+const replayManifest = z.strictObject({ catalogue: z.array(replayCoordinate).min(1).max(2048),
+    measurements: z.array(replayRow).max(2048), qualityProfile: replayQualityProfile, maximumOutputBytesPerSecond: z.number().positive(),
+    ...replayBudget.shape, costBasis: replayBudget.shape.costBasis.optional() })
+
+export function replayOptimStreamBenchmark(input) {
+  const data = replayManifest.parse(input)
   return withPolicy((policy, _, encoders, _modules, solver) => {
     const bases = data.measurements.map(row => row.metricBasis)
     if (bases.some(basis => basis !== undefined && !policy.isOptimizationMetricBasis(basis)) ||
@@ -272,6 +276,50 @@ export function replayOptimStreamBenchmark(input) {
     }
     return compareOptimStreamReplay(policy, { ...data, solverModule: solver })
   })
+}
+
+/** Replay a source-bound fixed capture, not the result of an adaptive search.
+ * Missing coordinates remain in the oracle catalogue and are never imputed. */
+export async function replayOptimStreamCapture(report, events, options) {
+  const budget = replayBudget.parse(options)
+  const starts = events.filter(event => event.event === 'search-start')
+  if (starts.length !== 1 || optimStreamReportBinding(report, starts[0]) !== 'exact')
+    throw new Error('Capture replay requires one source-bound search-start event')
+  if (report.evidenceKind !== 'local-file-sample' || report.runtimeMeasured !== true ||
+      report.executionMode !== 'isolated-search' || report.benchmarkCaptureMetric !== 'v1' ||
+      !Array.isArray(report.benchmarkCapture) || !report.benchmarkCapture.length ||
+      !Array.isArray(report.measurements) || !report.measurements.length)
+    throw new Error('Capture replay requires isolated v1 fixed-catalogue measurement evidence')
+  const catalogue = report.benchmarkCapture.map(point => replayCoordinate.strip().parse(point))
+  const keys = new Set(catalogue.map(candidateEncodingKey))
+  const observed = new Map()
+  for (const event of events.filter(event => event.event === 'probe-result' && event.phase === 'tuning')) {
+    if (!Array.isArray(event.scores) || event.scores.length > 1) throw new Error('Expected isolated single-coordinate probe evidence')
+    if (!event.scores.length) continue
+    const raw = event.scores[0]
+    if (raw.grainDiagnostics?.length) throw new Error('Capture replay does not yet support structural grain-ranking evidence')
+    const row = replayRow.strip().parse({ ...raw, probeWallMs: event.probeWallMs })
+    const key = candidateEncodingKey(row)
+    if (key !== candidateEncodingKey(event.point) || !keys.has(key) || observed.has(key))
+      throw new Error('Duplicate or mismatched capture trace coordinate')
+    observed.set(key, row)
+  }
+  const measurements = report.measurements.map(raw => {
+    if (raw.grainDiagnostics?.length) throw new Error('Capture replay does not yet support structural grain-ranking evidence')
+    const row = replayRow.strip().parse(raw)
+    const traceRow = observed.get(candidateEncodingKey(row))
+    if (!traceRow || JSON.stringify(row) !== JSON.stringify(traceRow))
+      throw new Error('Capture report measurements disagree with trace')
+    return row
+  })
+  if (observed.size !== measurements.length) throw new Error('Capture trace contains unreported measurements')
+  const result = await replayOptimStreamBenchmark({ ...budget, catalogue, measurements,
+    qualityProfile: report.qualityProfile, maximumOutputBytesPerSecond: report.maximumOutputBytesPerSecond })
+  return { ...result, evidenceKind: 'recorded-fixed-capture-replay', sourceBinding: 'exact',
+    sourceIdentity: report.sourceIdentity, measurementScope: report.measurementScope,
+    measurementVersion: report.measurementVersion, recordedSearchVersion: report.searchVersion,
+    replayComplete: Object.values(result.strategies).every(run => !['missing-measurement', 'missing-probe-wall-time',
+      'missing-encode-time', 'out-of-catalogue-or-repeat'].includes(run.stop)) }
 }
 
 export function replayOptimStreamSeed(events, lookaheadRefinement) {
@@ -321,7 +369,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output>] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -444,6 +492,10 @@ async function main() {
     const report = JSON.parse(await readFile(args[1], 'utf8'))
     const events = (await readFile(args[2], 'utf8')).split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
     result = await replayOptimStreamStopping(report, events)
+  }
+  else if (args.length === 4 && args[0] === '--replay-capture') {
+    const events = (await readFile(args[2], 'utf8')).split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+    result = await replayOptimStreamCapture(await readEvidence(args[1]), events, await readEvidence(args[3]))
   }
   else if (args.length === 2 && args[0] === '--benchmark-os-replay') result = await replayOptimStreamBenchmark(await readEvidence(args[1]))
   else if (args.length === 2 && args[0] === '--evidence') result = await replayOptimizationEvidence(await readEvidence(args[1]))
