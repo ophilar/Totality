@@ -576,11 +576,22 @@ describe('selectMeasuredCandidate', () => {
     const raw = candidate({ metricBasis: basis, quality: 20, vmafP5: 97, grainDiagnostics: [window(92, 2)] })
     const filtered = candidate({ metricBasis: basis, quality: 22, vmafP5: 94, grainDiagnostics: [window(96, 2)] })
     const ambiguous = { ...filtered, grainDiagnostics: [window(96, 0)] }
-    expect(optimStreamGrainRankingBasis([raw, filtered]).mode).toBe('symmetric-filtered')
+    expect(optimStreamGrainRankingBasis([raw, filtered])).toMatchObject({ mode: 'symmetric-filtered', grainSimilarityEvaluated: false })
     expect(selectMeasuredCandidate('balanced', [raw, filtered])).toBe(filtered)
-    expect(optimStreamGrainRankingBasis([raw, ambiguous]).mode).toBe('primary-reference')
+    expect(optimStreamGrainRankingBasis([raw, ambiguous])).toMatchObject({ mode: 'primary-reference', grainSimilarityEvaluated: false })
     expect(selectMeasuredCandidate('balanced', [raw, ambiguous])).toBe(raw)
     expect(selectMeasuredCandidate('balanced', [raw, { ...filtered, qualityRejectedReason: 'Raw reference rejected' }])).toBe(raw)
+
+    // The economically excluded row still belongs to the comparison cohort.
+    // Its ambiguous grain evidence must not switch only the Pareto filter to structural scoring.
+    const bestRaw = { ...raw, outputBytes: 60, vmafMean: 99, encodingDurationMs: 1000 }
+    const lesserRaw = { ...filtered, outputBytes: 70, vmafMean: 96, encodingDurationMs: 1000 }
+    const uneconomic = { ...ambiguous, quality: 24, outputBytes: 89, encodingDurationMs: 300000 }
+    const choices = inBudgetOptimStreamChoices([bestRaw, lesserRaw, uneconomic], 3,
+      { sourceDurationSeconds: 1000, bytesPerComputeSecond: 1 })
+    expect(choices).toHaveLength(1)
+    expect(choices[0].objectives).toEqual(['highest-quality', 'balanced', 'smallest-file'])
+    expect(choices[0].candidate.quality).toBe(bestRaw.quality)
   })
 
   it('keeps a dominated but eligible tuning point available for independent finalist audit', () => {

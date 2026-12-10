@@ -106,6 +106,10 @@ The same native bit-plane adapter now runs during source preparation for untrans
 
 Candidate ranking uses symmetric filtered VMAF only when every compared complete SDR candidate has matching sampled-window and frame counts and the source decoder explicitly reports native AV1 grain in each window. This mode ranks by worst-window P5 and frame-weighted mean, and records why. Missing or ambiguous signals, including baked-in noise the detector cannot identify, retain primary-reference ranking. Raw quality fields, independent validation, file-size checks and user-selected output grain policy are unchanged. Filtered scores are not a perceptual certificate.
 
+### Consistent grain scoring across economic profile choices (search v68)
+
+Determine the structural-versus-original ranking basis over the entire comparable in-budget cohort. Removing uneconomic encodes must not silently switch the Pareto dominance calculation to a different quality basis. The same cohort governs profile ranking, knee selection and dominance. Original-reference measurements and independent output verification are unchanged. Native synthesis evidence and structural VMAF do not establish perceived grain similarity; the shared ranking receipt explicitly records `grainSimilarityEvaluated: false`. No new grain acceptance threshold is introduced.
+
 ### Native AV1 synthesis evidence in live search (v30)
 
 Native grain-control candidates now use the same explicit libdav1d displayed/base decoder settings and frame-alignment/checksum comparison as the independent grain diagnostic. Complete measurements retain the observed side-data count and changed-frame count in their existing grain-window receipt. A known missing decoder is recorded as unavailable. No change in decoded pixels is not a claim that grain is absent, and observed synthesis is not a perceptual equivalence certificate. Ordinary raw-reference quality and size acceptance remain authoritative. This does not enable automatic destructive grain removal. Real FFmpeg 9.1 native-control results remain necessary for calibration.
