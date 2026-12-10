@@ -720,6 +720,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   trace?.('preflight', { stage: 'source-identity' })
   const sourceIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
+  if (modules.options.expectedSourceSha256 !== undefined && sourceIdentity.sha256 !== modules.options.expectedSourceSha256) {
+    throw new Error(`Source SHA-256 mismatch: expected ${modules.options.expectedSourceSha256}, measured ${sourceIdentity.sha256}`)
+  }
   let signal = AbortSignal.timeout(10_000)
   const formats = 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2'
   const localInput = ['-protocol_whitelist', 'file', '-format_whitelist', formats]

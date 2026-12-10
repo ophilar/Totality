@@ -382,6 +382,26 @@ test('standalone help does not require a switch to explore encoder controls', ()
   assert.match(result.stdout, /--assess-output/)
 })
 
+test('standalone rejects an unexpected source digest before media probing', () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-source-guard-'))
+  const input = path.join(temp, 'input.mkv')
+  try {
+    writeFileSync(input, 'abc124')
+    const expected = '6ca13d52ca70c883e0f0bb101e425a89e8624de51db2d2392593af6a84118090'
+    const result = runStandalone(['--measure-file', input, '--software', '--expected-source-sha256', expected.toUpperCase(), '--trace-search'])
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    assert.match(result.stderr, /Source SHA-256 mismatch: expected/)
+    assert.doesNotMatch(result.stderr, /"event":"search-start"/)
+    assert.equal(readFileSync(input, 'utf8'), 'abc124')
+    const malformed = runStandalone(['--measure-file', input, '--expected-source-sha256', 'invalid'])
+    assert.equal(malformed.status, 1)
+    assert.match(malformed.stderr, /requires a SHA-256 hex digest/)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
 test('standalone --encode-to does not overwrite an existing path even before probing', () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-output-guard-'))
   const input = path.join(temp, 'input.mkv'), output = path.join(temp, 'existing.mkv')
@@ -460,7 +480,7 @@ test('real stand-alone FFmpeg switches fixture and removes generated artifacts',
 
 test('public file CLI scans and samples its explicit input without writing media; folder reports skips and failure', {
   skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the CPU-only real FFmpeg smoke',
-}, () => {
+}, async () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-cli-test-'))
   const fixture = path.join(temp, 'a sample.mkv'), bad = path.join(temp, 'z unreadable.mkv')
   const good2 = path.join(temp, 'b clip.mkv')
@@ -479,7 +499,8 @@ test('public file CLI scans and samples its explicit input without writing media
     mkdirSync(nested)
     const timeout = 35_000
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
-    const file = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '10', '--trace-search'], { env, timeout })
+    const expected = await hashOptimStreamSourceIdentity(fixture)
+    const file = runStandalone(['--measure-file', fixture, '--expected-source-sha256', expected.sha256, '--software', '--codec', 'hevc', '--timeout-seconds', '10', '--trace-search'], { env, timeout })
     assert.ok([0, 2].includes(file.status), file.stderr)
     const measured = JSON.parse(file.stdout)
     assert.equal(measured.evidenceKind, 'local-file-sample')

@@ -25,6 +25,12 @@ selection.
 
 
 The CLI and desktop share a cancellable search without a default wall-clock deadline. An explicitly bounded CLI run reserves finalist validation time within its total budget. Benchmark captures retain their finite budgets. Clip-identification/tool preflight and subprocess inactivity watchdogs protect different operations. The byte ceiling is an acceptance criterion, not a clock.
+For a pinned single-title benchmark, pass `--expected-source-sha256 <hex>` to
+`--measure-file` using the digest in the benchmark manifest. The CLI checks it
+against its existing full-file content hash before probing or reading observation
+cache entries; a mismatch aborts rather than silently measuring a different
+source. Ordinary interactive measurements do not require a manifest.
+
 ## Offline replay evidence
 
 The existing Paris observations can compare stopping policies using
