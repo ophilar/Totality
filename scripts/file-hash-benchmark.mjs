@@ -21,12 +21,8 @@ async function nativeEvidence() {
     binary = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     const script = fileURLToPath(new URL('./file-hash-ntfs-evidence.ps1', import.meta.url))
     args = ['-NoProfile', '-NonInteractive', '-File', script, '-Source', input.source]
-  } else if (process.platform === 'darwin' && input.apfsEvidenceExecutable) {
-    binary = input.apfsEvidenceExecutable
-    if (!path.isAbsolute(binary)) throw new Error('APFS evidence executable must be an absolute trusted path')
-    args = [input.source]
   } else return undefined
-  const kind = process.platform === 'win32' ? 'ntfs' : 'apfs'
+  const kind = 'ntfs'
   const started = performance.now()
   try {
     const { stdout } = await execute(binary, args, { windowsHide: true, timeout: 15000, maxBuffer: 16384 })
@@ -43,7 +39,7 @@ const results = []
 for (let trial = 0; trial < input.trials; trial++) {
   const nativeBefore = await nativeEvidence()
   const started = performance.now()
-  const exact = await hashFileIdentity(input.source, { fsverityExecutable: input.fsverityExecutable, priorReceipt })
+  const exact = await hashFileIdentity(input.source, { fsverityExecutable: input.fsverityExecutable, priorReceipt, apfsEvidenceExecutable: input.apfsEvidenceExecutable })
   const exactWallMs = performance.now() - started
   const first = results[0]?.exact
   if (first && (first.sha256 !== exact.sha256 || first.bytes !== exact.bytes)) throw new Error('Benchmark source changed between trials')
