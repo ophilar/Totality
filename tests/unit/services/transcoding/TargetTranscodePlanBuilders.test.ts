@@ -93,6 +93,16 @@ it.runIf(process.platform === 'win32' || process.platform === 'linux')('maps one
 })
 
 describe('target conversion command parity', () => {
+  it.each(builders)('%s finalizes native container output without changing stream mappings', (_vendor, builder, encoder, gpuDeviceSelector) => {
+    const options: TranscodeOptions = { targetCodec: 'hevc', encoder, gpuDeviceSelector, crf: 22, preset: 'quality',
+      streamSelection: { audio: 'all', subtitle: 'all' } }
+    const mkv = builder.buildFFmpegArgs('movie.mkv', 'movie.mkv.out.mkv', options, analysis)
+    const mp4 = builder.buildFFmpegArgs('movie.mkv', 'movie.MP4', options, analysis)
+    expect(mkv).not.toContain('-movflags')
+    expect(mp4).toEqual([...mkv.slice(0, -1), '-movflags', '+faststart', 'movie.MP4'])
+    expect(mkv.slice(-7)).toEqual(['-map', '0:t?', '-map_chapters', '0', '-map_metadata', '0', 'movie.mkv.out.mkv'])
+  })
+
   it.each(builders)('%s applies the measured target plan to its output command', (_vendor, builder, encoder, gpuDeviceSelector) => {
     const args = builder.buildFFmpegArgs('movie.mkv', 'movie.mp4', {
       targetCodec: 'hevc',
@@ -122,8 +132,8 @@ describe('target conversion command parity', () => {
     expect(args).toContain('-c:a:0')
     expect(args).toContain('aac')
     expect(args).toContain('640k')
-    expect(args).toContain('-movflags')
-    expect(args.at(-1)).toBe('movie.mp4')
+    expect(args.filter(argument => argument === '-movflags')).toHaveLength(1)
+    expect(args.slice(-3)).toEqual(['-movflags', '+faststart', 'movie.mp4'])
   })
 
   it('rejects AV1 hardware encoding on Apple VideoToolbox', () => {

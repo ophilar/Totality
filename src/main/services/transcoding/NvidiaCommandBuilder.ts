@@ -3,7 +3,7 @@ import type { ITranscodeCommandBuilder, TranscodeOptions } from './types'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { buildHdrMetadataArgs } from './HdrTranscodingPolicy'
 import { appendStreamMappingArgs } from './StreamSelectionPlan'
-import { applyTargetTranscodePlan } from './TargetTranscodePlan'
+import { finalizeVideoTranscodeArgs } from './TargetTranscodePlan'
 import { APP_CONFIG } from '@main/config'
 import { NVENC_HEVC_CONSTQP } from './OptimizationEncoderPolicy'
 import { getEncoderBitDepth } from './EncoderPixelFormat'
@@ -55,11 +55,6 @@ export class NvidiaCommandBuilder implements ITranscodeCommandBuilder {
 
     appendStreamMappingArgs(args, analysis, options)
     args.push(...hdrArgs)
-    if (!options.targetConversion && output.toLowerCase().endsWith('.mp4')) {
-      args.push('-movflags', '+faststart')
-    }
-    args.push(output)
-    applyTargetTranscodePlan(args, options)
-    return args
+    return finalizeVideoTranscodeArgs(args, output, options)
   }
 }
