@@ -15,7 +15,9 @@ export { OptimStreamTerminationError }
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
-import { CandidateMeasurementError, UnsupportedEncoderControlError } from './transcoding/CandidateMeasurementError'
+import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
+import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
+export { buildMeasuredCandidateArgs, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode } from './transcoding/MeasuredSampleEncoder'
 import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 import { detectSourceNoise } from './SourceNoiseDetector'
@@ -37,31 +39,6 @@ export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
     )
     return stdout + stderr
   }
-}
-
-export async function verifyOptimStreamEncoderFrameProduction(
-  runner: MeasurementProcessRunner, binary: string, template: string[], inputPath: string, window: SampleWindow,
-  signal: AbortSignal,
-): Promise<void> {
-  // A synthetic input does not produce hardware surfaces for real-input
-  // QSV/D3D11 paths. Probe exactly the requested sample path, without an artifact.
-  const args = buildMeasuredCandidateArgs(template, inputPath, '-', window).slice(0, -1)
-  let progress: string
-  try {
-    progress = await runner.run(binary, ['-v', 'warning', '-xerror', ...args,
-      '-frames:v', '36', '-progress', 'pipe:1', '-f', 'null', '-'], signal)
-  } catch (error) {
-    if (!(error instanceof MediaProcessExitError) || error.code === null || /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(error.stderr)) throw error
-    // Only an explicit NVENC capability message for a requested control
-    // is independent of the CQ coordinate. Generic initialization failures,
-    // busy devices, driver failures and zero-frame exits are inconclusive.
-    if (template.includes('-weighted_pred') && template[template.indexOf('-weighted_pred') + 1] === '1' &&
-        /\[(?:av1|hevc|h264)_nvenc @ [^\]\r\n]+\]\s*Weighted Prediction not supported\s*(?:\r?\n|$)/i.test(error.stderr)) {
-      throw new UnsupportedEncoderControlError(error)
-    }
-    throw new CandidateMeasurementError(error)
-  }
-  if (!/^frame=[ \t]*[1-9]\d*[ \t]*\r?$/m.test(progress)) throw new CandidateMeasurementError('Encoder preflight did not produce a frame')
 }
 
 /** Ephemeral per-file reference cache; never serialize paths into observations.
@@ -241,21 +218,6 @@ export function planMeasuredSampleWindows(durationMs: number, positions: readonl
   }))
 }
 
-export function buildMeasuredCandidateArgs(template: string[], inputPath: string, outputPath: string, window: SampleWindow): string[] {
-  const args = template.map(arg => arg === '<input>' ? PathUtils.sanitizeAbsolutePath(inputPath) : arg === '<output>' ? outputPath : arg)
-  for (let index = args.length - 1; index > 0; index--) {
-    if (args[index] === '0:t?' && args[index - 1] === '-map') args.splice(index - 1, 2)
-  }
-  const inputIndex = args.indexOf('-i')
-  args.splice(inputIndex, 0, '-ss', String(window.startSeconds))
-  const trim = `trim=duration=${window.durationSeconds},setpts=PTS-STARTPTS`
-  const filterIndex = args.indexOf('-vf')
-  if (filterIndex >= 0) args[filterIndex + 1] = `${trim},${args[filterIndex + 1]}`
-  else args.splice(args.length - 1, 0, '-vf', trim)
-  args.splice(args.length - 1, 0, '-an', '-sn', '-dn', '-enc_time_base:v:0', 'demux')
-  return args
-}
-
 /** Native showinfo evidence only: an absent printed record does not establish
  * absence of grain parameters on a build that does not print that side data. */
 function signalledAv1GrainFrames(output: string) {
@@ -357,17 +319,6 @@ export function matchesMeasurementSourcePreparation(
 ): preparation is MeasurementSourcePreparation & { metricBasis: OptimizationMetricBasis } {
   return Boolean(identity && preparation?.identity === identity && preparation.samples.length === windowCount &&
     preparation.metricBasis && (preparation.metricBasis.qualityContract === 'legacy-audit') === legacyAudit)
-}
-
-export function verifyQsvQualityMode(diagnostics: string, expectedQuality: number): void {
-  const rateControl = diagnostics.match(/RateControlMethod:\s*(\w+)/)?.[1]
-  if (rateControl !== 'ICQ' && rateControl !== 'LA_ICQ') {
-    throw new Error(`QSV initialized ${rateControl ?? 'an unknown rate-control mode'} instead of the configured quality mode`)
-  }
-  const actualQuality = Number(diagnostics.match(/ICQQuality:\s*(\d+)/)?.[1])
-  if (actualQuality !== expectedQuality) {
-    throw new Error(`QSV initialized quality ${Number.isFinite(actualQuality) ? actualQuality : 'unknown'} instead of ${expectedQuality}`)
-  }
 }
 
 function normalizeSamplePixelFormat(pixelFormat: string | undefined): string | undefined {
@@ -493,11 +444,23 @@ export class MeasuredOptimizationService {
   private readonly measurementFingerprints = new Map<string, { value: Promise<{ fingerprint: string; ffmpegVersion: string }>; expiresAt: number }>()
   private readonly sourcePreparations = new Map<string, MeasurementSourcePreparation>()
 
+  private readonly sampleEncoder: MeasuredSampleEncoder
+
   constructor(
     private readonly environment: MeasurementEnvironment,
     private readonly processRunner: MeasurementProcessRunner = new ChildProcessMeasurementRunner(),
-    private readonly experiment: { skipPreliminaryScoring?: boolean } = {},
-  ) {}
+    private readonly experiment: { skipPreliminaryScoring?: boolean; sampleEncoder?: MeasuredSampleEncoder } = {},
+  ) {
+    this.sampleEncoder = experiment.sampleEncoder ?? new FfmpegMeasuredSampleEncoder(processRunner)
+  }
+
+  /** Admission and actual sample production use the same adapter. */
+  async verifyEncoderFrameProduction(candidate: CandidateEncodingParameters, template: string[],
+    inputPath: string, window: SampleWindow, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    const binary = await this.environment.getFFmpegPath()
+    return this.sampleEncoder.verify({ binary, candidate, template, inputPath, window, signal })
+  }
 
   private rememberProbe<T>(
     cache: Map<string, { value: Promise<T>; expiresAt: number }>,
@@ -550,7 +513,10 @@ export class MeasuredOptimizationService {
       const version = await this.processRunner.run(binary, ['-version'], budget)
       const ffmpegVersion = ffmpegVersionEvidence(version, required)
       const filterHelp = await this.processRunner.run(binary, ['-hide_banner', '-h', 'filter=libvmaf'], budget)
-      return { ffmpegVersion, fingerprint: createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, LEGACY_VMAF_MODEL], maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1' })).digest('hex') }
+      const encoderFingerprint = this.experiment.sampleEncoder ? await this.sampleEncoder.fingerprint(binary, budget) : undefined
+      if (this.experiment.sampleEncoder && !encoderFingerprint?.trim()) throw new Error('Experimental sample encoder requires an executable/configuration fingerprint')
+      return { ffmpegVersion, fingerprint: createHash('sha256').update(JSON.stringify({ version, filterHelp, models: [SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, LEGACY_VMAF_MODEL], maximum: VMAF_MAXIMUM, colorDomain: 'automatic-vmaf-v1',
+        ...(encoderFingerprint === undefined ? {} : { encoderFingerprint }) })).digest('hex') }
     })().catch(error => {
       if (this.measurementFingerprints.get(key)?.value === fingerprint) this.measurementFingerprints.delete(key)
       throw error
@@ -1181,26 +1147,11 @@ export class MeasuredOptimizationService {
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
             ownedPaths.add(outputPath)
-            const args = buildMeasuredCandidateArgs(candidate.ffmpegArgs, request.inputPath, outputPath, { startSeconds: starts[index], durationSeconds: length })
-            if (candidate.encoder.startsWith('qsv')) args.unshift('-v', 'verbose')
-            const encodingStartedAt = performance.now()
-            let diagnostics: string
-            try {
-              diagnostics = await this.processRunner.run(binary, args, request.signal)
-            } catch (error) {
-              const stderr = typeof error === 'object' && error && 'stderr' in error ? String(error.stderr) : getErrorMessage(error)
-              const infrastructureFailure = /no space left|disk quota|permission denied|input\/output error|failed to allocate|out of memory/i.test(stderr)
-              if (!infrastructureFailure && /(Error (initializing|while opening) (the )?(output stream|encoder|output encoder)|Error setting option|Unrecognized option|Undefined constant or missing)/i.test(stderr)) {
-                throw new CandidateMeasurementError(error)
-              }
-              throw error
-            }
-            const encodingDurationMs = performance.now() - encodingStartedAt
+            const { args, encodingDurationMs } = await this.sampleEncoder.encode({
+              binary, candidate, template: candidate.ffmpegArgs, inputPath: request.inputPath, outputPath,
+              window: { startSeconds: starts[index], durationSeconds: length }, signal: request.signal,
+            })
             this.environment.log?.info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
-            if (candidate.encoder.startsWith('qsv')) {
-              try { verifyQsvQualityMode(diagnostics, candidate.quality) }
-              catch (error) { throw new CandidateMeasurementError(error) }
-            }
             const outputSample = await this.inspectWindow(binary, outputPath, { startSeconds: 0, durationSeconds: length }, request.signal)
             try {
               const allowSdrBitDepthChange = request.allowSdrBitDepthChange === true && metricBasis?.domain === 'sdr' && candidate.measuredBitDepth !== undefined
