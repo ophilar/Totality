@@ -262,6 +262,7 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 - Synthetic software and hardware capability probes share one command builder in `EncoderCapabilityProbe.ts`. The one-frame input, argument order and timeout contracts are unchanged. Real-input admission and encoding remain governed by the measured sample adapter.
 - `hasMediaInfrastructureFailure` in `OptimStreamMediaProcess.ts` owns infrastructure-diagnostic precedence across decode checks, live encoder admission and sample encoding. Candidate-local error classifications and fatal cancellation/termination behavior retain their existing contracts.
 - Censored size receipts share a single source-identity and numerical validation contract on insertion and transfer reuse in `OptimStreamObservationStore.ts`. Nonintegral byte counts, invalid durations and nonfinite or non-proving rate ratios cannot enter transfer evidence. Stored schemas and retention are unchanged; invalid records are preserved for diagnosis.
+- Profile import and transfer reads validate the same censored receipt contract, including timing mode and agreement of SQL index fields with the serialized evidence. Malformed imports fail transactionally; historical source databases are left intact.
 - Current product acceptance remains open for real local-library/NAS disconnects and representative hardware transcodes. Passing unit tests does not establish runtime acceptance.
 
 ### Quality Analysis System
