@@ -26,9 +26,10 @@ release
 
 # Environment
 .env
-.env.local
-.env.production
-.env.development
+.env.*
+!.env.example
+!.env.template
+!.env.sample
 
 # Database
 *.db
@@ -83,3 +84,6 @@ data/timelines/*.json
 
 # Project Dev Docs
 dev_docs/
+
+# Local credentials and machine metadata
+Desktop.ini
