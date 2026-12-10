@@ -1,29 +1,12 @@
 import { createHash } from 'node:crypto'
-import { sha256File } from '../utils/FileHash.mjs'
-import { stat } from 'node:fs/promises'
+import { hashFileIdentity } from '../utils/FileHash.mjs'
 
-export { sha256File } from '../utils/FileHash.mjs'
-
-const sourceStatFields = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']
-
-function requireSourceStat(stat) {
-  if (!stat?.isFile?.() || sourceStatFields.some(field => typeof stat[field] !== 'bigint')) {
-    throw new Error('OptimStream source identity requires a regular file with nanosecond stat evidence')
-  }
-}
-
-export function sameOptimStreamSourceStat(a, b) {
-  requireSourceStat(a)
-  return b?.isFile?.() === true && sourceStatFields.every(field => a[field] === b[field])
-}
+export { sha256File, sameHashFileStat as sameOptimStreamSourceStat } from '../utils/FileHash.mjs'
 
 /** Content identity for exact measurement reuse; stat only guards the read. */
 export async function hashOptimStreamSourceIdentity(sourcePath, expected, signal) {
-  const before = await stat(sourcePath, { bigint: true })
-  if (!sameOptimStreamSourceStat(expected ?? before, before)) throw new Error('Source changed before content hashing')
-  const sha256 = await sha256File(sourcePath, signal)
-  if (!sameOptimStreamSourceStat(before, await stat(sourcePath, { bigint: true }))) throw new Error('Source changed during content hashing')
-  return { sha256, bytes: String(before.size) }
+  const { sha256, bytes } = await hashFileIdentity(sourcePath, { expected, signal })
+  return { sha256, bytes }
 }
 
 // Search order and other available candidates are not measurement inputs.
