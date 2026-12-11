@@ -208,6 +208,42 @@ describe('objective-driven OptimStream proposals', () => {
     expect(stop).not.toHaveBeenCalled()
   })
 
+  it('retains log-rate uncertainty with two similar rate observations at one CQ', () => {
+    // Lower Decks: the first two HEVC measurements differed in preset/depth
+    // but shared CQ30; the untested CQ11.5 rate was far above the nominal
+    // interval. Near-equal rates are not evidence of a flat CQ response.
+    const a = { ...point('p5', 30), encoder: 'nvenc_h265', measuredBitDepth: 8 as const }
+    const b = { ...point('p6', 30), encoder: 'nvenc_h265' }
+    const c = { ...b, quality: 11.5 }, d = { ...b, quality: 1.5 }
+    const catalogue = [a,b,c,d], cap = 5_028_312.280990727
+    const cache = createOptimStreamPosteriorCache()
+    const forecast = (secondRate: number, economics: boolean, posteriorCache = cache) => {
+      const onForecast = vi.fn()
+      const seen = [
+        { point: measured(a, { sampledDurationSeconds: 3, outputBytes: 546171 }), probeMs: 15470 },
+        { point: measured(b, { sampledDurationSeconds: 3, outputBytes: secondRate * 3 }), probeMs: 15730 },
+      ]
+      solveOptimStreamProbe(catalogue, [c,d], [a,b], seen, cap, { remainingMs: 60_000 },
+        false, posteriorCache, [], { history: [], onForecast,
+          ...(economics ? { economics: { sourceDurationSeconds: 1639.2, bytesPerComputeSecond: 1e12 } } : {}) })
+      return onForecast.mock.calls.find(([row]) => candidateEncodingKey(row.point) === candidateEncodingKey(c))![0]
+    }
+    const narrow = forecast(168495, false)
+    const regularized = forecast(168495, true)
+    expect(narrow.logRateUpper - narrow.logRateLower).toBeLessThan(.3)
+    expect(regularized.logRateUpper - regularized.logRateLower).toBeGreaterThan(.5)
+    expect(regularized.logRateUpper).toBeGreaterThan(narrow.logRateUpper)
+    expect(regularized.logRateLower).toBeLessThan(narrow.logRateLower)
+    // Exact equality and a tiny perturbation no longer alternate between a
+    // weak unit prior and near-zero residual variance.
+    const exact = forecast(182057, true)
+    const perturbed = forecast(182057.01, true)
+    expect(perturbed.logRateUpper).toBeCloseTo(exact.logRateUpper, 5)
+    expect(perturbed.logRateLower).toBeCloseTo(exact.logRateLower, 5)
+    expect(regularized).toEqual(forecast(168495, true, createOptimStreamPosteriorCache()))
+    expect(narrow).toEqual(forecast(168495, false, createOptimStreamPosteriorCache()))
+  })
+
   it('preserves unchanged posterior channels when other-lane quality priors change', () => {
     const a = point('a', 20), b = point('a', 22)
     const gpu = { ...point('other', 24), encoder: 'nvenc_av1', gpuId: 'nvidia' }

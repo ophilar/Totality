@@ -199,6 +199,8 @@ export function logBoundedQualityImprovement(incumbent: number, mean: number, sd
 type SourceCoordinate = { coordinate: Coordinate; source: string; logCapRatio: number }
 type HierarchicalRow = SourceCoordinate & { value: number; censored?: true }
 type Gaussian = { mean: number; sd: number }
+// The existing cold log-rate prior: unit scale in natural-log rate/cap.
+const weakLogRatePrior: Gaussian = { mean: 0, sd: 1 }
 type HierarchicalChannels = { rate: Gaussian; q?: Gaussian; cost?: Gaussian; mean?: Gaussian; banding?: Gaussian }
 type TransferKernel = { shared: number; bandwidth: number }
 
@@ -244,15 +246,16 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
   const slope = channel === 'rate' && !hasContrast ? -Math.sqrt(2 / Math.PI) : fitted
   const meanAt = (point: SourceCoordinate) => intercept + slope * (point.coordinate.numeric - center)
   const variance = exact.reduce((sum, row) => sum + (row.value - meanAt(row)) ** 2, 0) / Math.max(1, exact.length - 1)
-  // Regularize sparse, plug-in variance estimates using other title lanes.
-  // One prior residual degree of freedom; the influence vanishes with
-  // independent within-lane evidence. An exact duplicate is not contrast.
+  // Regularize sparse plug-in variance estimates with one prior residual
+  // degree of freedom. For quality, the prior comes from other title lanes;
+  // for ordinary economic log-rate, retain the existing cold scale.
+  // Two nearly equal rates at one CQ do not establish a compression slope.
   const residualDf = Math.max(0, exact.length - (hasContrast ? 2 : 1))
   const residualSum = exact.reduce((sum, row) => sum + (row.value - meanAt(row)) ** 2, 0)
-  const regularizedVariance = prior && (channel === 'quality' || channel === 'mean')
+  const regularizedVariance = prior
     ? (residualSum + prior.sd ** 2) / (residualDf + 1) : variance
   const scale = regularizedVariance > Number.EPSILON ? Math.sqrt(regularizedVariance) :
-    channel === 'quality' || channel === 'mean' ? 1 / Math.sqrt(12) : 1
+    channel === 'quality' || channel === 'mean' ? 1 / Math.sqrt(12) : channel === 'rate' ? weakLogRatePrior.sd : 1
   const covariance = (a: SourceCoordinate, b: SourceCoordinate) => scale ** 2 * hierarchicalCovariance(a, b, parameters)
   return yield* fitCensoredGaussianSteps<SourceCoordinate>(rows, meanAt, covariance, scale ** 2 * 1e-6)
 }
@@ -366,15 +369,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // Compute once per lane and channel. Transfer priors are derived from
   // current-title evidence only; unrelated titles still enter the GP's
   // existing scoped transfer model. Calibration keeps its frozen contract.
-  const qualityPriors = new Map<string, { quality?: Gaussian; mean?: Gaussian }>()
+  const channelPriors = new Map<string, { rate?: Gaussian; quality?: Gaussian; mean?: Gaussian }>()
   const priorsFor = (key: string) => {
-    let priors = qualityPriors.get(key)
+    let priors = channelPriors.get(key)
     if (!priors) {
       const other = [...groups].filter(([lane]) => lane !== key).map(([, group]) => group)
       const values = (channel: 'quality' | 'mean') => other.map(group => group[channel]
         .filter(row => row.source === '' && !row.censored && row.value >= 0 && row.value <= 1).map(row => row.value))
-      priors = economic ? { quality: titleLaneQualityPrior(values('quality')), mean: titleLaneQualityPrior(values('mean')) } : {}
-      qualityPriors.set(key, priors)
+      priors = economic ? { rate: weakLogRatePrior, quality: titleLaneQualityPrior(values('quality')), mean: titleLaneQualityPrior(values('mean')) } : {}
+      channelPriors.set(key, priors)
     }
     return priors
   }
@@ -392,7 +395,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const fitStart = performance.now()
       const g = groups.get(key)!
       const priors = priorsFor(key)
-      fit = { rate: yield* learnedHierarchicalChannel(g.rate, 'rate', cache),
+      fit = { rate: yield* learnedHierarchicalChannel(g.rate, 'rate', cache, priors.rate),
         quality: g.quality.length || priors.quality ? yield* learnedHierarchicalChannel(g.quality, 'quality', cache, priors.quality) : undefined,
         mean: g.mean.length || priors.mean ? yield* learnedHierarchicalChannel(g.mean, 'mean', cache, priors.mean) : undefined,
         banding: g.banding.length ? yield* learnedHierarchicalChannel(g.banding, 'banding', cache) : undefined,
@@ -442,7 +445,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         rows.map(row => [row.source, row.logCapRatio, row.coordinate.numeric,
           row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored)]), prior,
       ])
-      const signatures = { rate: signature(g.rate), q: signature(g.quality, priors.quality),
+      const signatures = { rate: signature(g.rate, priors.rate), q: signature(g.quality, priors.quality),
         cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding) }
       const previous = cache.hierarchical.get(key)
       if (previous) {
