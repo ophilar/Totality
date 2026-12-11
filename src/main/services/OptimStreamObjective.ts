@@ -67,6 +67,7 @@ export type OptimStreamEconomicAssessment = {
   valueOfInformationCoordinate?: CandidateEncodingParameters
   lookahead?: { horizon: 2; candidates: number; fantasies: number; continuationNetBytes: number; oneStepNetBytes: number;
     wallMs: number; restricted: true;
+    budgeted?: { status: 'completed' | 'insufficient-time'; remainingMs: number; estimatedPairMs: number };
     refinement?: Pick<ParetoRefinementResult, 'status' | 'history' | 'rankingStable' | 'optimalityCertified'> &
       { absoluteTolerance: number; basis: 'explicit-replay' | 'probe-cost-relative' } }
   shortlistCoverage?: { status: 'enumerated' | 'bounded-omissions' | 'unresolved-omissions'; omitted: number;
@@ -293,7 +294,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   history: readonly OptimStreamTransferObservation[],
   cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache,
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
-  resolvedTrajectory: boolean): Generator<void, HierarchicalPrediction | undefined> {
+  resolvedTrajectory: boolean, decisionDeadline: number): Generator<void, HierarchicalPrediction | undefined> {
   const calibrationEligible = resolvedTrajectory && !budget && (!policy.calibration || !policy.unsupportedKeys?.size)
   const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[] }>()
   const group = (key: string) => {
@@ -417,6 +418,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const lookaheadBins = new Map<string, LookaheadCandidate[]>()
   const cheapestByLane = new Map<string, LookaheadCandidate>()
   const nominatedLookahead: LookaheadCandidate[] = []
+  // Only Hybrid supplies nominations. Under a deadline retain the two
+  // strongest immediate actions (the horizon needs two) and its nominees.
+  const boundedLookahead = Boolean(budget && policy.acquisitionNominations?.size && !policy.coverageOnly)
+  const immediateActions: LookaheadCandidate[] = []
   const fantasyCount = 16
   let lookahead: OptimStreamEconomicAssessment['lookahead']
   let shortlistCoverage: OptimStreamEconomicAssessment['shortlistCoverage']
@@ -488,6 +493,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const cambiLower = banding && Math.max(0, banding.mean - z * banding.sd)
     let net: number | undefined, economicProbeSeconds: number | undefined
     let lookaheadEntry: LookaheadCandidate | undefined
+    let boundedAxes: GaussianUtilityAxis[] | undefined, boundedCost: number | undefined
     if (economic && evidence.length && economicValue !== undefined) {
       const utilityStart = performance.now()
       const residual = economic.observedResiduals
@@ -535,6 +541,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           minimumFirstCost = Math.min(minimumFirstCost, probeCost)
         }
         net = bayesianProbeValue(gain, probeCost)
+        if (boundedLookahead && candidateKeys.has(encodingKey)) {
+          boundedAxes = axes
+          boundedCost = probeCost
+        }
         if (!globalBest || net > globalBest.net) globalBest = { point: candidate, gain, cost: probeCost, net, gainIsUpperBound }
         economicForecastCount++
         // Total two-step gross improvement cannot exceed the entire
@@ -614,6 +624,22 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
     }
     if (lookaheadEntry) lookaheadEntry.proposal = proposal
+    if (boundedAxes && boundedCost !== undefined && net !== undefined && economicProbeSeconds !== undefined &&
+        Number.isFinite(economicProbeSeconds) && economicProbeSeconds > 0 &&
+        !optimStreamDispatchBudgetBlock(available, economicProbeSeconds * 1000)) {
+      const nominated = policy.acquisitionNominations?.has(encodingKey)
+      const leading = immediateActions.length < 2 || net > immediateActions[immediateActions.length - 1].net
+      if (nominated || leading) {
+        const entry = { point: candidate, key, x: current(candidate), axes: boundedAxes, cost: boundedCost,
+          net, seconds: economicProbeSeconds, proposal }
+        if (nominated) nominatedLookahead.push(entry)
+        if (leading) {
+          immediateActions.push(entry)
+          immediateActions.sort((a,b) => b.net - a.net)
+          if (immediateActions.length > 2) immediateActions.pop()
+        }
+      }
+    }
     if (net !== undefined && net > bestEligibleNet) {
       bestEligibleNet = net
       economicBest = { ...proposal(), gainPerSecond: net / economicProbeSeconds! }
@@ -660,7 +686,23 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
   }
   if (economic) {
-    const shortlist = [...new Set([...lookaheadBins.values()].flatMap(entries => entries.slice(0, 2)).concat([...cheapestByLane.values()], nominatedLookahead))]
+    const shortlist = [...new Set((boundedLookahead ? immediateActions :
+      [...lookaheadBins.values()].flatMap(entries => entries.slice(0, 2)).concat([...cheapestByLane.values()])).concat(nominatedLookahead))]
+    // For a bounded horizon every possible pair in the retained set must
+    // fit the available wall time. Keep the strongest immediate action and
+    // admit other actions only while the two largest estimates fit.
+    const pairMs = (entries: readonly LookaheadCandidate[]) => entries.map(row => row.seconds * 1000)
+      .sort((a,b) => b - a).slice(0, 2).reduce((sum, ms) => sum + ms, 0)
+    if (boundedLookahead && shortlist.length > 1) {
+      const leader = immediateActions[0]
+      const candidates = shortlist.filter(row => row !== leader).sort((a,b) => b.net - a.net)
+      shortlist.length = 0
+      if (leader) {
+        shortlist.push(leader)
+        for (const candidate of candidates)
+          if (pairMs([...shortlist, candidate]) < decisionDeadline - performance.now()) shortlist.push(candidate)
+      }
+    }
     // Across lanes the posterior marginals are independent. If every
     // immediate net value is nonpositive, independent second actions
     // cannot yield positive continuation after any first observation.
@@ -736,13 +778,31 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const explicitRefinement = economic.lookaheadRefinement && 'initialFantasyCount' in economic.lookaheadRefinement
         ? economic.lookaheadRefinement : undefined
       const refinementOptions = explicitRefinement ?? automatic
-      const refinement = refinementOptions
+      const refinement = !boundedLookahead && refinementOptions
         ? yield* twoStepParetoRefinementSteps(evidence, actions, covariance, {
           ...refinementOptions, observationMode: 'first-survival-censored',
         }) : undefined
-      const values = refinement?.values ?? (yield* twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount))
+      let values = refinement?.values
+      let budgeted: NonNullable<OptimStreamEconomicAssessment['lookahead']>['budgeted']
+      if (!values && boundedLookahead) {
+        const estimatedPairMs = pairMs(shortlist)
+        const steps = twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount)
+        // Stop optional quadrature before consuming the time reserved for
+        // the estimated pair. An incomplete stage never changes acquisition.
+        while (decisionDeadline - performance.now() > estimatedPairMs) {
+          const step = steps.next()
+          if (step.done) {
+            if (decisionDeadline - performance.now() > estimatedPairMs) values = step.value
+            break
+          }
+          yield
+        }
+        steps.return(undefined as never)
+        budgeted = { status: values ? 'completed' : 'insufficient-time',
+          remainingMs: Math.max(0, decisionDeadline - performance.now()), estimatedPairMs }
+      } else if (!values) values = yield* twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount)
       let selectedContinuation = 0, selectedImmediate = globalBest.net
-      for (let i = 0; i < shortlist.length; i++) {
+      for (let i = 0; values && i < shortlist.length; i++) {
         const entry = shortlist[i], value = values[i]
         // The first-step value was integrated on the full catalogue already.
         // Add only the conditional option value; retain the exact baseline.
@@ -758,9 +818,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           economicBest = { ...entry.proposal(), gainPerSecond: net / entry.seconds }
         }
       }
-      lookahead = { horizon: 2, candidates: shortlist.length, fantasies: refinement?.fantasyCount ?? fantasyCount,
+      lookahead = { horizon: 2, candidates: shortlist.length, fantasies: refinement?.fantasyCount ?? (values ? fantasyCount : 0),
         continuationNetBytes: selectedContinuation, oneStepNetBytes: selectedImmediate,
         wallMs: performance.now() - began, restricted: true,
+        ...(budgeted ? { budgeted } : {}),
         ...(refinement ? { refinement: { status: refinement.status, history: refinement.history,
           rankingStable: refinement.rankingStable, optimalityCertified: refinement.optimalityCertified,
           absoluteTolerance: refinementOptions!.absoluteTolerance,
@@ -920,6 +981,7 @@ export function* optimStreamObjectiveSteps(
   feasibilityPolicy?: OptimStreamFeasibilityPolicy,
 ): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction } | undefined> {
   if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
+  const decisionDeadline = budget ? performance.now() + budget.remainingMs : Infinity
   // Cached evidence may inform scoring, not waive the first live hardware probe.
   const gpuFirst = firstProbe && pending.some(point => point.gpuId !== undefined)
   const candidates = gpuFirst ? pending.filter(point => point.gpuId !== undefined) : pending
@@ -956,7 +1018,7 @@ export function* optimStreamObjectiveSteps(
     const resolvedTrajectory = !feasibilityPolicy.coverageOnly && attempted.every(point =>
       resolved.has(candidateEncodingKey(point)) || feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point)))
     return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, numericCoordinate, history, byteRateCap, budget,
-      posteriorCache, forecastPoints, feasibilityPolicy, resolvedTrajectory)
+      posteriorCache, forecastPoints, feasibilityPolicy, resolvedTrajectory, decisionDeadline)
   }
   const explored = attempted.map(coordinate)
   // A censored prefix proves only that the eventual sampled rate exceeds

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createOptimizationSolver, optimizationSolverKinds } from '@main/services/OptimizationSolver'
 import { candidateEncodingKey, selectMeasuredCandidate, type MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
+import type { OptimStreamEconomicAssessment } from '@main/services/OptimStreamObjective'
 
 const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
 const observation = (quality: number, outputBytes: number): MeasuredCandidate => ({
@@ -153,4 +154,23 @@ it('Hybrid economic acquisition considers the full unresolved domain under a dea
   expect(point).toBeDefined()
   expect(forecastKeys.has(candidateEncodingKey(point!))).toBe(true)
   expect(decisions).toHaveLength(1)
+})
+
+
+it('Hybrid automatically considers a bounded two-step continuation when time permits', async () => {
+  const measured = observation(25, 90)
+  const state = context([measured])
+  const assessments: OptimStreamEconomicAssessment[] = []
+  const point = await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: {
+      timeBudget: { remainingMs: 60000 },
+      probeWallMs: new Map([[candidateEncodingKey(measured), 200]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 0 } },
+      onDecision: decision => { if (decision.economicAssessment) assessments.push(decision.economicAssessment) },
+    },
+  })
+  expect(point).toBeDefined()
+  expect(assessments[0]?.lookahead?.budgeted?.status).toBe('completed')
+  expect(assessments[0]?.lookahead?.candidates).toBeGreaterThan(1)
+  expect(assessments[0]?.lookahead?.budgeted?.remainingMs).toBeGreaterThan(assessments[0]!.lookahead!.budgeted!.estimatedPairMs)
 })
