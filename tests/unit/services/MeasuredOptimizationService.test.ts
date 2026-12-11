@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
-import { ChildProcessMeasurementRunner, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { ChildProcessMeasurementRunner, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-encoder-adapter-'))
@@ -55,6 +55,39 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('keeps the metric contract 
     expect(replacement.acceptanceEvaluated).toBe(false)
     expect(await experimental.getMeasurementFingerprint()).not.toBe(await standard.getMeasurementFingerprint())
   } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 60_000)
+
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless reference with verified frame hashes and conventional range signaling', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-reference-reuse-'))
+  const cache = createMeasurementReferenceCache(directory)
+  try {
+    const source = resolve(directory, 'source.nut')
+    const runner = new ChildProcessMeasurementRunner()
+    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24',
+      '-t', '2', '-c:v', 'ffv1', '-threads', '1', '-pix_fmt', 'yuv420p', source])
+    const window = { startSeconds: .5, durationSeconds: 1 }
+    const diagnostics = await runner.run('ffmpeg', ['-v', 'info', '-ss', '0.5', '-i', source,
+      '-vf', 'trim=duration=1,setpts=PTS-STARTPTS,showinfo', '-fps_mode', 'passthrough', '-t', '1', '-f', 'null', '-'])
+    const colorRange = diagnostics.match(/color_range:\s*(\S+)/)?.[1]
+    const timeBase = diagnostics.match(/config in time_base:\s*(\d+)\/(\d+)/)!
+    const expected = { frames: 24, timestamps: Array.from({ length: 24 }, (_, index) => index / 24),
+      timestampPrecisionSeconds: Number(timeBase[1]) / Number(timeBase[2]),
+      width: 128, height: 96, pixelFormat: 'yuv420p',
+      colorRange: colorRange === 'unknown' ? undefined : colorRange }
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
+    const stages: string[] = []
+    const first = await cache.get('window', file => service.prepareVerifiedReferenceClip('ffmpeg', source, file,
+      window, expected, undefined, stage => { stages.push(stage) }))
+    expect(first).toBeDefined()
+    expect(stages).toEqual(['Verified reference clip native frame hashes'])
+    expect(await cache.get('window', () => { throw new Error('Verified clip must be reused') })).toBe(first)
+    expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, resolve(directory, 'range-mismatch.mkv'),
+      window, { ...expected, colorRange: 'pc' }, undefined, stage => { stages.push(stage) })).toBe(false)
+    expect(stages.at(-1)).toContain('colorRange')
+  } finally {
+    await cache.dispose()
     await rm(directory, { recursive: true, force: true })
   }
 }, 60_000)

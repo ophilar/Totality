@@ -621,9 +621,15 @@ export class MeasuredOptimizationService {
   /** A lossless clip is a scoring input only. Verify the native pixel sequence
    * independently of its container and require matching decoded timing/tags. */
   async prepareVerifiedReferenceClip(binary: string, source: string, file: string, window: SampleWindow,
-    expected: SampleTimingEvidence, signal?: AbortSignal): Promise<boolean> {
+    expected: SampleTimingEvidence, signal?: AbortSignal,
+    onProgress?: MeasuredSampleRequest['onProgress']): Promise<boolean> {
+    const reject = async (reason: string) => {
+      this.environment.log?.info('[MeasuredOptimization]', 'Reference clip equivalence unavailable; scoring original source', reason)
+      await onProgress?.('Reference clip equivalence unavailable; scoring original source: ' + reason)
+      return false
+    }
     const pixelFormat = expected.pixelFormat
-    if (pixelFormat !== 'yuv420p' && pixelFormat !== 'yuv420p10le') return false
+    if (pixelFormat !== 'yuv420p' && pixelFormat !== 'yuv420p10le') return reject('unsupported native pixel format')
     const trim = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS'
     await this.processRunner.run(binary, buildMeasuredCandidateArgs([
       '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:v:0',
@@ -631,11 +637,13 @@ export class MeasuredOptimizationService {
     ], source, file, window), signal)
     const actual = await this.inspectWindow(binary, file, { ...window, startSeconds: 0 }, signal)
     try {
-      verifySampleFrameAlignment(expected, actual)
-      verifySampleFrameAlignment(actual, expected)
+      // Reuse the same narrow inferred-SDR range equivalence as candidate
+      // scoring. The lossless reference must additionally retain native depth
+      // and prove exact pixel identity below.
+      verifyReferenceBoundScoredOutput(expected, actual, resolveOptimizationMetricBasis(expected))
+      if (actual.pixelFormat !== pixelFormat) throw new Error('Reference clip changed native pixel format')
     } catch (error) {
-      this.environment.log?.info('[MeasuredOptimization]', 'Reference clip timing or color evidence differs; using original source', getErrorMessage(error))
-      return false
+      return reject(getErrorMessage(error))
     }
     const hashes = async (input: string, startSeconds: number) => {
       const output = await this.processRunner.run(binary, [
@@ -651,10 +659,11 @@ export class MeasuredOptimizationService {
     }
     const original = await hashes(source, window.startSeconds)
     const prepared = await hashes(file, 0)
-    const equal = Boolean(original && prepared && original.every((digest, index) => digest === prepared[index]))
-    this.environment.log?.info('[MeasuredOptimization]', equal
-      ? 'Verified reference clip native frame hashes' : 'Reference clip frame hashes differ; using original source', { frames: expected.frames, window })
-    return equal
+    if (!original || !prepared) return reject('incomplete native frame SHA-256 evidence')
+    if (!original.every((digest, index) => digest === prepared[index])) return reject('native frame SHA-256 mismatch')
+    this.environment.log?.info('[MeasuredOptimization]', 'Verified reference clip native frame hashes', { frames: expected.frames, window })
+    await onProgress?.('Verified reference clip native frame hashes')
+    return true
   }
 
   private async measureFrameMetrics(
@@ -1089,9 +1098,8 @@ export class MeasuredOptimizationService {
           !request.referenceInputArgs?.length && metricBasis?.domain === 'sdr') {
         for (const [index, window] of windows.entries()) {
           const clip = await request.referenceClips.get(sourcePreparationKey + ':' + index,
-            file => this.prepareVerifiedReferenceClip(binary, request.inputPath, file, window, sourceSamples[index], request.signal))
+            file => this.prepareVerifiedReferenceClip(binary, request.inputPath, file, window, sourceSamples[index], request.signal, request.onProgress))
           scoringReferences[index] = clip
-          if (!clip) await request.onProgress?.('Reference clip equivalence unavailable; scoring original source')
         }
       }
       if (request.sourcePreparation) {
