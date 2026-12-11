@@ -9,22 +9,67 @@ export function finalistValidationReserveMs(searchBudgetMs) {
   return searchBudgetMs >= 30_000 ? Math.floor(searchBudgetMs * 0.2) : 0
 }
 
+/** Empirical planning estimate, not a runtime guarantee. Only completed,
+ * full-window timings are eligible; the holdout's cold preparation is
+ * estimated once rather than charged to each finalist. */
+export function estimateFinalistPanelMs({ completeProbeMs, coldPreparationMs, finalistCount, tuningWindowSeconds, auditWindowSeconds }) {
+  if (!Number.isSafeInteger(finalistCount) || finalistCount < 1 || !completeProbeMs.length ||
+      completeProbeMs.some(ms => !Number.isFinite(ms) || ms <= 0) ||
+      !Number.isFinite(coldPreparationMs) || coldPreparationMs < 0 ||
+      !Number.isFinite(tuningWindowSeconds) || tuningWindowSeconds <= 0 ||
+      !Number.isFinite(auditWindowSeconds) || auditWindowSeconds <= 0) return undefined
+  // Preserve per-window process overhead for shorter audits. Do not assume
+  // throughput scales down linearly merely because clips are shorter.
+  const scale = Math.max(1, auditWindowSeconds / tuningWindowSeconds)
+  return Math.ceil((coldPreparationMs + finalistCount * Math.max(...completeProbeMs)) * scale)
+}
+
 /** An explicit operational deadline splits tuning and held-out validation. Default search is cancellable and unbounded. */
 export function createOptimizationTimeBudget(totalMs, { reserveFinalist = true, parentSignal, enforceTuning = true } = {}) {
   if (totalMs === undefined) {
     const signal = parentSignal ?? new AbortController().signal
     return { reserveMs: 0, tuningDeadline: Infinity, totalDeadline: Infinity, tuningTimeout: undefined,
-      searchSignal: signal, validationSignal: signal }
+      searchSignal: signal, validationSignal: signal, reserveForFinalists: () => false }
   }
   if (!Number.isSafeInteger(totalMs) || totalMs < 1) throw new RangeError('Optimization time budget must be positive integer milliseconds')
   const startedAt = performance.now()
-  const reserveMs = reserveFinalist ? finalistValidationReserveMs(totalMs) : 0
-  const tuningMs = totalMs - reserveMs
+  let reserveMs = reserveFinalist ? finalistValidationReserveMs(totalMs) : 0
   const totalTimeout = AbortSignal.timeout(totalMs)
-  const tuningTimeout = enforceTuning ? reserveMs ? AbortSignal.timeout(tuningMs) : totalTimeout : undefined
   const combine = timeout => parentSignal && timeout ? AbortSignal.any([parentSignal, timeout]) : timeout ?? parentSignal
-  return { reserveMs, tuningDeadline: startedAt + tuningMs, totalDeadline: startedAt + totalMs, tuningTimeout,
-    searchSignal: combine(tuningTimeout), validationSignal: combine(totalTimeout) }
+  const validationSignal = combine(totalTimeout)
+  // Capture and unbounded paths retain their existing single deadline.
+  const tuningController = enforceTuning && reserveFinalist ? new AbortController() : undefined
+  const tuningTimeout = enforceTuning ? tuningController?.signal ?? totalTimeout : undefined
+  const searchSignal = tuningTimeout === totalTimeout ? validationSignal : combine(tuningTimeout)
+  let timer
+  const clear = () => clearTimeout(timer)
+  const arm = () => {
+    if (!tuningController || searchSignal.aborted) return
+    clear()
+    const remaining = startedAt + totalMs - reserveMs - performance.now()
+    const expire = () => tuningController.abort(new DOMException('Tuning time budget exhausted', 'TimeoutError'))
+    if (remaining <= 0) expire()
+    else {
+      timer = setTimeout(expire, Math.ceil(remaining))
+      timer.unref()
+    }
+  }
+  if (tuningController) {
+    searchSignal.addEventListener('abort', clear, { once: true })
+    validationSignal.addEventListener('abort', clear, { once: true })
+    arm()
+  }
+  return {
+    get reserveMs() { return reserveMs },
+    get tuningDeadline() { return startedAt + totalMs - reserveMs },
+    totalDeadline: startedAt + totalMs, tuningTimeout, searchSignal, validationSignal,
+    reserveForFinalists(estimatedMs) {
+      if (!reserveFinalist || !Number.isFinite(estimatedMs) || estimatedMs <= reserveMs || searchSignal?.aborted || validationSignal.aborted) return false
+      reserveMs = Math.min(totalMs, Math.ceil(estimatedMs))
+      arm()
+      return true
+    },
+  }
 }
 
 /** Translate measured evidence using the same acceptance policy as search. */

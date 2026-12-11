@@ -1,4 +1,4 @@
-import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -1180,10 +1180,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     else if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
     else if (modules.options.solverKind) trace?.('measurement-cache', { readsSkipped: 'isolated-solver-comparison' })
     const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs)
-    const { tuningDeadline: deadline, reserveMs: finalistValidationReserveMs, searchSignal } = budget
+    const { searchSignal } = budget
     signal = budget.validationSignal
     const startedAt = performance.now()
-    trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
+    trace?.('search-start', { searchBudgetMs: searchBudgetMs ?? null, finalistValidationReserveMs: budget.reserveMs, model: metricBasis?.model ?? measurement.VMAF_MODEL_VERSION,
       sourceIdentity, ...(contentSha256 ? { contentSha256 } : {}), measurementScope, qualityAcceptanceEvaluated: !absoluteQualityUnestablished, catalogueSize: catalogue.length, targetCodecs, windows: searchWindows,
       ...(adaptiveQualification ? { adaptiveQualification } : {}),
       ...(modules.options.experiment ? { experiment: modules.options.experiment, samplingPlanWallMs } : {}),
@@ -1241,7 +1241,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       controlPreflight.push(row)
       trace?.('control-preflight', row)
     })
-    const search = modules.engine.createOptimizationEngine(deadline, modules.options.solverKind)
+    const search = modules.engine.createOptimizationEngine(() => budget.tuningDeadline, modules.options.solverKind)
+    const completeProbeMs = []
+    let coldPreparationMs = 0
     await search.run({
       deviceScheduler: modules.deviceScheduler,
       catalogue, measurements: measured, attempted, admission: probeAdmission,
@@ -1250,10 +1252,26 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       explicitFirstProbe, probeWallMs: probeWallMsByCandidate, sizeLowerBounds: sampledSavingsRejections, warmStarts,
       feasibilityPolicy: modules.options.solverKind && modules.options.solverKind !== 'current-adaptive' ? undefined : calibratedPolicy ?? { history: transferHistory, economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000) },
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
-      onExplicitFirstProbe: point => trace?.('search-choice', { reason: 'explicit-first-probe', point, attempted: 0, remainingMs: Math.max(0, deadline - performance.now()) }),
-      onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, deadline - performance.now()) }),
+      onExplicitFirstProbe: point => trace?.('search-choice', { reason: 'explicit-first-probe', point, attempted: 0, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) }),
+      onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) }),
       onDispatchBlocked: (point, reason, remainingMs, dispatchEstimateMs) => trace?.('probe-dispatch-blocked', { reason, point, remainingMs, dispatchEstimateMs }),
       onProbeStart: (point, remainingMs) => trace?.('probe-start', { point, attempt: attempted.size, remainingBudgetMs: Math.floor(remainingMs) }),
+      async afterMeasurement() {
+        if (!audit || searchBudgetMs === undefined || !completeProbeMs.length) return
+        // Reserve all objective roles, even if today's provisional winners
+        // coincide: subsequent tuning may separate them. Use the canonical
+        // profile enumeration rather than an independent finalist count.
+        const estimatedMs = estimateFinalistPanelMs({ completeProbeMs, coldPreparationMs,
+          finalistCount: policy.OPTIMIZATION_QUALITY_PROFILES.length,
+          tuningWindowSeconds: searchWindows.reduce((sum, window) => sum + window.durationSeconds, 0),
+          auditWindowSeconds: auditPlan.windows.reduce((sum, window) => sum + window.durationSeconds, 0) })
+        const previousMs = budget.reserveMs
+        if (estimatedMs !== undefined && budget.reserveForFinalists(estimatedMs)) trace?.('finalist-reserve-adjusted', {
+          previousMs, reserveMs: budget.reserveMs, estimatedMs, coldPreparationMs,
+          longestCompleteProbeMs: Math.max(...completeProbeMs), completeProbeCount: completeProbeMs.length,
+          remainingTuningMs: Math.max(0, budget.tuningDeadline - performance.now()),
+        })
+      },
       onAdmissionRejected: (point, status) => {
         trace?.('admission-rejected', { point, status })
         if (status === 'unverified') probeFailures.push({ point, reason: 'encoder-admission-unverified' })
@@ -1261,7 +1279,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       async measure(point, dispatchStartedAt) {
         const rows = [point]
         try {
-          let probeStarted = performance.now()
+          const preparationStarted = performance.now()
+          let probeStarted = preparationStarted
           const result = await measureRows(rows, {
             positions: samplePositions, durationSeconds: sampleDurationSeconds, preparation: sourcePreparation, requestSignal: searchSignal,
             maximumSampleRate: !capture ? maximumOutputBytesPerSecond : undefined,
@@ -1269,6 +1288,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           })
           const probeWallMs = performance.now() - probeStarted
           const dispatchWallMs = performance.now() - dispatchStartedAt
+          if (audit && result.candidates.some(row => !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)) {
+            completeProbeMs.push(probeWallMs)
+            coldPreparationMs = Math.max(coldPreparationMs, probeStarted - preparationStarted)
+          }
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
@@ -1307,7 +1330,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       searchTimedOut = true
     })
     const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections, search.unsupportedKeys)
-    searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= deadline
+    searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= budget.tuningDeadline
     const tuningElapsedMs = Math.round(performance.now() - startedAt)
     const economics = { sourceDurationSeconds: analysis.durationMs / 1000, sourceSizeBytes: Number(input.size),
       searchWallSeconds: tuningElapsedMs / 1000, bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() }
@@ -1327,7 +1350,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
       : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     const elapsedMs = Math.round(performance.now() - startedAt)
-    trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, attempted: attempted.size, resolved: resolvedCount,
+    trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,
       measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping, economicStop: search.economicStop,
       unsupportedCount: search.unsupportedKeys.size })
     const after = await lstat(sourcePath, { bigint: true })

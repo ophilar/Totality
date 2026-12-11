@@ -1,7 +1,7 @@
 import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync } from 'node:fs'
@@ -819,6 +819,30 @@ test('shared finalist budget reserves time and classifies only comparable eviden
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [{ incompleteMeasurement: true }] }).status, 'insufficient')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [{}] }).reason, 'no_positive_savings')
   assert.equal(evaluateFinalistMeasurement(policy, 'balanced', 100, { candidates: [], sampledSavingsRejections: [{}] }).reason, 'sampled-projection-proven-no-savings')
+})
+
+test('observed complete probe costs expand the finalist reserve without moving the total deadline', () => {
+  const parent = new AbortController()
+  const budget = createOptimizationTimeBudget(480_000, { parentSignal: parent.signal })
+  const total = budget.totalDeadline, initial = budget.tuningDeadline
+  const estimate = estimateFinalistPanelMs({ completeProbeMs: [17_160, 29_000], coldPreparationMs: 23_000,
+    finalistCount: 3, tuningWindowSeconds: 3, auditWindowSeconds: 3 })
+  assert.equal(estimate, 110_000)
+  assert.equal(budget.reserveForFinalists(estimate), true)
+  assert.equal(budget.reserveMs, 110_000)
+  assert.equal(budget.totalDeadline, total)
+  assert.equal(budget.tuningDeadline, initial - 14_000)
+  assert.equal(budget.reserveForFinalists(50_000), false)
+  assert.equal(budget.searchSignal.aborted, false)
+  assert.equal(budget.reserveForFinalists(480_000), true)
+  assert.equal(budget.searchSignal.aborted, true)
+  assert.equal(budget.validationSignal.aborted, false)
+  parent.abort()
+  const capture = createOptimizationTimeBudget(480_000, { reserveFinalist: false })
+  assert.equal(capture.reserveForFinalists(110_000), false)
+  assert.equal(capture.tuningDeadline, capture.totalDeadline)
+  assert.equal(estimateFinalistPanelMs({ completeProbeMs: [], coldPreparationMs: 0,
+    finalistCount: 3, tuningWindowSeconds: 3, auditWindowSeconds: 3 }), undefined)
 })
 
 test('finalist and final-output panels must avoid tuning and each other', () => {
