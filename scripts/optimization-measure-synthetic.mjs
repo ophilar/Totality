@@ -998,6 +998,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const options = optionsFor(row)
       return modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
     }
+    const observableCandidate = candidate => {
+      const evidence = { ...candidate }
+      delete evidence.samplePaths
+      return evidence
+    }
     if (modules.options.qsvDiagnostic) {
       const { point: requested, startSeconds, durationSeconds } = modules.options.qsvDiagnostic
       const point = chooseOptimStreamFirstProbe(policy, catalogue, requested, nativeBitDepth)
@@ -1024,7 +1029,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           onSampleScored: ({ sampleIndex, outputBytes, vmafScores, cambiScores, encodingDurationMs, grainDiagnostic }) =>
             samples.push({ sampleIndex, outputBytes, vmafScores, cambiScores, encodingDurationMs, grainDiagnostic }),
         })
-        const candidates = result.candidates.map(({ samplePaths, ...row }) => row)
+        const candidates = result.candidates.map(observableCandidate)
         const arm = { route, template, samples, candidates, decoded, wallMs: performance.now() - started }
         arms.push(arm)
         trace?.('qsv-diagnostic-result', arm)
@@ -1033,11 +1038,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       return { evidenceKind: 'qsv-decode-route-diagnostic', sourceIdentity, point, windows, measurementFingerprint,
         metricBasis, capabilityFingerprint: fingerprint, referenceRoute: 'direct-source', arms,
         qualityAcceptance: { evaluated: false }, publicationQualified: false }
-    }
-    const observableCandidate = candidate => {
-      const evidence = { ...candidate }
-      delete evidence.samplePaths
-      return evidence
     }
     const traceScores = (phase, point, result, wallMs, dispatchWallMs) => trace?.('probe-result', { phase, point, probeWallMs: wallMs, dispatchWallMs,
       scores: result.candidates.map(observableCandidate), savingsRejections: result.sampledSavingsRejections ?? [] })
