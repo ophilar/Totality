@@ -104,14 +104,14 @@ test('NTFS qualification helper reports native evidence or an explicit unavailab
 })
 
 
-test('APFS generation evidence is read-only and rejects unsupported or invalid counters', { skip: process.platform !== 'darwin' }, async () => {
+test('APFS generation evidence records real mapping behavior without authorizing reuse', { skip: process.platform !== 'darwin' }, async (context) => {
   const dir = await mkdtemp(join(tmpdir(), 'totality-apfs-evidence-'))
   try {
     const file = join(dir, 'bytes.bin')
     const executable = join(dir, 'apfs-evidence')
     const source = fileURLToPath(new URL('./file-hash-apfs-evidence.c', import.meta.url))
     const execute = promisify(execFile)
-    await execute('/usr/bin/cc', ['-Wall', '-Wextra', '-Werror', '-O2', source, '-o', executable], { timeout: 30000 })
+    await execute('/usr/bin/cc', ['-Wall', '-Wextra', '-Werror', '-O2', '-DTOTALITY_APFS_QUALIFICATION_TEST', source, '-o', executable], { timeout: 30000 })
     const probe = async () => JSON.parse((await execute(executable, [file], { timeout: 5000, maxBuffer: 4096 })).stdout)
     await writeFile(file, 'abcdefgh')
     const before = await probe()
@@ -124,7 +124,12 @@ test('APFS generation evidence is read-only and rejects unsupported or invalid c
       assert.equal(exact.nativeEvidence.sameDescriptorGeneration, true)
       assert.deepEqual(exact.nativeEvidence.before.evidence, before.evidence)
       const mapped = JSON.parse((await execute(executable, ['--mapped-readonly', file], { timeout: 5000 })).stdout)
-      assert.equal(mapped.status, 'unavailable')
+      // macOS 15 Intel CI returned a nonzero counter during a read-only map.
+      // Record the native observation; it is not proof of hash eligibility.
+      assert.ok(['observed', 'unavailable'].includes(mapped.status))
+      if (mapped.status === 'observed') assert.equal(mapped.evidence.inode, before.evidence.inode)
+      context.diagnostic('Read-only mapped APFS evidence: ' + JSON.stringify(mapped))
+      assert.equal(await sha256File(file), first)
       assert.equal(before.evidence.bytes, '8')
       assert.ok(Number.isSafeInteger(before.evidence.generation) && before.evidence.generation > 0)
       const unchanged = await probe()
@@ -140,6 +145,19 @@ test('APFS generation evidence is read-only and rejects unsupported or invalid c
     }
     assert.notEqual(await sha256File(file), first)
     assert.equal(await sha256File(file), createHash('sha256').update('abcdXXXX').digest('hex'))
+    // Real shared writable mapping of a disposable eight-byte fixture.
+    await writeFile(file, 'abcdefgh')
+    const writableBefore = await probe()
+    const mappedResult = await execute(executable, ['--test-writable-map', file], { timeout: 5000, maxBuffer: 4096 })
+    const states = mappedResult.stdout.trim().split('\n').map(line => JSON.parse(line))
+    assert.equal(states.length, 3)
+    assert.ok(states.every(state => ['observed', 'unavailable'].includes(state.status)))
+    assert.equal(await readFile(file, 'utf8'), 'abcdXXXX')
+    const verified = await hashFileIdentity(file, { apfsEvidenceExecutable: executable })
+    assert.equal(verified.method, 'full-sha256')
+    assert.equal(verified.sha256, createHash('sha256').update('abcdXXXX').digest('hex'))
+    context.diagnostic('Writable APFS mapping evidence (before/map/map-dirty/unmapped): ' +
+      JSON.stringify([writableBefore, ...states]))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

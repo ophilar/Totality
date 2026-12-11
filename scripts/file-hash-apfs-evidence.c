@@ -38,7 +38,44 @@ static int probe(int fd) {
     return 1;
 }
 
+#ifdef TOTALITY_APFS_QUALIFICATION_TEST
+// This mode is compiled only for the regression's disposable fixture.
+// Ordinary probe builds remain strictly read-only.
+static int probe_writable_fixture(const char *path) {
+    int fd = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 2;
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size != 8) {
+        close(fd);
+        return 2;
+    }
+    unsigned char initial[8];
+    if (pread(fd, initial, sizeof(initial), 0) != (ssize_t)sizeof(initial) ||
+        memcmp(initial, "abcdefgh", sizeof(initial)) != 0) {
+        close(fd);
+        return 2;
+    }
+    void *address = mmap(NULL, 8, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (address == MAP_FAILED) {
+        close(fd);
+        return 2;
+    }
+    if (!probe(fd)) puts("{\"status\":\"unavailable\"}");
+    memcpy(address, "abcdXXXX", 8);
+    if (!probe(fd)) puts("{\"status\":\"unavailable\"}");
+    int synced = msync(address, 8, MS_SYNC);
+    int unmapped = munmap(address, 8);
+    if (!probe(fd)) puts("{\"status\":\"unavailable\"}");
+    close(fd);
+    return synced == 0 && unmapped == 0 ? 0 : 2;
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef TOTALITY_APFS_QUALIFICATION_TEST
+    if (argc == 3 && strcmp(argv[1], "--test-writable-map") == 0 && argv[2][0] == '/')
+        return probe_writable_fixture(argv[2]);
+#endif
     // The parent passes its exact open file as descriptor 3. No second
     // pathname lookup can substitute a different file in this mode.
     int inherited = argc == 2 && strcmp(argv[1], "--inherited-fd") == 0;
