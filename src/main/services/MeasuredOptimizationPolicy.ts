@@ -5,7 +5,7 @@ import { setImmediate } from 'node:timers/promises'
 import { optimStreamObjectiveSteps, type OptimStreamTimeBudget, type OptimStreamProbePrediction, type OptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamFeasibilityPolicy, type OptimStreamEconomicStop, type OptimStreamEconomicAssessment } from './OptimStreamObjective'
 import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 import type { OptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
-import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
+import { isNativeGrainControl, isMeasuredSoftwareEncoder, candidateControlApplies, parseMeasuredEncoderControl, enumerateMeasuredEncoderControlCombinations, measuredEncoderControlNeedsProbe, optimStreamQualityStep, optimStreamUsesNvenc, measuredOptimizationEncoderSpec, NVENC_HEVC_CONSTQP, type MeasuredRateControlMode, type MeasuredEncoderControl } from './transcoding/OptimizationEncoderPolicy'
 
 import { APP_CONFIG } from '@main/config'
 import type { GrainPolicy } from './transcoding/GrainPolicy'
@@ -804,6 +804,7 @@ type OptimStreamProbeDecision = {
   economicAssessment?: OptimStreamEconomicAssessment
   resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
   selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number; predictedNoFit: number }
+  acquisitionScope?: { stage: 'hardware-seed' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean }
 }
 
 export type OptimStreamProbeOptions = {
@@ -850,6 +851,7 @@ export async function nextOptimStreamProbeAsync(
   let calibratedGap: number | undefined
   let economicStop: OptimStreamEconomicStop | undefined
   let economicAssessment: OptimStreamEconomicAssessment | undefined
+  let acquisitionScope: OptimStreamProbeDecision['acquisitionScope']
   const choose = (reason: OptimStreamProbeDecision['reason'], point?: CandidateEncodingParameters,
     model?: { gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction }) => {
     const totalMs = performance.now() - selectionStartedAt
@@ -857,7 +859,7 @@ export async function nextOptimStreamProbeAsync(
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
       selectionTiming: { preparationMs: Math.max(0, totalMs - objectiveMs), objectiveMs, totalMs, cooperativeYields, predictedNoFit },
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
-      prediction: model?.prediction, economicAssessment, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
+      prediction: model?.prediction, economicAssessment, acquisitionScope, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
       ...(reason === 'objective-certified-gap' ? {
         calibratedOptimalityGapUpperBound: calibratedGap,
         optimalityGapTolerance: options.feasibilityPolicy?.calibration?.toleranceParetoPercent,
@@ -980,7 +982,7 @@ export async function nextOptimStreamProbeAsync(
       let ready = controlReady.get(family)
       if (ready === undefined) {
         const baseline = candidateFamilyKey({ ...point, measuredEncoderControl: undefined })
-        const controls = point.measuredEncoderControl.split('+')
+        const controls = parseMeasuredEncoderControl(point.measuredEncoderControl, point.encoder)
         ready = (baselineContrasts.get(baseline)?.size ?? 0) >= 2 &&
           (controls.length === 1 || controls.every(control => measuredFamilies.has(
             candidateFamilyKey({ ...point, measuredEncoderControl: control }))))
@@ -991,6 +993,8 @@ export async function nextOptimStreamProbeAsync(
   const choices = reservedSoftware.length ? reservedSoftware : seedChoices.length ? seedChoices :
     staged.length ? staged : pending
   let restricted = choices.length !== pending.length
+  acquisitionScope = { stage: reservedSoftware.length ? 'software-reserve' : seedChoices.length ? 'hardware-seed' :
+    restricted ? 'control-contrast' : 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false }
   const feasibilityPolicy = options.feasibilityPolicy && {
     ...options.feasibilityPolicy, unsupportedKeys: options.unsupportedKeys, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
@@ -1024,6 +1028,7 @@ export async function nextOptimStreamProbeAsync(
       if (!model && economicStop) return choose('objective-economic-stop')
       if (!model && restricted) {
         restricted = false
+        acquisitionScope = { stage: 'unrestricted', eligible: pending.length, pending: pending.length, retriedUnrestricted: true }
         steps = objective(pending)
         continue
       }
@@ -1414,7 +1419,7 @@ function measuredProfileWinners(rows: readonly MeasuredCandidate[], cap?: number
       row.vmafMean >= highest.vmafMean - (reference.vmafMean - QUALITY_GATES[profile].vmafMean) && worthwhile(row))
     const broad = within('maximum_savings')
     const fidelity = [...within('balanced')].sort(order)[0]
-    const feasible = measuredTradeoffFrontier(broad, true, structural)
+    const feasible = measuredTradeoffFrontier(fidelity ? broad.filter(row => measuredBytesPerSecond(row) <= measuredBytesPerSecond(fidelity)) : broad, true, structural)
     const saver = [...feasible].sort((a,b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a,b))[0]
     const balanced = feasible.length ? measuredKnee(feasible, quality, order) : undefined
     return { transparent: fidelity, balanced, maximum_savings: saver }

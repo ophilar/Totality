@@ -454,6 +454,36 @@ describe('objective-driven OptimStream proposals', () => {
     expect(decision.mock.calls.at(-1)?.[0].economicStop).toBeUndefined()
   })
 
+  it('defers unobserved interactions while keeping the complete economic forecast', async () => {
+    const a = { ...point('p6', 20), encoder: 'nvenc_h265', gpuId: 'nvidia' }
+    const b = { ...a, quality: 30 }, c = { ...a, quality: 22 }
+    const single = { ...c, measuredEncoderControl: 'lookahead-off' as const }
+    const other = { ...c, measuredEncoderControl: 'spatial-aq-on' as const }
+    const joint = { ...c, measuredEncoderControl: 'lookahead-off+spatial-aq-on' as const }
+    const catalogue = [a,b,c,single,other,joint]
+    const run = async (rows: MeasuredCandidate[]) => {
+      const onDecision = vi.fn(), onForecast = vi.fn()
+      const chosen = await nextOptimStreamProbeAsync(undefined, catalogue, rows, new Set(rows.map(candidateEncodingKey)), {
+        firstProbe: false, maximumOutputBytesPerSecond: 100,
+        probeWallMs: new Map(rows.map(row => [candidateEncodingKey(row), 1000])),
+        feasibilityPolicy: { history: [], onForecast, economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: 0 } },
+        onDecision,
+      })
+      return { chosen, scope: onDecision.mock.calls.at(-1)?.[0].acquisitionScope, forecasts: onForecast.mock.calls.length }
+    }
+    const first = await run([measured(a)])
+    expect(first.scope).toMatchObject({ stage: 'control-contrast', eligible: 2, pending: 5, retriedUnrestricted: false })
+    expect([b,c]).toContainEqual(first.chosen)
+    expect(first.forecasts).toBe(5)
+    const contrast = await run([measured(a), measured(b, { outputBytes: 60, vmafP5: 88, vmafMean: 94 })])
+    expect(contrast.scope).toMatchObject({ stage: 'control-contrast', eligible: 3, pending: 4, retriedUnrestricted: false })
+    expect(contrast.chosen).not.toEqual(joint)
+    expect(contrast.forecasts).toBe(4)
+    const supported = await run([measured(a), measured(b), measured(single), measured(other)])
+    expect(supported.scope).toMatchObject({ stage: 'unrestricted', eligible: 2, pending: 2 })
+    expect(supported.forecasts).toBe(2)
+  })
+
   it('continues hierarchical coverage when the first family has no eligible time allocation', async () => {
     const first = point('a', 20), second = point('b', 20)
     const onDecision = vi.fn()

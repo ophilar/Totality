@@ -1,4 +1,4 @@
-import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe, packReplayCatalogue, unpackReplayCatalogue } from './optimization-measure-synthetic.mjs'
+import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -94,6 +94,16 @@ test('chronological economic replay uses recorded coordinates without treating f
   assert.equal(result.trace[2].choices[0].candidate.quality, 22)
   await assert.rejects(replayOptimStreamStopping({ ...report, measurementScope: 'c'.repeat(64) }, events), /source-bound/)
   await assert.rejects(replayOptimStreamStopping(report, [...events, events[1]]), /Duplicate/)
+})
+
+test('grouped solver domains retain measured, censored, unsupported and unscored coordinates', () => {
+  const point = { encoder: 'x265', preset: 'medium' }
+  const rows = [1,2,3,4].map(quality => ({ ...point, quality }))
+  const result = summarizeSolverDomains({ candidateEncodingKey, candidateFamilyKey }, { x265: { codec: 'hevc' } },
+    new Map([[candidateFamilyKey(rows[0]), rows]]), [rows[0]], [rows[1]], new Set([candidateEncodingKey(rows[2])]))
+  assert.deepEqual(result, [{ targetCodec: 'hevc', ...point, gpuId: undefined, measuredRateControlMode: undefined,
+    measuredBitDepth: undefined, measuredEncoderControl: undefined, measuredQualities: [1], sampledSavingsRejectedQualities: [2],
+    unsupportedQualityCoordinates: [3], unmeasuredQualityCoordinates: [4], stop: 'unscored-coordinates' }])
 })
 
 test('compact replay catalogue preserves interleaved coordinate order and rejects corrupt receipts', () => {
