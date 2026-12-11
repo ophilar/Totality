@@ -1,4 +1,4 @@
-import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -973,6 +973,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const searchWindows = await service.planTuningWindows({ inputPath: sourcePath, durationMs: analysis.durationMs,
       positions: samplePositions, windowSeconds: sampleDurationSeconds, signal })
     const samplingPlanWallMs = performance.now() - planningStarted
+    if (session && !session.auditPlan) {
+      const nativeWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, samplePositions, sampleDurationSeconds)
+      const equalGapWindows = await modules.equalGapPlanner.plan({ inputPath: sourcePath, durationMs: analysis.durationMs,
+        positions: samplePositions, windowSeconds: sampleDurationSeconds, signal })
+      const excluded = [...nativeWindows.map((window, i) => ({ ...window, label: `native-tuning-${i + 1}` })),
+        ...equalGapWindows.map((window, i) => ({ ...window, label: `equal-gap-tuning-${i + 1}` }))]
+      session.auditPlan = independentComparisonPlan(measurement, analysis.durationMs, FINALIST_VALIDATION_POSITIONS,
+        FINALIST_VALIDATION_WINDOW_SECONDS, excluded)
+      if (!session.auditPlan.independent) throw new Error('No independent common solver-comparison holdout fits the declared sample budget')
+    }
     const controlWindow = searchWindows[0]
     const smokeControl = (point, requestSignal) => {
       const options = optionsFor(point)
@@ -1206,7 +1216,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (modules.options.replaySeedOnly) return { decision: 'replay-seed-only', catalogueSize: catalogue.length, initialMeasurements: measured.length }
     const requiresIndependentValidation = !capture && !qualification
     const tuningEvidence = searchWindows.map((window, i) => ({ ...window, label: `tuning-${i + 1}` }))
-    const auditPlan = !capture && !qualification ? independentValidationPlan(
+    const auditPlan = !capture && !qualification ? session?.auditPlan ?? independentValidationPlan(
       measurement, analysis.durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, tuningEvidence,
     ) : undefined
     const currentFrontier = () => policy.getNonDominatedMeasuredCandidates(qualityProfile, measured, maximumOutputBytesPerSecond)

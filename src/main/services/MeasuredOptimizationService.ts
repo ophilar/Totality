@@ -727,6 +727,10 @@ export class MeasuredOptimizationService {
       binary, distortedPath, referencePath, logPath, expectedFrames, window, signal, frameLimit,
       distortedStartSeconds, referenceFilter, referenceInputArgs, metric, distortedInputArgs, distortedFilter,
     })
+    return this.validateFrameScores({ vmafScores, cambiScores }, expectedFrames)
+  }
+
+  private validateFrameScores({ vmafScores, cambiScores }: Awaited<ReturnType<FrameMetricScorer['score']>>, expectedFrames: number) {
     if (vmafScores.length !== expectedFrames) throw new Error(`VMAF scored ${vmafScores.length} of ${expectedFrames} source frames`)
     if (cambiScores.length !== expectedFrames ||
         vmafScores.some(score => !Number.isFinite(score) || score < 0 || score > VMAF_MAXIMUM) ||
@@ -1322,29 +1326,54 @@ export class MeasuredOptimizationService {
               })
               return receipt.scores
             }
-            const { vmafScores, cambiScores } = metrics ?? await scoreWindow('primary', logPath, () =>
-              this.measureFrameMetrics(binary, outputPath, scoringReference, logPath, referenceSamples[index].frames, scoringWindow, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, fullWindowScorer(metricBasis!, referenceSamples[index])))
+            const grainSource = grainSources[index]
+            const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
+            let pairedStructural: Awaited<ReturnType<FrameMetricScorer['score']>> | undefined
+            const { vmafScores, cambiScores } = metrics ?? await scoreWindow('primary', logPath, async () => {
+              const expectedFrames = referenceSamples[index].frames
+              const metric = fullWindowScorer(metricBasis!, referenceSamples[index])
+              // Windows test host real-FFmpeg smoke qualification matched every primary
+              // and structural VMAF/CAMBI value against separate invocations.
+              if (!legacyAudit && !screeningOnly && grainSource.status === 'measured' &&
+                  !validationFilter && !request.referenceInputArgs?.length &&
+                  !this.experiment.frameMetricScorer && this.frameMetricScorer instanceof FfmpegFrameMetricScorer) {
+                ownedPaths.add(grainLog)
+                const primaryRequest = { binary, distortedPath: outputPath, referencePath: scoringReference,
+                  logPath, expectedFrames, window: scoringWindow, signal: request.signal, distortedStartSeconds: 0,
+                  referenceInputArgs: [], distortedInputArgs: [], metric }
+                const started = performance.now()
+                const [primary, structural] = await this.frameMetricScorer.scoreMany([primaryRequest, {
+                  ...primaryRequest, logPath: grainLog, referenceFilter: GRAIN_REMOVAL_FILTER, distortedFilter: GRAIN_REMOVAL_FILTER,
+                }])
+                pairedStructural = this.validateFrameScores(structural, expectedFrames)
+                this.environment.log?.debug('[MeasuredOptimization]', 'Combined primary and structural scoring timing', {
+                  encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
+                  sampleIndex: index, wallMs: Math.round(performance.now() - started),
+                })
+                return this.validateFrameScores(primary, expectedFrames)
+              }
+              return this.measureFrameMetrics(binary, outputPath, scoringReference, logPath, expectedFrames, scoringWindow,
+                request.signal, undefined, 0, validationFilter, request.referenceInputArgs, metric)
+            })
             this.environment.log?.debug('[MeasuredOptimization]', 'Primary scoring timing', {
               encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
-              sampleIndex: index, screeningOnly, referenceClip: Boolean(scoringReferences[index]),
+              sampleIndex: index, screeningOnly, combined: pairedStructural !== undefined, referenceClip: Boolean(scoringReferences[index]),
               wallMs: Math.round(performance.now() - scoringStartedAt),
             })
-            const grainSource = grainSources[index]
             let grainDiagnostic: GrainWindowEvidence | undefined
             if (grainSource.status === 'unavailable') {
               grainDiagnostic = { sampleIndex: index, source: grainSource, acceptanceEvaluated: false }
             } else if (!screeningOnly) {
-              const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
               ownedPaths.add(grainLog)
               const structuralStartedAt = performance.now()
-              const structural = await scoreWindow('structural', grainLog, () =>
-                this.measureFrameMetrics(binary, outputPath, scoringReference, grainLog,
+              const structural = await scoreWindow('structural', grainLog, async () =>
+                pairedStructural ?? await this.measureFrameMetrics(binary, outputPath, scoringReference, grainLog,
                   referenceSamples[index].frames, scoringWindow,
                   request.signal, undefined, 0, GRAIN_REMOVAL_FILTER, [],
                   fullWindowScorer(metricBasis!, referenceSamples[index]), [], GRAIN_REMOVAL_FILTER))
               this.environment.log?.debug('[MeasuredOptimization]', 'Structural scoring timing', {
                 encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
-                sampleIndex: index, wallMs: Math.round(performance.now() - structuralStartedAt),
+                sampleIndex: index, combined: pairedStructural !== undefined, wallMs: Math.round(performance.now() - structuralStartedAt),
               })
               const synthesis = candidate.measuredEncoderControl && isNativeGrainControl(candidate.measuredEncoderControl)
                 ? await this.inspectNativeAv1Synthesis(binary, outputPath, { startSeconds: 0, durationSeconds: length }, outputSample, request.signal)
