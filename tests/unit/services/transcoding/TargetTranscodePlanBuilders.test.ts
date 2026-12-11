@@ -29,6 +29,21 @@ const analysis: FileAnalysisResult = {
   subtitleTracks: []
 }
 
+it.skipIf(!['win32', 'linux'].includes(process.platform))('changes only the QSV decode and upload route for isolated preserve-grain diagnosis', () => {
+  const options: TranscodeOptions = { encoder: 'qsv_h265', targetCodec: 'hevc', useGpu: true,
+    preset: 'medium', crf: 26, grainPolicy: 'preserve', measuredBitDepth: 10,
+    gpuDeviceSelector: process.platform === 'win32' ? { kind: 'directx', index: 0 } : { kind: 'drm', path: '/dev/dri/renderD128' } }
+  const native = TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, '.mkv')
+  const software = TranscodeCommandFactory.buildMeasuredCandidateTemplate({ ...options, qsvDiagnosticSoftwareDecode: true }, analysis, '.mkv')
+  expect(native).toContain('-hwaccel')
+  expect(software).not.toContain('-hwaccel')
+  expect(software[software.indexOf('-vf') + 1]).toBe(process.platform === 'win32'
+    ? 'format=p010le,hwupload,hwmap=derive_device=qsv,format=qsv' : 'format=p010le,hwupload=extra_hw_frames=64,format=qsv')
+  for (const flag of ['-c:v', '-global_quality', '-preset', '-fps_mode'])
+    expect(software[software.indexOf(flag) + 1]).toBe(native[native.indexOf(flag) + 1])
+  expect(software.join(' ')).not.toContain(GRAIN_REMOVAL_FILTER)
+})
+
 const targetConversion: TargetTranscodePlan = {
   container: 'mp4',
   width: 1920,
