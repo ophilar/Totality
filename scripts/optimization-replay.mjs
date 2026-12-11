@@ -442,7 +442,7 @@ async function main() {
     for (let index = 2; index < args.length; index++) {
       if (args[index] === '--software' && !options.software) options.software = true
       else if (args[0] === '--measure-file' && args[index] === '--experiment' && !options.experiment && args[index + 1]) {
-        options.experiment = z.strictObject({ sampling: z.enum(['native', 'equal-gap']), solverKind: z.string().min(1).optional() }).parse(await readEvidence(args[++index]))
+        options.experiment = z.strictObject({ sampling: z.enum(['native', 'equal-gap']), solverKind: z.string().min(1).optional(), workspace: z.enum(['auto', 'system']).optional() }).parse(await readEvidence(args[++index]))
       }
       else if (args[index] === '--solver' && !options.solverKind && args[index + 1] && !args[index + 1].startsWith('--')) options.solverKind = args[++index]
       else if (args[0] === '--measure-folder' && args[index] === '--parallel-devices' && !options.parallelDevices) options.parallelDevices = true
