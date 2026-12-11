@@ -34,14 +34,20 @@ describe('encoder pixel depth', () => {
       gpuDeviceSelector,
     }, source)
 
-    expect(args).toContain('vpp_qsv=format=nv12')
     expect(args).not.toContain('vpp_qsv=format=p010le')
-    expect(args.slice(args.indexOf('-hwaccel'), args.indexOf('-hwaccel') + 6)).toEqual([
-      '-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected',
-    ])
     if (process.platform === 'win32') {
-      expect(args).toContain('d3d11va=intel:0')
-      expect(args).toContain('qsv=selected@intel')
+      expect(args.slice(args.indexOf('-hwaccel'), args.indexOf('-hwaccel') + 6)).toEqual([
+        '-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11', '-hwaccel_device', 'selected',
+      ])
+      expect(args).toContain('d3d11va=selected:0')
+      // Native-depth mapping preserves the D3D11 surface without a VPP
+      // conversion; the measured output still has its independent depth gate.
+      expect(args[args.indexOf('-vf') + 1]).toBe('hwmap=derive_device=qsv,format=qsv')
+    } else {
+      expect(args.slice(args.indexOf('-hwaccel'), args.indexOf('-hwaccel') + 6)).toEqual([
+        '-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected',
+      ])
+      expect(args).toContain('vpp_qsv=format=nv12')
     }
   })
 })
