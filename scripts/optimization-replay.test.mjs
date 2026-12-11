@@ -1181,3 +1181,32 @@ test('shared finalist qualification preserves incomplete panels and reuses previ
   assert.equal(await panel.qualify(policy, 'balanced', 100, undefined, diagnostics, () => undefined), undefined)
   assert.equal((await panel.qualify(policy, 'balanced', 100, undefined, diagnostics, () => [])).status, 'no-audited-qualifier')
 })
+
+test('export stage reports completion and rejects a result produced after cancellation', async () => {
+  const { runLocalExportStage } = await import('./optimization-measure-synthetic.mjs')
+  const events = []
+  const trace = (event, details) => events.push({ event, ...details })
+  assert.equal(await runLocalExportStage('encoding', new AbortController().signal, trace, async () => 42), 42)
+  const timeout = new AbortController()
+  const reason = new DOMException('verification deadline', 'TimeoutError')
+  await assert.rejects(runLocalExportStage('quality-verification', timeout.signal, trace, async () => {
+    timeout.abort(reason)
+    return 'late score'
+  }), error => error === reason)
+  assert.deepEqual(events.map(({ event, stage, status }) => [event, stage, status]), [
+    ['export-stage-start', 'encoding', undefined], ['export-stage-end', 'encoding', 'completed'],
+    ['export-stage-start', 'quality-verification', undefined], ['export-stage-end', 'quality-verification', 'timed-out'],
+  ])
+  assert.ok(events.filter(row => row.event === 'export-stage-end').every(row => row.wallMs >= 0))
+})
+
+test('standalone export timeout options require output and positive bounded integers', () => {
+  for (const flag of ['--encode-timeout-seconds', '--verification-timeout-seconds']) {
+    const noOutput = runStandalone(['--measure-file', path.resolve('fixture.mkv'), flag, '600'])
+    assert.notEqual(noOutput.status, 0)
+    assert.match(noOutput.stderr, /Export timeouts require --encode-to/)
+    const invalid = runStandalone(['--measure-file', path.resolve('fixture.mkv'), '--encode-to', path.resolve('output.mkv'), flag, '0'])
+    assert.notEqual(invalid.status, 0)
+    assert.match(invalid.stderr, /requires an integer between 1 and 86400/)
+  }
+})
