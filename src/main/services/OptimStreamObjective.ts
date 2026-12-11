@@ -80,6 +80,8 @@ export type OptimStreamFeasibilityPolicy = {
   unsupportedKeys?: ReadonlySet<string>
   /** Initial hardware coverage: rank the restricted seed domain, never stop globally. */
   coverageOnly?: boolean
+  /** Additional solver nominations for lookahead; full forecast coverage is unchanged. */
+  acquisitionNominations?: ReadonlySet<string>
   /** The caller must validate the independent-title receipt against the full
    * catalogue, fixed training history and exact measurement contract. */
   calibration?: OptimStreamAdaptiveCalibration
@@ -402,6 +404,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const laneBounds = new Map<string, { count: number; minCost: number; maxGain: number; sumPositiveGain: number; maxAdjustedNet: number }>()
   const lookaheadBins = new Map<string, LookaheadCandidate[]>()
   const cheapestByLane = new Map<string, LookaheadCandidate>()
+  const nominatedLookahead: LookaheadCandidate[] = []
   const fantasyCount = 16
   let lookahead: OptimStreamEconomicAssessment['lookahead']
   let shortlistCoverage: OptimStreamEconomicAssessment['shortlistCoverage']
@@ -539,6 +542,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
             lookaheadBins.set(bin, entries)
             lookaheadEntry = entry
           }
+          if (candidateKeys.has(encodingKey) && policy.acquisitionNominations?.has(encodingKey)) {
+            nominatedLookahead.push(entry)
+            lookaheadEntry = entry
+          }
           const cheapest = cheapestByLane.get(key)
           if (!cheapest || probeCost < cheapest.cost) {
             cheapestByLane.set(key, entry)
@@ -622,7 +629,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
   }
   if (economic) {
-    const shortlist = [...new Set([...lookaheadBins.values()].flatMap(entries => entries.slice(0, 2)).concat([...cheapestByLane.values()]))]
+    const shortlist = [...new Set([...lookaheadBins.values()].flatMap(entries => entries.slice(0, 2)).concat([...cheapestByLane.values()], nominatedLookahead))]
     // Across lanes the posterior marginals are independent. If every
     // immediate net value is nonpositive, independent second actions
     // cannot yield positive continuation after any first observation.

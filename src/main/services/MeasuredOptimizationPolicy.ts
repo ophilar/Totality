@@ -794,6 +794,8 @@ export type OptimStreamProbeOptions = {
   reserveSoftwareProbe?: boolean
   /** Restrict proposals, never the shared observations or coordinate domain. */
   candidateKeys?: ReadonlySet<string>
+  /** Advisory extra actions for shared Bayesian lookahead, never a domain restriction. */
+  acquisitionNominations?: ReadonlySet<string>
   /** Explicit negative capability receipts; never measurements or forecasts. */
   unsupportedKeys?: ReadonlySet<string>
   maximumOutputBytesPerSecond?: number
@@ -932,7 +934,7 @@ export async function nextOptimStreamProbeAsync(
         !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
   let restricted = reservedSoftware.length > 0 || unseeded.length > 0
   const feasibilityPolicy = options.feasibilityPolicy && {
-    ...options.feasibilityPolicy, unsupportedKeys: options.unsupportedKeys, onConvergenceBound: (gap: number) => {
+    ...options.feasibilityPolicy, unsupportedKeys: options.unsupportedKeys, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
       options.feasibilityPolicy?.onConvergenceBound?.(gap)
     },

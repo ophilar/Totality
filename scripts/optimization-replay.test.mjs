@@ -189,12 +189,12 @@ test('all six solvers share one finite oracle and recorded probe-wall budget', a
     sampledDurationSeconds: 1, encodingDurationMs: 5, probeWallMs: 10,
     vmafMean: 100 - point.quality / 10, vmafP5: 99 - point.quality / 10, cambiMean: 1 }))
   const solverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family',
-    'size-bracket-linear', 'size-bracket-quadratic']
+    'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic']
   const result = await replayOptimStreamBenchmark({ catalogue, measurements, qualityProfile: 'balanced',
     maximumOutputBytesPerSecond: 100, probeLimit: 11, encodeBudgetMs: 50, costBasis: 'probe-wall', solverKinds })
   assert.equal(result.oracleScope, 'entire-pinned-catalogue')
   assert.deepEqual(Object.keys(result.strategies), ['lexicographic', 'currentAdaptive', 'constrainedPareto',
-    'hierarchicalFamily', 'sizeBracketLinear', 'sizeBracketQuadratic'])
+    'hierarchicalFamily', 'sizeBracketLinear', 'sizeBracketQuadratic', 'hybridAdaptiveLexicographic'])
   for (const run of Object.values(result.strategies)) {
     assert.ok(run.trace.length > 0)
     assert.ok(run.encodeMs <= 50)
