@@ -81,7 +81,7 @@ export type OptimStreamEconomicAssessment = {
   forecastCoverage?: { resolvedTrajectory: boolean; priced: number; total: number }
   boundedContinuation?: { remainingUtilityBytes: number; maximumFirstGainBytes: number; minimumFirstCostBytes: number;
     minimumContinuationCostBytes: number; upperNetBytes: number; costAdmissibleActions: number }
-  objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number; cachedChannels: number; freshChannels: number }
+  objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number; cachedChannels: number; freshChannels: number; cachedFits?: number; freshFits?: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
@@ -150,7 +150,7 @@ export function createOptimStreamPosteriorCache() {
     full: factor(),
     quality: factor(),
     transferKernels: new Map<string, { shared: number; bandwidth: number }>(),
-    hierarchical: new Map<string, { signatures: Record<keyof HierarchicalChannels, string>; predictions: Map<string, Partial<HierarchicalChannels>> }>(),
+    hierarchical: new Map<string, HierarchicalLaneCache>(),
   }
 }
 
@@ -210,6 +210,12 @@ type Gaussian = { mean: number; sd: number }
 // The existing cold log-rate prior: unit scale in natural-log rate/cap.
 const weakLogRatePrior: Gaussian = { mean: 0, sd: 1 }
 type HierarchicalChannels = { rate: Gaussian; q?: Gaussian; cost?: Gaussian; mean?: Gaussian; banding?: Gaussian; encode?: Gaussian }
+type HierarchicalFit = ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never
+type HierarchicalLaneCache = {
+  signatures: Record<keyof HierarchicalChannels, string>
+  predictions: Map<string, Partial<HierarchicalChannels>>
+  fits?: Partial<Record<keyof HierarchicalChannels, HierarchicalFit | undefined>>
+}
 type TransferKernel = { shared: number; bandwidth: number }
 
 /** Empirical Bayes predictive prior across other encoder/device lanes of
@@ -355,14 +361,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
     if (Number.isFinite(ratio) && ratio > 1) group(candidateDeviceKey(row)).rate.push({ ...current(row), value: Math.log(ratio), censored: true })
   }
-  type Fit = { rate: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
-    quality?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
-    mean?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
-    banding?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
-    time?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
-    encode?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never }
+  type Fit = { rate: HierarchicalFit; quality?: HierarchicalFit; mean?: HierarchicalFit;
+    banding?: HierarchicalFit; time?: HierarchicalFit; encode?: HierarchicalFit }
   const fits = new Map<string, Fit>()
-  const laneCache = new Map<string, { signatures: Record<keyof HierarchicalChannels, string>; predictions: Map<string, Partial<HierarchicalChannels>> }>()
+  const laneCache = new Map<string, HierarchicalLaneCache>()
   const channelNames: (keyof HierarchicalChannels)[] = ['rate', 'q', 'cost', 'mean', 'banding']
   if (encodingEffort) channelNames.push('encode')
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
@@ -422,12 +424,28 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const fitStart = performance.now()
       const g = groups.get(key)!
       const priors = priorsFor(key)
-      fit = { rate: yield* learnedHierarchicalChannel(g.rate, 'rate', cache, priors.rate),
-        quality: g.quality.length || priors.quality ? yield* learnedHierarchicalChannel(g.quality, 'quality', cache, priors.quality) : undefined,
-        mean: g.mean.length || priors.mean ? yield* learnedHierarchicalChannel(g.mean, 'mean', cache, priors.mean) : undefined,
-        banding: g.banding.length ? yield* learnedHierarchicalChannel(g.banding, 'banding', cache) : undefined,
-        time: g.time.length ? yield* learnedHierarchicalChannel(g.time, 'time', cache) : undefined,
-        encode: effortPrior ? yield* learnedHierarchicalChannel(g.encode, 'encode', cache, effortPrior) : undefined }
+      // The fitted conditional posterior is immutable. Reuse only the
+      // Hybrid channels whose existing prediction signature is unchanged.
+      const saved = encodingEffort ? (laneCache.get(key)!.fits ??= {}) : undefined
+      const fitChannel = function* (channel: keyof HierarchicalChannels, rows: HierarchicalRow[],
+        kind: Parameters<typeof learnedHierarchicalChannel>[1], enabled: boolean, prior?: Gaussian) {
+        if (saved && Object.hasOwn(saved, channel)) {
+          if (saved[channel]) cachedFits++
+          return saved[channel]
+        }
+        const result = enabled ? yield* learnedHierarchicalChannel(rows, kind, cache, prior) : undefined
+        if (saved) {
+          saved[channel] = result
+          if (result) freshFits++
+        }
+        return result
+      }
+      fit = { rate: (yield* fitChannel('rate', g.rate, 'rate', true, priors.rate))!,
+        quality: yield* fitChannel('q', g.quality, 'quality', Boolean(g.quality.length || priors.quality), priors.quality),
+        mean: yield* fitChannel('mean', g.mean, 'mean', Boolean(g.mean.length || priors.mean), priors.mean),
+        banding: yield* fitChannel('banding', g.banding, 'banding', g.banding.length > 0),
+        time: yield* fitChannel('cost', g.time, 'time', g.time.length > 0),
+        encode: yield* fitChannel('encode', g.encode, 'encode', Boolean(effortPrior), effortPrior) }
       fits.set(key, fit)
       fittingMs += performance.now() - fitStart
     }
@@ -456,6 +474,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let bestEligibleNet = -Infinity
   let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number; gainIsUpperBound: boolean } | undefined
   let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0, cachedChannels = 0, freshChannels = 0
+  let cachedFits = 0, freshFits = 0
   let unknownCost = false
   let costAdmissibleActions = 0, maximumFirstGain = 0, minimumFirstCost = Infinity
   let maximumQualityUpper = 0, maximumQualityCoordinate: CandidateEncodingParameters | undefined
@@ -487,6 +506,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           for (const prediction of previous.predictions.values()) {
             for (const channel of changed) delete prediction[channel]
           }
+        }
+        if (previous.fits) {
+          // Invalidate the optional fifth channel even if a four-axis
+          // strategy temporarily uses this cache between Hybrid decisions.
+          for (const channel of Object.keys(previous.fits) as (keyof HierarchicalChannels)[])
+            if (previous.signatures[channel] !== signatures[channel]) delete previous.fits[channel]
         }
         previous.signatures = signatures
       }
@@ -899,7 +924,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       expectedAdditionalUtilityBytes: globalBest?.gainIsUpperBound ? undefined : globalBest?.gain,
       gainIsUpperBound: globalBest?.gainIsUpperBound, optimisticAdditionalBytes: globalBest?.gainIsUpperBound ? globalBest.gain : undefined,
       probeCostBytes: globalBest?.cost,
-      objectiveTiming: { fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions, cachedChannels, freshChannels },
+      objectiveTiming: { fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions, cachedChannels, freshChannels,
+        ...(encodingEffort ? { cachedFits, freshFits } : {}) },
       netValueBytes: globalBest?.net, valueOfInformationCoordinate: globalBest?.point, lookahead, shortlistCoverage,
     }
     policy.onEconomicAssessment?.(assessment)

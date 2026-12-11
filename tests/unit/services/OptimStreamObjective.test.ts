@@ -302,6 +302,34 @@ describe('objective-driven OptimStream proposals', () => {
     expect(qualityMiss.qualityBlockingCoordinate).toEqual(c)
   })
 
+  it('reuses immutable Hybrid posterior factors and invalidates changed channels', () => {
+    const a = point('a', 20), b = point('a', 22), c = point('a', 24), d = point('a', 26)
+    const domain = [a,b,c,d]
+    const cache = createOptimStreamPosteriorCache()
+    const seen = [{ point: measured(a), probeMs: 4000 }]
+    const run = (rows: typeof seen, posteriorCache = cache) => {
+      const receipt = vi.fn()
+      const decision = solveOptimStreamProbe(domain,
+        domain.filter(p => !rows.some(row => candidateEncodingKey(row.point) === candidateEncodingKey(p))),
+        rows.map(row => row.point), rows, 100, undefined, false, posteriorCache, [],
+        { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: 0,
+          terminalObjectives: ['savings', 'p5', 'mean', 'banding', 'encode-effort'] },
+          onEconomicAssessment: receipt })
+      const assessment = receipt.mock.calls[0][0]
+      return { timing: assessment.objectiveTiming, evidence: { decision,
+        assessment: { ...assessment, objectiveTiming: undefined,
+          lookahead: assessment.lookahead && { ...assessment.lookahead, wallMs: undefined } } } }
+    }
+    expect(run(seen).timing).toMatchObject({ freshFits: 6, cachedFits: 0 })
+    const warm = run(seen)
+    expect(warm.timing).toMatchObject({ freshFits: 0, cachedFits: 6 })
+    expect(warm.evidence).toEqual(run(seen, createOptimStreamPosteriorCache()).evidence)
+    const updated = [{ point: measured(a, { encodingDurationMs: 1500 }), probeMs: 4000 }]
+    const changed = run(updated)
+    expect(changed.timing).toMatchObject({ freshFits: 1, cachedFits: 5 })
+    expect(changed.evidence).toEqual(run(updated, createOptimStreamPosteriorCache()).evidence)
+  })
+
   it('reuses posterior predictions without changing economic decisions', () => {
     const a = point('a', 20), b = point('a', 30)
     const software = { ...point('slow', 21), encoder: 'x265', gpuId: undefined }
