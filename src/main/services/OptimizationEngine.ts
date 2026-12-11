@@ -148,7 +148,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts },
           } : context.probeOptions?.feasibilityPolicy,
           timeBudget: Number.isFinite(currentDeadline()) || budget ? {
-            ...budget, remainingMs: Math.max(0, Math.min(remainingMs, budget?.remainingMs ?? Infinity)),
+            ...budget, enforceDispatchFit: Number.isFinite(currentDeadline()) || budget?.enforceDispatchFit,
+            remainingMs: Math.max(0, Math.min(remainingMs, budget?.remainingMs ?? Infinity)),
           } : undefined,
           onDecision: decision => {
             noProbeFits = decision.reason === 'objective-no-time-fit'
@@ -167,7 +168,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           },
         },
       })
-      if (!point && dispatchDeferred.size) noProbeFits = true
+      if (!point && dispatchDeferred.size && !economicStop && calibratedOptimalityGapUpperBound === undefined) noProbeFits = true
       return point ? [point] : []
     },
     checkDispatch(remainingMs: number, point?: CandidateEncodingParameters) {

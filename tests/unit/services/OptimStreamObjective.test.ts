@@ -536,6 +536,27 @@ describe('objective-driven probe deadlines', () => {
     expect(selected?.completionProbability).toBeGreaterThan(0)
   })
 
+  it('screens live predicted non-fitting probes before ranking without pruning the economic forecast', async () => {
+    const a = point('p', 20), near = point('p', 20.00001), far = point('p', 50)
+    const observed = measured(a, { outputBytes: 50, vmafP5: 95 })
+    const evidence = [{ point: observed, probeMs: 10_000 }]
+    const forecasts = vi.fn(), blocked = vi.fn()
+    const context = { history: [], onForecast: forecasts,
+      economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: .01 } }
+    const budget = { remainingMs: 1_000, enforceDispatchFit: true, onPredictedNoFit: blocked }
+    expect(solveOptimStreamProbe([a,near,far], [near], [a], evidence, 100, budget, false, undefined, [], context)).toBeUndefined()
+    expect(blocked).toHaveBeenCalledOnce()
+    expect(forecasts).toHaveBeenCalledTimes(2)
+    expect(solveOptimStreamProbe([a,near,far], [near], [a], evidence, 100,
+      { ...budget, remainingMs: 60_000 }, false, undefined, [], context)?.point).toEqual(near)
+    const decision = vi.fn()
+    expect(await nextOptimStreamProbeAsync(undefined, [a,near,far], [observed], new Set([candidateEncodingKey(a)]), {
+      firstProbe: false, maximumOutputBytesPerSecond: 100, probeWallMs: new Map([[candidateEncodingKey(a), 10_000]]),
+      candidateKeys: new Set([candidateEncodingKey(near)]), feasibilityPolicy: context, timeBudget: budget, onDecision: decision,
+    })).toBeUndefined()
+    expect(decision.mock.calls.at(-1)?.[0]).toMatchObject({ reason: 'objective-no-time-fit', selectionTiming: { predictedNoFit: 1 } })
+  })
+
   it('discounts a timeout only within the relevant encoder branch and budget', () => {
     const a = point('p', 20), expensive = point('p', 21)
     const other = { ...expensive, encoder: 'different-encoder' }

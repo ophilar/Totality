@@ -803,7 +803,7 @@ type OptimStreamProbeDecision = {
   economicStop?: OptimStreamEconomicStop
   economicAssessment?: OptimStreamEconomicAssessment
   resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
-  selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number }
+  selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number; predictedNoFit: number }
 }
 
 export type OptimStreamProbeOptions = {
@@ -835,7 +835,7 @@ export async function nextOptimStreamProbeAsync(
   signal?.throwIfAborted()
   const selectionStartedAt = performance.now()
   let objectiveStartedAt: number | undefined
-  let cooperativeYields = 0
+  let cooperativeYields = 0, predictedNoFit = 0
   const deadline = options.timeBudget === undefined ? Infinity : performance.now() + options.timeBudget.remainingMs
   const measureByKey = new Map<string, MeasuredCandidate | null>()
   for (const measurement of measurements) {
@@ -855,7 +855,7 @@ export async function nextOptimStreamProbeAsync(
     const totalMs = performance.now() - selectionStartedAt
     const objectiveMs = objectiveStartedAt === undefined ? 0 : performance.now() - objectiveStartedAt
     options.onDecision?.({ reason, point, pending: pending.length, observations: observations.length,
-      selectionTiming: { preparationMs: Math.max(0, totalMs - objectiveMs), objectiveMs, totalMs, cooperativeYields },
+      selectionTiming: { preparationMs: Math.max(0, totalMs - objectiveMs), objectiveMs, totalMs, cooperativeYields, predictedNoFit },
       priority: model?.gainPerSecond, completionProbability: model?.completionProbability, expectedProbeMs: model?.expectedProbeMs,
       prediction: model?.prediction, economicAssessment, ...(reason === 'objective-economic-stop' ? { economicStop } : {}),
       ...(reason === 'objective-certified-gap' ? {
@@ -964,10 +964,13 @@ export async function nextOptimStreamProbeAsync(
       options.feasibilityPolicy?.onEconomicAssessment?.(assessment)
     },
   }
-  const objective = (choices: CandidateEncodingParameters[], coverageOnly = false) =>
-    optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
-      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()) }, options.firstProbe, options.posteriorCache, sizeLowerBounds,
-      feasibilityPolicy && { ...feasibilityPolicy, coverageOnly })
+  const objective = (choices: CandidateEncodingParameters[], coverageOnly = false) => {
+    predictedNoFit = 0
+    return optimStreamObjectiveSteps(catalogue, choices, explored, evidence, options.maximumOutputBytesPerSecond,
+      budget && { ...budget, remainingMs: Math.max(0, deadline - performance.now()),
+        onPredictedNoFit: () => { predictedNoFit++; budget.onPredictedNoFit?.() } },
+      options.firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly })
+  }
   objectiveStartedAt = performance.now()
   let steps = objective(reservedSoftware.length ? reservedSoftware : unseeded.length ? unseeded : pending,
     unseeded.length > 0 && reservedSoftware.length === 0)
@@ -984,6 +987,7 @@ export async function nextOptimStreamProbeAsync(
         steps = objective(pending)
         continue
       }
+      if (!model && predictedNoFit > 0) return choose('objective-no-time-fit')
       if (!model && options.feasibilityPolicy && (!budget || pending.some(timeAllowed))) return choose('objective-no-safe-coordinate')
       if (!model && budget) return choose('objective-no-time-fit')
       return choose(model?.gainPerSecond === undefined ? 'objective-coverage' : 'objective-improvement', model?.point, model)
