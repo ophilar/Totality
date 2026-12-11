@@ -230,3 +230,18 @@ it('Hybrid cannot claim an economic stop with missing measured encoding effort',
   expect(assessments[0]?.missingEncodeEffortObservations).toBe(1)
   expect(assessments[0]?.status).not.toBe('economical-to-stop')
 })
+
+
+it('Hybrid cannot price search cost from terminal encoding time alone', async () => {
+  const measured = observation(25, 90)
+  const assessments: OptimStreamEconomicAssessment[] = []
+  await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...context([measured]), probeOptions: {
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 1000000 } },
+      onDecision: decision => { if (decision.economicAssessment) assessments.push(decision.economicAssessment) },
+    },
+  })
+  expect(assessments[0]?.missingEncodeEffortObservations).toBe(0)
+  expect(assessments[0]?.status).toBe('unknown-probe-cost')
+  expect(assessments[0]?.forecastCoverage?.priced).toBe(0)
+})

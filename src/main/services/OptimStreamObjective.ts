@@ -413,7 +413,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     box.upper.reduce((volume, upper, i) => volume * (upper - box.lower[i]), 1), 0) * utilityScale
   const measuredEncodingSeconds = measured.flatMap(row => Number.isFinite(row.point.encodingDurationMs) && row.point.encodingDurationMs! > 0
     ? [row.point.encodingDurationMs! / 1000] : [])
-  const fallbackSeconds = meanMeasuredSeconds ?? (measuredEncodingSeconds.length ?
+  // Hybrid's terminal encode effort must not substitute for missing search wall time.
+  const fallbackSeconds = meanMeasuredSeconds ?? (!encodingEffort && measuredEncodingSeconds.length ?
     measuredEncodingSeconds.reduce((sum, seconds) => sum + seconds, 0) / measuredEncodingSeconds.length : undefined)
   const fitFor = function* (key: string): Generator<void, Fit, unknown> {
     let fit = fits.get(key)
