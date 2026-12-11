@@ -1,7 +1,7 @@
 import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
-import { auditRankedFinalists, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { optimStreamReportBinding } from './optimization-measure-synthetic.mjs'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync, statSync } from 'node:fs'
@@ -795,7 +795,7 @@ test('sample projection prefix proof matches the inclusive source-size ceiling, 
 })
 
 test('shared finalist budget reserves time and classifies only comparable evidence', () => {
-  assert.deepEqual([0, 29999, 30000, 300000, 600000].map(finalistValidationReserveMs), [0, 0, 6000, 60000, 60000])
+  assert.deepEqual([0, 29999, 30000, 300000, 480000, 540000, 600000].map(finalistValidationReserveMs), [0, 0, 6000, 60000, 96000, 108000, 120000])
   const parent = new AbortController()
   const shared = createOptimizationTimeBudget(180_000, { parentSignal: parent.signal })
   assert.equal(shared.totalDeadline - shared.tuningDeadline, shared.reserveMs)
@@ -834,6 +834,26 @@ test('finalist and final-output panels must avoid tuning and each other', () => 
     { windowIndex: 0, with: 'tuning-1' }, { windowIndex: 0, with: 'audit-1' },
     { windowIndex: 1, with: 'audit-2' }, { windowIndex: 2, with: 'validation-2' },
   ])
+})
+
+test('shared Lower Decks holdout excludes both tuning plans before the first arm', async () => {
+  const { planMeasuredSampleWindows, EqualGapTuningWindowPlanner } = await import('../src/main/services/transcoding/MeasuredSamplePlan.ts')
+  const durationMs = 1639200
+  const positions = [.1, .5, .9], windowSeconds = 1
+  const native = planMeasuredSampleWindows(durationMs, positions, windowSeconds)
+  const equal = new EqualGapTuningWindowPlanner().plan({ inputPath: 'source.mkv', durationMs, positions, windowSeconds })
+  const excluded = [...native, ...equal].map((window, i) => ({ ...window, label: 'tuning-' + i }))
+  const planner = { planMeasuredSampleWindows }
+  const preferred = [.25, .65, .75]
+  assert.equal(independentValidationPlan(planner, durationMs, preferred, 1, excluded).independent, false)
+  const plan = independentComparisonPlan(planner, durationMs, preferred, 1, excluded)
+  assert.equal(plan.independent, true)
+  assert.equal(plan.windows.length, 3)
+  assert.ok(plan.windows.every(window => window.durationSeconds === 1))
+  assert.deepEqual(plan, independentComparisonPlan(planner, durationMs, preferred, 1, [...excluded].reverse()))
+  assert.deepEqual(plan.windows, planMeasuredSampleWindows(durationMs, plan.positions, 1))
+  assert.deepEqual(independentComparisonPlan(planner, durationMs, preferred, 1, native.map((window, i) => ({ ...window, label: 'native-' + i }))),
+    independentValidationPlan(planner, durationMs, preferred, 1, native.map((window, i) => ({ ...window, label: 'native-' + i }))))
 })
 
 test('audit rejects both Tears-of-Steel-style candidates that pass quality but lose space; no tuning fallback', async () => {

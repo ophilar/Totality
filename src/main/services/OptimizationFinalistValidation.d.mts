@@ -22,6 +22,7 @@ export function independentValidationPlan(
   measurement: { planMeasuredSampleWindows(durationMs: number, positions: readonly number[], windowSeconds: number): SampleWindow[] },
   durationMs: number, positions: readonly number[], windowSeconds: number, excluded: readonly LabeledSampleWindow[],
 ): IndependentValidationPlan
+export const independentComparisonPlan: typeof independentValidationPlan
 export function isAbortFrom(error: unknown, signal: AbortSignal): boolean
 export function auditRankedFinalists(
   ranked: readonly MeasuredCandidate[], signal: AbortSignal, measureOne: (candidate: MeasuredCandidate) => Promise<FinalistMeasurement>,

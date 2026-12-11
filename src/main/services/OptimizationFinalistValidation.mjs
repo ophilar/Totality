@@ -6,7 +6,7 @@ export const FINALIST_VALIDATION_POSITIONS = Object.freeze([0.25, 0.65, 0.75])
 export const FINALIST_VALIDATION_WINDOW_SECONDS = 1
 export const COMPLETED_OUTPUT_VALIDATION_POSITIONS = Object.freeze([0.20, 0.40, 0.80])
 export function finalistValidationReserveMs(searchBudgetMs) {
-  return searchBudgetMs >= 30_000 ? Math.min(60_000, Math.floor(searchBudgetMs * 0.2)) : 0
+  return searchBudgetMs >= 30_000 ? Math.floor(searchBudgetMs * 0.2) : 0
 }
 
 /** An explicit operational deadline splits tuning and held-out validation. Default search is cancellable and unbounded. */
@@ -56,6 +56,39 @@ export function independentValidationPlan(measurement, durationMs, positions, wi
     }
   }
   return { positions, windows, overlaps, independent: overlaps.length === 0 }
+}
+
+/** Choose one holdout before any comparison arm is scored. If the preferred
+ * panel overlaps either tuning scheme, allocate equal-length windows in the
+ * remaining gaps using only temporal geometry, never measured quality. */
+export function independentComparisonPlan(measurement, durationMs, positions, windowSeconds, excluded) {
+  const preferred = independentValidationPlan(measurement, durationMs, positions, windowSeconds, excluded)
+  if (preferred.independent) return preferred
+  const duration = durationMs / 1000
+  const length = preferred.windows[0].durationSeconds
+  const margin = Number.EPSILON * Math.max(1, duration) * 8
+  const slot = length + 2 * margin
+  const gaps = []
+  let end = 0
+  for (const window of [...excluded].sort((a, b) => a.startSeconds - b.startSeconds)) {
+    if (window.startSeconds > end) gaps.push({ start: end, end: window.startSeconds })
+    end = Math.max(end, window.startSeconds + window.durationSeconds)
+  }
+  if (end < duration) gaps.push({ start: end, end: duration })
+  const selected = []
+  for (let i = 0; i < positions.length; i++) {
+    gaps.sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start)
+    const gap = gaps.shift()
+    if (!gap || gap.end - gap.start < slot) return preferred
+    // Place a centered grid slot, retaining the maximum remaining capacity.
+    const count = Math.floor((gap.end - gap.start) / slot)
+    const start = gap.start + ((gap.end - gap.start) - count * slot) / 2 + Math.floor((count - 1) / 2) * slot
+    selected.push((start + slot / 2) / duration)
+    if (start > gap.start) gaps.push({ start: gap.start, end: start })
+    if (start + slot < gap.end) gaps.push({ start: start + slot, end: gap.end })
+  }
+  const plan = independentValidationPlan(measurement, durationMs, selected.sort((a, b) => a - b), windowSeconds, excluded)
+  return plan.independent ? plan : preferred
 }
 
 export function isAbortFrom(error, signal) {
