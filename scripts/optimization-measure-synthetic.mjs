@@ -988,6 +988,42 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const options = optionsFor(row)
       return modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
     }
+    if (modules.options.qsvDiagnostic) {
+      const { point: requested, startSeconds, durationSeconds } = modules.options.qsvDiagnostic
+      const point = chooseOptimStreamFirstProbe(policy, catalogue, requested, nativeBitDepth)
+      if (metricBasis?.domain !== 'sdr' || startSeconds + durationSeconds > analysis.durationMs / 1000)
+        throw new Error('QSV diagnostic requires an in-bounds SDR sample window')
+      const diagnosticSignal = AbortSignal.timeout(searchBudgetMs)
+      const windows = [{ startSeconds, durationSeconds }]
+      const preparation = { samples: [] }
+      const arms = []
+      for (const softwareDecode of [false, true]) {
+        diagnosticSignal.throwIfAborted()
+        const route = softwareDecode ? 'software-decode-upload' : 'qsv-hardware-decode'
+        const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(
+          { ...optionsFor(point), qsvDiagnosticSoftwareDecode: softwareDecode }, analysis, outputExtension)
+        const decoded = [], samples = []
+        const started = performance.now()
+        trace?.('qsv-diagnostic-start', { route, point, windows, template })
+        const result = await service.measure({
+          metricMode: 'automatic', sourceSha256: sourceIdentity.sha256, sourcePreparation: preparation,
+          inputPath: sourcePath, outputDirectory: directory, outputExtension, durationMs: analysis.durationMs,
+          signal: diagnosticSignal, retainSamples: false, samplePositions: [.5], sampleDurationSeconds: durationSeconds,
+          sampleWindows: windows, allowSdrBitDepthChange: true, candidates: [{ ...point, ffmpegArgs: template }],
+          onSampleSoftwareDecode: receipt => decoded.push(receipt),
+          onSampleScored: ({ sampleIndex, outputBytes, vmafScores, cambiScores, encodingDurationMs, grainDiagnostic }) =>
+            samples.push({ sampleIndex, outputBytes, vmafScores, cambiScores, encodingDurationMs, grainDiagnostic }),
+        })
+        const candidates = result.candidates.map(({ samplePaths, ...row }) => row)
+        const arm = { route, template, samples, candidates, decoded, wallMs: performance.now() - started }
+        arms.push(arm)
+        trace?.('qsv-diagnostic-result', arm)
+      }
+      if (!await sourceUnchanged()) throw new Error('The input changed during QSV diagnosis')
+      return { evidenceKind: 'qsv-decode-route-diagnostic', sourceIdentity, point, windows, measurementFingerprint,
+        metricBasis, capabilityFingerprint: fingerprint, referenceRoute: 'direct-source', arms,
+        qualityAcceptance: { evaluated: false }, publicationQualified: false }
+    }
     const observableCandidate = candidate => {
       const evidence = { ...candidate }
       delete evidence.samplePaths

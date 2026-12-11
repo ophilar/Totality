@@ -21,20 +21,21 @@ export class IntelCommandBuilder implements ITranscodeCommandBuilder {
     const surfaceFormat = bitDepth === 10 ? 'p010le' : 'nv12'
     const windowsHardwareDecode = process.platform === 'win32'
     const removeGrain = grainPolicy(options) === 'remove'
-    const windowsGrainUpload = windowsHardwareDecode && removeGrain
+    const softwareUpload = removeGrain || options.qsvDiagnosticSoftwareDecode === true
+    const windowsGrainUpload = windowsHardwareDecode && softwareUpload
     // Windows D3D11 can reject a fixed upload texture array. Upload dynamically
     // on the selected physical adapter and derive QSV from those same frames.
-    const removeGrainFilter = windowsGrainUpload
+    const softwareUploadFilter = windowsGrainUpload
       ? `format=${surfaceFormat},hwupload,hwmap=derive_device=qsv,format=qsv`
       : `format=${surfaceFormat},hwupload=extra_hw_frames=64,format=qsv`
 
     const args: string[] = [
       '-y',
       ...encoderDeviceInitializationArgs('Intel', options.gpuDeviceSelector, process.platform, windowsGrainUpload)!,
-      ...(removeGrain ? [] : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
+      ...(softwareUpload ? [] : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
       '-i', input,
       '-fps_mode', 'passthrough',
-      '-vf', removeGrain ? removeGrainFilter : `vpp_qsv=format=${surfaceFormat}`,
+      '-vf', softwareUpload ? softwareUploadFilter : `vpp_qsv=format=${surfaceFormat}`,
       '-c:v', codec,
       '-preset', options.preset || APP_CONFIG.transcoding.defaultIntelPreset,
       '-global_quality', quality,
