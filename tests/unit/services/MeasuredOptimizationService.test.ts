@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
@@ -99,6 +99,40 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless r
     await cache.dispose()
     await rm(directory, { recursive: true, force: true })
   }
+}, 60_000)
+
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('combines bounded inspection with strict decoding through a damaged trailing packet', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-strict-inspection-'))
+  try {
+    const source = resolve(directory, 'sample.mp4'), damaged = resolve(directory, 'damaged.mp4')
+    const runner = new ChildProcessMeasurementRunner()
+    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24',
+      '-t', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '12', '-threads', '1', source])
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
+    const inspect = service as unknown as { inspectWindow: (binary: string, file: string,
+      window: { startSeconds: number; durationSeconds: number }, signal?: AbortSignal, filter?: string,
+      inputArgs?: string[], grain?: boolean, strict?: boolean) => Promise<SampleTimingEvidence> }
+    const window = { startSeconds: 0, durationSeconds: 1 }
+    const ordinary = await inspect.inspectWindow('ffmpeg', source, window)
+    expect(ordinary.frames).toBe(24)
+    expect(await inspect.inspectWindow('ffmpeg', source, window, undefined, undefined, [], false, true)).toEqual(ordinary)
+    const { packets } = JSON.parse(await runner.run('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
+      '-show_packets', '-show_entries', 'packet=pos,size,pts_time', '-of', 'json', source])) as {
+      packets: { pos: string; size: string; pts_time: string }[]
+    }
+    const packet = packets.at(-3)!
+    expect(Number(packet.pts_time)).toBeGreaterThan(window.durationSeconds)
+    const data = await readFile(source)
+    const offset = Number(packet.pos)
+    expect(data.readUInt32BE(offset)).toBeLessThan(Number(packet.size))
+    data.writeUInt32BE(0x7fffffff, offset) // invalid AVCC NAL length after the inspected window
+    await writeFile(damaged, data)
+    expect(await inspect.inspectWindow('ffmpeg', damaged, window)).toEqual(ordinary)
+    await expect(runner.run('ffmpeg', ['-v', 'error', '-xerror', '-threads', '1', '-i', damaged,
+      '-map', '0:v:0', '-f', 'null', '-'])).rejects.toThrow(/Invalid data|invalid NAL/i)
+    await expect(inspect.inspectWindow('ffmpeg', damaged, window, undefined, undefined, [], false, true))
+      .rejects.toThrow(/Invalid data|invalid NAL/i)
+  } finally { await rm(directory, { recursive: true, force: true }) }
 }, 60_000)
 
 it('reuses full scores only for exact artifact bytes, reference scope and scoring kind', async () => {
