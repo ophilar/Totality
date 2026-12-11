@@ -284,6 +284,11 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
         policy?.calibration || !context.measurements.length) {
       return this.adaptive.nextProbe(signal, context)
     }
+    // The bounded economic objective currently ranks the full domain in one
+    // step; its lookahead nominations are consumed only without a deadline.
+    // Avoid two redundant catalogue scans in bounded economic comparisons.
+    if (policy?.economics && options?.timeBudget)
+      return this.adaptive.nextProbe(signal, context)
     const started = performance.now()
     const budget = () => options?.timeBudget && {
       ...options.timeBudget, remainingMs: Math.max(0, options.timeBudget.remainingMs - (performance.now() - started)),

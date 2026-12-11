@@ -132,3 +132,25 @@ it('preserves the reserved software proposal and Hybrid legal-coordinate contrac
     probeOptions: { candidateKeys: new Set([candidateEncodingKey(catalogue[5])]) } }
   expect(await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, restricted)).toEqual(catalogue[5])
 })
+
+
+it('Hybrid economic acquisition considers the full unresolved domain under a deadline', async () => {
+  const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
+  const measured = observation(25, 90)
+  const state = { ...context([measured]), catalogue: [...catalogue, ...slow] }
+  const forecastKeys = new Set<string>()
+  const decisions: string[] = []
+  const point = await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: {
+      timeBudget: { remainingMs: 60000 },
+      probeWallMs: new Map([[candidateEncodingKey(measured), 200]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 0 },
+        onForecast: forecast => forecastKeys.add(candidateEncodingKey(forecast.point)) },
+      onDecision: decision => decisions.push(decision.reason),
+    },
+  })
+  expect(forecastKeys).toEqual(new Set(state.catalogue.map(candidateEncodingKey).filter(key => !state.attempted.has(key))))
+  expect(point).toBeDefined()
+  expect(forecastKeys.has(candidateEncodingKey(point!))).toBe(true)
+  expect(decisions).toHaveLength(1)
+})
