@@ -1021,7 +1021,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: false,
           maximumSampleOutputBytesPerSecond: maximumSampleRate,
           candidates: rows.map(row => ({ ...row, ffmpegArgs: commandFor(row) })),
-          async validateSample(filePath) {
+          onSampleSoftwareDecode: ({ sampleIndex, status, wallMs }) => {
+            const window = windows[sampleIndex]
+            if (window) checks.push({ status, wallMs, plannedSampleSeconds: window.durationSeconds, mode: 'combined-inspection' })
+          },
+          /* Historical standalone captures keep their original separate decode timing. */
+          ...(capture ? { onSampleSoftwareDecode: undefined, async validateSample(filePath) {
             const started = performance.now()
             const record = status => {
               const window = windows[checks.length]
@@ -1036,7 +1041,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               record('failed')
               return ['Sample failed software decode: ' + error.stderr.trim()]
             }
-          },
+          } } : {}),
         })
         if (metricBasis && !policy.sameOptimizationMetricContract(metricBasis, result.metricBasis)) {
           throw new Error('Decoded sample measurement basis differs from the expected scoring route')

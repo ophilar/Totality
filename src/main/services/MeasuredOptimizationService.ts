@@ -108,6 +108,8 @@ export interface MeasuredSampleRequest {
   signal?: AbortSignal
   onProgress?: (phase: string) => Promise<void> | void
   validateSample?: (filePath: string) => Promise<string[]>
+  /** Fresh standalone samples: combine bounded inspection with strict full-stream decode. */
+  onSampleSoftwareDecode?: (receipt: { sampleIndex: number; status: 'passed' | 'failed'; wallMs: number }) => void
   previouslyMeasuredSamples?: MeasuredCandidateSample[]
   onSampleMeasured?: (sample: MeasuredCandidateSample) => Promise<void>
   /** Read-only diagnostics, including censored/savings-pruned runs. */
@@ -580,9 +582,20 @@ export class MeasuredOptimizationService {
     videoFilter?: string,
     inputArgs: string[] = [],
     grainDiagnostic = false,
+    strictFullDecode = false,
   ): Promise<SampleTimingEvidence & { durationSeconds: number; grainObservation?: { frameChecksums: string[]; observedAv1GrainSideDataRecords: number } }> {
     const filter = `trim=duration=${window.durationSeconds},setpts=PTS-STARTPTS,${videoFilter ? `${videoFilter},` : ''}showinfo`
-    const output = await this.processRunner.run(binary, [
+    if (strictFullDecode && (window.startSeconds !== 0 || videoFilter || inputArgs.length || grainDiagnostic)) {
+      throw new Error('Strict sample inspection requires an unfiltered encoded sample from its beginning')
+    }
+    // The untrimmed branch forces decoding through EOF, even when the
+    // inspection branch has finished its bounded window.
+    const output = await this.processRunner.run(binary, strictFullDecode ? [
+      '-hide_banner', '-nostats', '-v', 'info', '-xerror', '-threads', '1', '-i', PathUtils.sanitizeAbsolutePath(filePath),
+      '-filter_complex', `[0:v:0]split=2[full][window];[window]${filter}[inspect]`,
+      '-map', '[inspect]', '-fps_mode', 'passthrough', '-an', '-sn', '-dn', '-f', 'null', '-',
+      '-map', '[full]', '-fps_mode', 'passthrough', '-an', '-sn', '-dn', '-f', 'null', '-',
+    ] : [
       '-hide_banner', '-nostats', '-v', 'info', ...inputArgs,
       '-ss', String(window.startSeconds), '-i', PathUtils.sanitizeAbsolutePath(filePath),
       '-map', '0:v:0', '-vf', filter, '-fps_mode', 'passthrough',
@@ -1013,6 +1026,9 @@ export class MeasuredOptimizationService {
       metricBasis = observed
     }
     if (!request.candidates.length) throw new Error('At least one measured encoder candidate is required')
+    if (request.onSampleSoftwareDecode && (request.retainSamples !== false || request.previouslyMeasuredSamples?.length || request.onSampleMeasured || request.onCandidateMeasured)) {
+      throw new Error('Combined strict sample inspection requires fresh ephemeral samples')
+    }
     if (request.maximumSampleOutputBytesPerSecond !== undefined &&
         (request.retainSamples !== false || request.onSampleMeasured || request.onCandidateMeasured || request.previouslyMeasuredSamples?.length)) {
       throw new Error('Unscored savings-proof observations cannot populate a scored sample cache')
@@ -1174,7 +1190,8 @@ export class MeasuredOptimizationService {
           request.signal?.throwIfAborted()
           const stem = measuredSampleStem(candidate, index)
           const outputPath = path.join(request.outputDirectory, `${stem}${request.outputExtension ?? '.mkv'}`)
-          let sample = findReusableMeasuredSample(measuredSamples, candidate, index, referenceSamples[index].frames)
+          let decodeReceipt: { sampleIndex: number; status: 'passed' | 'failed'; wallMs: number; blocker?: string; identity: import('node:fs').BigIntStats } | undefined
+          let sample = request.onSampleSoftwareDecode ? undefined : findReusableMeasuredSample(measuredSamples, candidate, index, referenceSamples[index].frames)
           if (sample && !sample.grainDiagnostic) sample = undefined
           if (!sample) {
             await request.onProgress?.(`Encoding sample ${index + 1} of ${starts.length} with ${candidate.encoder} (${candidate.quality})`)
@@ -1185,7 +1202,23 @@ export class MeasuredOptimizationService {
             })
             this.environment.log?.info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
             const inspectionStartedAt = performance.now()
-            const outputSample = await this.inspectWindow(binary, outputPath, { startSeconds: 0, durationSeconds: length }, request.signal)
+            const sampleWindow = { startSeconds: 0, durationSeconds: length }
+            let outputSample: Awaited<ReturnType<MeasuredOptimizationService['inspectWindow']>>
+            if (request.onSampleSoftwareDecode) {
+              const identity = await fs.lstat(outputPath, { bigint: true })
+              const started = performance.now()
+              try {
+                outputSample = await this.inspectWindow(binary, outputPath, sampleWindow, request.signal, undefined, [], false, true)
+                decodeReceipt = { sampleIndex: index, status: 'passed', wallMs: performance.now() - started, identity }
+              } catch (error) {
+                if (!isMediaDecodeFailure(error)) throw error
+                decodeReceipt = { sampleIndex: index, status: 'failed', wallMs: performance.now() - started, identity,
+                  blocker: 'Sample failed software decode: ' + error.stderr.trim() }
+                // Preserve the old bounded scoring/rejection evidence when a
+                // decode failure occurs outside the scored window.
+                outputSample = await this.inspectWindow(binary, outputPath, sampleWindow, request.signal)
+              }
+            } else outputSample = await this.inspectWindow(binary, outputPath, sampleWindow, request.signal)
             this.environment.log?.debug('[MeasuredOptimization]', 'Sample inspection timing', {
               encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
               sampleIndex: index, wallMs: Math.round(performance.now() - inspectionStartedAt),
@@ -1365,6 +1398,14 @@ export class MeasuredOptimizationService {
           qualityRejectedReason = legacyAudit && request.qualityProfile ? getImpossibleQualityReason(request.qualityProfile, candidateSamples.flatMap(sample => sample.vmafScores), candidateSamples.flatMap(sample => sample.cambiScores), referenceSamples.reduce((sum, sample) => sum + sample.frames, 0)) : undefined
           if (!qualityRejectedReason) {
             const validationStartedAt = performance.now()
+            if (decodeReceipt) {
+              request.signal?.throwIfAborted()
+              if (!sameOptimStreamSourceStat(decodeReceipt.identity, await fs.lstat(sample.samplePath, { bigint: true })))
+                throw new Error('Encoded sample changed after strict software decode')
+              const { sampleIndex, status, wallMs, blocker } = decodeReceipt
+              request.onSampleSoftwareDecode?.({ sampleIndex, status, wallMs })
+              if (blocker) playbackBlockers.add(blocker)
+            }
             for (const blocker of await request.validateSample?.(sample.samplePath) ?? []) playbackBlockers.add(blocker)
             this.environment.log?.info('[MeasuredOptimization]', `stage=playback-validation encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(performance.now() - validationStartedAt)}`)
           }
