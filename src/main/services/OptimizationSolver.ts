@@ -14,7 +14,7 @@ import {
 } from './MeasuredOptimizationPolicy'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
-export const optimizationSolverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family', 'size-bracket-linear', 'size-bracket-quadratic'] as const
+export const optimizationSolverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family', 'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic'] as const
 export type OptimizationSolverKind = typeof optimizationSolverKinds[number]
 
 export interface OptimizationSolverContext {
@@ -36,7 +36,7 @@ export interface OptimizationSolver {
  * Strategy-specific budgets, unsupported evidence and measurement filters remain local. */
 function isPendingCoordinate(key: string, context: OptimizationSolverContext): boolean {
   const allowed = context.probeOptions?.candidateKeys
-  return !context.attempted.has(key) && (!allowed || allowed.has(key))
+  return !context.attempted.has(key) && !context.probeOptions?.unsupportedKeys?.has(key) && (!allowed || allowed.has(key))
 }
 
 function pendingCoordinates(context: OptimizationSolverContext): CandidateEncodingParameters[] {
@@ -243,6 +243,65 @@ export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
   }
 }
 
+/** Compose cheap lexicographic/bracket nominations with the shared adaptive
+ * posterior. Nominations are optional additional lookahead actions, never
+ * evidence or global exclusions. Keep initial hardware/warm-start coverage
+ * and calibrated stopping entirely in the existing adaptive authority. */
+export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolver {
+  readonly kind = 'hybrid-adaptive-lexicographic' as const
+  private readonly adaptive = new CurrentAdaptiveOptimizationSolver()
+  private readonly lexicographic = new LexicographicOptimizationSolver()
+  private readonly linear = new SizeBracketOptimizationSolver('linear')
+  private readonly quadratic = new SizeBracketOptimizationSolver('quadratic')
+
+  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+    signal?.throwIfAborted()
+    const options = context.probeOptions
+    const policy = options?.feasibilityPolicy
+    if ((options?.firstProbe ?? context.attempted.size === 0) || options?.reserveSoftwareProbe ||
+        policy?.calibration || !context.measurements.length) {
+      return this.adaptive.nextProbe(signal, context)
+    }
+    const started = performance.now()
+    const budget = () => options?.timeBudget && {
+      ...options.timeBudget, remainingMs: Math.max(0, options.timeBudget.remainingMs - (performance.now() - started)),
+    }
+    const nominationContext = () => ({ ...context, probeOptions: { ...options, timeBudget: budget(), onDecision: undefined } })
+    const nominations = new Set<string>()
+    const nominate = async (solver: OptimizationSolver) => {
+      signal?.throwIfAborted()
+      if (budget()?.remainingMs === 0) return
+      const point = await solver.nextProbe(signal, nominationContext())
+      if (point && isPendingCoordinate(candidateEncodingKey(point), context)) nominations.add(candidateEncodingKey(point))
+    }
+    await nominate(this.lexicographic)
+    const familyCounts = new Map<string, number>()
+    for (const row of context.measurements) if (isComparableOptimStreamObservation(row)) {
+      const key = candidateFamilyKey(row)
+      familyCounts.set(key, (familyCounts.get(key) ?? 0) + 1)
+    }
+    await nominate([...familyCounts.values()].some(count => count >= 3) ? this.quadratic : this.linear)
+    // Hierarchical economic search evaluates the full domain and incorporates
+    // these at most two extra candidates in its existing Bayesian lookahead.
+    // In the legacy uncalibrated comparison, use them as a proposal shortlist
+    // with an unrestricted fallback. Never reinterpret a restricted stop.
+    if (nominations.size && !policy) {
+      let decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
+      const point = await this.adaptive.nextProbe(signal, {
+        ...context, probeOptions: { ...options, timeBudget: budget(), candidateKeys: nominations,
+          onDecision: value => { decision = value } },
+      })
+      if (point) {
+        if (decision) options?.onDecision?.(decision)
+        return point
+      }
+    }
+    return this.adaptive.nextProbe(signal, { ...context,
+      probeOptions: { ...options, timeBudget: budget(), acquisitionNominations: nominations },
+    })
+  }
+}
+
 export function createOptimizationSolver(kind: OptimizationSolverKind): OptimizationSolver {
   switch (kind) {
     case 'lexicographic': return new LexicographicOptimizationSolver()
@@ -251,5 +310,6 @@ export function createOptimizationSolver(kind: OptimizationSolverKind): Optimiza
     case 'hierarchical-family': return new HierarchicalFamilyOptimizationSolver()
     case 'size-bracket-linear': return new SizeBracketOptimizationSolver('linear')
     case 'size-bracket-quadratic': return new SizeBracketOptimizationSolver('quadratic')
+    case 'hybrid-adaptive-lexicographic': return new HybridAdaptiveLexicographicSolver()
   }
 }

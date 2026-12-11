@@ -53,7 +53,7 @@ describe('shared measured solver contract', () => {
       selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
   })
 
-  it.each(['lexicographic', 'hierarchical-family', 'constrained-pareto', 'size-bracket-linear', 'size-bracket-quadratic'] as const)(
+  it.each(['lexicographic', 'hierarchical-family', 'constrained-pareto', 'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic'] as const)(
     '%s respects the candidate subset and attempted coordinates', async kind => {
       const state = context([observation(30, 90), observation(20, 110)])
       const only = catalogue[5]
@@ -64,4 +64,19 @@ describe('shared measured solver contract', () => {
       // A strategy may abstain; any proposal must be an unattempted member of the subset.
       if (point) expect(point).toEqual(only)
     })
+})
+
+describe('hybrid adaptive lexicographic search', () => {
+  it('reuses existing bracket proposals and excludes unsupported coordinates', async () => {
+    const state = context([observation(30, 90), observation(20, 110)])
+    const blocked = candidateEncodingKey(catalogue[5])
+    const solver = createOptimizationSolver('hybrid-adaptive-lexicographic')
+    const point = await solver.nextProbe(undefined, {
+      ...state, probeOptions: { unsupportedKeys: new Set([blocked]) },
+    })
+    expect(point).toBeDefined()
+    expect(candidateEncodingKey(point!)).not.toBe(blocked)
+    expect(state.attempted.has(candidateEncodingKey(point!))).toBe(false)
+    expect(solver.selectFinal(state)).toEqual(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
+  })
 })
