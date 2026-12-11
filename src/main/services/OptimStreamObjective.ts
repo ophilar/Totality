@@ -521,14 +521,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         economicProbeSeconds = expectedSeconds
         const widen = (g: Gaussian, miss: number | undefined, transform: GaussianUtilityAxis['transform']): GaussianUtilityAxis =>
           ({ mean: g.mean, sd: g.sd + (miss ?? 0) / z, transform })
-        const axes: GaussianUtilityAxis[] = [
+        const gainIsUpperBound = utilityUpper <= probeCost
+        const axes: GaussianUtilityAxis[] | undefined = gainIsUpperBound ? undefined : [
           widen(rate, residual?.logRate, 'survival'),
           widen(q ?? { mean: .5, sd: 1 / Math.sqrt(12) }, residual?.p5, 'identity'),
           widen(mean ?? { mean: .5, sd: 1 / Math.sqrt(12) }, residual?.mean, 'identity'),
           widen(banding ?? { mean: 0, sd: 1 }, residual?.logCambi, 'inverse-exp'),
         ]
-        const gainIsUpperBound = utilityUpper <= probeCost
-        const gain = gainIsUpperBound ? utilityUpper : expectedGain(axes) * utilityScale
+        const gain = axes ? expectedGain(axes) * utilityScale : utilityUpper
         if (!gainIsUpperBound) {
           costAdmissibleActions++
           maximumFirstGain = Math.min(utilityUpper, Math.max(maximumFirstGain, gain))
@@ -540,7 +540,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         // Total two-step gross improvement cannot exceed the entire
         // uncovered volume, so a first cost at or above that bound is
         // unprofitable even with perfect subsequent information.
-        if (!budget && probeCost < utilityUpper) {
+        if (!budget && axes) {
           const bound = laneBounds.get(key) ?? { count: 0, minCost: Infinity, maxGain: 0, sumPositiveGain: 0, maxAdjustedNet: -Infinity }
           bound.count++
           bound.minCost = Math.min(bound.minCost, probeCost)
@@ -551,24 +551,27 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           bound.sumPositiveGain += perfectInformation
           bound.maxAdjustedNet = Math.max(bound.maxAdjustedNet, net - perfectInformation)
           laneBounds.set(key, bound)
-          const entry: LookaheadCandidate = { point: candidate, key, x: current(candidate), axes, cost: probeCost, net, seconds: expectedSeconds }
+          // Most forecasts never enter a shortlist. Allocate their full
+          // model coordinate and retained action only if selected.
+          let retained: LookaheadCandidate | undefined
+          const entry = () => retained ??= { point: candidate, key, x: current(candidate), axes, cost: probeCost, net: net!, seconds: expectedSeconds }
           const bin = JSON.stringify([key, Math.min(2, Math.floor(numeric * 3))])
           const entries = lookaheadBins.get(bin) ?? []
           if (entries.length < binLimit || net > entries[entries.length - 1].net) {
-            entries.push(entry)
+            entries.push(entry())
             entries.sort((a,b) => b.net - a.net)
             if (entries.length > binLimit) entries.pop()
             lookaheadBins.set(bin, entries)
-            lookaheadEntry = entry
+            lookaheadEntry = entry()
           }
           if (candidateKeys.has(encodingKey) && policy.acquisitionNominations?.has(encodingKey)) {
-            nominatedLookahead.push(entry)
-            lookaheadEntry = entry
+            nominatedLookahead.push(entry())
+            lookaheadEntry = entry()
           }
           const cheapest = cheapestByLane.get(key)
           if (!cheapest || probeCost < cheapest.cost) {
-            cheapestByLane.set(key, entry)
-            lookaheadEntry = entry
+            cheapestByLane.set(key, entry())
+            lookaheadEntry = entry()
           }
         }
       }

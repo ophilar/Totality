@@ -564,7 +564,9 @@ async function main() {
   else if (args.length === 2 && args[0] === '--benchmark-os-replay') result = await replayOptimStreamBenchmark(await readEvidence(args[1]))
   else if (args.length === 2 && args[0] === '--evidence') result = await replayOptimizationEvidence(await readEvidence(args[1]))
   else throw new Error('Specify --fixture, --fixture-input, --measure-synthetic, --measure-mixed, --measure-file <absolute-path>, --measure-folder <absolute-path>, or --evidence <json-file|->; use --help for usage')
-  console.log(JSON.stringify(result, null, 2))
+  // Large solver-comparison receipts are machine-readable evidence. Keep
+  // their complete schema while avoiding repeated indentation per coordinate.
+  console.log(JSON.stringify(result, null, result.evidenceKind === 'live-solver-comparison' ? undefined : 2))
   process.exitCode = optimizationResultExitCode(result)
 }
 

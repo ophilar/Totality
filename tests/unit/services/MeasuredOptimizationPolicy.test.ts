@@ -1081,15 +1081,18 @@ describe('VMAF v1 model-qualified evidence', () => {
     expect(selectMeasuredCandidate('balanced', [grain])).toEqual(grain)
   })
 
-  it('uses native frontier endpoints and knee without legacy degradation thresholds', () => {
+  it('limits native relative recommendation loss without granting absolute calibration', () => {
     const fidelity = { ...sdr, quality: 20, outputBytes: 90, vmafP5: 97, vmafMean: 99 }
     const knee = { ...sdr, quality: 25, outputBytes: 50, vmafP5: 96, vmafMean: 98 }
     const smallest = { ...sdr, quality: 35, outputBytes: 20, vmafP5: 80, vmafMean: 88 }
     const rows = [fidelity, knee, smallest]
     expect(selectMeasuredCandidate('transparent', rows, 100)).toEqual(fidelity)
-    expect(selectMeasuredCandidate('balanced', rows, 100)).toEqual(knee)
-    expect(selectMeasuredCandidate('maximum_savings', rows, 100)).toEqual(smallest)
+    expect(selectMeasuredCandidate('balanced', rows, 100)).toEqual(fidelity)
+    expect(selectMeasuredCandidate('maximum_savings', rows, 100)).toEqual(knee)
+    // The reference is the best comparable size-feasible observation;
+    // an all-low-quality panel cannot establish absolute acceptability.
     expect(selectMeasuredCandidate('maximum_savings', rows, 25)).toEqual(smallest)
+    expect(inBudgetOptimStreamTradeoffs(rows, 100)).toContainEqual(smallest)
   })
 
   it('does not hide conflicting model or duplicate evidence for attempted settings', async () => {
@@ -1147,7 +1150,7 @@ it('reports all three profile roles and merges coincident diagnostic winners wit
     row(30, 30, 10, 100),
   ]
   expect(inBudgetOptimStreamChoices(separate, 100).map(choice => [choice.objectives, choice.candidate.quality])).toEqual([
-    [['highest-quality'], 10], [['balanced'], 21], [['smallest-file'], 30],
+    [['highest-quality'], 10], [['balanced'], 20], [['smallest-file'], 21],
   ])
   const tiny = inBudgetOptimStreamChoices([row(10, 99, 99, 1000)], 100,
     { sourceDurationSeconds: 10, sourceSizeBytes: 1000, searchWallSeconds: 5 })[0]

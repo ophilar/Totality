@@ -443,6 +443,17 @@ describe('objective-driven OptimStream proposals', () => {
     expect(onDecision.mock.calls.at(-1)?.[0].economicAssessment?.objectiveTiming?.freshPredictions).toBe(1)
   })
 
+  it('seeds cold hardware at the same legal family midpoint as Lexico, not the weakest CQ endpoint', async () => {
+    const base = { ...point('p5', 20), encoder: 'nvenc_av1', gpuId: 'nvidia' }
+    const domain = [1, 20, 31, 45, 63].map(quality => ({ ...base, quality }))
+    const decision = vi.fn()
+    expect(await nextOptimStreamProbeAsync(undefined, domain, [], new Set(), {
+      maximumOutputBytesPerSecond: 100, feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 100 } },
+      onDecision: decision,
+    })).toEqual(domain[2])
+    expect(decision.mock.calls.at(-1)?.[0].economicStop).toBeUndefined()
+  })
+
   it('continues hierarchical coverage when the first family has no eligible time allocation', async () => {
     const first = point('a', 20), second = point('b', 20)
     const onDecision = vi.fn()

@@ -25,7 +25,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 33
-export const OPTIMIZATION_SEARCH_VERSION = 70
+export const OPTIMIZATION_SEARCH_VERSION = 71
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -949,7 +949,48 @@ export async function nextOptimStreamProbeAsync(
     !reservedSoftware.length
     ? pending.filter(point => point.gpuId !== undefined && !attemptsByDevice.has(candidateDepthLaneKey(point)) &&
         !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
-  let restricted = reservedSoftware.length > 0 || unseeded.length > 0
+  // The same midpoint rule used by Lexicographic supplies an informative
+  // starting coordinate in each cold family. Compatible transfer observations
+  // can instead inform the full lane's learned proposal. This restriction is
+  // coverage-only, never a pruning or convergence proof.
+  const historicalLanes = new Set(options.feasibilityPolicy?.history.map(row => candidateDepthLaneKey(row.point)))
+  const seedChoices = [...groupMeasurementsBy(unseeded, candidateFamilyKey).values()].flatMap(family =>
+    historicalLanes.has(candidateDepthLaneKey(family[0])) ? family :
+      [middleQuality([...family].sort((a, b) => a.quality - b.quality))])
+  // A control effect is identifiable only against a baseline. Establish a
+  // within-family rate/quality contrast before changing controls; observe
+  // each component separately before proposing their interaction.
+  // The unrestricted domain remains available if staged acquisition stalls.
+  const baselineContrasts = new Map<string, Set<number>>()
+  const measuredFamilies = new Set<string>()
+  for (const row of comparable) {
+    const family = candidateFamilyKey(row)
+    measuredFamilies.add(family)
+    if (!row.measuredEncoderControl) {
+      const qualities = baselineContrasts.get(family) ?? new Set<number>()
+      qualities.add(row.quality)
+      baselineContrasts.set(family, qualities)
+    }
+  }
+  const controlReady = new Map<string, boolean>()
+  const staged = options.feasibilityPolicy?.economics && !options.feasibilityPolicy.calibration &&
+    !reservedSoftware.length && !seedChoices.length ? pending.filter(point => {
+      if (!point.measuredEncoderControl) return true
+      const family = candidateFamilyKey(point)
+      let ready = controlReady.get(family)
+      if (ready === undefined) {
+        const baseline = candidateFamilyKey({ ...point, measuredEncoderControl: undefined })
+        const controls = point.measuredEncoderControl.split('+')
+        ready = (baselineContrasts.get(baseline)?.size ?? 0) >= 2 &&
+          (controls.length === 1 || controls.every(control => measuredFamilies.has(
+            candidateFamilyKey({ ...point, measuredEncoderControl: control }))))
+        controlReady.set(family, ready)
+      }
+      return ready
+    }) : pending
+  const choices = reservedSoftware.length ? reservedSoftware : seedChoices.length ? seedChoices :
+    staged.length ? staged : pending
+  let restricted = choices.length !== pending.length
   const feasibilityPolicy = options.feasibilityPolicy && {
     ...options.feasibilityPolicy, unsupportedKeys: options.unsupportedKeys, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
@@ -972,8 +1013,7 @@ export async function nextOptimStreamProbeAsync(
       options.firstProbe, options.posteriorCache, sizeLowerBounds, feasibilityPolicy && { ...feasibilityPolicy, coverageOnly })
   }
   objectiveStartedAt = performance.now()
-  let steps = objective(reservedSoftware.length ? reservedSoftware : unseeded.length ? unseeded : pending,
-    unseeded.length > 0 && reservedSoftware.length === 0)
+  let steps = objective(choices, seedChoices.length > 0 && reservedSoftware.length === 0)
   for (let step = steps.next(); ; step = steps.next()) {
     const now = performance.now()
     if (now >= deadline) return choose('objective-no-time-fit')
@@ -1362,12 +1402,19 @@ function measuredProfileWinners(rows: readonly MeasuredCandidate[], cap?: number
   }
   const worthwhile = (row: MeasuredCandidate) => economics?.bytesPerComputeSecond === undefined ||
     measuredEconomics(row, cap, economics).worthEncoding === true
-  // Native VMAF measurements establish relative rankings, not absolute
-  // perceptual thresholds. Use the actual feasible frontier endpoints
-  // and knee; do not transfer legacy VMAF degradation bands.
-  if (rows.some(row => row.metricBasis?.model === SDR_VMAF_V1_MODEL)) {
-    const feasible = measuredTradeoffFrontier(rows.filter(worthwhile), true, structural)
-    const fidelity = [...feasible].sort(order)[0]
+  // Native metrics are not absolutely perceptually calibrated. Reuse
+  // the configured differences between profiles solely as relative loss
+  // limits from the measured quality leader. Preserve the full diagnostic
+  // Pareto frontier separately; a tiny severely degraded file is not a
+  // smaller-file recommendation. Both primary and comparable structural
+  // metrics must respect the relative limits.
+  if (rows.some(row => row.metricBasis && row.metricBasis.model !== LEGACY_VMAF_MODEL)) {
+    const within = (profile: 'balanced' | 'maximum_savings') => allowed(profile).filter(row =>
+      row.vmafP5 >= highest.vmafP5 - (reference.vmafP5 - QUALITY_GATES[profile].vmafP5) &&
+      row.vmafMean >= highest.vmafMean - (reference.vmafMean - QUALITY_GATES[profile].vmafMean) && worthwhile(row))
+    const broad = within('maximum_savings')
+    const fidelity = [...within('balanced')].sort(order)[0]
+    const feasible = measuredTradeoffFrontier(broad, true, structural)
     const saver = [...feasible].sort((a,b) => measuredBytesPerSecond(a) - measuredBytesPerSecond(b) || order(a,b))[0]
     const balanced = feasible.length ? measuredKnee(feasible, quality, order) : undefined
     return { transparent: fidelity, balanced, maximum_savings: saver }
