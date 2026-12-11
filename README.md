@@ -1,6 +1,6 @@
 # Totality
 
-Totality is a desktop app for checking the quality and completeness of movies, TV shows and music across Plex, Jellyfin, Emby, Kodi and local folders. It identifies possible upgrades, tracks missing titles and keeps a wishlist. You can also browse your library from a mobile browser.
+Totality is a desktop app for checking the quality and completeness of movies, TV shows and music across Plex, Jellyfin, Emby, Kodi and local folders. It identifies possible upgrades, tracks missing titles and keeps a wishlist.
 
 ## Screenshots
 
