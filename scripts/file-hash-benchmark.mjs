@@ -1,9 +1,11 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { hashFileIdentity, sparseFileFingerprint } from '../src/main/services/utils/FileHash.mjs'
+import { hashFileIdentity, sameHashFileStat, sparseFileFingerprint } from '../src/main/services/utils/FileHash.mjs'
 
 const args = process.argv.slice(2)
 if (args.length !== 1) throw new Error('Usage: node scripts/file-hash-benchmark.mjs <manifest.json>')
@@ -12,6 +14,23 @@ if (!input || typeof input.source !== 'string' || !path.isAbsolute(input.source)
     !Number.isSafeInteger(input.trials) || input.trials < 1)
   throw new Error('Benchmark requires an absolute local source and explicit positive trial count')
 const execute = promisify(execFile)
+// Experimental historical baseline only (pre-056fd5f stream reader).
+// Never used for production identity, and verify both read paths agree.
+async function historicalStreamHash() {
+  const started = performance.now()
+  const before = await stat(input.source, { bigint: true })
+  const hash = createHash('sha256')
+  let bytes = 0n
+  for await (const chunk of createReadStream(input.source)) {
+    hash.update(chunk)
+    bytes += BigInt(chunk.length)
+  }
+  if (bytes !== before.size || !sameHashFileStat(before, await stat(input.source, { bigint: true })))
+    throw new Error('Historical benchmark source changed during hashing')
+  return { sha256: hash.digest('hex'), bytes: String(bytes), wallMs: performance.now() - started }
+}
+if (input.compareHistoricalStream && (input.fsverityExecutable || input.ntfsLockedHash || input.apfsEvidenceExecutable))
+  throw new Error('Historical stream comparison requires exact ordinary reads without native probes')
 // The platform probes are diagnostic only. The exact read below is unchanged.
 let ntfsCandidate
 async function nativeEvidence(locked = false) {
@@ -47,9 +66,16 @@ const results = []
 for (let trial = 0; trial < input.trials; trial++) {
   const locked = input.ntfsLockedHash ? await nativeEvidence(true) : undefined
   const nativeBefore = input.ntfsLockedHash ? undefined : await nativeEvidence()
+  // Alternate order to avoid systematically favoring one reader with warm cache.
+  let historical = input.compareHistoricalStream && trial % 2 === 0 ? await historicalStreamHash() : undefined
   const started = performance.now()
   const exact = await hashFileIdentity(input.source, { fsverityExecutable: input.fsverityExecutable, priorReceipt, apfsEvidenceExecutable: input.apfsEvidenceExecutable })
   const exactWallMs = performance.now() - started
+  if (input.compareHistoricalStream) {
+    historical ??= await historicalStreamHash()
+    if (historical.sha256 !== exact.sha256 || historical.bytes !== exact.bytes)
+      throw new Error('Historical stream and descriptor-bound SHA-256 disagree')
+  }
   const first = results[0]?.exact
   if (first && (first.sha256 !== exact.sha256 || first.bytes !== exact.bytes)) throw new Error('Benchmark source changed between trials')
   priorReceipt = exact.receipt
@@ -65,7 +91,9 @@ for (let trial = 0; trial < input.trials; trial++) {
     sparse = { ...(await sparseFileFingerprint(input.source, input.ranges)), wallMs: performance.now() - began }
   }
   const nativeAfter = input.ntfsLockedHash ? undefined : await nativeEvidence()
-  results.push({ trial, exact, exactWallMs, ...(sparse ? { sparse } : {}), ...(nativeBefore ? { nativeBefore, nativeAfter } : {}), ...(locked ? { ntfsLockedQualification: locked } : {}) })
+  results.push({ trial, exact, exactWallMs,
+    ...(historical ? { historicalStream: historical, readOrder: trial % 2 === 0 ? 'stream-first' : 'descriptor-first' } : {}),
+    ...(sparse ? { sparse } : {}), ...(nativeBefore ? { nativeBefore, nativeAfter } : {}), ...(locked ? { ntfsLockedQualification: locked } : {}) })
 }
 console.log(JSON.stringify({ platform: process.platform, source: input.source, results,
   ...(priorReceipt ? { receipt: priorReceipt } : {}) }, null, 2))

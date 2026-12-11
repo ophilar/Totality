@@ -181,3 +181,23 @@ test('APFS generation evidence records real mapping behavior without authorizing
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('historical and descriptor-bound benchmark readers agree on exact bytes in alternating order', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'totality-hash-reader-benchmark-'))
+  try {
+    const file = join(dir, 'bytes.bin'), manifest = join(dir, 'manifest.json')
+    const bytes = Buffer.alloc(2 * 1024 * 1024 + 17, 163)
+    await writeFile(file, bytes)
+    await writeFile(manifest, JSON.stringify({ source: file, trials: 2, compareHistoricalStream: true }))
+    const script = fileURLToPath(new URL('./file-hash-benchmark.mjs', import.meta.url))
+    const { stdout } = await promisify(execFile)(process.execPath, [script, manifest], { timeout: 30000 })
+    const { results } = JSON.parse(stdout)
+    assert.deepEqual(results.map(row => row.readOrder), ['stream-first', 'descriptor-first'])
+    for (const row of results) {
+      assert.equal(row.exact.sha256, createHash('sha256').update(bytes).digest('hex'))
+      assert.equal(row.historicalStream.sha256, row.exact.sha256)
+      assert.equal(row.historicalStream.bytes, String(bytes.length))
+      assert.ok(row.historicalStream.wallMs >= 0 && row.exactWallMs >= 0)
+    }
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
