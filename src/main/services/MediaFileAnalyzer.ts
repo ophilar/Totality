@@ -19,7 +19,7 @@ import * as https from 'https'
 import { app } from 'electron'
 import { createWriteStream, mkdirSync } from 'fs'
 import { pipeline } from 'stream/promises'
-import { scanFFprobePacketMetrics } from './utils/ffprobePacketScanner'
+import { applyPacketMetricsToAnalysis, scanFFprobePacketMetrics } from './utils/ffprobePacketScanner'
 import { PathUtils } from './utils/PathUtils'
 import { sha256File } from './utils/FileHash.mjs'
 import { probeFileMetadata } from './utils/ffprobeMetadataRunner'
@@ -844,22 +844,7 @@ export class MediaFileAnalyzer {
       )
       getLoggingService().debug('[MediaFileAnalyzer]', `Packet metrics completed: ${requestContext}, elapsedMs=${Date.now() - packetStartedAt}, success=true`)
 
-      // Packet presentation spans are measured in the stream's own time base.
-      // Never substitute container duration for missing stream timestamps.
-      const withDuration = <T extends AnalyzedVideoStream | AnalyzedAudioStream>(stream: T): T => {
-        const ticks = packetMetrics.streamDurationTicks?.[stream.index]
-        const precision = stream.timestampPrecisionMs
-        return ticks !== undefined && precision !== undefined
-          ? { ...stream, durationMs: ticks * precision }
-          : stream
-      }
-      return {
-        ...fileAnalysis,
-        ...(fileAnalysis.video ? { video: withDuration(fileAnalysis.video) } : {}),
-        audioTracks: fileAnalysis.audioTracks.map(withDuration),
-        streamBytes: packetMetrics.streamBytes,
-        deepAnalysis: packetMetrics.bitrate ? { ...packetMetrics.bitrate } : undefined,
-      }
+      return applyPacketMetricsToAnalysis(fileAnalysis, packetMetrics)
     } catch (error) {
       options.signal?.throwIfAborted()
       getLoggingService().error('[MediaFileAnalyzer]', `Packet metrics failed: ${requestContext}, elapsedMs=${Date.now() - packetStartedAt}`, error)
