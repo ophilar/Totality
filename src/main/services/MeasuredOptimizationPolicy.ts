@@ -511,20 +511,26 @@ export function nextCandidateSearch(
   maximumOutputBytesPerSecond = calibrationPrior?.maximumOutputBytesPerSecond,
   candidateKeys?: ReadonlySet<string>,
 ): CandidateEncodingParameters[] {
-  const presets = [...new Map(domainCatalogue.map(candidate => [candidateFamilyKey(candidate), candidate])).values()]
-  const evaluation = (candidate: MeasuredCandidate) => evaluateMeasuredCandidates(profile, [candidate])[0]
+  const domainsByFamily = Map.groupBy(domainCatalogue, candidateFamilyKey)
+  const observationsByFamily = Map.groupBy(measuredCandidates, candidateFamilyKey)
+  // Preserve the historical last representative and first family insertion order.
+  const presets = [...domainsByFamily.values()].map(points => points[points.length - 1])
+  const evaluations = new Map<MeasuredCandidate, ReturnType<typeof evaluateMeasuredCandidates>[number]>()
+  const evaluation = (candidate: MeasuredCandidate) => {
+    if (!evaluations.has(candidate)) evaluations.set(candidate, evaluateMeasuredCandidates(profile, [candidate])[0])
+    return evaluations.get(candidate)
+  }
   const qualityPasses = (candidate: MeasuredCandidate) => !candidate.incompleteMeasurement && evaluation(candidate)?.qualityPassed === true &&
     (maximumOutputBytesPerSecond === undefined || candidate.outputBytes / candidate.sampledDurationSeconds <= maximumOutputBytesPerSecond)
-  const measuredFamilyKeys = new Set(measuredCandidates.map(candidateFamilyKey))
+  const measuredFamilyKeys = new Set(observationsByFamily.keys())
   for (const candidate of domainCatalogue) {
     if (attempted?.has(candidateEncodingKey(candidate))) measuredFamilyKeys.add(candidateFamilyKey(candidate))
   }
   // Seed each verified hardware family before refining one. Preserve order within each tier.
-  const encoderKeys = [...new Set(presets.map(candidateDeviceKey))]
-  const orderedPresets = encoderKeys.flatMap(key => presets.filter(candidate => candidateDeviceKey(candidate) === key))
+  const orderedPresets = [...Map.groupBy(presets, candidateDeviceKey).values()].flat()
   const needsHardwareSeed = (candidate: CandidateEncodingParameters) =>
     candidate.gpuId !== undefined && !measuredFamilyKeys.has(candidateFamilyKey(candidate))
-  const hasStalledResponse = (family: CandidateEncodingParameters) => hasRepeatedMeasuredResponse(measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === candidateFamilyKey(family)))
+  const hasStalledResponse = (family: CandidateEncodingParameters) => hasRepeatedMeasuredResponse(observationsByFamily.get(candidateFamilyKey(family)) ?? [])
   const seededPresets = orderedPresets.filter(candidate => !needsHardwareSeed(candidate))
   // Repeated observed responses are evidence to spend the next probe elsewhere,
   // not proof that another quality or any unobserved window will behave the same.
@@ -552,16 +558,17 @@ export function nextCandidateSearch(
   }
   for (const presetCandidate of orderedFamilies) {
     const familyKey = candidateFamilyKey(presetCandidate)
-    const domain = domainCatalogue.filter(candidate => candidateFamilyKey(candidate) === familyKey)
-    const measured = measuredCandidates.filter(candidate => candidateFamilyKey(candidate) === familyKey)
-    const qualities = [...new Set(domain.map(candidate => candidate.quality))].sort((a, b) => a - b)
+    const domain = domainsByFamily.get(familyKey)!
+    const measured = observationsByFamily.get(familyKey) ?? []
+    const qualitySet = new Set(domain.map(candidate => candidate.quality))
+    const qualities = [...qualitySet].sort((a, b) => a - b)
     const tested = new Set(measured.map(candidate => candidate.quality))
     for (const point of domain) {
       if (attempted?.has(candidateEncodingKey(point))) tested.add(point.quality)
     }
-    const untested = (values: number[]) => values.filter(quality => !tested.has(quality) && (!attempted || qualities.includes(quality)))
+    const untested = (values: number[]) => values.filter(quality => !tested.has(quality) && (!attempted || qualitySet.has(quality)))
       .map(quality => ({ ...presetCandidate, quality })).filter(point => !candidateKeys || candidateKeys.has(candidateEncodingKey(point)))
-    if (tested.size >= maxCandidatesPerPreset || (attempted && !untested(qualities).length)) continue
+    if (tested.size >= maxCandidatesPerPreset || ((attempted || candidateKeys) && !untested(qualities).length)) continue
     if (presetCandidate.measuredRateControlMode) {
       // Only documented native QPs, with the near-fit observed center first.
       // Seek a stronger setting after a miss, or a cheaper setting after a pass.
