@@ -70,7 +70,7 @@ export function encoderDeviceInitializationArgs(
   if (platform === 'linux' && vendor === 'NVIDIA' && selector?.kind === 'nvenc') return []
   if (platform === 'win32' && selector?.kind === 'directx') {
     if (vendor === 'Intel' && !qsvD3d11Upload) {
-      return ['-init_hw_device', `qsv=selected:hw,child_device=${selector.index},child_device_type=d3d11va`, '-filter_hw_device', 'selected']
+      return ['-init_hw_device', `d3d11va=intel:${selector.index}`, '-init_hw_device', 'qsv=selected@intel', '-filter_hw_device', 'selected']
     }
     if (vendor === 'NVIDIA' || vendor === 'AMD' || vendor === 'Intel') {
       return ['-init_hw_device', `d3d11va=selected:${selector.index}`, '-filter_hw_device', 'selected']

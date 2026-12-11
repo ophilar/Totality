@@ -739,7 +739,7 @@ export function createOptimStreamControlVerification(
   const cachedSlots = new Set(observed.map(candidateEncodingKey)).size
   let liveProbeCount = 0
   async function admit(point: CandidateEncodingParameters, signal: AbortSignal | undefined): Promise<boolean> {
-    if (!point.measuredEncoderControl &&
+    if (!point.encoder.startsWith('qsv') && !point.measuredEncoderControl &&
         (nativeBitDepth === undefined || point.measuredBitDepth === undefined || point.measuredBitDepth === nativeBitDepth)) {
       liveProbeCount += 1
       return true

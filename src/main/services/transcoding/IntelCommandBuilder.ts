@@ -31,11 +31,10 @@ export class IntelCommandBuilder implements ITranscodeCommandBuilder {
     const args: string[] = [
       '-y',
       ...encoderDeviceInitializationArgs('Intel', options.gpuDeviceSelector, process.platform, windowsGrainUpload)!,
-      ...(removeGrain ? [] : windowsHardwareDecode ? ['-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11'] : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
+      ...(removeGrain ? [] : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
       '-i', input,
       '-fps_mode', 'passthrough',
-      '-vf', removeGrain ? removeGrainFilter
-        : windowsHardwareDecode ? 'hwmap=derive_device=qsv,format=qsv' : `vpp_qsv=format=${surfaceFormat}`,
+      '-vf', removeGrain ? removeGrainFilter : `vpp_qsv=format=${surfaceFormat}`,
       '-c:v', codec,
       '-preset', options.preset || APP_CONFIG.transcoding.defaultIntelPreset,
       '-global_quality', quality,

@@ -142,6 +142,29 @@ describe('explicit encoder capability evidence', () => {
   })
 })
 
+it('isolates the recorded QSV session initialization exits without swallowing infrastructure failures', async () => {
+  const { MediaProcessExitError } = await import('@main/services/transcoding/OptimStreamMediaProcess')
+  const { CandidateMeasurementError } = await import('@main/services/transcoding/CandidateMeasurementError')
+  const request = { binary: 'ffmpeg', candidate: { encoder: 'qsv_h265', preset: 'medium', quality: 24 },
+    template: ['-init_hw_device', 'd3d11va=intel:0', '-init_hw_device', 'qsv=selected@intel',
+      '-i', '<input>', '-c:v', 'hevc_qsv', '<output>'],
+    inputPath: resolve('fixture.mkv'), outputPath: resolve('sample.mkv'),
+    window: { startSeconds: 0, durationSeconds: 1 } }
+  const diagnostics = '[QSV @ 000001] Error creating a MFX session: -9.'
+  for (const suffix of [
+    "\nFailed to set value 'qsv=selected:hw,child_device=0,child_device_type=d3d11va' for option 'init_hw_device': Unknown error occurred",
+    '\n[Parsed_hwmap_2 @ 000002] Failed to created derived device context: -1313558101.\nError reinitializing filters!',
+  ]) {
+    const exit = new MediaProcessExitError(1, null, '', diagnostics + suffix)
+    const adapter = new FfmpegMeasuredSampleEncoder({ run: async () => { throw exit } })
+    await expect(adapter.encode(request)).rejects.toBeInstanceOf(CandidateMeasurementError)
+  }
+  const infrastructure = new MediaProcessExitError(1, null, '', diagnostics + '\nNo space left on device')
+  await expect(new FfmpegMeasuredSampleEncoder({ run: async () => { throw infrastructure } }).encode(request)).rejects.toBe(infrastructure)
+  const terminated = new MediaProcessExitError(null, 'SIGKILL', '', diagnostics)
+  await expect(new FfmpegMeasuredSampleEncoder({ run: async () => { throw terminated } }).encode(request)).rejects.toBe(terminated)
+})
+
 describe('findReusableMeasuredSample', () => {
   const candidate = { encoder: 'hevc_qsv', preset: 'medium', quality: 24 }
   const sample = {
