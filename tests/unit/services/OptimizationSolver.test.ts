@@ -174,3 +174,20 @@ it('Hybrid automatically considers a bounded two-step continuation when time per
   expect(assessments[0]?.lookahead?.candidates).toBeGreaterThan(1)
   expect(assessments[0]?.lookahead?.budgeted?.remainingMs).toBeGreaterThan(assessments[0]!.lookahead!.budgeted!.estimatedPairMs)
 })
+
+it('Lexico earns additional refinement from distinct surviving tradeoffs after interleaved discovery', async () => {
+  const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
+  const slower = catalogue.map(point => ({ ...point, preset: 'slower' }))
+  const first = observation(25, 80)
+  const second = { ...observation(26, 60), vmafP5: first.vmafP5 - 1, vmafMean: first.vmafMean - 1 }
+  const failed = slow[5]
+  const state = { ...context([first, second]), catalogue: [...catalogue, ...slow, ...slower],
+    attempted: new Set([candidateEncodingKey(first), candidateEncodingKey(second), candidateEncodingKey(failed)]) }
+  const solver = createOptimizationSolver('lexicographic')
+  const decisions: string[] = []
+  const result = await solver.nextProbe(undefined, { ...state, probeOptions: { onDecision: d => decisions.push(d.reason) } })
+  expect(result?.preset).toBe('medium')
+  expect(decisions).toEqual(['objective-improvement'])
+  const duplicate = { ...second, outputBytes: first.outputBytes, vmafP5: first.vmafP5, vmafMean: first.vmafMean }
+  expect((await solver.nextProbe(undefined, { ...state, measurements: [first, duplicate] }))?.preset).toBe('slower')
+})

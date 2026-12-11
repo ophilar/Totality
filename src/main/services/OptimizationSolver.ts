@@ -97,9 +97,19 @@ export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver 
       // every remaining probe to breadth. Recompute from live evidence.
       const frontier = getNonDominatedMeasuredCandidates(state.profile, [...state.measurements], state.maximumOutputBytesPerSecond)
       if (!frontier.length) return undefined
-      const groups = new Set(frontierContrastGroups(frontier.map(candidateFamilyKey),
-        state.catalogue.filter(point => state.attempted.has(candidateEncodingKey(point))).map(candidateFamilyKey),
-        candidates.map(candidateFamilyKey)))
+      const attemptedFamilies = new Map(state.catalogue.filter(point => state.attempted.has(candidateEncodingKey(point)))
+        .map(point => [candidateEncodingKey(point), candidateFamilyKey(point)]))
+      const responses = frontier.filter(row => state.attempted.has(candidateEncodingKey(row))).map(row => ({
+        group: candidateFamilyKey(row),
+        // Timing noise alone cannot earn another refinement. The measured
+        // frontier already considers encode effort when comparing outcomes.
+        response: JSON.stringify([measuredBytesPerSecond(row), row.vmafP5, row.vmafMean, row.cambiMean]),
+      }))
+      const chronology = [...state.attempted].flatMap(key => {
+        const group = attemptedFamilies.get(key)
+        return group === undefined ? [] : [group]
+      })
+      const groups = new Set(frontierContrastGroups(responses, chronology, candidates.map(candidateFamilyKey)))
       return groups.size ? propose(new Set(candidates.filter(point => groups.has(candidateFamilyKey(point))).map(candidateEncodingKey))) : undefined
     })
   }
