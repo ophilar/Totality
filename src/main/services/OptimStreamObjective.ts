@@ -1,5 +1,6 @@
 import { paretoEnvelope as sharedParetoEnvelope, paretoCoverGap, normalizedParetoGap, normalCdf, logNormalCdf, boundedExpectedImprovement, logBoundedExpectedImprovement, softWithinGroupSlope, createCovarianceFactor, fitCensoredGaussianSteps, logCostAwareImprovement, prefersAcquisition, type CovarianceFactor, uncoveredParetoBoxes, prepareParetoGain, bayesianProbeValue, twoStepNetUpperBound, positiveGainUpperBound, preparePositiveParetoPayoffBound, twoStepParetoValuesSteps, twoStepParetoRefinementSteps, type ParetoRefinementOptions, type ParetoRefinementResult, type GaussianUtilityAxis } from '@fluxcommon/optimization'
 export { logNormalCdf, lowerBoundGaussianUpdate } from '@fluxcommon/optimization'
+import { optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { CandidateEncodingParameters, MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import { candidateDeviceKey, candidateEncodingKey } from './transcoding/OptimStreamSourceIdentity.mjs'
 
@@ -112,6 +113,9 @@ export type OptimStreamTimeBudget = {
   remainingMs: number
   candidateMs?: (point: CandidateEncodingParameters) => number
   censored?: readonly CensoredProbe[]
+  /** Match the execution engine's operational admission rule when proposing live work. */
+  enforceDispatchFit?: boolean
+  onPredictedNoFit?: () => void
 }
 
 function squaredDistance(a: Coordinate, b: Coordinate): number {
@@ -568,6 +572,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const upperLogRate = rate.mean + 1.6448536269514722 * rate.sd
     const logSeconds = cost && sampleSeconds ? cost.mean + cost.sd ** 2 / 2 + Math.log(sampleSeconds) : undefined
     const seconds = logSeconds === undefined ? Infinity : Math.exp(logSeconds)
+    // Keep the complete economic forecast above, including coordinates that
+    // cannot fit today. Only dispatch eligibility uses the shared time gate.
+    if (budget?.enforceDispatchFit && optimStreamDispatchBudgetBlock(available, seconds * 1000)) {
+      budget.onPredictedNoFit?.()
+      continue
+    }
     const logFinish = budget && cost && sampleSeconds ? cost.sd < Number.EPSILON
       ? Number(cost.mean + Math.log(sampleSeconds) <= Math.log(available / 1000)) ? 0 : -Infinity
       : logNormalCdf((Math.log(available / 1000 / sampleSeconds) - cost.mean) / cost.sd) : 0
@@ -1006,6 +1016,10 @@ export function* optimStreamObjectiveSteps(
     const seconds = Math.exp(cost.mean + cost.sd ** 2 / 2)
     // Integrate only through the metric maximum; the surrogate itself is unbounded.
     const available = availableMs(point)
+    if (budget?.enforceDispatchFit && optimStreamDispatchBudgetBlock(available, seconds * 1000)) {
+      budget.onPredictedNoFit?.()
+      continue
+    }
     const logDeadline = Math.log(available / 1000)
     const finish = budget ? survivalWeight(point, available) * (cost.sd < Number.EPSILON
       ? Number(cost.mean <= logDeadline) : normalCdf((logDeadline - cost.mean) / cost.sd)) : 1
