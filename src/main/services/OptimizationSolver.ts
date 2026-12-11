@@ -290,9 +290,13 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
     signal?.throwIfAborted()
     const options = context.probeOptions
     const policy = options?.feasibilityPolicy
+    // This is Hybrid's objective contract, not a configurable feature flag.
+    const feasibilityPolicy = policy?.economics && !policy.calibration ? {
+      ...policy, economics: { ...policy.economics, terminalObjectives: ['savings', 'p5', 'mean', 'banding', 'encode-effort'] as const },
+    } : policy
     if ((options?.firstProbe ?? context.attempted.size === 0) || options?.reserveSoftwareProbe ||
         policy?.calibration || !context.measurements.length) {
-      return this.adaptive.nextProbe(signal, context)
+      return this.adaptive.nextProbe(signal, { ...context, probeOptions: { ...options, feasibilityPolicy } })
     }
     const started = performance.now()
     const budget = () => options?.timeBudget && {
@@ -324,7 +328,7 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
       }
     }
     return this.adaptive.nextProbe(signal, { ...context,
-      probeOptions: { ...options, timeBudget: budget(), acquisitionNominations: nominations },
+      probeOptions: { ...options, feasibilityPolicy, timeBudget: budget(), acquisitionNominations: nominations },
     })
   }
 }

@@ -191,3 +191,42 @@ it('Lexico earns additional refinement from distinct surviving tradeoffs after i
   const duplicate = { ...second, outputBytes: first.outputBytes, vmafP5: first.vmafP5, vmafMean: first.vmafMean }
   expect((await solver.nextProbe(undefined, { ...state, measurements: [first, duplicate] }))?.preset).toBe('slower')
 })
+
+it('Hybrid measures terminal encoding effort separately from probe duration', async () => {
+  const measured = observation(25, 90)
+  const state = context([measured])
+  const assessments: OptimStreamEconomicAssessment[] = []
+  let effortLower: number | undefined
+  const point = await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: {
+      timeBudget: { remainingMs: 60000 },
+      probeWallMs: new Map([[candidateEncodingKey(measured), 2000]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 0 } },
+      onDecision: decision => {
+        if (decision.economicAssessment) assessments.push(decision.economicAssessment)
+        effortLower = decision.prediction?.encodeEffortLower
+      },
+    },
+  })
+  expect(point).toBeDefined()
+  expect(assessments[0]?.terminalObjectives).toEqual(['savings', 'p5', 'mean', 'banding', 'encode-effort'])
+  expect(assessments[0]?.missingEncodeEffortObservations).toBe(0)
+  expect(effortLower).toBeDefined()
+  expect(effortLower!).toBeLessThan(1)
+})
+
+it('Hybrid cannot claim an economic stop with missing measured encoding effort', async () => {
+  const measured = { ...observation(25, 90), encodingDurationMs: undefined }
+  const state = context([measured])
+  const assessments: OptimStreamEconomicAssessment[] = []
+  await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: {
+      timeBudget: { remainingMs: 60000 },
+      probeWallMs: new Map([[candidateEncodingKey(measured), 200]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 1000000 } },
+      onDecision: decision => { if (decision.economicAssessment) assessments.push(decision.economicAssessment) },
+    },
+  })
+  expect(assessments[0]?.missingEncodeEffortObservations).toBe(1)
+  expect(assessments[0]?.status).not.toBe('economical-to-stop')
+})
