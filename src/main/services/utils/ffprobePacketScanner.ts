@@ -1,3 +1,4 @@
+import type { AnalyzedVideoStream, AnalyzedAudioStream, FileAnalysisResult } from '../MediaFileAnalyzer'
 import { runOptimStreamMediaProcess } from '../transcoding/OptimStreamMediaProcess'
 import { StreamByteAccumulator } from '../transcoding/StreamByteAccounting'
 
@@ -19,7 +20,6 @@ export async function scanFFprobePacketMetrics(executable: string, filePath: str
   return accumulator.finishWithBitrate()
 }
 
-import type { AnalyzedVideoStream, AnalyzedAudioStream, FileAnalysisResult } from '../MediaFileAnalyzer'
 
 /** Shared packet presentation-span projection for complete media analysis. */
 export function applyPacketMetricsToAnalysis(fileAnalysis: FileAnalysisResult,
