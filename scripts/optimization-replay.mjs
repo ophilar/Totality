@@ -73,7 +73,10 @@ async function withPolicy(run, measure = false, localFile = null, replayEngine =
     const probe = capability ? new capability.EncoderCapabilityService({
       getFFmpegPath: () => ffmpeg, isFFmpegAvailable: async () => true, softwareOnly: localFile.software,
       log: (level, category, message) => {
-        if (level !== 'warn' && level !== 'error') return
+        if (level !== 'warn' && level !== 'error') {
+          localFile.trace?.({ event: 'capability-progress', level, category, message })
+          return
+        }
         const diagnostic = { level, category, message }
         capabilityDiagnostics.push(diagnostic)
         if (localFile.trace) localFile.trace({ event: 'capability-diagnostic', ...diagnostic })

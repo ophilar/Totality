@@ -48,8 +48,12 @@ export class EncoderCapabilityService {
     this.capabilitiesCachedAt = Date.now()
     let reusable = false
     const promise = (async () => {
+      const discoveryStartedAt = performance.now()
       const availability = await this.checkAvailability()
       const gpus = this.environment.softwareOnly || !availability.ffmpeg ? [] : await this.probe.discover(options, cacheFresh)
+      this.environment.log?.('debug', '[TranscodingService]', 'Device discovery timing: ' + JSON.stringify({
+        wallMs: Math.round(performance.now() - discoveryStartedAt), devices: gpus.length,
+      }))
       const mappedGpus = gpus.filter(gpu => gpu.encoderDeviceSelector !== undefined)
       // H.264 alone does not give OptimStream a verified target encoder.
       const hasDurableEncoderEvidence = (encoders: Record<string, string[]>) =>
@@ -57,7 +61,11 @@ export class EncoderCapabilityService {
           OPTIMIZATION_VIDEO_CODECS.some(codec => codec.value === ENCODER_PROBES[encoder]?.codec)))
       const persistedSelection = await this.environment.storage?.get(SETTING_KEYS.selected_transcoding_gpu_id)
       const selectedGpuId = resolveSelectedGpuId(gpus, persistedSelection)
+      const fingerprintStartedAt = performance.now()
       const probeFingerprint = await this.probe.fingerprint(availability.ffmpeg, gpus)
+      this.environment.log?.('debug', '[TranscodingService]', 'Capability fingerprint timing: ' + JSON.stringify({
+        wallMs: Math.round(performance.now() - fingerprintStartedAt),
+      }))
       if (!probeFingerprint.trim()) throw new Error('Encoder capability probe requires an environment fingerprint')
       const fingerprint = this.experimentalProbe ? createHash('sha256').update(JSON.stringify(['experimental-capability-probe', probeFingerprint])).digest('hex') : probeFingerprint
       if (!availability.ffmpeg) {
@@ -79,7 +87,11 @@ export class EncoderCapabilityService {
       } else if (options.refresh) {
         this.environment.log?.('info', '[TranscodingService]', 'Refreshing encoder capability snapshot by request')
       }
+      const probeStartedAt = performance.now()
       const encoderProbe = await this.probe.probe(gpus)
+      this.environment.log?.('debug', '[TranscodingService]', 'Capability matrix timing: ' + JSON.stringify({
+        wallMs: Math.round(performance.now() - probeStartedAt), hardwareTimedOut: encoderProbe.hardwareTimedOut,
+      }))
       if (encoderProbe.failures.length > 0) {
         this.environment.log?.('warn', '[TranscodingService]', `FFmpeg capability detection: ${encoderProbe.failures.join('; ')}`)
       }

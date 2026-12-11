@@ -92,7 +92,11 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
       systemRelease: os.release(),
       ffmpegPath: ffmpegPath ? PathUtils.resolveExecutablePath(ffmpegPath) : null,
       ffmpegBuild,
-      gpus: [...gpus].sort((a, b) => a.id.localeCompare(b.id)).map(({ id, name, vendor, driverVersion, encoderDeviceSelector, renderDevicePath }) => ({ id, name, vendor, driverVersion, encoderDeviceSelector, renderDevicePath })),
+      gpus: [...gpus].sort((a, b) => a.id.localeCompare(b.id)).map(gpu => {
+        const { id, name, vendor, driverVersion, encoderDeviceSelector, renderDevicePath } = gpu
+        return { id, name, vendor, driverVersion, encoderDeviceSelector, renderDevicePath,
+          initializationArgs: this.getEncoderDeviceInitializationArgs(gpu) }
+      }),
     })
     return createHash('sha256').update(environment).digest('hex')
   }
@@ -195,6 +199,7 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
         const encoderArgs = process.platform === 'linux' && gpu.vendor === 'NVIDIA'
           ? ['-gpu', String(gpu.encoderDeviceSelector?.kind === 'nvenc' ? gpu.encoderDeviceSelector.index : ''), '-vf', 'format=nv12']
           : ['-vf', 'format=nv12,hwupload']
+        const startedAt = performance.now()
         const result = await this.runCapabilityProcess(ffmpegPath,
           buildEncoderCapabilityProbeArgs(device, encoderInitializationArgs, encoderArgs), 30000).catch(error => {
           // Only a confirmed timeout is candidate-local. Unconfirmed termination is fatal.
@@ -202,6 +207,9 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
           hardwareTimedOut = true
           return { code: null, output: 'FFmpeg hardware probe timed out' }
         })
+        this.environment.log?.('debug', '[TranscodingService]', 'Encoder probe timing: ' + JSON.stringify({
+          encoder, gpuId: gpu.id, wallMs: Math.round(performance.now() - startedAt), exitCode: result.code,
+        }))
         if (result.code === 0) encoders.push(encoder)
         else failures.push(`Encoder ${encoder} on ${gpu.name} [${JSON.stringify(gpu.encoderDeviceSelector)}]: ${result.output || `FFmpeg exited with code ${result.code}`}`)
       }
@@ -211,7 +219,11 @@ export class FfmpegEncoderCapabilityProbe implements EncoderCapabilityProbe {
     for (const encoder of encoderNames) {
       const device = ENCODER_PROBES[encoder]
       if (device.vendor) continue
+      const startedAt = performance.now()
       const result = await this.runCapabilityProcess(ffmpegPath, buildEncoderCapabilityProbeArgs(device), 30000)
+      this.environment.log?.('debug', '[TranscodingService]', 'Encoder probe timing: ' + JSON.stringify({
+        encoder, gpuId: 'software', wallMs: Math.round(performance.now() - startedAt), exitCode: result.code,
+      }))
       if (result.code === 0) softwareEncoders.push(encoder)
       else failures.push(`Encoder ${encoder} (software): ${result.output || `FFmpeg exited with code ${result.code}`}`)
     }
