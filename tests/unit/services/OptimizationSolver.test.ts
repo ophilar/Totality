@@ -108,7 +108,7 @@ describe('experimental measured frontier contrast', () => {
     expect(await experimental.nextProbe(undefined, updated)).toEqual(await baseline.nextProbe(undefined, updated))
   })
 
-  it('respects exclusions and retains software reservation and first-probe behavior', async () => {
+  it('respects exclusions and retains first-probe behavior', async () => {
     const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
     const state = { ...context([observation(25, 90)]), catalogue: [...catalogue, ...slow],
       probeOptions: { candidateKeys: new Set(slow.map(candidateEncodingKey)) } }
@@ -119,4 +119,18 @@ describe('experimental measured frontier contrast', () => {
     expect(await experimental.nextProbe(undefined, empty)).toEqual(await baseline.nextProbe(undefined, empty))
     expect(() => createOptimizationSolver('size-bracket-linear', true)).toThrow(/Lexico and Hybrid/)
   })
+})
+
+it('preserves the reserved software proposal and Hybrid legal-coordinate contract', async () => {
+  const gpu = catalogue.map(point => ({ ...point, encoder: 'nvenc_h265', gpuId: 'gpu' }))
+  const row = { ...observation(25, 90), ...gpu[5] }
+  const state = { ...context([row]), catalogue: [...gpu, ...catalogue], probeOptions: { reserveSoftwareProbe: true } }
+  for (const kind of ['lexicographic', 'hybrid-adaptive-lexicographic'] as const) {
+    const baseline = createOptimizationSolver(kind)
+    const experimental = createOptimizationSolver(kind, true)
+    expect(await experimental.nextProbe(undefined, state)).toEqual(await baseline.nextProbe(undefined, state))
+  }
+  const restricted = { ...context([observation(30, 90), observation(20, 110)]),
+    probeOptions: { candidateKeys: new Set([candidateEncodingKey(catalogue[5])]) } }
+  expect(await createOptimizationSolver('hybrid-adaptive-lexicographic', true).nextProbe(undefined, restricted)).toEqual(catalogue[5])
 })

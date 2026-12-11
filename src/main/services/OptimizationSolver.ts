@@ -91,7 +91,7 @@ export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver 
       if (groups.size) contrast = propose(new Set(candidates.filter(point => groups.has(candidateFamilyKey(point))).map(candidateEncodingKey)))
     }
     const point = warm?.point ?? contrast ?? propose(eligible)
-    options?.onDecision?.({ reason: point ? warm ? 'objective-warm-start' : 'objective-coverage' :
+    options?.onDecision?.({ reason: point ? warm ? 'objective-warm-start' : contrast ? 'objective-improvement' : 'objective-coverage' :
       pending.length && budget ? 'objective-no-time-fit' : 'no-eligible-coordinate',
       point, pending: pending.length, observations: context.measurements.length,
       expectedProbeMs: warm ? warm.expectedProbeMs : undefined })
