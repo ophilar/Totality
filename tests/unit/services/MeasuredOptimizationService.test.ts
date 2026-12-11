@@ -418,6 +418,30 @@ describe('SDR classification evidence', () => {
       resolveOptimizationMetricBasis(tagged), true)).not.toThrow()
   })
 
+  it('accepts the Lower Decks unspecified-to-limited range case without inventing source evidence', () => {
+    const reference = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001,
+      width: 1920, height: 1080, pixelFormat: 'yuv420p' }
+    for (const colorRange of [undefined, 'unknown', 'unspecified']) {
+      const source = { ...reference, colorRange }
+      const basis = resolveOptimizationMetricBasis(source)
+      const output = { ...source, colorRange: 'tv' }
+      expect(basis.rangeEvidence).toBe('unknown')
+      expect(() => verifyReferenceBoundScoredOutput(source, output, basis)).not.toThrow()
+      expect(() => verifyReferenceBoundScoredOutput(source, { ...output, pixelFormat: 'yuv420p10le' }, basis, true)).not.toThrow()
+      expect(() => verifyReferenceBoundScoredOutput(source, { ...output, pixelFormat: 'yuv420p10le' }, basis)).toThrow(/pixelFormat/)
+      expect(() => verifyReferenceBoundScoredOutput(source, { ...output, colorRange: 'pc' }, basis, true)).toThrow(/colorRange/)
+      expect(() => verifyReferenceBoundScoredOutput(source, { ...output, colorSpace: 'bt709' }, basis, true)).toThrow(/colorSpace/)
+      expect(() => verifyReferenceBoundScoredOutput(source, { ...output, unsupportedHdrMetadata: true }, basis, true)).toThrow(/dynamic HDR/)
+      expect(source.colorRange).toBe(colorRange)
+      expect(basis.rangeEvidence).toBe('unknown')
+    }
+    for (const [from, to] of [['pc', 'tv'], ['tv', 'pc'], ['tv', undefined]]) {
+      const source = { ...reference, colorRange: from }
+      expect(() => verifyReferenceBoundScoredOutput(source, { ...source, colorRange: to },
+        resolveOptimizationMetricBasis(source), true)).toThrow(/colorRange/)
+    }
+  })
+
   it('infers metadata-free 8-bit 4:2:0 SDR for both legal ranges', () => {
     for (const colorRange of ['tv', 'pc']) {
       expect(resolveOptimizationMetricBasis({ width: 640, height: 480, pixelFormat: 'yuv420p', colorRange })).toMatchObject({

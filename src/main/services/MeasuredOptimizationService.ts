@@ -365,12 +365,22 @@ export function verifySampleFrameAlignment(source: SampleTimingEvidence, output:
 
 /** One decoded-output gate for scored samples and completed-file assessment.
  * The established reference remains the scoring authority. Standalone source
- * classification is unchanged; only a verified, unchanged SDR 8-to-10-bit
- * pair may inherit its inferred domain. */
+ * classification is unchanged. Metadata-free 8-bit yuv420p may acquire
+ * the conventional limited-range tag, without claiming source range evidence. */
 export function verifyReferenceBoundScoredOutput(reference: SampleTimingEvidence, output: SampleTimingEvidence,
   basis: OptimizationMetricBasis, allowSdrBitDepthChange = false): void {
   const legacyAudit = basis.qualityContract === 'legacy-audit'
-  verifySampleFrameAlignment(reference, output, allowSdrBitDepthChange, !legacyAudit)
+  // FFmpeg interprets unspecified ordinary yuv420p as limited range in the
+  // SDR scoring conversion. An encoder may explicitly signal that default.
+  // Restrict this equivalence to the existing inferred SDR source domain;
+  // never replace an explicit range or rewrite the source evidence.
+  const implicitLimitedRange = !legacyAudit && basis.domain === 'sdr' &&
+    basis.colorEvidence === 'inferred' && basis.rangeEvidence === 'unknown' &&
+    reference.pixelFormat === 'yuv420p' &&
+    (reference.colorRange === undefined || reference.colorRange === 'unknown' || reference.colorRange === 'unspecified') &&
+    output.colorRange === 'tv'
+  const alignmentReference = implicitLimitedRange ? { ...reference, colorRange: 'tv' } : reference
+  verifySampleFrameAlignment(alignmentReference, output, allowSdrBitDepthChange, !legacyAudit)
   if (legacyAudit) {
     assertLegacySdrQualityBasis(output)
     return
@@ -381,12 +391,13 @@ export function verifyReferenceBoundScoredOutput(reference: SampleTimingEvidence
       throw new Error('Encoded sample differs from its reference scoring contract')
     return
   }
-  // Alignment above has already established identical decoded color tags,
-  // geometry and permitted pixel-format change. Never infer HDR or a range.
+  // Alignment established equivalent decoded color tags, geometry and depth.
+  // Keep the original inferred source metric basis, including unknown range.
   if (allowSdrBitDepthChange && eligibility.reason.code === 'unverified-colorimetry' &&
-      basis.domain === 'sdr' && basis.colorEvidence === 'inferred' && basis.rangeEvidence === 'embedded' &&
+      basis.domain === 'sdr' && basis.colorEvidence === 'inferred' &&
+      (basis.rangeEvidence === 'embedded' || implicitLimitedRange) &&
       reference.pixelFormat === 'yuv420p' && output.pixelFormat === 'yuv420p10le' &&
-      (reference.colorRange === 'tv' || reference.colorRange === 'pc')) return
+      (alignmentReference.colorRange === 'tv' || alignmentReference.colorRange === 'pc')) return
   throw new OptimizationMetricEligibilityError(eligibility.reason)
 }
 
