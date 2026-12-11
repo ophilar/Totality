@@ -163,7 +163,7 @@ export class HierarchicalFamilyOptimizationSolver extends MeasuredOptimizationSo
       const remainingMs = budget && Math.max(0, budget.remainingMs - (performance.now() - started))
       // Once a shared proposal consumes the selection budget, do not dispatch
       // additional family models that cannot produce an eligible probe.
-      if (lastDecision && remainingMs === 0) break
+      if (lastDecision?.reason === 'objective-no-time-fit' && remainingMs === 0) break
       const point = await nextOptimStreamProbeAsync(signal, context.catalogue,
         context.measurements, context.attempted, {
           ...context.probeOptions, candidateKeys, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,

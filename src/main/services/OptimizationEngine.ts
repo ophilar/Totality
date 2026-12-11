@@ -89,7 +89,8 @@ export interface OptimizationEngineRun {
 }
 
 /** One adaptive proposal and dispatch-budget authority for live optimization. */
-export function createOptimizationEngine(deadline: number, solverKind: OptimizationSolverKind = 'current-adaptive') {
+export function createOptimizationEngine(deadline: number | (() => number), solverKind: OptimizationSolverKind = 'current-adaptive') {
+  const currentDeadline = typeof deadline === 'function' ? deadline : () => deadline
   const solver = createOptimizationSolver(solverKind)
   const posteriorCache = createOptimStreamPosteriorCache()
   let noProbeFits = false
@@ -133,7 +134,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
       const allowed = context.probeOptions?.candidateKeys
       const candidateKeys = dispatchDeferred.size || unsupportedKeys.size ? new Set(context.catalogue.map(candidateEncodingKey)
         .filter(key => !dispatchDeferred.has(key) && !unsupportedKeys.has(key) && (!allowed || allowed.has(key)))) : allowed
-      const remainingMs = deadline - performance.now()
+      const remainingMs = currentDeadline() - performance.now()
       const budget = context.probeOptions?.timeBudget
       const point = await solver.nextProbe(signal, {
         ...context,
@@ -146,7 +147,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
             ...context.probeOptions.feasibilityPolicy,
             economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts },
           } : context.probeOptions?.feasibilityPolicy,
-          timeBudget: Number.isFinite(deadline) || budget ? {
+          timeBudget: Number.isFinite(currentDeadline()) || budget ? {
             ...budget, remainingMs: Math.max(0, Math.min(remainingMs, budget?.remainingMs ?? Infinity)),
           } : undefined,
           onDecision: decision => {
@@ -179,7 +180,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
       const { catalogue, measurements, attempted, admission, profile, maximumOutputBytesPerSecond,
         nativeBitDepth, signal, explicitFirstProbe, ordered, enforceBudget, maximumCandidates, probeWallMs, warmStarts } = options
       const calibrated = options.feasibilityPolicy?.calibration !== undefined
-      if (calibrated && (solver.kind !== 'current-adaptive' || ordered || Number.isFinite(deadline) || enforceBudget ||
+      if (calibrated && (solver.kind !== 'current-adaptive' || ordered || Number.isFinite(currentDeadline()) || enforceBudget ||
         explicitFirstProbe || attempted.size || maximumCandidates !== undefined && maximumCandidates !== catalogue.length)) {
         throw new Error('Adaptive calibration requires a fresh, unbounded, full-catalogue current-adaptive run')
       }
@@ -209,7 +210,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
         async measureRound([point]) {
           const dispatch = async () => {
           const dispatchStartedAt = performance.now()
-          const remainingMs = deadline - dispatchStartedAt
+          const remainingMs = currentDeadline() - dispatchStartedAt
           const block = enforceBudget && engine.checkDispatch(remainingMs, point)
           if (block) {
             if (point === explicitFirstProbe) throw new Error('Explicit first probe cannot fit the remaining search budget')
@@ -217,7 +218,7 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
             return
           }
           attempted.add(candidateEncodingKey(point))
-          options.onProbeStart?.(point, Math.max(0, deadline - performance.now()))
+          options.onProbeStart?.(point, Math.max(0, currentDeadline() - performance.now()))
           if (!await admission.admit(point, signal)) {
             if (point === explicitFirstProbe) throw new Error('Explicit first probe failed live encoder admission')
             const reason = admission.unsupportedReason(point)
