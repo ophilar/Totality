@@ -1,4 +1,4 @@
-import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains } from './optimization-measure-synthetic.mjs'
+import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -94,6 +94,26 @@ test('chronological economic replay uses recorded coordinates without treating f
   assert.equal(result.trace[2].choices[0].candidate.quality, 22)
   await assert.rejects(replayOptimStreamStopping({ ...report, measurementScope: 'c'.repeat(64) }, events), /source-bound/)
   await assert.rejects(replayOptimStreamStopping(report, [...events, events[1]]), /Duplicate/)
+})
+
+test('comparison checkpoints persist completed arms before a later failure and never overwrite evidence', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'optimstream-comparison-checkpoint-'))
+  const file = path.join(dir, 'comparison.jsonl')
+  const start = { event: 'comparison-start', sourceVerification: 'provisional' }
+  const arm = { event: 'comparison-arm-completed', sourceVerification: 'provisional', report: { measurements: [1] } }
+  try {
+    await assert.rejects(() => withComparisonCheckpoint(file, async append => {
+      await append(start)
+      await append(arm)
+      assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse), [start, arm])
+      throw new Error('later arm failed')
+    }), /later arm failed/)
+    assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse), [start, arm])
+    await assert.rejects(() => withComparisonCheckpoint(file, async () => {}), { code: 'EEXIST' })
+    assert.equal(await withComparisonCheckpoint(undefined, async append => { await append(start); return 42 }), 42)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('grouped solver domains retain measured, censored, unsupported and unscored coordinates', () => {

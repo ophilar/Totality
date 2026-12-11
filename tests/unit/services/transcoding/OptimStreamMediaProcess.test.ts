@@ -12,7 +12,8 @@ it('separates successful stdout from stderr and retains a failed child’s exit 
   await expect(node('console.log("evidence"); console.error("diagnostic")'))
     .resolves.toEqual({ stdout: 'evidence\n', stderr: 'diagnostic\n' })
   await expect(node('console.error("cannot decode"); process.exitCode = 3'))
-    .rejects.toMatchObject({ code: 3, stderr: 'cannot decode\n' })
+    .rejects.toMatchObject({ code: 3, stderr: 'cannot decode\n',
+      invocation: { binary: process.execPath, args: ['-e', 'console.error("cannot decode"); process.exitCode = 3'], wallMs: expect.any(Number) } })
 })
 
 it('enforces one diagnostics budget across both pipes by stopping the real child', async () => {
