@@ -631,10 +631,13 @@ test('real stand-alone FFmpeg switches fixture and removes generated artifacts',
       assert.ok(adaptive.selected && exhaustive.selected)
       const sameWinner = adaptive.selected.quality === exhaustive.selected.quality
       assert.equal(result.comparison.adaptiveMatchesDense, sameWinner)
-      assert.ok(exhaustive.selected.vmafP5 >= adaptive.selected.vmafP5)
-      if (exhaustive.selected.vmafP5 === adaptive.selected.vmafP5) {
-        assert.ok(exhaustive.selected.vmafMean >= adaptive.selected.vmafMean)
-      }
+      // A balanced knee can favor size over raw P5 when the frontier expands.
+      assert.deepEqual(exhaustive.sequence, result.pinnedQualities)
+      assert.ok(adaptive.sequence.every(quality => exhaustive.sequence.includes(quality)))
+      assert.ok(adaptive.sequence.includes(adaptive.selected.quality))
+      assert.ok(result.observedFrontier.some(row =>
+        candidateEncodingKey(row) === candidateEncodingKey(exhaustive.selected)))
+      if (sameWinner) assert.deepEqual(adaptive.selected, exhaustive.selected)
     }
     assert.deepEqual(readdirSync(temp), [])
   } finally {
@@ -662,7 +665,9 @@ test('public file CLI scans and samples its explicit input without writing media
     writeFileSync(skipFile, 'ignored')
     mkdirSync(nested)
     const timeout = 35_000
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
+    const isolatedHome = directory => ({ APPDATA: directory, HOME: directory, XDG_CONFIG_HOME: directory })
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir|appdata|home|xdg_config_home)$/i.test(key))),
+      ...isolatedHome(nested), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
     const expected = await hashOptimStreamSourceIdentity(fixture)
     const file = runStandalone(['--measure-file', fixture, '--expected-source-sha256', expected.sha256, '--software', '--codec', 'hevc', '--timeout-seconds', '10', '--trace-search'], { env, timeout })
     assert.ok([0, 2].includes(file.status), file.stderr)
@@ -691,7 +696,18 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.deepEqual(observedControls, measured.controlPreflight)
     const choices = trace.filter(row => row.event === 'search-choice')
     assert.equal(choices[0].reason, 'objective-coverage')
-    assert.ok(choices.some(row => row.reason === 'objective-improvement' && Number.isFinite(row.priority)))
+    // A bounded native run need not dispatch a refinement on every machine.
+    // Require decision evidence for the probes it actually dispatched.
+    const probes = trace.filter(row => row.event === 'probe-start')
+    assert.ok(probes.length > 0)
+    for (const probe of probes) {
+      const choice = trace.slice(0, trace.indexOf(probe)).findLast(row =>
+        row.event === 'search-choice' && row.point &&
+        candidateEncodingKey(row.point) === candidateEncodingKey(probe.point))
+      assert.ok(choice, 'Each dispatched probe must have an earlier choice receipt')
+      assert.ok(Number.isFinite(choice.remainingMs))
+      if (choice.reason === 'objective-improvement') assert.ok(Number.isFinite(choice.priority))
+    }
     const preparations = trace.filter(row => row.event === 'source-preparation' && row.phase === 'tuning')
     assert.equal(preparations.length, 1)
     assert.match(preparations[0].identity, /^[a-f0-9]{64}$/)
@@ -703,8 +719,10 @@ test('public file CLI scans and samples its explicit input without writing media
     const complete = trace.flatMap(row => row.event === 'probe-result' && row.phase === 'tuning' ? row.scores : [])
     assert.deepEqual(complete, measured.measurements)
     const stop = trace.find(row => row.event === 'search-stop')
+    assert.ok(stop?.reason && stop.stopping?.reason, 'A bounded run must explain why it stopped')
     assert.equal(stop.reason, measured.catalogueCoverage.stop)
     assert.equal(stop.attempted, measured.catalogueCoverage.attempted)
+    assert.equal(stop.attempted, probes.length)
     assert.equal(trace.at(-1).decision, measured.decision)
     assert.ok(!file.stderr.includes(temp))
     const folder = runStandalone(['--measure-folder', temp, '--software', '--codec', 'hevc', '--timeout-seconds', '8'], { env, timeout })
@@ -718,9 +736,10 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.deepEqual(summary.results.map(row => [row.name, row.status]), [
       ['a sample.mkv', 'measured'], ['b clip.mkv', 'measured'], ['nested', 'skipped'], ['readme.txt', 'skipped'], ['z unreadable.mkv', 'failed'],
     ])
-    // A profile blocked by a regular file must fail without starting a new search.
+    // Durable observations are rooted in the canonical home, not the execution profile override.
+    // A regular file blocking that root must fail before a new search.
     const withoutCache = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '3'],
-      { env: { ...env, TOTALITY_USER_DATA_DIR: bad }, timeout })
+      { env: { ...env, ...isolatedHome(bad) }, timeout })
     assert.equal(withoutCache.status, 1)
     assert.match(withoutCache.stderr, /Could not read OptimStream observations/)
     assert.equal(withoutCache.stdout.trim(), '')
@@ -728,10 +747,7 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.deepEqual(readdirSync(temp).sort(), ['a sample.mkv', 'b clip.mkv', 'nested', 'readme.txt', 'z unreadable.mkv'])
   } finally {
     for (const file of [fixture, good2, bad, skipFile]) rmSync(file, { force: true })
-    if (existsSync(nested)) {
-      for (const name of readdirSync(nested)) rmSync(path.join(nested, name), { force: true })
-      rmdirSync(nested)
-    }
+    rmSync(nested, { recursive: true, force: true })
     rmdirSync(temp)
   }
 })
