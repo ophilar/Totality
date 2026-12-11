@@ -803,6 +803,39 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
     results }
 }
 
+/** Preserve exact per-family report evidence, using one grouping pass
+ * and one coordinate scan instead of rescanning every observation per family. */
+export function summarizeSolverDomains(policy, encoders, families, measured, rejections, unsupportedKeys) {
+  const group = rows => {
+    const result = new Map()
+    for (const row of rows) {
+      const key = policy.candidateFamilyKey(row)
+      const qualities = result.get(key) ?? new Set()
+      qualities.add(row.quality)
+      result.set(key, qualities)
+    }
+    return result
+  }
+  const observed = group(measured), oversized = group(rejections)
+  return [...families.values()].map(rows => {
+    const { encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl } = rows[0]
+    const family = policy.candidateFamilyKey(rows[0])
+    const tested = observed.get(family) ?? new Set(), provenOversized = oversized.get(family) ?? new Set()
+    const unsupportedQualityCoordinates = [], unmeasuredQualityCoordinates = []
+    for (const point of rows) {
+      if (unsupportedKeys.has(policy.candidateEncodingKey(point))) unsupportedQualityCoordinates.push(point.quality)
+      else if (!tested.has(point.quality) && !provenOversized.has(point.quality)) unmeasuredQualityCoordinates.push(point.quality)
+    }
+    return {
+      targetCodec: encoders[encoder].codec, encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl,
+      measuredQualities: [...tested],
+      ...(provenOversized.size ? { sampledSavingsRejectedQualities: [...provenOversized] } : {}),
+      unsupportedQualityCoordinates, unmeasuredQualityCoordinates,
+      stop: unmeasuredQualityCoordinates.length ? 'unscored-coordinates' : 'configured-family-exhausted',
+    }
+  })
+}
+
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath) || /^[/\\]{2}/.test(sourcePath)) {
     throw new Error('--measure-file requires an absolute local file path')
@@ -1536,21 +1569,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       diagnosticChoices,
       ...(profileValidation ? { profileValidation: { plan: auditPlan, ...profileValidation, heldOutChoices } } : {}),
       ...(requiresIndependentValidation && auditPlan ? { finalistValidation: { plan: auditPlan, ...validation }, observedBest, validatedWinner: validation?.winner } : {}),
-      domains: [...families.values()].map(rows => {
-        const { encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl } = rows[0]
-        const targetCodec = modules.registry.ENCODER_PROBES[encoder].codec
-        const tested = new Set(measured.filter(row => policy.candidateFamilyKey(row) === policy.candidateFamilyKey(rows[0])).map(row => row.quality))
-        const provenOversized = sampledSavingsRejections.filter(row => policy.candidateFamilyKey(row) === policy.candidateFamilyKey(rows[0])).map(row => row.quality)
-        return {
-          targetCodec, encoder, gpuId, preset, measuredRateControlMode, measuredBitDepth, measuredEncoderControl, measuredQualities: [...tested],
-          ...(provenOversized.length ? { sampledSavingsRejectedQualities: provenOversized } : {}),
-          unsupportedQualityCoordinates: rows.filter(point => search.unsupportedKeys.has(policy.candidateEncodingKey(point))).map(point => point.quality),
-          unmeasuredQualityCoordinates: rows.filter(point => !tested.has(point.quality) && !provenOversized.includes(point.quality) &&
-            !search.unsupportedKeys.has(policy.candidateEncodingKey(point))).map(point => point.quality),
-          stop: rows.every(point => tested.has(point.quality) || provenOversized.includes(point.quality) ||
-            search.unsupportedKeys.has(policy.candidateEncodingKey(point))) ? 'configured-family-exhausted' : 'unscored-coordinates',
-        }
-      }),
+      domains: summarizeSolverDomains(policy, modules.registry.ENCODER_PROBES, families, measured, sampledSavingsRejections, search.unsupportedKeys),
       algorithm: 'OptimStream', algorithmRevision: legacyCapture ? 1 : policy.OPTIMIZATION_SEARCH_VERSION, searchBudgetMs: searchBudgetMs ?? null, probeFailures, measurementCache,
       ...(capture ? {} : { solverKind: search.solverKind }),
       toolSource: modules.toolSource, capabilityDiagnostics: [...modules.capabilityDiagnostics],
