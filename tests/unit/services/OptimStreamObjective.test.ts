@@ -603,9 +603,10 @@ describe('objective-driven probe deadlines', () => {
 
 it('counts only unique resolved coordinates within the active catalogue', () => {
   const catalogue = [20, 21, 22, 23, 24, 25].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
-  const complete = { ...catalogue[0], incompleteMeasurement: false, playbackBlockers: [] }
-  const incomplete = { ...catalogue[1], incompleteMeasurement: true, playbackBlockers: [] }
-  const playbackRejected = { ...catalogue[2], incompleteMeasurement: true, playbackBlockers: ['decode failed'] }
+  const complete = { ...catalogue[0], incompleteMeasurement: false, playbackBlockers: [],
+    outputBytes: 50, sampledDurationSeconds: 1, encodingDurationMs: 10, vmafMean: 96, vmafP5: 95, cambiMean: 0 }
+  const incomplete = { ...complete, ...catalogue[1], incompleteMeasurement: true }
+  const playbackRejected = { ...incomplete, ...catalogue[2], playbackBlockers: ['decode failed'] }
   const stale = { ...complete, quality: 99 }
   expect(countResolvedOptimizationCoordinates(catalogue, [complete, complete, incomplete, playbackRejected, stale], [catalogue[3], catalogue[3], stale])).toBe(3)
   expect(countResolvedOptimizationCoordinates(catalogue, [])).toBe(0)
