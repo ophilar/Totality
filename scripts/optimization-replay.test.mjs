@@ -1,4 +1,4 @@
-import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe } from './optimization-measure-synthetic.mjs'
+import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe, packReplayCatalogue, unpackReplayCatalogue } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -96,6 +96,22 @@ test('chronological economic replay uses recorded coordinates without treating f
   await assert.rejects(replayOptimStreamStopping(report, [...events, events[1]]), /Duplicate/)
 })
 
+test('compact replay catalogue preserves interleaved coordinate order and rejects corrupt receipts', () => {
+  const settings = Array.from({ length: 40 }, (_, i) => ({ encoder: 'nvenc_h265', gpuId: 'test-device',
+    preset: 'p6', measuredBitDepth: 10, measuredEncoderControl: 'control-' + i }))
+  const catalogue = Array.from({ length: 91 }, (_, i) => i / 2 + 10)
+    .flatMap(quality => settings.map(point => ({ ...point, quality })))
+  const receipt = packReplayCatalogue(catalogue)
+  assert.equal(receipt.catalogueRuns.length, settings.length)
+  assert.deepEqual(unpackReplayCatalogue(JSON.parse(JSON.stringify(receipt))), catalogue)
+  const previous = { catalogueRuns: catalogue.map(({ quality, ...point }) => ({ point, qualities: [quality] })) }
+  assert.deepEqual(unpackReplayCatalogue(previous), catalogue)
+  assert.ok(JSON.stringify(receipt).length < JSON.stringify(previous).length / 10)
+  assert.throws(() => unpackReplayCatalogue({ ...receipt, catalogueOrder: receipt.catalogueOrder.slice(1) }), /omits/)
+  assert.throws(() => unpackReplayCatalogue({ ...receipt, catalogueOrder: [...receipt.catalogueOrder, 0] }), /exceeds/)
+  assert.throws(() => unpackReplayCatalogue({ ...receipt, catalogueOrder: [settings.length] }), /index/)
+})
+
 test('seeded replay uses the full domain and reports the first missing observation', async () => {
   const sourceIdentity = { sha256: 'a'.repeat(64), bytes: '10000' }
   const measurementScope = 'b'.repeat(64)
@@ -116,6 +132,9 @@ test('seeded replay uses the full domain and reports the first missing observati
   assert.equal(incomplete.missing.quality, 21)
   assert.equal(incomplete.consumedOutcomes, 0)
   assert.equal(incomplete.lookaheadRefinement, undefined)
+  const compact = await replayOptimStreamSeed([start, { ...seed, ...packReplayCatalogue([p, { ...p, quality: 21 }]) }])
+  assert.deepEqual(compact.missing, incomplete.missing)
+  assert.equal(compact.replayStop, incomplete.replayStop)
   const options = { initialFantasyCount: 16, maxFantasyCount: 64, absoluteTolerance: .001 }
   const refined = await replayOptimStreamSeed([start, seed], options)
   assert.deepEqual(refined.lookaheadRefinement, options)

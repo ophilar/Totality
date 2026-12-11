@@ -19,6 +19,44 @@ import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalib
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
 
+/** Lossless trace dictionary. Store each non-quality setting once, with
+ * the original coordinate order independent of catalogue sort/group order. */
+export function packReplayCatalogue(catalogue) {
+  const catalogueRuns = [], catalogueOrder = [], byPoint = new Map()
+  for (const { quality, ...point } of catalogue) {
+    const key = JSON.stringify(point)
+    let index = byPoint.get(key)
+    if (index === undefined) {
+      index = catalogueRuns.length
+      byPoint.set(key, index)
+      catalogueRuns.push({ point, qualities: [] })
+    }
+    catalogueRuns[index].qualities.push(quality)
+    catalogueOrder.push(index)
+  }
+  return { catalogueRuns, catalogueOrder }
+}
+
+/** Historical replay seeds stored contiguous runs without an order vector.
+ * Both representations reconstruct exactly the original coordinate sequence. */
+export function unpackReplayCatalogue({ catalogueRuns, catalogueOrder }) {
+  if (catalogueOrder === undefined)
+    return catalogueRuns.flatMap(({ point, qualities }) => qualities.map(quality => ({ ...point, quality })))
+  if (!Array.isArray(catalogueOrder)) throw new Error('Invalid replay catalogue order')
+  const cursors = catalogueRuns.map(() => 0)
+  const catalogue = catalogueOrder.map(index => {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= catalogueRuns.length)
+      throw new Error('Invalid replay catalogue order index')
+    const { point, qualities } = catalogueRuns[index]
+    const cursor = cursors[index]++
+    if (cursor >= qualities.length) throw new Error('Replay catalogue order exceeds stored qualities')
+    return { ...point, quality: qualities[cursor] }
+  })
+  if (cursors.some((count, i) => count !== catalogueRuns[i].qualities.length))
+    throw new Error('Replay catalogue order omits stored qualities')
+  return catalogue
+}
+
 export function resolveBenchmarkCapturePoints(policy, catalogue, points, nativeBitDepth) {
   const legal = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
   const requested = points.map(point => policy.candidateEncodingKey({ measuredBitDepth: nativeBitDepth, ...point }))
@@ -268,7 +306,7 @@ export async function replaySeededSearch(policy, engineModule, events, lookahead
   const cap = seed.maximumOutputBytesPerSecond, duration = seed.sourceDurationSeconds
   if (!(Number.isFinite(cap) && cap > 0 && Number.isFinite(duration) && duration > 0))
     throw new Error('Missing replay source economics')
-  const catalogue = seed.catalogueRuns.flatMap(({point, qualities}) => qualities.map(quality => ({...point, quality})))
+  const catalogue = unpackReplayCatalogue(seed)
   const keyOf = policy.candidateEncodingKey
   const legal = new Set(catalogue.map(keyOf))
   if (catalogue.length !== start.catalogueSize || legal.size !== catalogue.length)
@@ -1191,21 +1229,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Private trace-only seed: exact chronological replay inputs even if the
     // process is interrupted before the final report is written.
     if (trace) {
-      const catalogueRuns = []
-      let previousKey
-      for (const candidate of catalogue) {
-        const { quality, ...point } = candidate
-        const key = JSON.stringify(point)
-        if (key !== previousKey) {
-          catalogueRuns.push({ point, qualities: [] })
-          previousKey = key
-        }
-        catalogueRuns.at(-1).qualities.push(quality)
-      }
+      const catalogueReceipt = packReplayCatalogue(catalogue)
       trace('search-replay-seed', {
         measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
         sourceIdentity, measurementScope, maximumOutputBytesPerSecond, sourceDurationSeconds: analysis.durationMs / 1000,
-        qualityProfile, nativeBitDepth, timingMode, catalogueRuns, measurements: measured.map(observableCandidate),
+        qualityProfile, nativeBitDepth, timingMode, ...catalogueReceipt, measurements: measured.map(observableCandidate),
         ordered: Boolean(capture) || qualification, solverKind: modules.options.solverKind ?? 'current-adaptive',
         searchBudgetMs: searchBudgetMs ?? null, explicitFirstProbe,
         bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() ?? null,
