@@ -59,6 +59,35 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('keeps the metric contract 
   }
 }, 60_000)
 
+it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('matches independent primary and structural frame scores when decoding both inputs once', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-shared-score-'))
+  try {
+    const runner = new ChildProcessMeasurementRunner()
+    const source = resolve(directory, 'source.mkv'), distorted = resolve(directory, 'distorted.mkv')
+    await runner.run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      'testsrc2=size=320x1080:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+      '-t', '1', '-pix_fmt', 'yuv420p', '-c:v', 'ffv1', '-threads', '1', source])
+    await runner.run('ffmpeg', ['-v', 'error', '-i', source, '-c:v', 'libx264', '-crf', '32', '-threads', '1', distorted])
+    const scorer = new FfmpegFrameMetricScorer(runner)
+    const { SDR_VMAF_V1_MODEL } = await import('@main/services/OptimizationMetricBasis')
+    const primary = { binary: 'ffmpeg', distortedPath: distorted, referencePath: source,
+      logPath: resolve(directory, 'primary.json'), expectedFrames: 4, window: { startSeconds: 0, durationSeconds: 1 },
+      distortedStartSeconds: 0, distortedInputArgs: [], referenceInputArgs: [],
+      metric: { model: SDR_VMAF_V1_MODEL, preprocessing: 'format=yuv420p10le' as const, threads: 1 as const } }
+    const structural = { ...primary, logPath: resolve(directory, 'structural.json'),
+      distortedFilter: GRAIN_REMOVAL_FILTER, referenceFilter: GRAIN_REMOVAL_FILTER }
+    const separate = [await scorer.score(primary), await scorer.score(structural)]
+    const together = await scorer.scoreMany([
+      { ...primary, logPath: resolve(directory, 'shared-primary.json') },
+      { ...structural, logPath: resolve(directory, 'shared-structural.json') },
+    ])
+    expect(together).toEqual(separate)
+    expect(together.every(scores => scores.vmafScores.length === 4 && scores.cambiScores.length === 4)).toBe(true)
+    await expect(scorer.scoreMany([primary, { ...structural, window: { startSeconds: .5, durationSeconds: 1 } }]))
+      .rejects.toThrow('identical input scope')
+  } finally { await rm(directory, { recursive: true, force: true }) }
+}, 60_000)
+
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless reference with verified frame hashes and conventional range signaling', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-reference-reuse-'))
   const cache = createMeasurementReferenceCache(directory)
