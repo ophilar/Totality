@@ -90,6 +90,33 @@ describe('objective-driven OptimStream proposals', () => {
     expect(assessment.mock.calls[0][0].netValueBytes).toBeLessThan(0)
   })
 
+  it('permits bounded economic stopping only when every first cost covers the whole remaining utility', () => {
+    const a = point('a', 20), b = point('a', 22), c = point('a', 24)
+    const catalogue = [a, b, c]
+    const seen = [{ point: measured(a, { outputBytes: 50 }), probeMs: 1000 }]
+    const stop = vi.fn(), assessment = vi.fn()
+    const policy = { history: [], economics: { sourceDurationSeconds: 1, bytesPerComputeSecond: 1000 },
+      onEconomicStop: stop, onEconomicAssessment: assessment }
+    const budget = { remainingMs: 10000 }
+    expect(solveOptimStreamProbe(catalogue, [b,c], [a], seen, 100, budget, false, undefined, [], policy)).toBeUndefined()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(assessment.mock.calls.at(-1)?.[0]).toMatchObject({ status: 'economical-to-stop', gainIsUpperBound: true })
+    stop.mockClear()
+    solveOptimStreamProbe(catalogue, [c], [a,b], seen, 100, budget, false, undefined, [], policy)
+    expect(stop).not.toHaveBeenCalled()
+    solveOptimStreamProbe(catalogue, [b,c], [a], seen, 100, budget, false, undefined, [], { ...policy, coverageOnly: true })
+    expect(stop).not.toHaveBeenCalled()
+    expect(solveOptimStreamProbe(catalogue, [b,c], [a], seen, 100, budget, false, undefined, [], {
+      ...policy, economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: .01 },
+    })?.point).toBeDefined()
+    expect(stop).not.toHaveBeenCalled()
+    const bound = vi.fn()
+    solveOptimStreamProbe(catalogue, [b,c], [a], seen, 100, budget, false, undefined, [], {
+      history: [], calibration: { residual: 0, toleranceParetoPercent: 100 }, onConvergenceBound: bound,
+    })
+    expect(bound).not.toHaveBeenCalled()
+  })
+
   it('takes a positive-value posterior probe rather than stopping because of its uncertainty', () => {
     const a = point('a', 20), b = point('a', 22)
     const seen = [{ point: measured(a, { outputBytes: 90, vmafP5: 90, vmafMean: 95 }), probeMs: 1000 }]

@@ -283,7 +283,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   coordinate: (point: CandidateEncodingParameters) => Coordinate, history: readonly OptimStreamTransferObservation[],
   cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache,
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
-  calibrationEligible: boolean): Generator<void, HierarchicalPrediction | undefined> {
+  resolvedTrajectory: boolean): Generator<void, HierarchicalPrediction | undefined> {
+  const calibrationEligible = resolvedTrajectory && !budget && (!policy.calibration || !policy.unsupportedKeys?.size)
   const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[] }>()
   const group = (key: string) => {
     let result = groups.get(key)
@@ -413,6 +414,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number; gainIsUpperBound: boolean } | undefined
   let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0, cachedChannels = 0, freshChannels = 0
   let unknownCost = false
+  let allCostsCoverRemainingUtility = true
   let maximumQualityUpper = 0, maximumQualityCoordinate: CandidateEncodingParameters | undefined
   let maximumQualityForecast: OptimStreamEconomicAssessment['maximumQualityForecast']
   let qualityBlockingCount = 0
@@ -514,6 +516,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           widen(banding ?? { mean: 0, sd: 1 }, residual?.logCambi, 'inverse-exp'),
         ]
         const gainIsUpperBound = utilityUpper <= probeCost
+        if (!gainIsUpperBound) allCostsCoverRemainingUtility = false
         const gain = gainIsUpperBound ? utilityUpper : expectedGain(axes) * utilityScale
         net = bayesianProbeValue(gain, probeCost)
         if (!globalBest || net > globalBest.net) globalBest = { point: candidate, gain, cost: probeCost, net, gainIsUpperBound }
@@ -735,8 +738,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           absoluteTolerance: refinementOptions!.absoluteTolerance,
           basis: explicitRefinement ? 'explicit-replay' : 'probe-cost-relative' } } : {}) }
     }
-    const complete = calibrationEligible && evidence.length > 0 && !unknownCost &&
-      economicForecastCount === forecastPoints.length && globalBest !== undefined
+    // A finite deadline cannot authorize a calibration certificate or an
+    // uncomputed two-step stop. But if every first probe costs at least the
+    // entire remaining utility volume, even a free perfect second probe
+    // cannot make the sequence profitable under the existing cost model.
+    const complete = resolvedTrajectory && (!budget || allCostsCoverRemainingUtility) &&
+      evidence.length > 0 && !unknownCost && economicForecastCount === forecastPoints.length && globalBest !== undefined
     // A refined but unresolved sign cannot authorize economic
     // stopping. A supported negative sign is still only a restricted,
     // model-based two-step estimate, not a global convergence certificate.
@@ -892,12 +899,12 @@ export function* optimStreamObjectiveSteps(
     const forecastPoints = !feasibilityPolicy.coverageOnly && (feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics)
       ? catalogue.filter(point => !resolved.has(candidateEncodingKey(point)) &&
         !feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point))) : candidates
-    // No certificate after an unresolved failed probe or a budget-restricted
-    // trajectory; those runs differ from the qualification replay.
-    const eligible = !feasibilityPolicy.coverageOnly && !budget && attempted.every(point => resolved.has(candidateEncodingKey(point)) || feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point))) &&
-      (!feasibilityPolicy.calibration || !feasibilityPolicy.unsupportedKeys?.size)
+    // Resolve trajectory completeness independently of the operational time
+    // budget. The objective separately gates calibrated and economic stopping.
+    const resolvedTrajectory = !feasibilityPolicy.coverageOnly && attempted.every(point =>
+      resolved.has(candidateEncodingKey(point)) || feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point)))
     return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, history, byteRateCap, budget,
-      posteriorCache, forecastPoints, feasibilityPolicy, eligible)
+      posteriorCache, forecastPoints, feasibilityPolicy, resolvedTrajectory)
   }
   const explored = attempted.map(coordinate)
   // A censored prefix proves only that the eventual sampled rate exceeds
