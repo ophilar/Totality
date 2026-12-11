@@ -35,7 +35,10 @@ it.skipIf(!['win32', 'linux'].includes(process.platform))('changes only the QSV 
     gpuDeviceSelector: process.platform === 'win32' ? { kind: 'directx', index: 0 } : { kind: 'drm', path: '/dev/dri/renderD128' } }
   const native = TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, '.mkv')
   const software = TranscodeCommandFactory.buildMeasuredCandidateTemplate({ ...options, qsvDiagnosticSoftwareDecode: true }, analysis, '.mkv')
-  expect(native).toContain('-hwaccel')
+  expect(native[native.indexOf('-hwaccel') + 1]).toBe(process.platform === 'win32' ? 'd3d11va' : 'qsv')
+  expect(native[native.indexOf('-hwaccel_device') + 1]).toBe('selected')
+  expect(native[native.indexOf('-vf') + 1]).toBe(process.platform === 'win32'
+    ? 'hwmap=derive_device=qsv,format=qsv' : 'vpp_qsv=format=p010le')
   expect(software).not.toContain('-hwaccel')
   expect(software[software.indexOf('-vf') + 1]).toBe(process.platform === 'win32'
     ? 'format=p010le,hwupload,hwmap=derive_device=qsv,format=qsv' : 'format=p010le,hwupload=extra_hw_frames=64,format=qsv')
@@ -43,6 +46,29 @@ it.skipIf(!['win32', 'linux'].includes(process.platform))('changes only the QSV 
     expect(software[software.indexOf(flag) + 1]).toBe(native[native.indexOf(flag) + 1])
   expect(software.join(' ')).not.toContain(GRAIN_REMOVAL_FILTER)
 })
+
+it.runIf(process.platform === 'win32').each([8, 10] as const)(
+  'restores the pinned historical D3D11VA/QSV frame path at native %i-bit depth', depth => {
+    const source: FileAnalysisResult = { ...analysis, video: { ...analysis.video!, bitDepth: depth,
+      pixelFormat: depth === 8 ? 'yuv420p' : 'yuv420p10le' } }
+    const options: TranscodeOptions = { encoder: 'qsv_h265', targetCodec: 'hevc', useGpu: true,
+      gpuDeviceSelector: { kind: 'directx', index: 1 }, preset: 'medium', crf: 26, measuredBitDepth: depth }
+    const args = TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, source, '.mkv')
+    expect(args.filter(flag => flag === '-init_hw_device')).toHaveLength(1)
+    expect(args[args.indexOf('-init_hw_device') + 1]).toBe('d3d11va=selected:1')
+    expect(args[args.indexOf('-hwaccel') + 1]).toBe('d3d11va')
+    expect(args[args.indexOf('-hwaccel_output_format') + 1]).toBe('d3d11')
+    expect(args[args.indexOf('-hwaccel_device') + 1]).toBe('selected')
+    expect(args[args.indexOf('-vf') + 1]).toBe('hwmap=derive_device=qsv,format=qsv')
+    const admission = TranscodeCommandFactory.buildMeasuredAdmissionTemplate(options, source)
+    expect(admission[admission.indexOf('-vf') + 1]).toBe(args[args.indexOf('-vf') + 1])
+    const sample = buildMeasuredCandidateArgs(args, path.resolve('source.mkv'), path.resolve('sample.mkv'),
+      { startSeconds: 163.42, durationSeconds: 1 })
+    expect(sample[sample.indexOf('-vf') + 1]).toBe('trim=duration=1,setpts=PTS-STARTPTS,hwmap=derive_device=qsv,format=qsv')
+    const converted = TranscodeCommandFactory.buildMeasuredCandidateTemplate({ ...options, measuredBitDepth: depth === 8 ? 10 : 8 }, source, '.mkv')
+    expect(converted[converted.indexOf('-vf') + 1]).toBe('hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=' + (depth === 8 ? 'p010le' : 'nv12'))
+  },
+)
 
 const targetConversion: TargetTranscodePlan = {
   container: 'mp4',

@@ -1014,7 +1014,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       const arms = []
       for (const softwareDecode of [false, true]) {
         diagnosticSignal.throwIfAborted()
-        const route = softwareDecode ? 'software-decode-upload' : 'qsv-hardware-decode'
+        const route = softwareDecode ? 'software-decode-upload' : process.platform === 'win32' ? 'd3d11va-hardware-decode-qsv-map' : 'qsv-hardware-decode'
         const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(
           { ...optionsFor(point), qsvDiagnosticSoftwareDecode: softwareDecode }, analysis, outputExtension)
         const decoded = [], samples = []
