@@ -446,7 +446,7 @@ async function main() {
     for (let index = 2; index < args.length; index++) {
       if (args[index] === '--software' && !options.software) options.software = true
       else if (args[0] === '--measure-file' && args[index] === '--experiment' && !options.experiment && args[index + 1]) {
-        options.experiment = z.strictObject({ sampling: z.enum(['native', 'equal-gap']), solverKind: z.string().min(1).optional(), workspace: z.enum(['auto', 'system']).optional() }).parse(await readEvidence(args[++index]))
+        options.experiment = z.strictObject({ sampling: z.enum(['native', 'equal-gap']), solverKind: z.string().min(1).optional(), workspace: z.enum(['auto', 'system']).optional(), frontierContrast: z.literal(true).optional() }).parse(await readEvidence(args[++index]))
       }
       else if (args[0] === '--measure-file' && args[index] === '--diagnose-qsv' && !options.qsvDiagnostic && args[index + 1]) {
         options.qsvDiagnostic = z.strictObject({
@@ -528,6 +528,8 @@ async function main() {
         throw new Error('--experiment requires bounded measurement-only search without capture, publication, explicit first probe, replay seed or adaptive qualification/calibration')
       if (options.solverKind && options.experiment.solverKind) throw new Error('Select the solver in the manifest or --solver, not both')
       options.solverKind ??= options.experiment.solverKind
+      if (options.experiment.frontierContrast && !['lexicographic', 'hybrid-adaptive-lexicographic'].includes(options.solverKind))
+        throw new Error('frontierContrast requires Lexico or Hybrid')
     }
     if (options.replaySeedOnly) {
       if (options.capture || options.encodeTo || options.solverKind || options.firstProbe || options.timeoutSeconds !== undefined)

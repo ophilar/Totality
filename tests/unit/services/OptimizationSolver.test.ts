@@ -91,3 +91,32 @@ describe('hybrid adaptive lexicographic search', () => {
     expect(solver.selectFinal(state)).toEqual(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
   })
 })
+
+describe('experimental measured frontier contrast', () => {
+  it('interleaves refinement with coverage while preserving the baseline and final selection', async () => {
+    const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
+    const state = { ...context([observation(25, 90)]), catalogue: [...catalogue, ...slow] }
+    const baseline = createOptimizationSolver('lexicographic')
+    const experimental = createOptimizationSolver('lexicographic', true)
+    const first = await baseline.nextProbe(undefined, state)
+    const next = await experimental.nextProbe(undefined, state)
+    expect(first?.preset).toBe('slow')
+    expect(next?.preset).toBe('medium')
+    expect(state.attempted.has(candidateEncodingKey(next!))).toBe(false)
+    expect(experimental.selectFinal(state)).toEqual(baseline.selectFinal(state))
+    const updated = { ...state, attempted: new Set([...state.attempted, candidateEncodingKey(next!)]) }
+    expect(await experimental.nextProbe(undefined, updated)).toEqual(await baseline.nextProbe(undefined, updated))
+  })
+
+  it('respects exclusions and retains software reservation and first-probe behavior', async () => {
+    const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
+    const state = { ...context([observation(25, 90)]), catalogue: [...catalogue, ...slow],
+      probeOptions: { candidateKeys: new Set(slow.map(candidateEncodingKey)) } }
+    const baseline = createOptimizationSolver('lexicographic')
+    const experimental = createOptimizationSolver('lexicographic', true)
+    expect(await experimental.nextProbe(undefined, state)).toEqual(await baseline.nextProbe(undefined, state))
+    const empty = context([])
+    expect(await experimental.nextProbe(undefined, empty)).toEqual(await baseline.nextProbe(undefined, empty))
+    expect(() => createOptimizationSolver('size-bracket-linear', true)).toThrow(/Lexico and Hybrid/)
+  })
+})

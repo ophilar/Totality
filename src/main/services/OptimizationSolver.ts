@@ -1,4 +1,4 @@
-import { proposeThresholdProbe, selectWarmStart } from '@fluxcommon/optimization'
+import { frontierContrastGroups, proposeThresholdProbe, selectWarmStart } from '@fluxcommon/optimization'
 import {
   getNonDominatedMeasuredCandidates,
   nextCandidateSearch,
@@ -56,6 +56,8 @@ abstract class MeasuredOptimizationSolver implements OptimizationSolver {
 export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver {
   readonly kind = 'lexicographic' as const
 
+  constructor(private readonly frontierContrast = false) { super() }
+
   async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     signal?.throwIfAborted()
     const options = context.probeOptions
@@ -73,9 +75,22 @@ export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver 
     const warm = gpuFirst && options?.warmStarts ? selectWarmStart(options.warmStarts,
       new Map(candidates.map(point => [candidateEncodingKey(point), point])),
       point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity), () => true) : undefined
-    const point = warm ? warm.point :
+
+    const propose = (keys: ReadonlySet<string>) =>
       nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
-        Infinity, undefined, context.attempted, context.maximumOutputBytesPerSecond, eligible)[0]
+        Infinity, undefined, context.attempted, context.maximumOutputBytesPerSecond, keys)[0]
+    // Opt-in experiment: a measured frontier group needs a within-group
+    // contrast before broad coverage consumes the entire probe budget.
+    // Preserve first-probe, reserved-software and ordinary ranking semantics.
+    let contrast: CandidateEncodingParameters | undefined
+    if (this.frontierContrast && !gpuFirst && !software.length && candidates.length) {
+      const frontier = getNonDominatedMeasuredCandidates(context.profile, [...context.measurements], context.maximumOutputBytesPerSecond)
+      const groups = new Set(frontierContrastGroups(frontier.map(candidateFamilyKey),
+        context.catalogue.filter(point => context.attempted.has(candidateEncodingKey(point))).map(candidateFamilyKey),
+        candidates.map(candidateFamilyKey)))
+      if (groups.size) contrast = propose(new Set(candidates.filter(point => groups.has(candidateFamilyKey(point))).map(candidateEncodingKey)))
+    }
+    const point = warm?.point ?? contrast ?? propose(eligible)
     options?.onDecision?.({ reason: point ? warm ? 'objective-warm-start' : 'objective-coverage' :
       pending.length && budget ? 'objective-no-time-fit' : 'no-eligible-coordinate',
       point, pending: pending.length, observations: context.measurements.length,
@@ -253,8 +268,13 @@ export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
 export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolver {
   readonly kind = 'hybrid-adaptive-lexicographic' as const
   private readonly adaptive = new CurrentAdaptiveOptimizationSolver()
-  private readonly lexicographic = new LexicographicOptimizationSolver()
+  private readonly lexicographic: LexicographicOptimizationSolver
   private readonly bracket = new SizeBracketOptimizationSolver('quadratic')
+
+  constructor(frontierContrast = false) {
+    super()
+    this.lexicographic = new LexicographicOptimizationSolver(frontierContrast)
+  }
 
   async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     signal?.throwIfAborted()
@@ -299,14 +319,16 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
   }
 }
 
-export function createOptimizationSolver(kind: OptimizationSolverKind): OptimizationSolver {
+export function createOptimizationSolver(kind: OptimizationSolverKind, frontierContrast = false): OptimizationSolver {
+  if (frontierContrast && kind !== 'lexicographic' && kind !== 'hybrid-adaptive-lexicographic')
+    throw new Error('Frontier contrast is an experiment for Lexico and Hybrid only')
   switch (kind) {
-    case 'lexicographic': return new LexicographicOptimizationSolver()
+    case 'lexicographic': return new LexicographicOptimizationSolver(frontierContrast)
     case 'current-adaptive': return new CurrentAdaptiveOptimizationSolver()
     case 'constrained-pareto': return new ConstrainedParetoOptimizationSolver()
     case 'hierarchical-family': return new HierarchicalFamilyOptimizationSolver()
     case 'size-bracket-linear': return new SizeBracketOptimizationSolver('linear')
     case 'size-bracket-quadratic': return new SizeBracketOptimizationSolver('quadratic')
-    case 'hybrid-adaptive-lexicographic': return new HybridAdaptiveLexicographicSolver()
+    case 'hybrid-adaptive-lexicographic': return new HybridAdaptiveLexicographicSolver(frontierContrast)
   }
 }
