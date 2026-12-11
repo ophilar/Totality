@@ -76,11 +76,20 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless r
       timestampPrecisionSeconds: Number(timeBase[1]) / Number(timeBase[2]),
       width: 128, height: 96, pixelFormat: 'yuv420p',
       colorRange: colorRange === 'unknown' ? undefined : colorRange }
-    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
+    const commands: string[][] = []
+    const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, {
+      run(binary, args, signal, cwd) {
+        commands.push(args)
+        return runner.run(binary, args, signal, cwd)
+      },
+    })
     const stages: string[] = []
     const first = await cache.get('window', file => service.prepareVerifiedReferenceClip('ffmpeg', source, file,
       window, expected, undefined, stage => { stages.push(stage) }))
     expect(first).toBeDefined()
+    expect(commands).toHaveLength(3) // encode, combined clip verification, independent source hash
+    expect(commands.filter(args => args.includes('framehash'))).toHaveLength(2)
+    expect(commands.filter(args => args.includes('framehash') && args.some(arg => arg.endsWith(',showinfo')))).toHaveLength(1)
     expect(stages).toEqual(['Verified reference clip native frame hashes'])
     expect(await cache.get('window', () => { throw new Error('Verified clip must be reused') })).toBe(first)
     expect(await service.prepareVerifiedReferenceClip('ffmpeg', source, resolve(directory, 'range-mismatch.mkv'),
