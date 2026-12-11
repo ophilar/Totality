@@ -2,11 +2,11 @@ import { mkdtemp, mkdir, readdir, rm, utimes, writeFile } from 'node:fs/promises
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { cleanOptimStreamScratch, createOptimStreamScratch, pruneOptimStreamScratch } from '@main/services/transcoding/OptimStreamScratch.mjs'
+import { cleanOptimStreamScratch, createOptimStreamScratch, pruneOptimStreamScratch, selectOptimStreamScratchRoot } from '@main/services/transcoding/OptimStreamScratch.mjs'
 
 describe('OptimStream disposable scratch', () => {
   it('creates OS temporary scratch and removes nested outputs', async () => {
-    const directory = await createOptimStreamScratch()
+    const directory = await createOptimStreamScratch({ mode: 'system' })
     try {
       expect(path.dirname(directory)).toBe(os.tmpdir())
       await mkdir(path.join(directory, 'nested'))
@@ -15,6 +15,20 @@ describe('OptimStream disposable scratch', () => {
       await cleanOptimStreamScratch(directory)
     }
     expect(await readdir(os.tmpdir())).not.toContain(path.basename(directory))
+  })
+  it('automatically selects a usable scratch root and removes its own files', async () => {
+    const directory = await createOptimStreamScratch()
+    try {
+      await writeFile(path.join(directory, 'measurement'), 'data')
+      expect(await readdir(directory)).toEqual(['measurement'])
+    } finally {
+      await cleanOptimStreamScratch(directory)
+    }
+    expect(await readdir(path.dirname(directory))).not.toContain(path.basename(directory))
+  }, 30000)
+  it('rejects invalid capacity and root inputs', async () => {
+    await expect(selectOptimStreamScratchRoot({ minimumFreeBytes: -1 })).rejects.toThrow('Invalid')
+    await expect(selectOptimStreamScratchRoot({ candidateRoots: ['relative'] })).rejects.toThrow('Invalid')
   })
   it('prunes only aged owned directories whose process is no longer alive', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'totality-scratch-test-'))

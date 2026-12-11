@@ -486,7 +486,7 @@ export function compareSameFamilyCatalogue(policy, { catalogue, measurements, qu
 export async function measureSyntheticCatalogue(policy, measurement, fixture = 'simple') {
   if (fixture !== 'simple' && fixture !== 'mixed') throw new Error('Unknown synthetic measurement fixture')
   const mixed = fixture === 'mixed'
-  const directory = await createOptimStreamScratch()
+  const directory = await createOptimStreamScratch({ mode: 'system' })
   const signal = AbortSignal.timeout(30_000)
   let phase = 'fixture generation'
   const worker = new measurement.ChildProcessMeasurementRunner()
@@ -871,7 +871,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const samplePositions = capture?.positions ?? modules.config.transcoding.samplePositions
   const sampleDurationSeconds = capture?.durationSeconds ?? modules.config.transcoding.searchSampleDurationSeconds
   const sourcePreparation = { samples: [] }
-  const directory = await createOptimStreamScratch()
+  const directory = await createOptimStreamScratch({ mode: capture ? 'system' : 'auto' })
+  trace?.('preflight', { stage: 'scratch-workspace', directory })
   const referenceClips = capture ? undefined : measurement.createMeasurementReferenceCache(directory)
   let terminationUnconfirmed = false
   try {
