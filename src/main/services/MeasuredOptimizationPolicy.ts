@@ -804,7 +804,7 @@ type OptimStreamProbeDecision = {
   economicAssessment?: OptimStreamEconomicAssessment
   resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
   selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number; predictedNoFit: number }
-  acquisitionScope?: { stage: 'hardware-seed' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean }
+  acquisitionScope?: { stage: 'hardware-seed' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean; retriedSeedDomain?: boolean }
 }
 
 export type OptimStreamProbeOptions = {
@@ -956,9 +956,12 @@ export async function nextOptimStreamProbeAsync(
   // can instead inform the full lane's learned proposal. This restriction is
   // coverage-only, never a pruning or convergence proof.
   const historicalLanes = new Set(options.feasibilityPolicy?.history.map(row => candidateDepthLaneKey(row.point)))
-  const seedChoices = [...groupMeasurementsBy(unseeded, candidateFamilyKey).values()].flatMap(family =>
-    historicalLanes.has(candidateDepthLaneKey(family[0])) ? family :
-      [middleQuality([...family].sort((a, b) => a.quality - b.quality))])
+  const seedChoices = options.feasibilityPolicy?.economics
+    ? [...groupMeasurementsBy(unseeded, candidateFamilyKey).values()].flatMap(family =>
+      historicalLanes.has(candidateDepthLaneKey(family[0])) ? family :
+        [middleQuality([...family].sort((a, b) => a.quality - b.quality))])
+    : unseeded
+  let retrySeedDomain = seedChoices.length > 0 && seedChoices.length < unseeded.length
   // A control effect is identifiable only against a baseline. Establish a
   // within-family rate/quality contrast before changing controls; observe
   // each component separately before proposing their interaction.
@@ -1026,9 +1029,20 @@ export async function nextOptimStreamProbeAsync(
       if (!model && calibratedGap !== undefined && feasibilityPolicy?.calibration &&
         calibratedGap <= feasibilityPolicy.calibration.toleranceParetoPercent) return choose('objective-certified-gap')
       if (!model && economicStop) return choose('objective-economic-stop')
+      // A midpoint is a nomination, not the only permissible cold-lane
+      // coordinate. Exhaust the ordinary seed domain before lifting coverage.
+      if (!model && retrySeedDomain) {
+        retrySeedDomain = false
+        restricted = unseeded.length !== pending.length
+        acquisitionScope = { stage: 'hardware-seed', eligible: unseeded.length, pending: pending.length,
+          retriedUnrestricted: false, retriedSeedDomain: true }
+        steps = objective(unseeded, true)
+        continue
+      }
       if (!model && restricted) {
         restricted = false
-        acquisitionScope = { stage: 'unrestricted', eligible: pending.length, pending: pending.length, retriedUnrestricted: true }
+        acquisitionScope = { stage: 'unrestricted', eligible: pending.length, pending: pending.length, retriedUnrestricted: true,
+          retriedSeedDomain: acquisitionScope?.retriedSeedDomain }
         steps = objective(pending)
         continue
       }

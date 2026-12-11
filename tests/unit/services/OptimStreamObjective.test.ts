@@ -31,6 +31,11 @@ describe('objective-driven OptimStream proposals', () => {
     const exact = new Set([candidateEncodingKey(nvenc)])
     expect(await nextOptimStreamProbeAsync(undefined, domain, [measured(nvenc)], exact,
       { ...options, firstProbe: true })).toMatchObject({ encoder: 'qsv_h265' })
+    const economicCoverage = await nextOptimStreamProbeAsync(undefined, domain, [measured(nvenc)], exact, {
+      ...options, firstProbe: true,
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: 1 } },
+    })
+    expect(economicCoverage?.encoder).toBe('qsv_h265')
     const priorQsv = measured(qsv)
     const attempted = new Set([candidateEncodingKey(qsv)])
     expect(await nextOptimStreamProbeAsync(undefined, domain, [priorQsv], attempted,
