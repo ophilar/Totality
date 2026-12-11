@@ -280,7 +280,8 @@ type HierarchicalPrediction = { point: CandidateEncodingParameters; gainPerSecon
 
 function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParameters[],
   measured: readonly Observation[], bounds: readonly OptimStreamSizeLowerBound[],
-  coordinate: (point: CandidateEncodingParameters) => Coordinate, history: readonly OptimStreamTransferObservation[],
+  coordinate: (point: CandidateEncodingParameters) => Coordinate, numericCoordinate: (point: CandidateEncodingParameters) => number,
+  history: readonly OptimStreamTransferObservation[],
   cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache,
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
   resolvedTrajectory: boolean): Generator<void, HierarchicalPrediction | undefined> {
@@ -340,6 +341,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const laneCache = new Map<string, { signatures: Record<keyof HierarchicalChannels, string>; predictions: Map<string, Partial<HierarchicalChannels>> }>()
   const channelNames = ['rate', 'q', 'cost', 'mean', 'banding'] as const
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
+  const measuredCoordinates = measured.map(row => coordinate(row.point))
   const forecasts: OptimStreamAdaptiveForecast[] = []
   let economicForecastCount = 0
   const measuredFrontier = sharedParetoEnvelope(frontier)
@@ -423,7 +425,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   for (const candidate of forecastPoints) {
     yield
     const key = candidateDeviceKey(candidate), encodingKey = candidateEncodingKey(candidate)
-    const x = current(candidate)
+    const numeric = numericCoordinate(candidate)
     let cached = laneCache.get(key)
     if (!cached) {
       const g = group(key), priors = priorsFor(key)
@@ -451,7 +453,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       cache.hierarchical.set(key, cached)
       laneCache.set(key, cached)
     }
-    const predictionKey = JSON.stringify([encodingKey, x.coordinate.numeric])
+    const predictionKey = JSON.stringify([encodingKey, numeric])
     const channels = cached.predictions.get(predictionKey) ?? {}
     const missing = channelNames.filter(channel => !Object.hasOwn(channels, channel))
     cachedChannels += channelNames.length - missing.length
@@ -462,6 +464,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const predictStart = performance.now()
       // Undefined is itself a cached prediction for unavailable channels.
       const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding }
+      const x = current(candidate)
       for (const channel of missing) channels[channel] = models[channel]?.predict(x)
       cached.predictions.set(predictionKey, channels)
       predictionMs += performance.now() - predictStart
@@ -535,8 +538,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           bound.sumPositiveGain += perfectInformation
           bound.maxAdjustedNet = Math.max(bound.maxAdjustedNet, net - perfectInformation)
           laneBounds.set(key, bound)
-          const entry: LookaheadCandidate = { point: candidate, key, x, axes, cost: probeCost, net, seconds: expectedSeconds }
-          const bin = JSON.stringify([key, Math.min(2, Math.floor(x.coordinate.numeric * 3))])
+          const entry: LookaheadCandidate = { point: candidate, key, x: current(candidate), axes, cost: probeCost, net, seconds: expectedSeconds }
+          const bin = JSON.stringify([key, Math.min(2, Math.floor(numeric * 3))])
           const entries = lookaheadBins.get(bin) ?? []
           if (entries.length < binLimit || net > entries[entries.length - 1].net) {
             entries.push(entry)
@@ -571,12 +574,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     if (logFinish === -Infinity) continue
     const tier = upperLogRate <= 0 ? 1 : 0
     const estimatedRate = Math.exp(rate.mean)
-    const proposal = (): HierarchicalPrediction => ({ point: candidate,
+    const proposal = (): HierarchicalPrediction => {
+      const x = coordinate(candidate)
+      return { point: candidate,
       prediction: q && Number.isFinite(seconds) ? {
         p5: Math.max(0, Math.min(100, q.mean * 100)), qualityBasis: filtered ? 'symmetric-filtered' : 'primary-reference',
         outputBytesPerSecond: estimatedRate * cap, probeWallMs: seconds * 1000,
-        support: measured.some(row => squaredDistance(coordinate(row.point), x.coordinate) -
-          (coordinate(row.point).numeric - x.coordinate.numeric) ** 2 < Number.EPSILON) ? 'observed-categories' : 'unobserved-categories',
+        support: measuredCoordinates.some(row => squaredDistance(row, x) -
+          (row.numeric - x.numeric) ** 2 < Number.EPSILON) ? 'observed-categories' : 'unobserved-categories',
         calibration: 'unvalidated', sizeFeasibility: Math.exp(logP),
         sizeUpperBytesPerSecond: Math.exp(upperLogRate) * cap,
         sizeLowerBytesPerSecond: Math.exp(forecast.logRateLower) * cap,
@@ -584,7 +589,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         cambiLower: cambiLower === undefined ? undefined : Math.expm1(cambiLower),
         selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
       } : undefined,
-      ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) })
+      ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
+    }
     if (lookaheadEntry) lookaheadEntry.proposal = proposal
     if (net !== undefined && net > bestEligibleNet) {
       bestEligibleNet = net
@@ -614,13 +620,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const discovery = !hasIncumbent
     const probability = logP + logFinish
     const preferable = prefersAcquisition(
-      { tier, logProbability: probability, logGain, burden: estimatedRate, seconds, preference: x.coordinate.numeric },
+      { tier, logProbability: probability, logGain, burden: estimatedRate, seconds, preference: numeric },
       { tier: bestTier, logProbability: bestProbability, logGain: bestGain, burden: bestRate, seconds: bestSeconds, preference: bestCompression },
       discovery,
     )
     if (!preferable) continue
     bestTier = tier; bestProbability = probability; bestGain = logGain; bestRate = estimatedRate
-    bestSeconds = seconds; bestCompression = x.coordinate.numeric
+    bestSeconds = seconds; bestCompression = numeric
     best = { ...proposal(), ...(hasIncumbent && probeSeconds !== undefined ? { gainPerSecond: Math.exp(logGain) } : {}) }
   }
   if (policy.calibration && calibrationEligible && !filtered && hasIncumbent &&
@@ -882,9 +888,12 @@ export function* optimStreamObjectiveSteps(
     const [min, max] = range.get(p.encoder) ?? [p.quality, p.quality]
     range.set(p.encoder, [Math.min(min, p.quality), Math.max(max, p.quality)])
   }
-  const coordinate = (point: CandidateEncodingParameters): Coordinate => {
+  const numericCoordinate = (point: CandidateEncodingParameters) => {
     const [min, max] = range.get(point.encoder)!
-    return { point, numeric: max === min ? 0.5 : (point.quality - min) / (max - min),
+    return max === min ? 0.5 : (point.quality - min) / (max - min)
+  }
+  const coordinate = (point: CandidateEncodingParameters): Coordinate => {
+    return { point, numeric: numericCoordinate(point),
       categorical: [point.encoder, point.gpuId, point.preset, point.measuredBitDepth, point.measuredRateControlMode],
       controls: new Set(point.measuredEncoderControl?.split('+')) }
   }
@@ -897,13 +906,15 @@ export function* optimStreamObjectiveSteps(
     const resolved = new Set([...measured.map(row => candidateEncodingKey(row.point)),
       ...bounds.filter(row => row.prefixOutputBytes / row.plannedSampleDurationSeconds > byteRateCap).map(candidateEncodingKey)])
     const forecastPoints = !feasibilityPolicy.coverageOnly && (feasibilityPolicy.calibration || feasibilityPolicy.onForecast || feasibilityPolicy.economics)
-      ? catalogue.filter(point => !resolved.has(candidateEncodingKey(point)) &&
-        !feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point))) : candidates
+      ? catalogue.filter(point => {
+        const key = candidateEncodingKey(point)
+        return !resolved.has(key) && !feasibilityPolicy.unsupportedKeys?.has(key)
+      }) : candidates
     // Resolve trajectory completeness independently of the operational time
     // budget. The objective separately gates calibrated and economic stopping.
     const resolvedTrajectory = !feasibilityPolicy.coverageOnly && attempted.every(point =>
       resolved.has(candidateEncodingKey(point)) || feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point)))
-    return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, history, byteRateCap, budget,
+    return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, numericCoordinate, history, byteRateCap, budget,
       posteriorCache, forecastPoints, feasibilityPolicy, resolvedTrajectory)
   }
   const explored = attempted.map(coordinate)
