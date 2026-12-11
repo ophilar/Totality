@@ -711,6 +711,23 @@ export function summarizeSoftwareDecodeChecks(checks) {
   }
 }
 
+/** Trace each export stage separately, without permitting publication after cancellation. */
+export async function runLocalExportStage(stage, signal, trace, work) {
+  const startedAt = performance.now()
+  trace?.('export-stage-start', { stage })
+  try {
+    signal.throwIfAborted()
+    const result = await work()
+    signal.throwIfAborted()
+    trace?.('export-stage-end', { stage, status: 'completed', wallMs: Math.round(performance.now() - startedAt) })
+    return result
+  } catch (error) {
+    trace?.('export-stage-end', { stage, status: error?.name === 'TimeoutError' ? 'timed-out' : 'failed',
+      wallMs: Math.round(performance.now() - startedAt), reason: error?.message ?? String(error) })
+    throw error
+  }
+}
+
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath) || /^[/\\]{2}/.test(sourcePath)) {
     throw new Error('--measure-file requires an absolute local file path')
@@ -1251,37 +1268,52 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       if (block) {
         encoding = { status: 'not-qualified', ...block }
       } else {
+        const capabilityRecheckStarted = performance.now()
+        trace?.('export-capability-recheck-start', {})
         if (await modules.recheckCapabilities() !== fingerprint) {
           throw new Error('Encoder capability snapshot changed since measurement; repeat the search')
         }
+        trace?.('export-capability-recheck-end', { wallMs: Math.round(performance.now() - capabilityRecheckStarted) })
         const outputDirectory = path.dirname(output)
         const space = await statfs(outputDirectory, { bigint: true })
         if (space.bavail * space.bsize < input.size) throw new Error('Not enough free space to stage a verified output')
         const encodeScratch = await mkdtemp(path.join(outputDirectory, '.totality-encode-'))
         const staged = path.join(encodeScratch, 'candidate' + outputExtension)
-        signal = AbortSignal.timeout(10 * 60_000)
+        const encodeTimeoutMs = (modules.options.encodeTimeoutSeconds ?? 600) * 1000
+        const verificationTimeoutMs = (modules.options.verificationTimeoutSeconds ?? 600) * 1000
+        const stageTimes = {}
+        const exportStage = (stage, work) => runLocalExportStage(stage, signal, (event, details) => {
+          if (event === 'export-stage-end') stageTimes[stage] = details.wallMs
+          trace?.(event, details)
+        }, work)
+        signal = AbortSignal.timeout(encodeTimeoutMs)
+        trace?.('export-budget', { stage: 'encoding', timeoutMs: encodeTimeoutMs })
         try {
           const options = optionsFor(selected)
           const template = modules.command.TranscodeCommandFactory.buildMeasuredCandidateTemplate(options, analysis, outputExtension)
-          const encoded = await modules.fullFileEncoder.encode({ binary: modules.ffmpeg, inputPath: sourcePath,
-            outputPath: staged, template, outputMode: 'new', inputArgs: localInput,
-            maxOutputBytes: Number(input.size), durationMs: analysis.durationMs, signal })
-          if (!encoded) signal.throwIfAborted()
-          if (!encoded) throw new Error('Full-file encoding did not complete')
+          await exportStage('encoding', async () => {
+            const encoded = await modules.fullFileEncoder.encode({ binary: modules.ffmpeg, inputPath: sourcePath,
+              outputPath: staged, template, outputMode: 'new', inputArgs: localInput,
+              maxOutputBytes: Number(input.size), durationMs: analysis.durationMs, signal })
+            if (!encoded) signal.throwIfAborted()
+            if (!encoded) throw new Error('Full-file encoding did not complete')
+          })
+          signal = AbortSignal.timeout(verificationTimeoutMs)
+          trace?.('export-budget', { stage: 'verification', timeoutMs: verificationTimeoutMs })
           const stagedStat = await stat(staged, { bigint: true })
           if (stagedStat.size <= 0n || stagedStat.size > input.size) throw new Error('Encoded result is empty or exceeds the original size')
-          const stagedMetadata = await probe(staged)
+          const stagedMetadata = await exportStage('output-metadata', () => probe(staged))
           const outputAnalysis = modules.parser.parseFFprobeOutput(staged, stagedMetadata)
           const completeAnalysis = async (file, metadataAnalysis) => modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
             await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe, file, { signal, inputArgs: localInput }))
-          const timingAnalysis = await completeAnalysis(sourcePath, analysis)
-          const completeOutputAnalysis = await completeAnalysis(staged, outputAnalysis)
-          await modules.verify.verifyCompletedOutputStreams({
+          const timingAnalysis = await exportStage('source-packet-timing', () => completeAnalysis(sourcePath, analysis))
+          const completeOutputAnalysis = await exportStage('output-packet-timing', () => completeAnalysis(staged, outputAnalysis))
+          await exportStage('stream-and-decode-verification', () => modules.verify.verifyCompletedOutputStreams({
             sourceAnalysis: analysis, timingAnalysis, outputAnalysis: completeOutputAnalysis, options,
             params: { encoder: selected.encoder, expectedAudioCount: analysis.audioTracks.length,
               expectedSubtitleCount: analysis.subtitleTracks.length, sourceHdrFormat: analysis.video?.hdrFormat },
             runner, binary: modules.ffmpeg, outputPath: staged, signal,
-          })
+          }))
           if (retainedStreams.length) {
             const dispositionSignature = streams => streams
               .filter(stream => stream.codec_type === 'audio' || stream.codec_type === 'subtitle')
@@ -1291,20 +1323,23 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
             const copyHash = file => runner.run(modules.ffmpeg, ['-v', 'error', '-i', file, '-map', '0:a?', '-map', '0:s?',
               '-c', 'copy', '-f', 'streamhash', '-hash', 'sha256', '-'])
-            if ((await copyHash(sourcePath)).trim() !== (await copyHash(staged)).trim()) throw new Error('Retained audio or subtitle packet payloads changed')
+            await exportStage('retained-packet-verification', async () => {
+              if ((await copyHash(sourcePath)).trim() !== (await copyHash(staged)).trim()) throw new Error('Retained audio or subtitle packet payloads changed')
+            })
           }
           if (!finalOutputPlan?.independent) throw new Error('Completed output requires independent verification windows')
           const validationPositions = finalOutputPlan.positions
           const heldOutWindows = finalOutputPlan.windows
-          const quality = await service.verifyOutputQuality({
+          const quality = await exportStage('quality-verification', () => service.verifyOutputQuality({
             sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch,
             durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
             approvedFinalist: auditPlan && validation?.winner ? { plan: auditPlan, measurement: validation.winner } : undefined,
-          })
+          }))
           const finalSource = await lstat(sourcePath, { bigint: true })
           if (!sameOptimStreamSourceStat(input, finalSource)) throw new Error('The input changed during encoding; verification was discarded')
+          signal.throwIfAborted()
           await link(staged, output)
-          encoding = { status: 'verified-output', output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
+          encoding = { status: 'verified-output', encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes, output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
             outputQuality: quality, outputQualityPlan: { heldOut: true, windows: heldOutWindows }, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
         } catch (error) {
           terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
