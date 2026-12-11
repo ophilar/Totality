@@ -1341,7 +1341,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       controlPreflight.push(row)
       trace?.('control-preflight', row)
     })
-    const search = modules.engine.createOptimizationEngine(() => budget.tuningDeadline, modules.options.solverKind, modules.options.experiment?.frontierContrast)
+    const search = modules.engine.createOptimizationEngine(() => budget.tuningDeadline, modules.options.solverKind)
     const completeProbeMs = []
     let coldPreparationMs = 0
     await search.run({

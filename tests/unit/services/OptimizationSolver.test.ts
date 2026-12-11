@@ -92,32 +92,30 @@ describe('hybrid adaptive lexicographic search', () => {
   })
 })
 
-describe('experimental measured frontier contrast', () => {
-  it('interleaves refinement with coverage while preserving the baseline and final selection', async () => {
+describe('automatic measured frontier contrast', () => {
+  it('refines a measured frontier group once, then resumes broad coverage', async () => {
     const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
     const state = { ...context([observation(25, 90)]), catalogue: [...catalogue, ...slow] }
-    const baseline = createOptimizationSolver('lexicographic')
-    const experimental = createOptimizationSolver('lexicographic', true)
-    const first = await baseline.nextProbe(undefined, state)
-    const next = await experimental.nextProbe(undefined, state)
-    expect(first?.preset).toBe('slow')
+    const solver = createOptimizationSolver('lexicographic')
+    const decisions: string[] = []
+    const next = await solver.nextProbe(undefined, { ...state, probeOptions: { onDecision: d => decisions.push(d.reason) } })
     expect(next?.preset).toBe('medium')
+    expect(decisions).toEqual(['objective-improvement'])
     expect(state.attempted.has(candidateEncodingKey(next!))).toBe(false)
-    expect(experimental.selectFinal(state)).toEqual(baseline.selectFinal(state))
+    expect(solver.selectFinal(state)).toEqual(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
     const updated = { ...state, attempted: new Set([...state.attempted, candidateEncodingKey(next!)]) }
-    expect(await experimental.nextProbe(undefined, updated)).toEqual(await baseline.nextProbe(undefined, updated))
+    expect((await solver.nextProbe(undefined, updated))?.preset).toBe('slow')
   })
 
-  it('respects exclusions and retains first-probe behavior', async () => {
+  it('respects legal coordinates and preserves the first probe and bracket coverage', async () => {
     const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
-    const state = { ...context([observation(25, 90)]), catalogue: [...catalogue, ...slow],
-      probeOptions: { candidateKeys: new Set(slow.map(candidateEncodingKey)) } }
-    const baseline = createOptimizationSolver('lexicographic')
-    const experimental = createOptimizationSolver('lexicographic', true)
-    expect(await experimental.nextProbe(undefined, state)).toEqual(await baseline.nextProbe(undefined, state))
-    const empty = context([])
-    expect(await experimental.nextProbe(undefined, empty)).toEqual(await baseline.nextProbe(undefined, empty))
-    expect(() => createOptimizationSolver('size-bracket-linear', true)).toThrow(/Lexico and Hybrid/)
+    const state = { ...context([observation(25, 90)]), catalogue: [...catalogue, ...slow] }
+    const solver = createOptimizationSolver('lexicographic')
+    expect((await solver.nextProbe(undefined, { ...state,
+      probeOptions: { candidateKeys: new Set(slow.map(candidateEncodingKey)) } }))?.preset).toBe('slow')
+    expect(await solver.nextProbe(undefined, context([]))).toEqual(catalogue[5])
+    for (const kind of ['size-bracket-linear', 'size-bracket-quadratic'] as const)
+      expect((await createOptimizationSolver(kind).nextProbe(undefined, state))?.preset).toBe('slow')
   })
 })
 
@@ -126,11 +124,11 @@ it('preserves the reserved software proposal and Hybrid legal-coordinate contrac
   const row = { ...observation(25, 90), ...gpu[5] }
   const state = { ...context([row]), catalogue: [...gpu, ...catalogue], probeOptions: { reserveSoftwareProbe: true } }
   for (const kind of ['lexicographic', 'hybrid-adaptive-lexicographic'] as const) {
-    const baseline = createOptimizationSolver(kind)
-    const experimental = createOptimizationSolver(kind, true)
-    expect(await experimental.nextProbe(undefined, state)).toEqual(await baseline.nextProbe(undefined, state))
+    const point = await createOptimizationSolver(kind).nextProbe(undefined, state)
+    expect(point).toBeDefined()
+    expect(point?.gpuId).toBeUndefined()
   }
   const restricted = { ...context([observation(30, 90), observation(20, 110)]),
     probeOptions: { candidateKeys: new Set([candidateEncodingKey(catalogue[5])]) } }
-  expect(await createOptimizationSolver('hybrid-adaptive-lexicographic', true).nextProbe(undefined, restricted)).toEqual(catalogue[5])
+  expect(await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, restricted)).toEqual(catalogue[5])
 })
