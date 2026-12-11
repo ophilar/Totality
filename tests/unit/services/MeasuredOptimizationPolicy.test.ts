@@ -641,6 +641,18 @@ describe('selectMeasuredCandidate', () => {
     expect(nextCandidateSearch(domain, [complete, incomplete], 'balanced', Infinity, undefined, attempted)).toEqual([domain[2]])
   })
 
+  it('keeps interleaved device families ordered and skips a family outside the explicit proposal subset', () => {
+    const first = { encoder: 'nvenc_h265', gpuId: 'a', preset: 'p4', quality: 18 }
+    const other = { encoder: 'qsv_h265', gpuId: 'b', preset: 'medium', quality: 18 }
+    const domain = [first, other, { ...first, quality: 22 }, { ...other, quality: 22 },
+      { ...first, quality: 26 }, { ...other, quality: 26 }]
+    expect(nextCandidateSearch(domain, [], 'balanced')).toEqual([domain[2]])
+    expect(nextCandidateSearch(domain, [], 'balanced', Infinity, undefined, undefined, undefined,
+      new Set([candidateEncodingKey(domain[3])]))).toEqual([domain[3]])
+    expect(nextCandidateSearch(domain, [], 'balanced', Infinity, undefined,
+      new Set([candidateEncodingKey(first)]))).toEqual([domain[3]])
+  })
+
   it('starts at the configured middle quality, then expands to endpoints and refines the selected profile boundary', () => {
     const domain: CandidateEncodingParameters[] = [18, 22, 26].map(quality => ({ encoder: 'x265', preset: 'medium', quality }))
     expect(nextCandidateSearch(domain, [], 'balanced')).toEqual([domain[1]])

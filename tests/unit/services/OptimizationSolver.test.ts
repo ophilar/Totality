@@ -66,6 +66,17 @@ describe('shared measured solver contract', () => {
     })
 })
 
+it('reports exhausted hierarchical selection as a deadline rather than a family result', async () => {
+  const state = context([])
+  const decisions: string[] = []
+  const point = await createOptimizationSolver('hierarchical-family').nextProbe(undefined, {
+    ...state, catalogue: [...state.catalogue, ...state.catalogue.map(row => ({ ...row, preset: 'slow' }))],
+    probeOptions: { timeBudget: { remainingMs: 0 }, onDecision: decision => decisions.push(decision.reason) },
+  })
+  expect(point).toBeUndefined()
+  expect(decisions).toEqual(['objective-no-time-fit'])
+})
+
 describe('hybrid adaptive lexicographic search', () => {
   it('reuses existing bracket proposals and excludes unsupported coordinates', async () => {
     const state = context([observation(30, 90), observation(20, 110)])
