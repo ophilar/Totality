@@ -1,5 +1,5 @@
 import { independentComparisonPlan, independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, estimateFinalistPanelMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
-import { link, lstat, mkdtemp, readFile, readdir, stat, statfs } from 'node:fs/promises'
+import { link, lstat, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
 import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
@@ -766,6 +766,24 @@ export async function runLocalExportStage(stage, signal, trace, work) {
   }
 }
 
+/** Explicit append-only evidence file. Never replace an earlier capture;
+ * records are provisional until the final source identity is rechecked.
+ * Sync each completed arm before starting the next one. */
+export async function withComparisonCheckpoint(file, work) {
+  if (file === undefined) return work(async () => {})
+  if (!path.isAbsolute(file) || /^[/\\]{2}/.test(file))
+    throw new Error('Comparison checkpoint requires a new absolute local file')
+  const handle = await open(file, 'wx')
+  try {
+    return await work(async record => {
+      await handle.writeFile(JSON.stringify(record) + '\n', 'utf8')
+      await handle.sync()
+    })
+  } finally {
+    await handle.close()
+  }
+}
+
 /** One comparison operation, not a persistent mutable-file digest cache.
  * Every arm has an independent search budget and isolated observations. */
 export async function compareLocalSolvers(policy, measurement, modules, sourcePath, solverKinds) {
@@ -782,25 +800,46 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
   const session = { sourcePath, input, identity }
   const arms = [...solverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
     { solverKind: 'current-adaptive', sampling: 'equal-gap' }]
-  const results = []
-  for (const arm of arms) {
-    const trace = modules.options.trace && (event => modules.options.trace({ ...event, arm }))
-    const report = await measureLocalVideo(policy, measurement, {
-      ...modules, comparisonSession: session,
-      options: { ...modules.options, solverKind: arm.solverKind, experiment: arm, trace },
-      measurementExperiment: arm.sampling === 'equal-gap' ? { tuningWindowPlanner: modules.equalGapPlanner } : {},
-    }, sourcePath)
-    results.push({ ...arm, report })
-  }
-  const finalHashStarted = performance.now()
-  const finalIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
-  const finalHashWallMs = performance.now() - finalHashStarted
-  if (identity.sha256 !== finalIdentity.sha256 || identity.bytes !== finalIdentity.bytes)
-    throw new Error('Source content changed during solver comparison; discard all arm results')
-  return { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 2,
-    initialHashWallMs, finalHashWallMs, totalWallMs: performance.now() - started,
-    executionMode: 'serial-independent-searches', partial: results.some(row => row.report.partial),
-    results }
+  return withComparisonCheckpoint(modules.options.comparisonCheckpoint, async checkpoint => {
+    await checkpoint({ event: 'comparison-start', sourceIdentity: identity, plannedArms: arms, sourceVerification: 'provisional' })
+    const results = []
+    let failure
+    for (const arm of arms) {
+      const trace = modules.options.trace && (event => modules.options.trace({ ...event, arm }))
+      let report
+      try {
+        report = await measureLocalVideo(policy, measurement, {
+          ...modules, comparisonSession: session,
+          options: { ...modules.options, solverKind: arm.solverKind, experiment: arm, trace },
+          measurementExperiment: arm.sampling === 'equal-gap' ? { tuningWindowPlanner: modules.equalGapPlanner } : {},
+        }, sourcePath)
+      } catch (error) {
+        failure = { arm, name: error?.name, reason: error?.message ?? String(error),
+          ...(error instanceof measurement.MediaProcessExitError ? { code: error.code, signal: error.signal } : {}) }
+        await checkpoint({ event: 'comparison-arm-failed', ...failure, sourceVerification: 'provisional' })
+        // Do not continue a failed comparison or convert a process failure
+        // into candidate-local evidence. Unconfirmed termination and other
+        // integrity failures still propagate to the caller.
+        if (!(error instanceof measurement.MediaProcessExitError)) throw error
+        break
+      }
+      const row = { ...arm, report }
+      results.push(row)
+      await checkpoint({ event: 'comparison-arm-completed', ...row, sourceVerification: 'provisional' })
+    }
+    const finalHashStarted = performance.now()
+    const finalIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
+    const finalHashWallMs = performance.now() - finalHashStarted
+    if (identity.sha256 !== finalIdentity.sha256 || identity.bytes !== finalIdentity.bytes)
+      throw new Error('Source content changed during solver comparison; discard all arm results')
+    const result = { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 2,
+      initialHashWallMs, finalHashWallMs, totalWallMs: performance.now() - started,
+      executionMode: 'serial-independent-searches', partial: Boolean(failure) || results.some(row => row.report.partial),
+      ...(failure ? { failure } : {}), results }
+    await checkpoint({ event: 'comparison-end', sourceIdentity: finalIdentity, sourceVerification: 'verified',
+      completedArms: results.length, plannedArms: arms.length, partial: result.partial })
+    return result
+  })
 }
 
 /** Preserve exact per-family report evidence, using one grouping pass
@@ -1601,6 +1640,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
   } catch (error) {
     terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
+    if (error instanceof measurement.MediaProcessExitError) {
+      trace?.('media-process-failure', { code: error.code, signal: error.signal, stdout: error.stdout,
+        stderr: error.stderr, invocation: error.invocation })
+      // The comparator needs the typed exit receipt, not a generic error.
+      if (modules.comparisonSession) throw error
+    }
     if (terminationUnconfirmed) throw error
     if (error instanceof Error && error.message.includes(sourcePath)) throw new Error(error.message.replaceAll(sourcePath, '<input>'), { cause: error })
     throw error

@@ -10,7 +10,7 @@ import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleT
 import { isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
 export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
-export { OptimStreamTerminationError }
+export { OptimStreamTerminationError, MediaProcessExitError }
 import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, assessOptimizationMetricBasis, OptimizationMetricEligibilityError, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 

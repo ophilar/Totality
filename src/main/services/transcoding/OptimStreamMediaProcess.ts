@@ -14,7 +14,8 @@ export class OptimStreamTerminationError extends Error {
 }
 
 export class MediaProcessExitError extends Error {
-  constructor(readonly code: number | null, readonly signal: NodeJS.Signals | null, readonly stdout: string, readonly stderr: string) {
+  constructor(readonly code: number | null, readonly signal: NodeJS.Signals | null, readonly stdout: string, readonly stderr: string,
+    readonly invocation?: { binary: string; args: readonly string[]; cwd?: string; wallMs: number }) {
     super('Media process exited with ' + (signal ?? code) + (stderr ? ': ' + stderr : ''))
     this.name = 'MediaProcessExitError'
   }
@@ -50,6 +51,7 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
   const deadline = inactivityTimeoutMs === undefined ? AbortSignal.timeout(PROCESS_TIME_LIMIT_MS) : undefined
   const lifetime = signal && deadline ? AbortSignal.any([signal, deadline]) : signal ?? deadline
   lifetime?.throwIfAborted()
+  const startedAt = performance.now()
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, windowsHide: true, detached: processGroup === true })
     const stdout: Buffer[] = [], stderr: Buffer[] = []
@@ -138,7 +140,8 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
         if (failure) { reject(failure.reason); return }
         const output = { stdout: Buffer.concat(stdout).toString(), stderr: (stderrTailBytes === undefined ? Buffer.concat(stderr) : stderrTail).toString() }
         if (code === 0) resolve(output)
-        else reject(new MediaProcessExitError(code, exitSignal, output.stdout, output.stderr))
+        else reject(new MediaProcessExitError(code, exitSignal, output.stdout, output.stderr,
+          { binary, args: [...args], cwd, wallMs: performance.now() - startedAt }))
       }
       if (!processGroup || !signalGroup(0)) { finish(); return }
       if (settled) return
