@@ -3,6 +3,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
 // Read-only qualification probe, not a hash-reuse authority. Never enables,
@@ -52,14 +54,20 @@ public static class NtfsFileEvidence {
     }
     static string Dec(ulong n) { return n.ToString(CultureInfo.InvariantCulture); }
 
+    static bool OrdinaryPath(string filePath) {
+        return filePath.Length >= 4 && Char.IsLetter(filePath[0]) && filePath[1] == ':' &&
+            filePath[2] == '\\' && filePath.IndexOf(':', 2) < 0;
+    }
+    static SafeFileHandle OpenReadLocked(string filePath) {
+        return CreateFileW(filePath, 0x80000000, 1, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    }
     public static Evidence Probe(string filePath) {
-        // Ordinary absolute drive paths only; no alternate streams, devices,
-        // network shares, or user-supplied volume names.
-        if (filePath.Length < 4 || !Char.IsLetter(filePath[0]) || filePath[1] != ':' || filePath[2] != '\\' ||
-            filePath.IndexOf(':', 2) >= 0) return null;
-        using (SafeFileHandle file = CreateFileW(filePath, 0x80000000, 1, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-            // FILE_SHARE_READ excludes write/delete access and writable mappings.
-            if (file.IsInvalid) return null;
+        if (!OrdinaryPath(filePath)) return null;
+        using (SafeFileHandle file = OpenReadLocked(filePath)) {
+            return file.IsInvalid ? null : Observe(file);
+        }
+    }
+    static Evidence Observe(SafeFileHandle file) {
             FileInfoNative info;
             if (!GetFileInformationByHandle(file, out info) || (info.Attributes & (0x10 | 0x400)) != 0) return null;
             uint serial, component, flags;
@@ -104,6 +112,59 @@ public static class NtfsFileEvidence {
                 return new Evidence { Volume = volumeGuid.ToString("D"), Serial = Dec(serial), FileId = Dec(id),
                     Bytes = Dec(((ulong)info.SizeHigh << 32) | info.SizeLow), JournalId = Dec(journalId),
                     Usn = Dec((ulong)usn), CloseRecord = (BitConverter.ToUInt32(actual, 48) & 0x80000000) != 0 };
+            }
+    }
+
+    public sealed class LockedHash {
+        public string Method { get; set; }
+        public string Sha256 { get; set; }
+        public string Bytes { get; set; }
+        public Evidence Before { get; set; }
+        public Evidence After { get; set; }
+        public bool CandidateReceipt { get; set; }
+    }
+    static bool SameClosedRecord(Evidence a, Evidence b) {
+        return a != null && b != null && a.CloseRecord && b.CloseRecord &&
+            a.Volume == b.Volume && a.Serial == b.Serial && a.FileId == b.FileId &&
+            a.Bytes == b.Bytes && a.JournalId == b.JournalId && a.Usn == b.Usn;
+    }
+    static string ExactHash(Stream source) {
+        using (SHA256 hash = SHA256.Create()) {
+            return BitConverter.ToString(hash.ComputeHash(source)).Replace("-", "").ToLowerInvariant();
+        }
+    }
+
+    // Qualification only: compare this candidate with a separate full read
+    // by the canonical JS authority. Hold FILE_SHARE_READ across native
+    // evidence and reading; do not open the filename again to hash it.
+    public static LockedHash HashLocked(string filePath, Evidence prior, string priorSha256) {
+        if (!OrdinaryPath(filePath)) return null;
+        using (SafeFileHandle file = OpenReadLocked(filePath)) {
+            if (file.IsInvalid) return null;
+            FileInfoNative info;
+            if (!GetFileInformationByHandle(file, out info) || (info.Attributes & (0x10 | 0x400)) != 0)
+                return null;
+            string bytes = Dec(((ulong)info.SizeHigh << 32) | info.SizeLow);
+            using (FileStream stream = new FileStream(file, FileAccess.Read, 1024 * 1024, false)) {
+                Evidence before = Observe(file);
+                bool candidate = SameClosedRecord(before, prior) &&
+                    before.Bytes == bytes && priorSha256 != null &&
+                    Regex.IsMatch(priorSha256, @"\A[a-f0-9]{64}\z");
+                string digest = candidate ? priorSha256 : ExactHash(stream);
+                Evidence after = Observe(file);
+                bool stable = SameClosedRecord(before, after) && before.Bytes == bytes;
+                if (candidate && !stable) {
+                    stream.Position = 0;
+                    digest = ExactHash(stream);
+                    candidate = false;
+                    before = after;
+                    after = Observe(file);
+                    stable = SameClosedRecord(before, after) && before.Bytes == bytes;
+                }
+                if (Dec((ulong)stream.Length) != bytes)
+                    throw new IOException("Source length changed under native read lock");
+                return new LockedHash { Method = candidate ? "candidate-reuse" : "full-sha256",
+                    Sha256 = digest, Bytes = bytes, Before = before, After = after, CandidateReceipt = stable };
             }
         }
     }
