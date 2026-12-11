@@ -90,7 +90,7 @@ describe('objective-driven OptimStream proposals', () => {
     expect(assessment.mock.calls[0][0].netValueBytes).toBeLessThan(0)
   })
 
-  it('permits bounded economic stopping only when every first cost covers the whole remaining utility', () => {
+  it('permits bounded economic stopping on the whole remaining utility cost bound', () => {
     const a = point('a', 20), b = point('a', 22), c = point('a', 24)
     const catalogue = [a, b, c]
     const seen = [{ point: measured(a, { outputBytes: 50 }), probeMs: 1000 }]
@@ -115,6 +115,34 @@ describe('objective-driven OptimStream proposals', () => {
       history: [], calibration: { residual: 0, toleranceParetoPercent: 100 }, onConvergenceBound: bound,
     })
     expect(bound).not.toHaveBeenCalled()
+  })
+
+  it('stops a bounded search when its only affordable remaining action has nonpositive expected value', () => {
+    const a = point('a', 20), b = point('a', 22)
+    const row = measured(a, { outputBytes: 50, vmafP5: 95, vmafMean: 97, cambiMean: 0 })
+    const seen = [{ point: row, probeMs: 1000 }]
+    const assessment = vi.fn(), stop = vi.fn()
+    const run = (valuation: number) => solveOptimStreamProbe([a,b], [b], [a], seen, 100,
+      { remainingMs: 60_000 }, false, undefined, [], {
+        history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: valuation },
+        onEconomicAssessment: assessment, onEconomicStop: stop,
+      })
+    expect(run(1)?.point).toEqual(b)
+    const initial = assessment.mock.calls.at(-1)![0]
+    expect(initial.status).toBe('benefit-exceeds-cost')
+    const remaining = 100_000 * (1 - .5 * .95 * .97)
+    const gain = initial.expectedAdditionalUtilityBytes
+    expect(gain).toBeLessThan(remaining)
+    const valuation = (gain + remaining) / 2 / initial.probeCostBytes
+    expect(run(valuation)).toBeUndefined()
+    const receipt = assessment.mock.calls.at(-1)![0]
+    expect(receipt).toMatchObject({ status: 'economical-to-stop',
+      forecastCoverage: { resolvedTrajectory: true, priced: 1, total: 1 },
+      boundedContinuation: { costAdmissibleActions: 1 } })
+    expect(receipt.boundedContinuation.minimumFirstCostBytes).toBeLessThan(remaining)
+    expect(receipt.boundedContinuation.upperNetBytes).toBeLessThan(0)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(stop.mock.calls[0][0].optimisticAdditionalBytes).toBeLessThan(stop.mock.calls[0][0].minimumEstimatedProbeCostBytes)
   })
 
   it('takes a positive-value posterior probe rather than stopping because of its uncertainty', () => {

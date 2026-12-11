@@ -48,7 +48,7 @@ export type OptimStreamEconomicSearch = {
 export type OptimStreamEconomicAssessment = {
   status: 'insufficient-evidence' | 'unknown-valuation' | 'quality-improvement-possible' |
     'unknown-probe-cost' | 'benefit-exceeds-cost' | 'economical-to-stop' | 'no-forecastable-coordinate' |
-    'incomplete-evidence'
+    'incomplete-evidence' | 'continuation-value-unresolved'
   bytesPerComputeSecond?: number
   valuationBasis?: 'configured' | 'observed-opportunity-cost'
   observedForecasts?: number
@@ -72,6 +72,9 @@ export type OptimStreamEconomicAssessment = {
       { absoluteTolerance: number; basis: 'explicit-replay' | 'probe-cost-relative' } }
   shortlistCoverage?: { status: 'enumerated' | 'bounded-omissions' | 'unresolved-omissions'; omitted: number;
     expanded: number; maxOmittedLaneUpperBytes?: number; strictReplay: boolean }
+  forecastCoverage?: { resolvedTrajectory: boolean; priced: number; total: number }
+  boundedContinuation?: { remainingUtilityBytes: number; maximumFirstGainBytes: number; minimumFirstCostBytes: number;
+    minimumContinuationCostBytes: number; upperNetBytes: number; costAdmissibleActions: number }
   objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number; cachedChannels: number; freshChannels: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
@@ -420,7 +423,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number; gainIsUpperBound: boolean } | undefined
   let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0, cachedChannels = 0, freshChannels = 0
   let unknownCost = false
-  let allCostsCoverRemainingUtility = true
+  let costAdmissibleActions = 0, maximumFirstGain = 0, minimumFirstCost = Infinity
   let maximumQualityUpper = 0, maximumQualityCoordinate: CandidateEncodingParameters | undefined
   let maximumQualityForecast: OptimStreamEconomicAssessment['maximumQualityForecast']
   let qualityBlockingCount = 0
@@ -523,8 +526,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           widen(banding ?? { mean: 0, sd: 1 }, residual?.logCambi, 'inverse-exp'),
         ]
         const gainIsUpperBound = utilityUpper <= probeCost
-        if (!gainIsUpperBound) allCostsCoverRemainingUtility = false
         const gain = gainIsUpperBound ? utilityUpper : expectedGain(axes) * utilityScale
+        if (!gainIsUpperBound) {
+          costAdmissibleActions++
+          maximumFirstGain = Math.min(utilityUpper, Math.max(maximumFirstGain, gain))
+          minimumFirstCost = Math.min(minimumFirstCost, probeCost)
+        }
         net = bayesianProbeValue(gain, probeCost)
         if (!globalBest || net > globalBest.net) globalBest = { point: candidate, gain, cost: probeCost, net, gainIsUpperBound }
         economicForecastCount++
@@ -754,12 +761,25 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           absoluteTolerance: refinementOptions!.absoluteTolerance,
           basis: explicitRefinement ? 'explicit-replay' : 'probe-cost-relative' } } : {}) }
     }
-    // A finite deadline cannot authorize a calibration certificate or an
-    // uncomputed two-step stop. But if every first probe costs at least the
-    // entire remaining utility volume, even a free perfect second probe
-    // cannot make the sequence profitable under the existing cost model.
-    const complete = resolvedTrajectory && (!budget || allCostsCoverRemainingUtility) &&
-      evidence.length > 0 && !unknownCost && economicForecastCount === forecastPoints.length && globalBest !== undefined
+    const completeForecast = resolvedTrajectory && evidence.length > 0 && !unknownCost &&
+      economicForecastCount === forecastPoints.length && globalBest !== undefined
+    // With fixed forecast costs, even perfect subsequent information cannot
+    // add more than the remaining utility after the first measurement. The
+    // shared optional-continuation bound uses the maximum affordable first
+    // expected gain and the minimum cost across that entire action set.
+    // If only one cost-admissible action exists, all other actions cost at
+    // least the entire remaining volume and cannot be useful continuations.
+    const minimumContinuationCost = costAdmissibleActions === 1 ? utilityUpper : minimumFirstCost
+    const boundedContinuation = budget && completeForecast && costAdmissibleActions > 0 &&
+      Number.isFinite(minimumFirstCost) && minimumFirstCost > 0 && Number.isFinite(utilityUpper) && utilityUpper > 0
+      ? { remainingUtilityBytes: utilityUpper, maximumFirstGainBytes: maximumFirstGain,
+        minimumFirstCostBytes: minimumFirstCost, minimumContinuationCostBytes: minimumContinuationCost,
+        upperNetBytes: twoStepNetUpperBound(utilityUpper, maximumFirstGain, minimumFirstCost, minimumContinuationCost),
+        costAdmissibleActions }
+      : undefined
+    const boundedStop = boundedContinuation !== undefined &&
+      boundedContinuation.upperNetBytes < -64 * Number.EPSILON * Math.max(1, utilityUpper)
+    const complete = completeForecast && (!budget || costAdmissibleActions === 0 || boundedStop)
     // A refined but unresolved sign cannot authorize economic
     // stopping. A supported negative sign is still only a restricted,
     // model-based two-step estimate, not a global convergence certificate.
@@ -770,11 +790,14 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       globalBest!.net <= 0 && !refinementBlocksStop && !coverageBlocksStop
     const assessment: OptimStreamEconomicAssessment = {
       status: canStop ? 'economical-to-stop' : !evidence.length ? 'insufficient-evidence' :
-        unknownCost ? 'unknown-probe-cost' :
-          complete && !((refinementBlocksStop || coverageBlocksStop) && globalBest!.net <= 0) ? 'benefit-exceeds-cost' : 'incomplete-evidence',
+        globalBest && globalBest.net > 0 ? 'benefit-exceeds-cost' :
+          unknownCost ? 'unknown-probe-cost' :
+            completeForecast ? 'continuation-value-unresolved' : 'incomplete-evidence',
       bytesPerComputeSecond: economicValue,
       valuationBasis: economic.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' : 'configured',
       observedForecasts: economic.observedForecasts, observedResiduals: economic.observedResiduals,
+      forecastCoverage: { resolvedTrajectory, priced: economicForecastCount, total: forecastPoints.length },
+      boundedContinuation,
       maximumQualityUpper, maximumQualityCoordinate, maximumQualityForecast,
       qualityBlockingCount, qualityBlockingCoordinate, qualityBlockingBounds,
       expectedAdditionalUtilityBytes: globalBest?.gainIsUpperBound ? undefined : globalBest?.gain,
@@ -788,7 +811,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // Legacy receipt field names denote the first-step gain plus estimated
       // conditional continuation net value, paired with first-probe cost,
       // not separate extrema or a calibrated quality certificate.
-      policy.onEconomicStop?.({ optimisticAdditionalBytes: globalBest!.gain,
+      policy.onEconomicStop?.(boundedStop ? {
+        optimisticAdditionalBytes: Math.max(0, minimumFirstCost + boundedContinuation!.upperNetBytes),
+        minimumEstimatedProbeCostBytes: minimumFirstCost,
+      } : { optimisticAdditionalBytes: globalBest!.gain,
         minimumEstimatedProbeCostBytes: globalBest!.cost })
       return undefined
     }
