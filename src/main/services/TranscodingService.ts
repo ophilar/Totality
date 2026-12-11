@@ -2692,6 +2692,8 @@ export class TranscodingService {
         batchId: searchContext?.batchId,
         mediaItemId: searchContext?.mediaItemId,
         groupKey: searchContext?.groupKey,
+        scratchDevice: String((await fs.stat(referenceDirectory, { bigint: true })).dev),
+        sampleDevice: String((await fs.stat(outputDirectory, { bigint: true })).dev),
         candidateDomain,
         previouslyMeasuredCount: measuredCandidates.length,
         scopedPriorCount: calibration.length,
@@ -2740,7 +2742,7 @@ export class TranscodingService {
       const measureFinalist = async (candidate: MeasuredCandidate) => {
         const result = await this.optimizationDeviceScheduler.run(candidate.gpuId, validationSignal, () => this.measuredOptimizationService.measure({
           inputPath: filePath, sourceSha256, durationMs, outputExtension,
-          outputDirectory: path.join(outputDirectory, 'finalist-validation'),
+          outputDirectory: path.join(referenceDirectory, 'finalist-validation'),
           referenceFilter: grainReferenceFilter(options),
           referenceInputArgs: options.targetConversion?.inputArgs,
           sourcePreparation: auditPreparation, referenceClips,

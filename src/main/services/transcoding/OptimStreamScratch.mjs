@@ -28,7 +28,7 @@ async function command(binary, args) {
  * filename. Unknown mappings (RAID, network, virtual storage) use system temp. */
 async function discoverSolidStateMounts() {
   if (process.platform === 'linux') {
-    const output = await command('lsblk', ['--json', '--output', 'TYPE,ROTA,RM,TRAN,MOUNTPOINTS'])
+    const output = await command('lsblk', ['--json', '--output', 'NAME,TYPE,ROTA,RM,TRAN,MOUNTPOINTS'])
     if (!output) return []
     const mounts = new Set()
     const walk = (row, eligible = false) => {
@@ -57,7 +57,7 @@ async function discoverSolidStateMounts() {
       "if($partition.DriveLetter -and (Get-Volume -DriveLetter $partition.DriveLetter -ErrorAction SilentlyContinue).DriveType -eq 'Fixed') {",
       "([string]$partition.DriveLetter)+':\\' } } })",
       "ConvertTo-Json -InputObject @($roots) -Compress",
-    ].join(';').replace(/;\}/g, '}').replace(/\{;/g, '{')
+    ].join('\n')
     const output = await command(shell, ['-NoProfile', '-NonInteractive', '-Command', script])
     try { return (JSON.parse(output) ?? []).filter(root => typeof root === 'string' && /^[A-Za-z]:\\$/.test(root)) } catch { return [] }
   }
@@ -120,19 +120,20 @@ export async function selectOptimStreamScratchRoot({ mode = 'auto', candidateRoo
   const ordinary = await writableRoot(system, minimumFreeBytes)
   if (knownSSD(ordinary)) return system
   const suitable = []
-  for (const root of [...new Set([...candidateRoots, ...mounts])]) {
+  for (const root of [...new Set(candidateRoots)]) {
+    const candidate = await writableRoot(root, minimumFreeBytes)
+    if (knownSSD(candidate)) return candidate.root
+  }
+  for (const root of [...new Set(mounts)]) {
     // Never place disposable files on the Unix root mount itself.
     if (process.platform !== 'win32' && path.resolve(root) === '/') continue
     const candidate = await writableRoot(root, minimumFreeBytes)
     if (knownSSD(candidate)) suitable.push(candidate)
   }
-  // Prefer a qualified existing application directory to a volume root.
-  for (const root of candidateRoots) {
-    const candidate = await writableRoot(root, minimumFreeBytes)
-    if (knownSSD(candidate)) return candidate.root
-  }
   suitable.sort((a,b) => a.available === b.available ? a.root.localeCompare(b.root) : a.available > b.available ? -1 : 1)
-  return suitable[0]?.root ?? system
+  if (suitable.length) return suitable[0].root
+  if (ordinary || minimumFreeBytes === 0) return system
+  throw new Error('No writable scratch root meets the requested free-space requirement')
 }
 
 export async function pruneOptimStreamScratch(root = os.tmpdir(), now = Date.now()) {
@@ -173,6 +174,7 @@ export async function createOptimStreamScratch(options) {
   try { return await create(root) }
   catch (error) {
     if (root === os.tmpdir() || !['EACCES', 'EPERM', 'ENOSPC', 'ENOENT', 'EROFS'].includes(error?.code)) throw error
+    if (options?.minimumFreeBytes && !await writableRoot(os.tmpdir(), options.minimumFreeBytes)) throw error
     return create(os.tmpdir())
   }
 }

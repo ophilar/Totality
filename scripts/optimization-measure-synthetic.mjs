@@ -871,8 +871,12 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const samplePositions = capture?.positions ?? modules.config.transcoding.samplePositions
   const sampleDurationSeconds = capture?.durationSeconds ?? modules.config.transcoding.searchSampleDurationSeconds
   const sourcePreparation = { samples: [] }
-  const directory = await createOptimStreamScratch({ mode: capture ? 'system' : 'auto' })
-  trace?.('preflight', { stage: 'scratch-workspace', directory })
+  const workspaceMode = capture || qualification || calibrationPath ? 'system' : modules.options.experiment?.workspace ?? 'auto'
+  const minimumFreeBytes = Math.ceil(Math.max(0, maximumOutputBytesPerSecond) *
+    Math.min(analysis.durationMs / 1000, sampleDurationSeconds * samplePositions.length))
+  const directory = await createOptimStreamScratch({ mode: workspaceMode, minimumFreeBytes })
+  const workspaceDevice = String((await stat(directory, { bigint: true })).dev)
+  trace?.('preflight', { stage: 'scratch-workspace', mode: workspaceMode, device: workspaceDevice })
   const referenceClips = capture ? undefined : measurement.createMeasurementReferenceCache(directory)
   let terminationUnconfirmed = false
   try {
@@ -1329,7 +1333,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       samplePlan: { durationMs: analysis.durationMs, sampleDurationSeconds, samplePositions,
         startsSeconds: searchWindows.map(window => window.startSeconds),
         ...(experimentalMeasurement ? { windows: searchWindows, planningWallMs: samplingPlanWallMs } : {}) },
-      ...(modules.options.experiment ? { experiment: { ...modules.options.experiment, solverKind: search.solverKind }, totalWallMs: performance.now() - traceStarted } : {}),
+      ...(modules.options.experiment ? { experiment: { ...modules.options.experiment, solverKind: search.solverKind, workspace: workspaceMode }, workspaceDevice, totalWallMs: performance.now() - traceStarted } : {}),
       retainedRateEvidence,
       savingsBasis: maximumOutputBytesPerSecond === undefined ? 'unknown; retained streams and final mux not measured' : 'sample projection before encode; actual savings are reported only for a verified encoded output',
       maximumOutputBytesPerSecond,
