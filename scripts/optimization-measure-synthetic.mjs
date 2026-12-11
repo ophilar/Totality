@@ -1,4 +1,4 @@
-import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
+import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, COMPLETED_OUTPUT_VALIDATION_POSITIONS, createIndependentFinalistPanel } from '../src/main/services/OptimizationFinalistValidation.mjs'
 import { link, lstat, mkdtemp, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
@@ -1194,9 +1194,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // All distinct profile choices share one held-out panel; publication
     // checks reuse the observations rather than encode the same coordinate again.
     const diagnosticChoices = capture ? undefined : policy.inBudgetOptimStreamChoices(measured, maximumOutputBytesPerSecond, economics)
-    const profileValidation = finalistPanel && diagnosticChoices ? await finalistPanel.auditChoices(diagnosticChoices, measured) : undefined
-    const heldOutChoices = profileValidation ? policy.inBudgetOptimStreamChoices(profileValidation.observations.flatMap(row =>
-      row.status === 'observed' ? [row.measurement] : []), maximumOutputBytesPerSecond, economics) : undefined
+    const diagnostics = finalistPanel && diagnosticChoices ? await finalistPanel.auditProfiles(
+      policy, maximumOutputBytesPerSecond, economics, measured, diagnosticChoices) : undefined
+    const profileValidation = diagnostics?.panel
+    const heldOutChoices = diagnostics?.heldOutChoices
     if (profileValidation) trace?.('profile-validation', { ...profileValidation, heldOutChoices })
     const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
     const auditOutcome = await finalistPanel?.qualify(policy, qualityProfile, maximumOutputBytesPerSecond, economics,
@@ -1242,7 +1243,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     const validationSeconds = modules.config.transcoding.sampleDurationSeconds
     const finalOutputPlan = requiresIndependentValidation && output ? independentValidationPlan(measurement, analysis.durationMs,
-      [0.20, 0.40, 0.80], validationSeconds, [...tuningEvidence, ...auditPlan.windows.map((window, i) => ({ ...window, label: `audit-${i + 1}` }))]) : undefined
+      COMPLETED_OUTPUT_VALIDATION_POSITIONS, validationSeconds, [...tuningEvidence, ...auditPlan.windows.map((window, i) => ({ ...window, label: `audit-${i + 1}` }))]) : undefined
     let encoding
     if (output) {
       const block = localEncodeEvidenceBlocker({ finalOutputPlan, requiresIndependentValidation, validation, partialSearch,
@@ -1286,13 +1287,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             if ((await copyHash(sourcePath)).trim() !== (await copyHash(staged)).trim()) throw new Error('Retained audio or subtitle packet payloads changed')
           }
           await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', staged, '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'])
-          const heldOutPositions = finalOutputPlan?.positions ?? [0.25, 0.65, 0.75]
-          const heldOutWindows = measurement.planMeasuredSampleWindows(analysis.durationMs, heldOutPositions, validationSeconds)
-          const overlaps = (a, b) => a.startSeconds < b.startSeconds + b.durationSeconds &&
-            b.startSeconds < a.startSeconds + a.durationSeconds
-          const heldOut = finalOutputPlan?.independent ?? heldOutWindows.every((window, index) => window.durationSeconds > sampleDurationSeconds &&
-            ![...searchWindows, ...heldOutWindows.slice(0, index)].some(previous => overlaps(window, previous)))
-          const validationPositions = heldOut ? heldOutPositions : samplePositions
+          if (!finalOutputPlan?.independent) throw new Error('Completed output requires independent verification windows')
+          const validationPositions = finalOutputPlan.positions
+          const heldOutWindows = finalOutputPlan.windows
           const quality = await service.verifyOutputQuality({
             sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch,
             durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
@@ -1302,8 +1299,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           if (!sameOptimStreamSourceStat(input, finalSource)) throw new Error('The input changed during encoding; verification was discarded')
           await link(staged, output)
           encoding = { status: 'verified-output', output, outputBytes: Number(stagedStat.size), bytesSaved: Number(input.size - stagedStat.size),
-            outputQuality: quality, outputQualityPlan: { heldOut, windows: heldOut ? heldOutWindows :
-              measurement.planMeasuredSampleWindows(analysis.durationMs, validationPositions, validationSeconds) }, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
+            outputQuality: quality, outputQualityPlan: { heldOut: true, windows: heldOutWindows }, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
         } catch (error) {
           terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
           throw error

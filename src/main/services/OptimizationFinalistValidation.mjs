@@ -4,6 +4,7 @@ import { sameOptimizationMetricContract } from './OptimizationMetricContract.mjs
 /** Held-out panel and budget are identical in both live entry points. */
 export const FINALIST_VALIDATION_POSITIONS = Object.freeze([0.25, 0.65, 0.75])
 export const FINALIST_VALIDATION_WINDOW_SECONDS = 1
+export const COMPLETED_OUTPUT_VALIDATION_POSITIONS = Object.freeze([0.20, 0.40, 0.80])
 export function finalistValidationReserveMs(searchBudgetMs) {
   return searchBudgetMs >= 30_000 ? Math.min(60_000, Math.floor(searchBudgetMs * 0.2)) : 0
 }
@@ -141,7 +142,13 @@ export function createIndependentFinalistPanel(signal, measureOne) {
     return auditRankedFinalists(candidates, signal, async candidate =>
       evaluateFinalistMeasurement(policy, profile, cap, await measure(candidate)))
   }
-  return { measure, auditChoices, qualify }
+  const auditProfiles = async (policy, cap, economics, tuningCandidates, choices) => {
+    const panel = await auditChoices(choices, tuningCandidates)
+    const heldOutChoices = policy.inBudgetOptimStreamChoices(panel.observations.flatMap(row =>
+      row.status === 'observed' ? [row.measurement] : []), cap, economics)
+    return { panel, heldOutChoices }
+  }
+  return { measure, auditChoices, auditProfiles, qualify }
 }
 
 

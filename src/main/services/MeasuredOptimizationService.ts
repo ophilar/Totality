@@ -22,7 +22,7 @@ import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdenti
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
-import { independentValidationPlan } from './OptimizationFinalistValidation.mjs'
+import { independentValidationPlan, COMPLETED_OUTPUT_VALIDATION_POSITIONS } from './OptimizationFinalistValidation.mjs'
 import { planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows, type SampleWindow, type SampleWindowPlanRequest, type TuningWindowPlanner } from './transcoding/MeasuredSamplePlan'
 export { planMeasuredSampleWindows, type SampleWindow } from './transcoding/MeasuredSamplePlan'
 export { CandidateMeasurementError }
@@ -935,7 +935,7 @@ export class MeasuredOptimizationService {
         matched.cambiMean > approved.measurement.cambiMean) {
       throw new Error('Completed output regresses against approved finalist on matched scenes; refusing output activation')
     }
-    const positions = request.samplePositions ?? [0.20, 0.40, 0.80]
+    const positions = request.samplePositions ?? COMPLETED_OUTPUT_VALIDATION_POSITIONS
     const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions,
       APP_CONFIG.transcoding.sampleDurationSeconds, approved.plan.windows.map((window,i)=>({ ...window, label: 'finalist-'+i })))
     if (!plan.independent) throw new Error('Additional output verification windows overlap approved finalist')

@@ -188,7 +188,7 @@ export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
     this.kind = interpolation === 'linear' ? 'size-bracket-linear' : 'size-bracket-quadratic'
   }
 
-  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext, useFamilyAdaptiveInterpolation = false) {
     signal?.throwIfAborted()
     const cap = context.maximumOutputBytesPerSecond
     const options = context.probeOptions
@@ -225,13 +225,12 @@ export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
           if (Number.isFinite(rate)) observations.push({ index, margin: cap - rate })
         }
         if (!byKey.has(key) && isPendingCoordinate(key, context) &&
-            !options?.unsupportedKeys?.has(key) &&
             Math.min(options?.timeBudget?.remainingMs ?? Infinity, options?.timeBudget?.candidateMs?.(point) ?? Infinity) > 0) pending.push(index)
       }
       if (!pending.length) continue
       const proposal = observations.length ? proposeThresholdProbe({
         size: grid.length, seed: Math.floor(grid.length / 2), pending, observations,
-        interpolation: this.interpolation,
+        interpolation: useFamilyAdaptiveInterpolation && observations.length < 3 ? 'linear' : this.interpolation,
       }) : undefined
       // Closed, contradictory or unavailable brackets return the full pending
       // family to ordinary search. No monotonicity-based exclusions.
@@ -251,8 +250,7 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
   readonly kind = 'hybrid-adaptive-lexicographic' as const
   private readonly adaptive = new CurrentAdaptiveOptimizationSolver()
   private readonly lexicographic = new LexicographicOptimizationSolver()
-  private readonly linear = new SizeBracketOptimizationSolver('linear')
-  private readonly quadratic = new SizeBracketOptimizationSolver('quadratic')
+  private readonly bracket = new SizeBracketOptimizationSolver('quadratic')
 
   async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     signal?.throwIfAborted()
@@ -268,19 +266,14 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
     }
     const nominationContext = () => ({ ...context, probeOptions: { ...options, timeBudget: budget(), onDecision: undefined } })
     const nominations = new Set<string>()
-    const nominate = async (solver: OptimizationSolver) => {
+    const nominate = async (propose: (context: OptimizationSolverContext) => Promise<CandidateEncodingParameters | undefined>) => {
       signal?.throwIfAborted()
       if (budget()?.remainingMs === 0) return
-      const point = await solver.nextProbe(signal, nominationContext())
+      const point = await propose(nominationContext())
       if (point && isPendingCoordinate(candidateEncodingKey(point), context)) nominations.add(candidateEncodingKey(point))
     }
-    await nominate(this.lexicographic)
-    const familyCounts = new Map<string, number>()
-    for (const row of context.measurements) if (isComparableOptimStreamObservation(row)) {
-      const key = candidateFamilyKey(row)
-      familyCounts.set(key, (familyCounts.get(key) ?? 0) + 1)
-    }
-    await nominate([...familyCounts.values()].some(count => count >= 3) ? this.quadratic : this.linear)
+    await nominate(context => this.lexicographic.nextProbe(signal, context))
+    await nominate(context => this.bracket.nextProbe(signal, context, true))
     // Hierarchical economic search evaluates the full domain and incorporates
     // these at most two extra candidates in its existing Bayesian lookahead.
     // In the legacy uncalibrated comparison, use them as a proposal shortlist
