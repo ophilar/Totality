@@ -953,7 +953,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         return ffmpegRunner.run(binary, executionArgs, requestSignal ?? signal, cwd)
       },
     }
-    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg }, runner, experimentalMeasurement)
+    // Forward the existing measurement authority's diagnostics to the local trace.
+    // Do not collect or serialize them when tracing is disabled.
+    const measurementLog = level => (source, message, ...details) =>
+      trace('measurement-diagnostic', { level, source, message, details })
+    const service = new measurement.MeasuredOptimizationService({ getFFmpegPath: () => modules.ffmpeg,
+      ...(trace ? { log: { debug: measurementLog('debug'), info: measurementLog('info'), error: measurementLog('error') } } : {}),
+    }, runner, experimentalMeasurement)
     trace?.('preflight', { stage: 'measurement-fingerprint' })
     const { fingerprint: measurementFingerprint, ffmpegVersion } = await service.getMeasurementToolEvidence(signal)
     const optionsFor = row => {

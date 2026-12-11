@@ -1097,9 +1097,16 @@ export class MeasuredOptimizationService {
       if (request.referenceClips && sourcePreparationKey && !legacyAudit && !request.referenceFilter &&
           !request.referenceInputArgs?.length && metricBasis?.domain === 'sdr') {
         for (const [index, window] of windows.entries()) {
-          const clip = await request.referenceClips.get(sourcePreparationKey + ':' + index,
-            file => this.prepareVerifiedReferenceClip(binary, request.inputPath, file, window, sourceSamples[index], request.signal, request.onProgress))
+          const startedAt = performance.now()
+          let prepared = false
+          const clip = await request.referenceClips.get(sourcePreparationKey + ':' + index, file => {
+            prepared = true
+            return this.prepareVerifiedReferenceClip(binary, request.inputPath, file, window, sourceSamples[index], request.signal, request.onProgress)
+          })
           scoringReferences[index] = clip
+          this.environment.log?.debug('[MeasuredOptimization]', 'Reference clip timing', {
+            sampleIndex: index, window, prepared, verified: Boolean(clip), wallMs: Math.round(performance.now() - startedAt),
+          })
         }
       }
       if (request.sourcePreparation) {
@@ -1149,7 +1156,13 @@ export class MeasuredOptimizationService {
               window: { startSeconds: starts[index], durationSeconds: length }, signal: request.signal,
             })
             this.environment.log?.info('[MeasuredOptimization]', `stage=encoding encoder=${candidate.encoder} preset=${candidate.preset} quality=${candidate.quality} sample=${index} durationMs=${Math.round(encodingDurationMs)}`)
+            const inspectionStartedAt = performance.now()
             const outputSample = await this.inspectWindow(binary, outputPath, { startSeconds: 0, durationSeconds: length }, request.signal)
+            this.environment.log?.debug('[MeasuredOptimization]', 'Sample inspection timing', {
+              encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
+              sampleIndex: index, wallMs: Math.round(performance.now() - inspectionStartedAt),
+              reference: sampleTimingSummary(referenceSamples[index]), output: sampleTimingSummary(outputSample),
+            })
             try {
               const allowSdrBitDepthChange = request.allowSdrBitDepthChange === true && metricBasis?.domain === 'sdr' && candidate.measuredBitDepth !== undefined
               if (candidate.measuredBitDepth !== undefined && !normalizeSamplePixelFormat(outputSample.pixelFormat)?.endsWith(String(candidate.measuredBitDepth))) {
@@ -1215,6 +1228,11 @@ export class MeasuredOptimizationService {
             const scoringReference = scoringReferences[index] ?? request.inputPath
             const scoringWindow = { startSeconds: scoringReferences[index] ? 0 : starts[index], durationSeconds: length }
             const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, scoringReference, logPath, referenceSamples[index].frames, scoringWindow, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, fullWindowScorer(metricBasis!, referenceSamples[index]))
+            this.environment.log?.debug('[MeasuredOptimization]', 'Primary scoring timing', {
+              encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
+              sampleIndex: index, screeningOnly, referenceClip: Boolean(scoringReferences[index]),
+              wallMs: Math.round(performance.now() - scoringStartedAt),
+            })
             const grainSource = grainSources[index]
             let grainDiagnostic: GrainWindowEvidence | undefined
             if (grainSource.status === 'unavailable') {
@@ -1222,10 +1240,15 @@ export class MeasuredOptimizationService {
             } else if (!screeningOnly) {
               const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
               ownedPaths.add(grainLog)
+              const structuralStartedAt = performance.now()
               const structural = await this.measureFrameMetrics(binary, outputPath, scoringReference, grainLog,
                 referenceSamples[index].frames, scoringWindow,
                 request.signal, undefined, 0, GRAIN_REMOVAL_FILTER, [],
                 fullWindowScorer(metricBasis!, referenceSamples[index]), [], GRAIN_REMOVAL_FILTER)
+              this.environment.log?.debug('[MeasuredOptimization]', 'Structural scoring timing', {
+                encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
+                sampleIndex: index, wallMs: Math.round(performance.now() - structuralStartedAt),
+              })
               const synthesis = candidate.measuredEncoderControl && isNativeGrainControl(candidate.measuredEncoderControl)
                 ? await this.inspectNativeAv1Synthesis(binary, outputPath, { startSeconds: 0, durationSeconds: length }, outputSample, request.signal)
                 : undefined
