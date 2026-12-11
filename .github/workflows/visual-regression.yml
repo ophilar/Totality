@@ -92,7 +92,7 @@ jobs:
         run: node candidate/scripts/visual-regression.mjs report "$GITHUB_WORKSPACE/visual-report"
       - name: Sanitize artifact text
         if: always()
-        run: node .github/scripts/sanitize-artifact-text.mjs
+        run: node candidate/vendor/fluxcommon/.github/scripts/sanitize-artifact-text.mjs
       - name: Upload inspectable HTML comparison
         if: always()
         uses: actions/upload-artifact@v4
