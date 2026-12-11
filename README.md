@@ -1,8 +1,6 @@
 # Totality
 
-A desktop application for analyzing and managing your media library quality across multiple media servers and local folders. Includes mobile web access for browsing your library on the go.
-
-Totality connects to your media servers (Plex, Jellyfin, Emby, Kodi, MediaMonkey) and local folders to provide detailed quality analysis of your movies, TV shows, and music. It helps you identify items that could be upgraded to higher quality versions, tracks your collection completeness, and maintains a wishlist of media you want to acquire.
+Totality is a desktop app for checking the quality and completeness of movies, TV shows and music across Plex, Jellyfin, Emby, Kodi, MediaMonkey and local folders. It identifies possible upgrades, tracks missing titles and keeps a wishlist. You can also browse your library from a mobile browser.
 
 ## Screenshots
 
@@ -37,7 +35,7 @@ Configure quality thresholds, API keys, monitoring intervals, and appearance.
 ![Settings](docs/screenshots/settings.png)
 
 ### Themes
-A wide variety of dark and light themes to match your style.
+Choose a light or dark theme.
 
 ![Themes](docs/screenshots/themes.png)
 
