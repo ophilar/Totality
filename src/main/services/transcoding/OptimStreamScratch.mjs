@@ -120,11 +120,11 @@ export async function selectOptimStreamScratchRoot({ mode = 'auto', candidateRoo
   const ordinary = await writableRoot(system, minimumFreeBytes)
   if (knownSSD(ordinary)) return system
   const suitable = []
-  for (const root of [...new Set(candidateRoots)]) {
+  for (const root of new Set(candidateRoots)) {
     const candidate = await writableRoot(root, minimumFreeBytes)
     if (knownSSD(candidate)) return candidate.root
   }
-  for (const root of [...new Set(mounts)]) {
+  for (const root of new Set(mounts)) {
     // Never place disposable files on the Unix root mount itself.
     if (process.platform !== 'win32' && path.resolve(root) === '/') continue
     const candidate = await writableRoot(root, minimumFreeBytes)
