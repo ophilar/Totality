@@ -11,7 +11,7 @@ import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMedia
 export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
 export { OptimStreamTerminationError }
-import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, resolveReferenceBoundOutputMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, assessOptimizationMetricBasis, OptimizationMetricEligibilityError, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
@@ -338,7 +338,8 @@ function fullWindowScorer(basis: OptimizationMetricBasis, reference: SampleTimin
   return { ...scorerForBasis(basis), ...(needsUpscale ? { scaling: 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black' } : {}) }
 }
 
-export function verifySampleFrameAlignment(source: SampleTimingEvidence, output: SampleTimingEvidence, allowBitDepthChange = false): void {
+export function verifySampleFrameAlignment(source: SampleTimingEvidence, output: SampleTimingEvidence, allowBitDepthChange = false,
+  requireExactColorTags = false): void {
   if (output.frames !== source.frames) throw new Error(`Encoded sample frame count differs from its source (${output.frames} != ${source.frames})`)
   for (const evidence of [source, output]) {
     if (!Number.isInteger(evidence.frames) || evidence.frames < 2 ||
@@ -357,8 +358,36 @@ export function verifySampleFrameAlignment(source: SampleTimingEvidence, output:
     const actual = property === 'pixelFormat' ? normalizeSamplePixelFormat(output[property]) : output[property]
     const approved420DepthChange = property === 'pixelFormat' && allowBitDepthChange &&
       [expected, actual].every(format => format === 'yuv420p8' || format === 'yuv420p10')
-    if (!approved420DepthChange && expected !== undefined && expected !== actual) throw new Error(`Encoded sample ${property} differs from its transformed reference (${actual ?? 'unknown'} != ${expected})`)
+    const requireEquality = expected !== undefined || requireExactColorTags && property.startsWith('color')
+    if (!approved420DepthChange && requireEquality && expected !== actual) throw new Error(`Encoded sample ${property} differs from its transformed reference (${actual ?? 'unknown'} != ${expected})`)
   }
+}
+
+/** One decoded-output gate for scored samples and completed-file assessment.
+ * The established reference remains the scoring authority. Standalone source
+ * classification is unchanged; only a verified, unchanged SDR 8-to-10-bit
+ * pair may inherit its inferred domain. */
+export function verifyReferenceBoundScoredOutput(reference: SampleTimingEvidence, output: SampleTimingEvidence,
+  basis: OptimizationMetricBasis, allowSdrBitDepthChange = false): void {
+  const legacyAudit = basis.qualityContract === 'legacy-audit'
+  verifySampleFrameAlignment(reference, output, allowSdrBitDepthChange, !legacyAudit)
+  if (legacyAudit) {
+    assertLegacySdrQualityBasis(output)
+    return
+  }
+  const eligibility = assessOptimizationMetricBasis(output)
+  if (eligibility.status === 'supported') {
+    if (!sameOptimizationMetricContract(basis, eligibility.metricBasis))
+      throw new Error('Encoded sample differs from its reference scoring contract')
+    return
+  }
+  // Alignment above has already established identical decoded color tags,
+  // geometry and permitted pixel-format change. Never infer HDR or a range.
+  if (allowSdrBitDepthChange && eligibility.reason.code === 'unverified-colorimetry' &&
+      basis.domain === 'sdr' && basis.colorEvidence === 'inferred' && basis.rangeEvidence === 'embedded' &&
+      reference.pixelFormat === 'yuv420p' && output.pixelFormat === 'yuv420p10le' &&
+      (reference.colorRange === 'tv' || reference.colorRange === 'pc')) return
+  throw new OptimizationMetricEligibilityError(eligibility.reason)
 }
 
 /** Pool source diagnostics in the same frame domain as measured candidate scores.
@@ -857,9 +886,8 @@ export class MeasuredOptimizationService {
         const output = await this.inspectWindow(binary, request.outputPath, window, request.signal)
         const current = resolveOptimizationMetricBasis(reference)
         const allowSdrBitDepthChange = current.domain === 'sdr' && (!request.referenceFilter || request.referenceFilter === GRAIN_REMOVAL_FILTER)
-        verifySampleFrameAlignment(reference, output, allowSdrBitDepthChange)
-        if (!sameOptimizationMetricContract(current, resolveReferenceBoundOutputMetricBasis(reference, output, allowSdrBitDepthChange)) ||
-            basis && JSON.stringify(basis) !== JSON.stringify(current)) {
+        verifyReferenceBoundScoredOutput(reference, output, current, allowSdrBitDepthChange)
+        if (basis && JSON.stringify(basis) !== JSON.stringify(current)) {
           throw new Error('Final output windows do not share one reference metric basis')
         }
         basis = current
@@ -935,13 +963,6 @@ export class MeasuredOptimizationService {
         throw new Error('Optimization windows must share one reference scoring basis')
       }
       metricBasis = observed
-    }
-    const validateOutputBasis = (output: SampleTimingEvidence) => {
-      if (legacyAudit) { assertLegacySdrQualityBasis(output); return }
-      if (!metricBasis || !sameOptimizationMetricContract(metricBasis, resolveOptimizationMetricBasis(output))) {
-        throw new Error('Encoded sample differs from its reference scoring contract')
-      }
-      // Candidate metadata never replaces the reference scoring basis.
     }
     if (!request.candidates.length) throw new Error('At least one measured encoder candidate is required')
     if (request.maximumSampleOutputBytesPerSecond !== undefined &&
@@ -1112,17 +1133,10 @@ export class MeasuredOptimizationService {
             const outputSample = await this.inspectWindow(binary, outputPath, { startSeconds: 0, durationSeconds: length }, request.signal)
             try {
               const allowSdrBitDepthChange = request.allowSdrBitDepthChange === true && metricBasis?.domain === 'sdr' && candidate.measuredBitDepth !== undefined
-              // A cross-depth SDR candidate is still evaluated against the
-              // source's established color domain. Do not reclassify its
-              // encoded sample as an independent source, but reject explicit
-              // HDR signaling if the encoder produced it.
-              if (allowSdrBitDepthChange) {
-                if (outputSample.unsupportedHdrMetadata) throw new Error('Cross-depth SDR candidate produced HDR signaling')
-              } else validateOutputBasis(outputSample)
               if (candidate.measuredBitDepth !== undefined && !normalizeSamplePixelFormat(outputSample.pixelFormat)?.endsWith(String(candidate.measuredBitDepth))) {
                 throw new Error('Encoded sample did not prove the requested native bit depth')
               }
-              verifySampleFrameAlignment(referenceSamples[index], outputSample, allowSdrBitDepthChange)
+              verifyReferenceBoundScoredOutput(referenceSamples[index], outputSample, metricBasis!, allowSdrBitDepthChange)
             } catch (error) {
               this.environment.log?.error('[MeasuredOptimization]', 'Encoded candidate sample alignment failed', {
                 encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality,

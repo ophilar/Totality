@@ -83,23 +83,3 @@ export function resolveOptimizationMetricBasis(frame: MetricFrameEvidence): Opti
   if (result.status === 'unsupported') throw new OptimizationMetricEligibilityError(result.reason)
   return result.metricBasis
 }
-
-/** An encoded output is not an independent source. For a verified SDR
- * 8-to-10-bit conversion, retain the reference's inferred scoring domain only
- * when every decoded color tag (including absent tags) and the known range
- * are unchanged. Standalone untagged 10-bit sources remain unsupported. */
-export function resolveReferenceBoundOutputMetricBasis(reference: MetricFrameEvidence, output: MetricFrameEvidence,
-  allowSdrBitDepthChange: boolean): OptimizationMetricBasis {
-  const eligibility = assessOptimizationMetricBasis(output)
-  if (eligibility.status === 'supported') return eligibility.metricBasis
-  if (allowSdrBitDepthChange && eligibility.reason.code === 'unverified-colorimetry' &&
-      reference.pixelFormat === 'yuv420p' && output.pixelFormat === 'yuv420p10le' &&
-      reference.width === output.width && reference.height === output.height &&
-      (reference.colorRange === 'tv' || reference.colorRange === 'pc') &&
-      (['colorRange', 'colorSpace', 'colorPrimaries', 'colorTransfer'] as const)
-        .every(tag => reference[tag] === output[tag])) {
-    const basis = resolveOptimizationMetricBasis(reference)
-    if (basis.domain === 'sdr' && basis.colorEvidence === 'inferred' && basis.rangeEvidence === 'embedded') return basis
-  }
-  throw new OptimizationMetricEligibilityError(eligibility.reason)
-}
