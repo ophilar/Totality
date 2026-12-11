@@ -100,7 +100,11 @@ export class FfmpegMeasuredSampleEncoder implements MeasuredSampleEncoder {
       diagnostics = await this.runner.run(request.binary, args, request.signal)
     } catch (error) {
       const stderr = typeof error === 'object' && error && 'stderr' in error ? String(error.stderr) : getErrorMessage(error)
-      if (!hasMediaInfrastructureFailure(stderr) && /(Error (initializing|while opening) (the )?(output stream|encoder|output encoder)|Error setting option|Unrecognized option|Undefined constant or missing)/i.test(stderr)) {
+      const qsvInitializationFailure = request.candidate.encoder.startsWith('qsv') &&
+        error instanceof MediaProcessExitError && error.code !== null &&
+        /\[QSV @ [^\]\r\n]+\]\s*Error creating a MFX session:\s*-9\b/i.test(stderr)
+      if (!hasMediaInfrastructureFailure(stderr) && (qsvInitializationFailure ||
+          /(Error (initializing|while opening) (the )?(output stream|encoder|output encoder)|Error setting option|Unrecognized option|Undefined constant or missing)/i.test(stderr))) {
         throw new CandidateMeasurementError(error)
       }
       throw error

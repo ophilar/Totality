@@ -42,7 +42,7 @@ describe('synthetic encoder capability command parity', () => {
   it('preserves the adapter initialization and hardware upload order', () => {
     const initialization = encoderDeviceInitializationArgs('Intel', { kind: 'directx', index: 2 }, 'win32')!
     expect(buildEncoderCapabilityProbeArgs(ENCODER_PROBES.qsv_h265, initialization, ['-vf', 'format=nv12,hwupload'])).toEqual([
-      '-v', 'error', '-init_hw_device', 'qsv=selected:hw,child_device=2,child_device_type=d3d11va', '-filter_hw_device', 'selected',
+      '-v', 'error', '-init_hw_device', 'd3d11va=intel:2', '-init_hw_device', 'qsv=selected@intel', '-filter_hw_device', 'selected',
       ...input, '-frames:v', '1', '-c:v', 'hevc_qsv', '-vf', 'format=nv12,hwupload', '-f', 'null', '-',
     ])
     expect(buildEncoderCapabilityProbeArgs(ENCODER_PROBES.nvenc_av1, [], ['-gpu', '1', '-vf', 'format=nv12'])).toEqual([

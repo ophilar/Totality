@@ -97,7 +97,7 @@ describe('encoder initialization authority', () => {
   it('preserves device-pinned Windows and Linux initialization arguments', () => {
     const directx = { kind: 'directx', index: 2 } as const
     expect(encoderDeviceInitializationArgs('NVIDIA', directx, 'win32')).toEqual(['-init_hw_device', 'd3d11va=selected:2', '-filter_hw_device', 'selected'])
-    expect(encoderDeviceInitializationArgs('Intel', directx, 'win32')).toEqual(['-init_hw_device', 'qsv=selected:hw,child_device=2,child_device_type=d3d11va', '-filter_hw_device', 'selected'])
+    expect(encoderDeviceInitializationArgs('Intel', directx, 'win32')).toEqual(['-init_hw_device', 'd3d11va=intel:2', '-init_hw_device', 'qsv=selected@intel', '-filter_hw_device', 'selected'])
     expect(encoderDeviceInitializationArgs('Intel', directx, 'win32', true)).toEqual(['-init_hw_device', 'd3d11va=selected:2', '-filter_hw_device', 'selected'])
     expect(encoderDeviceInitializationArgs('Intel', { kind: 'drm', path: '/dev/dri/renderD129' }, 'linux')).toEqual(['-init_hw_device', 'qsv=selected:hw,child_device=/dev/dri/renderD129', '-filter_hw_device', 'selected'])
     expect(encoderDeviceInitializationArgs('NVIDIA', { kind: 'nvenc', index: 1 }, 'linux')).toEqual([])
