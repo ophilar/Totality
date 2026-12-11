@@ -511,8 +511,8 @@ export function nextCandidateSearch(
   maximumOutputBytesPerSecond = calibrationPrior?.maximumOutputBytesPerSecond,
   candidateKeys?: ReadonlySet<string>,
 ): CandidateEncodingParameters[] {
-  const domainsByFamily = Map.groupBy(domainCatalogue, candidateFamilyKey)
-  const observationsByFamily = Map.groupBy(measuredCandidates, candidateFamilyKey)
+  const domainsByFamily = groupMeasurementsBy(domainCatalogue, candidateFamilyKey)
+  const observationsByFamily = groupMeasurementsBy(measuredCandidates, candidateFamilyKey)
   // Preserve the historical last representative and first family insertion order.
   const presets = [...domainsByFamily.values()].map(points => points[points.length - 1])
   const evaluations = new Map<MeasuredCandidate, ReturnType<typeof evaluateMeasuredCandidates>[number]>()
@@ -527,7 +527,7 @@ export function nextCandidateSearch(
     if (attempted?.has(candidateEncodingKey(candidate))) measuredFamilyKeys.add(candidateFamilyKey(candidate))
   }
   // Seed each verified hardware family before refining one. Preserve order within each tier.
-  const orderedPresets = [...Map.groupBy(presets, candidateDeviceKey).values()].flat()
+  const orderedPresets = [...groupMeasurementsBy(presets, candidateDeviceKey).values()].flat()
   const needsHardwareSeed = (candidate: CandidateEncodingParameters) =>
     candidate.gpuId !== undefined && !measuredFamilyKeys.has(candidateFamilyKey(candidate))
   const hasStalledResponse = (family: CandidateEncodingParameters) => hasRepeatedMeasuredResponse(observationsByFamily.get(candidateFamilyKey(family)) ?? [])
