@@ -21,7 +21,7 @@ import { TranscodeCommandFactory } from './transcoding/TranscodeCommandFactory'
 import { assertGrainPolicySource, grainPolicy, grainReferenceFilter, supportsGrainPolicyEncoder } from './transcoding/GrainPolicy'
 import type { TranscodeOptions } from './transcoding/types'
 import { validateHdrTranscode } from './transcoding/HdrTranscodingPolicy'
-import { verifyPlannedStreams, verifyPlannedVideo } from './transcoding/VerifyPlannedStreams'
+import { verifyCompletedOutputStreams, verifyPlannedVideo } from './transcoding/VerifyPlannedStreams'
 import { ENCODER_PROBES, getHardwareEncoder, type TranscodingCapabilities } from './TranscodingCapabilities'
 import type { FileAnalysisResult } from './MediaFileAnalyzer'
 import type { StreamSelectionPolicy } from './transcoding/StreamSelectionPlan'
@@ -2281,26 +2281,11 @@ export class TranscodingService {
         throw new Error(`Transcoded output verification failed: ${outputAnalysis.error || 'video stream not detected'}`)
       }
       outputAnalysis.sourceFingerprint = { size: stats.size, mtimeMs: stats.mtimeMs, sha256: await sha256File(tempPath) }
-      verifyPlannedStreams(sourceAnalysis, outputAnalysis, options, params)
-      if (!options.targetConversion && params.sourceHdrFormat?.toLowerCase() === 'hdr10' && outputAnalysis.video.hdrFormat?.toLowerCase() !== 'hdr10') {
-        throw new Error('Transcoded output verification failed: HDR10 metadata was not preserved')
-      }
-
-      const binary = getMediaFileAnalyzer().getFFmpegPath()!
-      await new ChildProcessMeasurementRunner().run(binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', tempPath, '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], controller.signal)
-      const sourceVideo = timingAnalysis.video!, outputVideo = outputAnalysis.video
-      if (sourceVideo.durationMs === undefined || outputVideo.durationMs === undefined || sourceVideo.timestampPrecisionMs === undefined || outputVideo.timestampPrecisionMs === undefined) throw new Error('Complete video stream timestamps are required before activation')
-      const precisionMs = Math.max(sourceVideo.timestampPrecisionMs, outputVideo.timestampPrecisionMs)
-      if (Math.abs(sourceVideo.durationMs - outputVideo.durationMs) > precisionMs) throw new Error('Output video duration does not match the source within stream timestamp precision')
-      const streamPlan = buildStreamSelectionPlan(sourceAnalysis, options)
-      for (const [index, sourceIndex] of streamPlan.audioStreamIndexes.entries()) {
-        const source = timingAnalysis.audioTracks.find(track => track.index === sourceIndex), output = outputAnalysis.audioTracks[index]
-        if (!source || source.durationMs === undefined || output.durationMs === undefined || source.timestampPrecisionMs === undefined || output.timestampPrecisionMs === undefined) throw new Error(`Audio stream ${sourceIndex} has no complete duration evidence`)
-        const converted = (options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps) !== undefined
-        if (converted && (!output.sampleRate || output.sampleRate <= 0)) throw new Error(`Converted audio stream ${sourceIndex} has no sample-rate evidence`)
-        const toleranceMs = converted ? 2 * (output.codec === 'aac' ? 1024 : 1536) * 1000 / output.sampleRate! : Math.max(source.timestampPrecisionMs, output.timestampPrecisionMs)
-        if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new Error(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
-      }
+      const { sourceVideoDurationMs } = await verifyCompletedOutputStreams({
+        sourceAnalysis, timingAnalysis, outputAnalysis, options, params,
+        runner: new ChildProcessMeasurementRunner(), binary: getMediaFileAnalyzer().getFFmpegPath()!,
+        outputPath: tempPath, signal: controller.signal,
+      })
       const playbackVerification = queuePayload?.targetProfile ? evaluatePlaybackTarget(queuePayload.targetProfile, outputAnalysis) : undefined
       if (playbackVerification && !isCompatibleWithPlaybackPolicy(options.playbackPolicy ?? 'direct-play', playbackVerification)) throw new Error('Verified output is incompatible with the approved playback policy')
       controller.signal.throwIfAborted()
@@ -2329,7 +2314,7 @@ export class TranscodingService {
           sourcePath: inputPath,
           outputPath: tempPath,
           outputDirectory: verificationDirectory,
-          durationMs: sourceVideo.durationMs,
+          durationMs: sourceVideoDurationMs,
           qualityProfile: options.qualityProfile,
           approvedFinalist: params.measuredCandidate.finalistValidation,
           referenceFilter: grainReferenceFilter(options),

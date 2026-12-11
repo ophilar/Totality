@@ -1,10 +1,11 @@
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { TranscodingParams } from '../TranscodingService'
+import type { MeasurementProcessRunner } from '../MeasuredOptimizationService'
 import type { TranscodeOptions } from './types'
 import { normalizeLanguage } from '../../constants/languages'
 import { normalizeVideoCodec } from '../MediaNormalizer'
 import { isSameVideoCodec } from './OptimizationCodecPolicy'
-import { buildStreamSelectionPlan } from './StreamSelectionPlan'
+import { buildStreamSelectionPlan, type StreamSelectionPlan } from './StreamSelectionPlan'
 import { validateTargetTranscodeBitrate } from './TargetTranscodePlan'
 
 export function verifyPlannedVideo(outputAnalysis: FileAnalysisResult, options: TranscodeOptions): void {
@@ -15,7 +16,7 @@ export function verifyPlannedVideo(outputAnalysis: FileAnalysisResult, options: 
     if (!conversion && options.optimizationMode === 'transcode' && options.targetCodec && normalizeVideoCodec(outputAnalysis.video.codec) !== normalizeVideoCodec(options.targetCodec)) throw new Error('Verified output codec does not match the approved video codec')
   }
 
-export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputAnalysis: FileAnalysisResult, options: TranscodeOptions, params: Pick<TranscodingParams, 'encoder' | 'expectedAudioCount' | 'expectedSubtitleCount' | 'audioTracks' | 'subtitleTracks'>): void {
+export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputAnalysis: FileAnalysisResult, options: TranscodeOptions, params: Pick<TranscodingParams, 'encoder' | 'expectedAudioCount' | 'expectedSubtitleCount' | 'audioTracks' | 'subtitleTracks'>): StreamSelectionPlan {
     if (!outputAnalysis.success || !outputAnalysis.video) throw new Error(outputAnalysis.error || 'Verified output has no video stream')
     const expectedAudioCount = params.expectedAudioCount !== undefined ? params.expectedAudioCount : params.audioTracks?.length
     const expectedSubtitleCount = params.expectedSubtitleCount !== undefined ? params.expectedSubtitleCount : params.subtitleTracks?.length
@@ -45,4 +46,41 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
         throw new Error(`Retained subtitle stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: source, actual: output })}`)
       }
     }
+    return streamPlan
   }
+
+/** The complete-stream qualification gate shared by CLI and desktop. Extra
+ * reviewed playback checks, exact copy receipts and publication stay with the caller. */
+export async function verifyCompletedOutputStreams(request: {
+  sourceAnalysis: FileAnalysisResult
+  timingAnalysis: FileAnalysisResult
+  outputAnalysis: FileAnalysisResult
+  options: TranscodeOptions
+  params: Pick<TranscodingParams, 'encoder' | 'expectedAudioCount' | 'expectedSubtitleCount' | 'audioTracks' | 'subtitleTracks' | 'sourceHdrFormat'>
+  runner: MeasurementProcessRunner
+  binary: string
+  outputPath: string
+  signal?: AbortSignal
+}): Promise<{ sourceVideoDurationMs: number }> {
+  const { sourceAnalysis, timingAnalysis, outputAnalysis, options, params } = request
+  const streamPlan = verifyPlannedStreams(sourceAnalysis, outputAnalysis, options, params)
+  if (!options.targetConversion && (params.sourceHdrFormat ?? sourceAnalysis.video?.hdrFormat)?.toLowerCase() === 'hdr10' &&
+      outputAnalysis.video?.hdrFormat?.toLowerCase() !== 'hdr10') {
+    throw new Error('Transcoded output verification failed: HDR10 metadata was not preserved')
+  }
+  await request.runner.run(request.binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
+    '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)
+  const sourceVideo = timingAnalysis.video, outputVideo = outputAnalysis.video!
+  if (!sourceVideo || sourceVideo.durationMs === undefined || outputVideo.durationMs === undefined || sourceVideo.timestampPrecisionMs === undefined || outputVideo.timestampPrecisionMs === undefined) throw new Error('Complete video stream timestamps are required before activation')
+  const precisionMs = Math.max(sourceVideo.timestampPrecisionMs, outputVideo.timestampPrecisionMs)
+  if (Math.abs(sourceVideo.durationMs - outputVideo.durationMs) > precisionMs) throw new Error('Output video duration does not match the source within stream timestamp precision')
+  for (const [index, sourceIndex] of streamPlan.audioStreamIndexes.entries()) {
+    const source = timingAnalysis.audioTracks.find(track => track.index === sourceIndex), output = outputAnalysis.audioTracks[index]
+    if (!source || source.durationMs === undefined || output.durationMs === undefined || source.timestampPrecisionMs === undefined || output.timestampPrecisionMs === undefined) throw new Error(`Audio stream ${sourceIndex} has no complete duration evidence`)
+    const converted = (options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)?.bitrateKbps) !== undefined
+    if (converted && (!output.sampleRate || output.sampleRate <= 0)) throw new Error(`Converted audio stream ${sourceIndex} has no sample-rate evidence`)
+    const toleranceMs = converted ? 2 * (output.codec === 'aac' ? 1024 : 1536) * 1000 / output.sampleRate! : Math.max(source.timestampPrecisionMs, output.timestampPrecisionMs)
+    if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new Error(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
+  }
+  return { sourceVideoDurationMs: sourceVideo.durationMs }
+}

@@ -1272,8 +1272,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           if (stagedStat.size <= 0n || stagedStat.size > input.size) throw new Error('Encoded result is empty or exceeds the original size')
           const stagedMetadata = await probe(staged)
           const outputAnalysis = modules.parser.parseFFprobeOutput(staged, stagedMetadata)
-          modules.verify.verifyPlannedStreams(analysis, outputAnalysis, options, {
-            encoder: selected.encoder, expectedAudioCount: analysis.audioTracks.length, expectedSubtitleCount: analysis.subtitleTracks.length,
+          const completeAnalysis = async (file, metadataAnalysis) => modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
+            await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe, file, { signal, inputArgs: localInput }))
+          const timingAnalysis = await completeAnalysis(sourcePath, analysis)
+          const completeOutputAnalysis = await completeAnalysis(staged, outputAnalysis)
+          await modules.verify.verifyCompletedOutputStreams({
+            sourceAnalysis: analysis, timingAnalysis, outputAnalysis: completeOutputAnalysis, options,
+            params: { encoder: selected.encoder, expectedAudioCount: analysis.audioTracks.length,
+              expectedSubtitleCount: analysis.subtitleTracks.length, sourceHdrFormat: analysis.video?.hdrFormat },
+            runner, binary: modules.ffmpeg, outputPath: staged, signal,
           })
           if (retainedStreams.length) {
             const dispositionSignature = streams => streams
@@ -1286,7 +1293,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               '-c', 'copy', '-f', 'streamhash', '-hash', 'sha256', '-'])
             if ((await copyHash(sourcePath)).trim() !== (await copyHash(staged)).trim()) throw new Error('Retained audio or subtitle packet payloads changed')
           }
-          await runner.run(modules.ffmpeg, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', staged, '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'])
           if (!finalOutputPlan?.independent) throw new Error('Completed output requires independent verification windows')
           const validationPositions = finalOutputPlan.positions
           const heldOutWindows = finalOutputPlan.windows

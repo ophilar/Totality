@@ -18,3 +18,26 @@ export async function scanFFprobePacketMetrics(executable: string, filePath: str
   if (stderr.trim()) throw new Error(stderr.trim())
   return accumulator.finishWithBitrate()
 }
+
+import type { AnalyzedVideoStream, AnalyzedAudioStream, FileAnalysisResult } from '../MediaFileAnalyzer'
+
+/** Shared packet presentation-span projection for complete media analysis. */
+export function applyPacketMetricsToAnalysis(fileAnalysis: FileAnalysisResult,
+  packetMetrics: Awaited<ReturnType<typeof scanFFprobePacketMetrics>>): FileAnalysisResult {
+  // Packet presentation spans are measured in the stream's own time base.
+  // Never substitute container duration for missing stream timestamps.
+  const withDuration = <T extends AnalyzedVideoStream | AnalyzedAudioStream>(stream: T): T => {
+    const ticks = packetMetrics.streamDurationTicks?.[stream.index]
+    const precision = stream.timestampPrecisionMs
+    return ticks !== undefined && precision !== undefined
+      ? { ...stream, durationMs: ticks * precision }
+      : stream
+  }
+  return {
+    ...fileAnalysis,
+    ...(fileAnalysis.video ? { video: withDuration(fileAnalysis.video) } : {}),
+    audioTracks: fileAnalysis.audioTracks.map(withDuration),
+    streamBytes: packetMetrics.streamBytes,
+    deepAnalysis: packetMetrics.bitrate ? { ...packetMetrics.bitrate } : undefined,
+  }
+}
