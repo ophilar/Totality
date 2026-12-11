@@ -28,6 +28,7 @@ export function auditRankedFinalists(
 ): Promise<FinalistOutcome>
 export const FINALIST_VALIDATION_POSITIONS: readonly number[]
 export const FINALIST_VALIDATION_WINDOW_SECONDS: number
+export const COMPLETED_OUTPUT_VALIDATION_POSITIONS: readonly number[]
 export function finalistValidationReserveMs(searchBudgetMs: number): number
 export function createOptimizationTimeBudget(totalMs: number | undefined, options?: { reserveFinalist?: boolean; parentSignal?: AbortSignal; enforceTuning?: boolean }): {
   reserveMs: number; tuningDeadline: number; totalDeadline: number; tuningTimeout: AbortSignal | undefined;
@@ -61,6 +62,9 @@ export function createIndependentFinalistPanel(
     cap: number, economics: FinalistEconomics, diagnostics: ProfilePanel | undefined,
     ranked: () => readonly MeasuredCandidate[] | undefined): Promise<FinalistOutcome | undefined>
   auditChoices(choices: readonly DiagnosticProfileChoice[], tuningCandidates: readonly MeasuredCandidate[]): Promise<ProfilePanel>
+  auditProfiles(policy: Pick<typeof import('./MeasuredOptimizationPolicy'), 'inBudgetOptimStreamChoices'>,
+    cap: number | undefined, economics: FinalistEconomics, tuningCandidates: readonly MeasuredCandidate[],
+    choices: readonly DiagnosticProfileChoice[]): Promise<{ panel: ProfilePanel; heldOutChoices: DiagnosticProfileChoice[] }>
 }
 
 export function selectIndependentPanelFinalist(

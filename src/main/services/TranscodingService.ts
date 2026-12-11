@@ -2952,11 +2952,12 @@ export class TranscodingService {
         diagnosticChoices: inBudgetOptimStreamChoices(measuredCandidates, maximumOutputBytesPerSecond, economics),
       })
       const candidatesForSelection = measuredCandidates
-      const panel = auditPlan?.independent ? await finalistPanel.auditChoices(
-          inBudgetOptimStreamChoices(candidatesForSelection, maximumOutputBytesPerSecond, economics), candidatesForSelection) : undefined
-      if (panel) {
-        const heldOutChoices = inBudgetOptimStreamChoices(panel.observations.flatMap(row =>
-          row.status === 'observed' ? [row.measurement] : []), maximumOutputBytesPerSecond, economics)
+      const diagnostics = auditPlan?.independent ? await finalistPanel.auditProfiles({ inBudgetOptimStreamChoices },
+          maximumOutputBytesPerSecond, economics, candidatesForSelection,
+          inBudgetOptimStreamChoices(candidatesForSelection, maximumOutputBytesPerSecond, economics)) : undefined
+      const panel = diagnostics?.panel
+      if (diagnostics) {
+        const { heldOutChoices } = diagnostics
         getLoggingService().info('[TVOptimization]', 'Independent profile diagnostics', {
           event: 'candidate-search.profile-validation', plan: auditPlan, ...panel, heldOutChoices,
         })
