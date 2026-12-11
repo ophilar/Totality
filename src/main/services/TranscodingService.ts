@@ -2311,7 +2311,7 @@ export class TranscodingService {
         if (!options.qualityProfile) throw new Error('Measured optimization has no quality profile')
         if (queuePayload && !queuePayload?.preflightId) throw new Error('Approved measured optimization has no saved review identity')
         if (stats.size > sourceStat.size) throw new Error(`Verified output exceeds the original size (${stats.size} > ${sourceStat.size} bytes)`)
-        const verificationDirectory = await createOptimStreamScratch()
+        const verificationDirectory = await createOptimStreamScratch({ candidateRoots: [app.getPath('userData'), tempBaseDir] })
         let verificationTerminationUnconfirmed = false
         try {
         getLoggingService().info('[TVOptimization]', 'Actual output quality verification started', {
@@ -2536,8 +2536,10 @@ export class TranscodingService {
     const measuredCandidates = [...previouslyMeasured]
     let measuredSamples = [...previouslyMeasuredSamples]
     let probeAdmission: ReturnType<typeof createOptimStreamControlVerification> | undefined
-    const outputDirectory = sampleDirectory ?? await createOptimStreamScratch()
-    const referenceClips = searchContext?.calibration ? undefined : createMeasurementReferenceCache(outputDirectory)
+    const scratchOptions = { candidateRoots: [app.getPath('userData')], mode: searchContext?.calibration ? 'system' as const : 'auto' as const }
+    const outputDirectory = sampleDirectory ?? await createOptimStreamScratch(scratchOptions)
+    const referenceDirectory = !searchContext?.calibration && sampleDirectory ? await createOptimStreamScratch(scratchOptions) : outputDirectory
+    const referenceClips = searchContext?.calibration ? undefined : createMeasurementReferenceCache(referenceDirectory)
     let referenceTerminationUnconfirmed = false
     const observeCandidatePackets = searchContext?.calibration ? undefined : createCandidatePacketCollisionObserver(
       samplePath => getMediaFileAnalyzer().getGeneratedSampleVideoPacketIdentity(samplePath, outputDirectory, signal),
@@ -3042,7 +3044,10 @@ export class TranscodingService {
       if (!referenceTerminationUnconfirmed && !onMeasuredCandidates) await fs.rm(outputDirectory, { recursive: true, force: true })
       throw error
     } finally {
-      if (!referenceTerminationUnconfirmed) await referenceClips?.dispose()
+      if (!referenceTerminationUnconfirmed) {
+        await referenceClips?.dispose()
+        if (referenceDirectory !== outputDirectory) await cleanOptimStreamScratch(referenceDirectory)
+      }
     }
   }
 
