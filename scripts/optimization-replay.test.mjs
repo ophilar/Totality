@@ -1210,3 +1210,16 @@ test('standalone export timeout options require output and positive bounded inte
     assert.match(invalid.stderr, /requires an integer between 1 and 86400/)
   }
 })
+
+test('solver comparison requires a bounded isolated measurement-only operation', () => {
+  const source = path.resolve('fixture.mkv')
+  for (const args of [
+    ['--compare-solvers'],
+    ['--compare-solvers', '--timeout-seconds', '10', '--solver', 'lexicographic'],
+    ['--compare-solvers', '--timeout-seconds', '10', '--encode-to', path.resolve('output.mkv')],
+  ]) {
+    const result = runStandalone(['--measure-file', source, ...args])
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /--compare-solvers requires bounded measurement-only search/)
+  }
+})

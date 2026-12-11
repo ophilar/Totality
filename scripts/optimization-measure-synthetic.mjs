@@ -728,6 +728,43 @@ export async function runLocalExportStage(stage, signal, trace, work) {
   }
 }
 
+/** One comparison operation, not a persistent mutable-file digest cache.
+ * Every arm has an independent search budget and isolated observations. */
+export async function compareLocalSolvers(policy, measurement, modules, sourcePath, solverKinds) {
+  const started = performance.now()
+  if (!path.isAbsolute(sourcePath) || !supportedFileExtensions.has(path.extname(sourcePath).toLowerCase()))
+    throw new Error('Solver comparison requires an absolute local video path')
+  const input = await lstat(sourcePath, { bigint: true })
+  if (!input.isFile()) throw new Error('Solver comparison requires a regular source file')
+  const hashStarted = performance.now()
+  const identity = await hashOptimStreamSourceIdentity(sourcePath, input)
+  const initialHashWallMs = performance.now() - hashStarted
+  if (modules.options.expectedSourceSha256 && modules.options.expectedSourceSha256 !== identity.sha256)
+    throw new Error('Source SHA-256 mismatch')
+  const session = { sourcePath, input, identity }
+  const arms = [...solverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
+    { solverKind: 'current-adaptive', sampling: 'equal-gap' }]
+  const results = []
+  for (const arm of arms) {
+    const trace = modules.options.trace && (event => modules.options.trace({ ...event, arm }))
+    const report = await measureLocalVideo(policy, measurement, {
+      ...modules, comparisonSession: session,
+      options: { ...modules.options, solverKind: arm.solverKind, experiment: arm, trace },
+      measurementExperiment: arm.sampling === 'equal-gap' ? { tuningWindowPlanner: modules.equalGapPlanner } : {},
+    }, sourcePath)
+    results.push({ ...arm, report })
+  }
+  const finalHashStarted = performance.now()
+  const finalIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
+  const finalHashWallMs = performance.now() - finalHashStarted
+  if (identity.sha256 !== finalIdentity.sha256 || identity.bytes !== finalIdentity.bytes)
+    throw new Error('Source content changed during solver comparison; discard all arm results')
+  return { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 2,
+    initialHashWallMs, finalHashWallMs, totalWallMs: performance.now() - started,
+    executionMode: 'serial-independent-searches', partial: results.some(row => row.report.partial),
+    results }
+}
+
 export async function measureLocalVideo(policy, measurement, modules, sourcePath) {
   if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath) || /^[/\\]{2}/.test(sourcePath)) {
     throw new Error('--measure-file requires an absolute local file path')
@@ -757,7 +794,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (existing) throw new Error('Output already exists; refusing to overwrite')
   }
   trace?.('preflight', { stage: 'source-identity' })
-  const sourceIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
+  const identityStartedAt = performance.now()
+  const session = modules.comparisonSession
+  if (session && (session.sourcePath !== sourcePath || !sameOptimStreamSourceStat(session.input, input)))
+    throw new Error('Source changed between solver arms')
+  const sourceIdentity = session?.identity ?? await hashOptimStreamSourceIdentity(sourcePath, input)
+  trace?.('preflight', { stage: 'source-identity-complete', reused: Boolean(session),
+    wallMs: Math.round(performance.now() - identityStartedAt), bytes: sourceIdentity.bytes })
   if (modules.options.expectedSourceSha256 !== undefined && sourceIdentity.sha256 !== modules.options.expectedSourceSha256) {
     throw new Error(`Source SHA-256 mismatch: expected ${modules.options.expectedSourceSha256}, measured ${sourceIdentity.sha256}`)
   }
@@ -767,7 +810,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   const ffmpegRunner = new measurement.ChildProcessMeasurementRunner()
   const probe = file => readProbeMetadata(measurement, modules.ffprobe,
     ['-v', 'error', ...localInput, '-show_format', '-show_streams', '-of', 'json', file], signal)
-  const metadata = await probe(sourcePath)
+  const metadataStartedAt = performance.now()
+  const metadata = session?.metadata ?? await probe(sourcePath)
+  if (session) session.metadata = metadata
+  trace?.('preflight', { stage: 'source-metadata-complete', wallMs: Math.round(performance.now() - metadataStartedAt) })
   const videos = metadata.streams.filter(stream => stream.codec_type === 'video')
   const [video] = videos
   if (videos.length !== 1 || video.disposition?.attached_pic || !['yuv420p', 'yuv420p10le'].includes(video.pix_fmt)) {
@@ -1349,7 +1395,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         }
       }
     }
-    if ((contentSha256 || experimentalMeasurement) && !await sourceUnchanged()) throw new Error('The input changed during benchmark measurement')
+    if ((contentSha256 || experimentalMeasurement || session) && !await sourceUnchanged()) throw new Error('The input changed during benchmark measurement')
     trace?.('file-result', { decision, qualityAcceptanceEvaluated: !absoluteQualityUnestablished,
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {

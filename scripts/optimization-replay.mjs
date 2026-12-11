@@ -6,7 +6,7 @@ import { createServer } from 'vite'
 import { z } from 'zod'
 import { isDeepStrictEqual } from 'node:util'
 import { candidateEncodingKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
+import { optimStreamReportBinding, calibrateLocalVmaf, compareOptimStreamReplay, replayEconomicStopping, replaySeededSearch, compareSeededSearchPolicies, compareSameFamilyCatalogue, measureLocalFolder, measureLocalVideo, compareLocalSolvers, measureSyntheticCatalogue } from './optimization-measure-synthetic.mjs'
 import { benchmarkPrefixScoring } from './optimization-screening-benchmark.mjs'
 import { compareExternalOutputs } from './optimstream-external-comparison.mjs'
 import { buildAliases } from '../buildAliases.mts'
@@ -118,6 +118,7 @@ async function withPolicy(run, measure = false, localFile = null, replayEngine =
         config: (await vite.ssrLoadModule('/src/main/config/index.ts')).APP_CONFIG,
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
         measurementExperiment,
+        equalGapPlanner: localFile.compareSolvers ? new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() : undefined,
         toolSource: useBundled ? 'bundled' : 'path', capabilityDiagnostics,
         observationStore: evidence.createCanonicalOptimStreamObservationStore(profileDirectory),
         optimStreamWarmSource: evidence.optimStreamWarmSource,
@@ -406,7 +407,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--solver KIND | --compare-solvers] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--refresh-capabilities] [--benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--software] [--codec hevc|av1] [--timeout-seconds N] [--trace-search] [--solver KIND] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -447,6 +448,7 @@ async function main() {
       else if (args[0] === '--measure-file' && args[index] === '--experiment' && !options.experiment && args[index + 1]) {
         options.experiment = z.strictObject({ sampling: z.enum(['native', 'equal-gap']), solverKind: z.string().min(1).optional(), workspace: z.enum(['auto', 'system']).optional() }).parse(await readEvidence(args[++index]))
       }
+      else if (args[0] === '--measure-file' && args[index] === '--compare-solvers' && !options.compareSolvers) options.compareSolvers = true
       else if (args[index] === '--solver' && !options.solverKind && args[index + 1] && !args[index + 1].startsWith('--')) options.solverKind = args[++index]
       else if (args[0] === '--measure-folder' && args[index] === '--parallel-devices' && !options.parallelDevices) options.parallelDevices = true
       else if (args[0] === '--measure-folder' && args[index] === '--file-limit' && options.fileLimit === undefined) {
@@ -501,6 +503,10 @@ async function main() {
       else throw new Error('Unknown or repeated measurement option; use --help for usage')
     }
     if (!options.encodeTo && (options.encodeTimeoutSeconds !== undefined || options.verificationTimeoutSeconds !== undefined)) throw new Error('Export timeouts require --encode-to')
+    if (options.compareSolvers && (options.timeoutSeconds === undefined || options.experiment || options.solverKind ||
+        options.capture || options.encodeTo || options.firstProbe || options.replaySeedOnly ||
+        process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
+      throw new Error('--compare-solvers requires bounded measurement-only search and no other solver, capture, publication or experiment')
     if (options.experiment) {
       if (options.capture || options.encodeTo || options.firstProbe || options.replaySeedOnly || options.timeoutSeconds === undefined ||
           process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
@@ -521,7 +527,9 @@ async function main() {
       throw new Error('--first-probe is hardware-first adaptive measurement only; omit --software, --benchmark-capture and --encode-to')
     }
     const measure = args[0] === '--measure-file' ? measureLocalVideo : measureLocalFolder
-    result = await withPolicy((policy, measurement, _, modules) => measure(policy, measurement, modules, args[1]), true, options)
+    result = await withPolicy((policy, measurement, _, modules, solver) => options.compareSolvers
+      ? compareLocalSolvers(policy, measurement, modules, args[1], solver.optimizationSolverKinds)
+      : measure(policy, measurement, modules, args[1]), true, options)
   }
   else if (args[0] === '--replay-search' && (args.length === 2 ||
     (args.length === 4 && args[2] === '--lookahead-refinement'))) {
