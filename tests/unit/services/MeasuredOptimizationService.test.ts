@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
+import { resolveReferenceBoundOutputMetricBasis } from '@main/services/OptimizationMetricBasis'
 import { resolve } from 'node:path'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
@@ -395,6 +396,21 @@ describe('automatic decoded VMAF basis', () => {
 })
 
 describe('SDR classification evidence', () => {
+  it('retains reference-bound SDR for unchanged untagged 8-to-10-bit output only', () => {
+    const source = { width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv' }
+    const output = { ...source, pixelFormat: 'yuv420p10le' }
+    expect(() => resolveOptimizationMetricBasis(output)).toThrow('SDR classification')
+    expect(resolveReferenceBoundOutputMetricBasis(source, output, true)).toEqual(resolveOptimizationMetricBasis(source))
+    expect(() => resolveReferenceBoundOutputMetricBasis(source, output, false)).toThrow()
+    for (const changed of [
+      { colorRange: 'pc' }, { colorRange: undefined }, { colorSpace: 'bt709' }, { colorPrimaries: 'bt709' },
+      { colorTransfer: 'smpte2084' }, { colorTransfer: 'arib-std-b67' }, { unsupportedHdrMetadata: true },
+      { width: 1280 }, { pixelFormat: 'yuv422p10le' },
+    ]) expect(() => resolveReferenceBoundOutputMetricBasis(source, { ...output, ...changed }, true)).toThrow()
+    expect(() => resolveReferenceBoundOutputMetricBasis({ ...source, colorRange: undefined },
+      { ...output, colorRange: undefined }, true)).toThrow()
+  })
+
   it('infers metadata-free 8-bit 4:2:0 SDR for both legal ranges', () => {
     for (const colorRange of ['tv', 'pc']) {
       expect(resolveOptimizationMetricBasis({ width: 640, height: 480, pixelFormat: 'yuv420p', colorRange })).toMatchObject({

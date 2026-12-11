@@ -11,7 +11,7 @@ import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMedia
 export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
 export { OptimStreamTerminationError }
-import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
+import { LEGACY_VMAF_AUDIT, LEGACY_VMAF_MODEL, SDR_VMAF_V1_MODEL, HDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM, resolveOptimizationMetricBasis, resolveReferenceBoundOutputMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 export { resolveOptimizationMetricBasis, type OptimizationMetricBasis } from './OptimizationMetricBasis'
 
 import { CandidateMeasurementError } from './transcoding/CandidateMeasurementError'
@@ -856,11 +856,13 @@ export class MeasuredOptimizationService {
         const reference = await this.inspectWindow(binary, request.sourcePath, window, request.signal, request.referenceFilter, request.referenceInputArgs)
         const output = await this.inspectWindow(binary, request.outputPath, window, request.signal)
         const current = resolveOptimizationMetricBasis(reference)
-        if (resolveOptimizationMetricBasis(output).model !== current.model || basis && JSON.stringify(basis) !== JSON.stringify(current)) {
+        const allowSdrBitDepthChange = current.domain === 'sdr' && (!request.referenceFilter || request.referenceFilter === GRAIN_REMOVAL_FILTER)
+        verifySampleFrameAlignment(reference, output, allowSdrBitDepthChange)
+        if (!sameOptimizationMetricContract(current, resolveReferenceBoundOutputMetricBasis(reference, output, allowSdrBitDepthChange)) ||
+            basis && JSON.stringify(basis) !== JSON.stringify(current)) {
           throw new Error('Final output windows do not share one reference metric basis')
         }
         basis = current
-        verifySampleFrameAlignment(reference, output, current.domain === 'sdr' && (!request.referenceFilter || request.referenceFilter === GRAIN_REMOVAL_FILTER))
         const scores = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `window-${index}.json`),
           reference.frames, window, request.signal, undefined, window.startSeconds, request.referenceFilter, request.referenceInputArgs,
           fullWindowScorer(current, reference))
