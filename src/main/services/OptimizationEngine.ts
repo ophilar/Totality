@@ -1,6 +1,6 @@
-import { activeOptimStreamSearchCatalogue, candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
+import { activeOptimStreamSearchCatalogue, candidateEncodingKey, resolvedOptimizationCoordinateKeys, isComparableOptimStreamObservation, type CandidateEncodingParameters, type MeasuredCandidate, type OptimStreamProbeOptions, type createOptimStreamControlVerification } from './MeasuredOptimizationPolicy'
 import { createOptimStreamPosteriorCache, type OptimStreamSizeLowerBound, type OptimStreamForecastResiduals } from './OptimStreamObjective'
-import { runMeasuredSearchRounds } from './MeasuredOptimizationService'
+import { runMeasuredSearchRounds, isSampledSavingsImpossible } from './MeasuredOptimizationService'
 import { createOptimizationSolver, type OptimizationSolverContext, type OptimizationSolverKind } from './OptimizationSolver'
 import { decideOptimizationStopping, optimStreamDispatchBudgetBlock } from './OptimizationStoppingDecision'
 import type { OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
@@ -157,14 +157,10 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
             optimalityGapTolerance = decision.optimalityGapTolerance
             lastPrediction = decision.prediction
             dispatchEstimateMs = decision.prediction?.probeWallMs ?? decision.expectedProbeMs
-            const resolved = new Set(context.measurements.filter(row => !row.incompleteMeasurement &&
-              !row.qualityRejectedReason && !row.playbackBlockers?.length).map(candidateEncodingKey))
-            for (const row of context.probeOptions?.sizeLowerBounds ?? []) {
-              if (context.maximumOutputBytesPerSecond !== undefined &&
-                  row.prefixOutputBytes / row.plannedSampleDurationSeconds > context.maximumOutputBytesPerSecond)
-                resolved.add(candidateEncodingKey(row))
-            }
-            const unresolvedAttempted = [...context.attempted].filter(key => !resolved.has(key) && !unsupportedKeys.has(key))
+            const proofs = (context.probeOptions?.sizeLowerBounds ?? []).filter(row =>
+              isSampledSavingsImpossible(row.prefixOutputBytes, row.plannedSampleDurationSeconds, context.maximumOutputBytesPerSecond))
+            const resolved = resolvedOptimizationCoordinateKeys(context.measurements, proofs, unsupportedKeys)
+            const unresolvedAttempted = [...context.attempted].filter(key => !resolved.has(key))
               .map(key => ({ key, reason: unresolvedReasons.get(key) ?? 'no-comparable-measurement-or-size-proof' }))
             context.probeOptions?.onDecision?.({ ...decision, resolution: { unsupportedCount: unsupportedKeys.size, unresolvedAttempted } })
           },
@@ -244,8 +240,8 @@ export function createOptimizationEngine(deadline: number, solverKind: Optimizat
               prediction.sizeLowerBytesPerSecond !== undefined && prediction.sizeLowerBytesPerSecond > 0 &&
               prediction.qualityUpper !== undefined) {
             const actual = measurements.slice(before).find(row => candidateEncodingKey(row) === candidateEncodingKey(point) &&
-              !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)
-            if (actual && actual.outputBytes > 0 && actual.sampledDurationSeconds > 0 && Number.isFinite(actual.vmafP5)) {
+              isComparableOptimStreamObservation(row))
+            if (actual) {
               observedForecasts++
               observedResiduals.logRate = Math.max(observedResiduals.logRate, Math.log(prediction.sizeLowerBytesPerSecond /
                 (actual.outputBytes / actual.sampledDurationSeconds)))

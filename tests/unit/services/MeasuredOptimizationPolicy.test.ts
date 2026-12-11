@@ -310,6 +310,21 @@ describe('OptimStream search catalogue', () => {
     expect(countResolvedOptimizationCoordinates(catalogue, measurements, [], search.unsupportedKeys)).toBe(5)
   })
 
+  it('uses one resolution rule for complete observations, definitive rejection and exact size proofs', async () => {
+    const { resolvedOptimizationCoordinateKeys, countResolvedOptimizationCoordinates } = await import('@main/services/MeasuredOptimizationPolicy')
+    const p = (quality: number) => ({ encoder: 'x265', preset: 'medium', quality })
+    const row = (quality: number): MeasuredCandidate => ({ ...p(quality), outputBytes: 50, sampledDurationSeconds: 1,
+      encodingDurationMs: 10, vmafMean: 96, vmafP5: 95, cambiMean: 0 })
+    const measurements = [row(20), { ...row(21), incompleteMeasurement: true, qualityRejectedReason: 'measured quality rejection' },
+      { ...row(22), incompleteMeasurement: true }, { ...row(23), vmafP5: Number.NaN }, row(99)]
+    const catalogue = [20, 21, 22, 23, 24, 25].map(p)
+    const unsupported = new Set([candidateEncodingKey(p(25))])
+    const proofs = [p(24)]
+    const resolved = resolvedOptimizationCoordinateKeys(measurements, proofs, unsupported)
+    expect(resolved).toEqual(new Set([20, 21, 24, 25, 99].map(q => candidateEncodingKey(p(q)))))
+    expect(countResolvedOptimizationCoordinates(catalogue, measurements, proofs, unsupported)).toBe(4)
+  })
+
   it('keeps explicit 8-bit and 10-bit evidence distinct from each other and from unspecified depth', async () => {
     const point = { encoder: 'x265', preset: 'medium', quality: 22 }
     const eight = { ...point, measuredBitDepth: 8 as const }

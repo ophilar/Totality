@@ -399,19 +399,29 @@ export interface CandidateEncodingParameters {
   quality: number
 }
 
-/** One catalogue-completion rule for all clients. A rejected candidate is
- * resolved only by actual quality/playback evidence or an exact savings proof.
- * Cache rows outside the current catalogue never count toward completion. */
+/** Resolved coordinates include definitive rejections, not just comparable
+ * successful measurements. The supplied savings rejections must already be proven. */
+export function resolvedOptimizationCoordinateKeys(
+  measurements: readonly MeasuredCandidate[],
+  provenSavingsRejections: readonly CandidateEncodingParameters[] = [],
+  unsupportedKeys?: ReadonlySet<string>,
+): Set<string> {
+  const resolved = new Set(unsupportedKeys)
+  for (const candidate of measurements) if (isComparableOptimStreamObservation(candidate) ||
+      candidate.qualityRejectedReason || candidate.playbackBlockers?.length) resolved.add(candidateEncodingKey(candidate))
+  for (const rejection of provenSavingsRejections) resolved.add(candidateEncodingKey(rejection))
+  return resolved
+}
+
+/** Cache rows outside the current catalogue never count toward completion. */
 export function countResolvedOptimizationCoordinates(
   catalogue: readonly CandidateEncodingParameters[],
-  measurements: readonly (CandidateEncodingParameters & Pick<MeasuredCandidate, 'incompleteMeasurement' | 'qualityRejectedReason' | 'playbackBlockers'>)[],
+  measurements: readonly MeasuredCandidate[],
   provenSavingsRejections: readonly CandidateEncodingParameters[] = [],
   unsupportedKeys?: ReadonlySet<string>,
 ): number {
-  const resolved = new Set(measurements.filter(candidate =>
-    !candidate.incompleteMeasurement || candidate.qualityRejectedReason || candidate.playbackBlockers?.length).map(candidateEncodingKey))
-  for (const rejection of provenSavingsRejections) resolved.add(candidateEncodingKey(rejection))
-  return new Set(catalogue.map(candidateEncodingKey).filter(key => resolved.has(key) || unsupportedKeys?.has(key))).size
+  const resolved = resolvedOptimizationCoordinateKeys(measurements, provenSavingsRejections, unsupportedKeys)
+  return new Set(catalogue.map(candidateEncodingKey).filter(key => resolved.has(key))).size
 }
 
 const candidateDepthLaneKey = (point: CandidateEncodingParameters) => JSON.stringify([candidateDeviceKey(point), point.measuredBitDepth])

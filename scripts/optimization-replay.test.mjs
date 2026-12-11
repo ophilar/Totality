@@ -103,8 +103,8 @@ test('seeded replay uses the full domain and reports the first missing observati
   const observation = { ...p, sampledDurationSeconds: 1, outputBytes: 50, encodingDurationMs: 100,
     vmafP5: 95, vmafMean: 97, cambiMean: 0 }
   const start = { event: 'search-start', sourceIdentity, measurementScope, catalogueSize: 2 }
-  const seed = { event: 'search-replay-seed', sourceIdentity, measurementScope, measurementVersion: 32,
-    searchVersion: 62, timingMode: 'isolated', ordered: false, solverKind: 'current-adaptive',
+  const seed = { event: 'search-replay-seed', sourceIdentity, measurementScope, measurementVersion: fixtureResult.policy.measurementVersion,
+    searchVersion: fixtureResult.policy.searchVersion, timingMode: 'isolated', ordered: false, solverKind: 'current-adaptive',
     searchBudgetMs: null, maximumOutputBytesPerSecond: 100, sourceDurationSeconds: 100,
     bytesPerComputeSecond: 0, qualityProfile: 'balanced', catalogueRuns: [{point: {encoder: p.encoder, preset: p.preset}, qualities: [20,21]}],
     measurements: [observation], attempted: [candidateEncodingKey(p)], probeWallMs: [[candidateEncodingKey(p), 100]],
