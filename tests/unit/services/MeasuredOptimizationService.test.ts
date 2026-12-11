@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
@@ -91,6 +91,41 @@ it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('reuses a native lossless r
     await rm(directory, { recursive: true, force: true })
   }
 }, 60_000)
+
+it('reuses full scores only for exact artifact bytes, reference scope and scoring kind', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-score-reuse-'))
+  const cache = createMeasurementReferenceCache(directory)
+  const { hashOptimStreamSourceIdentity } = await import('@main/services/transcoding/OptimStreamSourceIdentity.mjs')
+  const first = resolve(directory, 'first.mkv'), second = resolve(directory, 'second.mkv')
+  try {
+    await writeFile(first, 'sample bytes')
+    await writeFile(second, 'sample bytes')
+    const a = await hashOptimStreamSourceIdentity(first)
+    const b = await hashOptimStreamSourceIdentity(second)
+    let calls = 0
+    const measure = async () => { calls++; return { vmafScores: [95, 96], cambiScores: [1, 2] } }
+    const original = await cache.score('window-a', a.sha256, 'primary', measure)
+    expect(original.reused).toBe(false)
+    original.scores.vmafScores[0] = 0
+    expect(await cache.score('window-a', b.sha256, 'primary', measure)).toEqual({
+      scores: { vmafScores: [95, 96], cambiScores: [1, 2] }, reused: true,
+    })
+    expect(calls).toBe(1)
+    expect((await cache.score('window-b', b.sha256, 'primary', measure)).reused).toBe(false)
+    expect((await cache.score('window-a', b.sha256, 'structural', measure)).reused).toBe(false)
+    await writeFile(second, 'changed data')
+    const changed = await hashOptimStreamSourceIdentity(second)
+    await expect(cache.score('window-a', changed.sha256, 'primary', async () => { throw new Error('measurement failed') }))
+      .rejects.toThrow('measurement failed')
+    expect((await cache.score('window-a', changed.sha256, 'primary', measure)).reused).toBe(false)
+    expect(calls).toBe(4)
+    await cache.dispose()
+    expect((await cache.score('window-a', a.sha256, 'primary', measure)).reused).toBe(false)
+  } finally {
+    await cache.dispose()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 describe('replaceable tuning-window plans', () => {
   it('places equal-budget windows with equal gaps, including at the source boundaries', async () => {

@@ -18,7 +18,7 @@ import { CandidateMeasurementError } from './transcoding/CandidateMeasurementErr
 import { buildMeasuredCandidateArgs, FfmpegMeasuredSampleEncoder, type MeasuredSampleEncoder } from './transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer, type FrameMetricScorer, type VmafScoringOptions } from './transcoding/FrameMetricScorer'
 export { buildMeasuredCandidateArgs, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode } from './transcoding/MeasuredSampleEncoder'
-import { sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { GRAIN_REMOVAL_FILTER, GRAIN_REMOVAL_FILTER_NAME } from './transcoding/GrainPolicy'
 import { detectSourceNoise } from './SourceNoiseDetector'
 import { isNativeGrainControl } from './transcoding/OptimizationEncoderPolicy'
@@ -48,6 +48,10 @@ export class ChildProcessMeasurementRunner implements MeasurementProcessRunner {
 export function createMeasurementReferenceCache(root: string) {
   const directories = new Set<string>()
   const entries = new Map<string, Promise<{ file: string; identity: import('node:fs').BigIntStats } | undefined>>()
+  type FrameScores = Awaited<ReturnType<FrameMetricScorer['score']>>
+  // Scores belong to this operation's exact, verified reference windows, not
+  // candidate coordinates. Never use a response fingerprint as content proof.
+  const scores = new Map<string, FrameScores>()
   return {
     async get(key: string, prepare: (file: string) => Promise<boolean>): Promise<string | undefined> {
       let entry = entries.get(key)
@@ -68,10 +72,20 @@ export function createMeasurementReferenceCache(root: string) {
       }
       return result.file
     },
+    async score(referenceKey: string, artifactSha256: string, kind: 'primary' | 'structural',
+      measure: () => Promise<FrameScores>): Promise<{ scores: FrameScores; reused: boolean }> {
+      const key = JSON.stringify([referenceKey, artifactSha256, kind])
+      const existing = scores.get(key)
+      if (existing) return { scores: structuredClone(existing), reused: true }
+      const measured = await measure()
+      scores.set(key, structuredClone(measured))
+      return { scores: measured, reused: false }
+    },
     async dispose() {
       for (const directory of directories) await fs.rm(directory, { recursive: true, force: true })
       directories.clear()
       entries.clear()
+      scores.clear()
     },
   }
 }
@@ -1227,7 +1241,42 @@ export class MeasuredOptimizationService {
             const validationFilter = request.referenceFilter
             const scoringReference = scoringReferences[index] ?? request.inputPath
             const scoringWindow = { startSeconds: scoringReferences[index] ? 0 : starts[index], durationSeconds: length }
-            const { vmafScores, cambiScores } = metrics ?? await this.measureFrameMetrics(binary, outputPath, scoringReference, logPath, referenceSamples[index].frames, scoringWindow, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, fullWindowScorer(metricBasis!, referenceSamples[index]))
+            // Only the standard scorer and a verified lossless reference may
+            // share full-window scores. Each coordinate still encodes, proves
+            // alignment and requested depth, and undergoes playback validation.
+            const scoreCache = !screeningOnly && !legacyAudit && !this.experiment.frameMetricScorer &&
+              scoringReferences[index] && sourcePreparationKey ? request.referenceClips : undefined
+            const hashStartedAt = performance.now()
+            const artifactStat = scoreCache ? await fs.lstat(outputPath, { bigint: true }) : undefined
+            const artifactIdentity = artifactStat ? await hashOptimStreamSourceIdentity(outputPath, artifactStat, request.signal) : undefined
+            if (artifactIdentity) this.environment.log?.debug('[MeasuredOptimization]', 'Sample score identity', {
+              encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
+              sampleIndex: index, sha256: artifactIdentity.sha256, wallMs: Math.round(performance.now() - hashStartedAt),
+            })
+            const verifyArtifact = async () => {
+              request.signal?.throwIfAborted()
+              if (artifactStat && !sameOptimStreamSourceStat(artifactStat, await fs.lstat(outputPath, { bigint: true })))
+                throw new Error('Encoded sample changed during scoring')
+            }
+            const scoreWindow = async (kind: 'primary' | 'structural', metricLogPath: string,
+              measure: () => ReturnType<FrameMetricScorer['score']>) => {
+              const fresh = async () => {
+                const scores = await measure()
+                await verifyArtifact()
+                await fs.unlink(metricLogPath)
+                return scores
+              }
+              if (!scoreCache || !artifactIdentity) return fresh()
+              const receipt = await scoreCache.score(sourcePreparationKey + ':' + index, artifactIdentity.sha256, kind, fresh)
+              await verifyArtifact()
+              this.environment.log?.debug('[MeasuredOptimization]', 'Sample score reuse', {
+                encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
+                sampleIndex: index, kind, reused: receipt.reused,
+              })
+              return receipt.scores
+            }
+            const { vmafScores, cambiScores } = metrics ?? await scoreWindow('primary', logPath, () =>
+              this.measureFrameMetrics(binary, outputPath, scoringReference, logPath, referenceSamples[index].frames, scoringWindow, request.signal, undefined, 0, validationFilter, request.referenceInputArgs, fullWindowScorer(metricBasis!, referenceSamples[index])))
             this.environment.log?.debug('[MeasuredOptimization]', 'Primary scoring timing', {
               encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
               sampleIndex: index, screeningOnly, referenceClip: Boolean(scoringReferences[index]),
@@ -1241,10 +1290,11 @@ export class MeasuredOptimizationService {
               const grainLog = path.join(request.outputDirectory, stem + '.structural.json')
               ownedPaths.add(grainLog)
               const structuralStartedAt = performance.now()
-              const structural = await this.measureFrameMetrics(binary, outputPath, scoringReference, grainLog,
-                referenceSamples[index].frames, scoringWindow,
-                request.signal, undefined, 0, GRAIN_REMOVAL_FILTER, [],
-                fullWindowScorer(metricBasis!, referenceSamples[index]), [], GRAIN_REMOVAL_FILTER)
+              const structural = await scoreWindow('structural', grainLog, () =>
+                this.measureFrameMetrics(binary, outputPath, scoringReference, grainLog,
+                  referenceSamples[index].frames, scoringWindow,
+                  request.signal, undefined, 0, GRAIN_REMOVAL_FILTER, [],
+                  fullWindowScorer(metricBasis!, referenceSamples[index]), [], GRAIN_REMOVAL_FILTER))
               this.environment.log?.debug('[MeasuredOptimization]', 'Structural scoring timing', {
                 encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality,
                 sampleIndex: index, wallMs: Math.round(performance.now() - structuralStartedAt),
@@ -1256,7 +1306,6 @@ export class MeasuredOptimizationService {
                 structural: { frames: structural.vmafScores.length, ...summarizeFrameScores(structural.vmafScores, structural.cambiScores) },
                 ...(synthesis ? { synthesis } : {}),
                 acceptanceEvaluated: false }
-              await fs.unlink(grainLog)
             }
             this.environment.log?.debug('[MeasuredOptimization]', 'Candidate sample evidence', { encoder: candidate.encoder, preset: candidate.preset, quality: candidate.quality, sampleIndex: index, sourcePath: request.inputPath, samplePath: outputPath, startSeconds: starts[index], durationSeconds: length, reference: sampleTimingSummary(referenceSamples[index]), output: sampleTimingSummary(outputSample), sourceSelfVmaf: sourceSelfVmafs[index], scoredFrames: vmafScores.length, vmafFirst: vmafScores.slice(0, 5), vmafLast: vmafScores.slice(-5), referenceFilter: request.referenceFilter, referenceInputArgs: request.referenceInputArgs, ffmpegArgs: args })
             this.environment.log?.info('[MeasuredOptimization]', 'Candidate quality window evidence', {
@@ -1296,7 +1345,6 @@ export class MeasuredOptimizationService {
             request.onSampleScored?.(structuredClone(sample))
             await request.onSampleMeasured?.(structuredClone(sample))
             if (request.onSampleMeasured && request.retainSamples !== false) retainedPaths.add(outputPath)
-            if (!screeningOnly) await fs.unlink(logPath)
           }
           observedSampleBytes += sample.outputBytes
           candidateSamples.push(sample)
