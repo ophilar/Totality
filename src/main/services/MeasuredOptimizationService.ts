@@ -7,7 +7,7 @@ import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQua
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters, parseFfmpegFilterNames, ffmpegVersionEvidence } from './transcoding/FfmpegFilterCapabilities'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
-import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
+import { isMediaDecodeFailure, MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
 export { runOptimStreamMediaProcess, withSingleThreadX265Pool }
 export { isMediaDecodeFailure } from './transcoding/OptimStreamMediaProcess'
 export { OptimStreamTerminationError }
@@ -588,6 +588,11 @@ export class MeasuredOptimizationService {
       '-map', '0:v:0', '-vf', filter, '-fps_mode', 'passthrough',
       '-t', String(window.durationSeconds), '-an', '-sn', '-dn', '-f', 'null', '-',
     ], signal)
+    return this.parseWindowInspection(output, filePath, grainDiagnostic)
+  }
+
+  private parseWindowInspection(output: string, filePath: string, grainDiagnostic = false):
+    SampleTimingEvidence & { durationSeconds: number; grainObservation?: { frameChecksums: string[]; observedAv1GrainSideDataRecords: number } } {
     const lines = output.split(/\r?\n/).filter(line => /showinfo/.test(line) && /n:\s*\d+\s+pts:/.test(line))
     const timestamps = lines.map(line => Number(line.match(/\bpts_time:\s*([^\s]+)/)?.[1]))
     if (timestamps.length < 2 || timestamps.some((timestamp, index) => !Number.isFinite(timestamp) || index > 0 && timestamp <= timestamps[index - 1])) {
@@ -649,30 +654,39 @@ export class MeasuredOptimizationService {
       '-n', '-v', 'error', '-noauto_conversion_filters', '-i', '<input>', '-map', '0:v:0',
       '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-threads', '1', '-pix_fmt', pixelFormat, '<output>',
     ], source, file, window), signal)
-    const actual = await this.inspectWindow(binary, file, { ...window, startSeconds: 0 }, signal)
+    // The rawvideo framehash output and native showinfo observations can
+    // come from one decode of the prepared clip. No pixel conversion is
+    // permitted, and the original source hashes remain independent.
+    const hashes = async (input: string, startSeconds: number, inspect: boolean) => {
+      const output = await this.processRunner.run(binary, [
+        ...(inspect ? ['-hide_banner', '-nostats', '-v', 'info', '-xerror'] : ['-v', 'error']),
+        '-ss', String(startSeconds), '-i', PathUtils.sanitizeAbsolutePath(input),
+        '-noauto_conversion_filters', '-map', '0:v:0', '-vf', trim + (inspect ? ',showinfo' : ''), '-fps_mode', 'passthrough',
+        '-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', pixelFormat, '-an', '-sn', '-dn',
+        '-f', 'framehash', '-hash', 'sha256', '-',
+      ], signal)
+      const rows = output.split(/\r?\n/).filter(line => inspect ? /^\s*0,/.test(line) : line.trim() && !line.startsWith('#'))
+      const digests = rows.map(line => /^\s*0,\s*-?\d+,\s*-?\d+,\s*\d+,\s*\d+,\s*([0-9a-f]{64})\s*$/i.exec(line)?.[1])
+      return { output, digests: digests.length === expected.frames && digests.every(Boolean) ? digests : undefined }
+    }
+    let preparedEvidence: Awaited<ReturnType<typeof hashes>>
     try {
+      preparedEvidence = await hashes(file, 0, true)
+    } catch (error) {
+      if (!isMediaDecodeFailure(error)) throw error
+      return reject('prepared reference failed strict software decode')
+    }
+    try {
+      const actual = this.parseWindowInspection(preparedEvidence.output, file)
       // Reuse the same narrow inferred-SDR range equivalence as candidate
-      // scoring. The lossless reference must additionally retain native depth
-      // and prove exact pixel identity below.
+      // scoring. The lossless reference must additionally retain native depth.
       verifyReferenceBoundScoredOutput(expected, actual, resolveOptimizationMetricBasis(expected))
       if (actual.pixelFormat !== pixelFormat) throw new Error('Reference clip changed native pixel format')
     } catch (error) {
       return reject(getErrorMessage(error))
     }
-    const hashes = async (input: string, startSeconds: number) => {
-      const output = await this.processRunner.run(binary, [
-        '-v', 'error', '-ss', String(startSeconds), '-i', PathUtils.sanitizeAbsolutePath(input),
-        '-noauto_conversion_filters', '-map', '0:v:0', '-vf', trim, '-fps_mode', 'passthrough',
-        '-c:v', 'rawvideo', '-threads', '1', '-pix_fmt', pixelFormat, '-an', '-sn', '-dn',
-        '-f', 'framehash', '-hash', 'sha256', '-',
-      ], signal)
-      const rows = output.split(/\r?\n/).filter(line => line.trim() && !line.startsWith('#'))
-      const digests = rows.map(line => /^\s*0,\s*-?\d+,\s*-?\d+,\s*\d+,\s*\d+,\s*([0-9a-f]{64})\s*$/i.exec(line)?.[1])
-      if (digests.length !== expected.frames || digests.some(digest => !digest)) return undefined
-      return digests
-    }
-    const original = await hashes(source, window.startSeconds)
-    const prepared = await hashes(file, 0)
+    const { digests: original } = await hashes(source, window.startSeconds, false)
+    const { digests: prepared } = preparedEvidence
     if (!original || !prepared) return reject('incomplete native frame SHA-256 evidence')
     if (!original.every((digest, index) => digest === prepared[index])) return reject('native frame SHA-256 mismatch')
     this.environment.log?.info('[MeasuredOptimization]', 'Verified reference clip native frame hashes', { frames: expected.frames, window })
