@@ -7,7 +7,7 @@ import { ChildProcessMeasurementRunner, MeasuredOptimizationService } from '@mai
 import { TranscodeCommandFactory } from '@main/services/transcoding/TranscodeCommandFactory'
 import { parseFFprobeOutput, type FFprobeOutput } from '@main/services/utils/ffprobeParser'
 import { runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
-import { resolveOptimizationMetricBasis, resolveReferenceBoundOutputMetricBasis } from '@main/services/OptimizationMetricBasis'
+import { resolveOptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
 
 describe('full-file staging adapter', () => {
   it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('encodes reserved and new stages, reports progress, and preserves existing files', async () => {
@@ -70,7 +70,6 @@ describe('full-file staging adapter', () => {
       for (const key of ['colorSpace', 'colorPrimaries', 'colorTransfer', 'colorRange'] as const)
         expect(encoded[key]).toBe(reference[key])
       expect(() => resolveOptimizationMetricBasis(encoded)).toThrow('SDR classification')
-      expect(resolveReferenceBoundOutputMetricBasis(reference, encoded, true)).toEqual(resolveOptimizationMetricBasis(reference))
       const assessment = await new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
         .assessOutputQuality({ sourcePath: source, outputPath: output, outputDirectory: directory,
           durationMs: sourceAnalysis.durationMs, samplePositions: [.5], qualityProfile: 'balanced', signal }, 2)

@@ -2,12 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
-import { resolveReferenceBoundOutputMetricBasis } from '@main/services/OptimizationMetricBasis'
 import { resolve } from 'node:path'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
-import { ChildProcessMeasurementRunner, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { ChildProcessMeasurementRunner, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-encoder-adapter-'))
@@ -397,18 +396,26 @@ describe('automatic decoded VMAF basis', () => {
 
 describe('SDR classification evidence', () => {
   it('retains reference-bound SDR for unchanged untagged 8-to-10-bit output only', () => {
-    const source = { width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv' }
+    const source = { frames: 2, timestamps: [0, .5], timestampPrecisionSeconds: .001,
+      width: 1920, height: 1080, pixelFormat: 'yuv420p', colorRange: 'tv' }
     const output = { ...source, pixelFormat: 'yuv420p10le' }
+    const basis = resolveOptimizationMetricBasis(source)
     expect(() => resolveOptimizationMetricBasis(output)).toThrow('SDR classification')
-    expect(resolveReferenceBoundOutputMetricBasis(source, output, true)).toEqual(resolveOptimizationMetricBasis(source))
-    expect(() => resolveReferenceBoundOutputMetricBasis(source, output, false)).toThrow()
+    expect(() => verifyReferenceBoundScoredOutput(source, output, basis, true)).not.toThrow()
+    expect(() => verifyReferenceBoundScoredOutput(source, output, basis)).toThrow()
     for (const changed of [
       { colorRange: 'pc' }, { colorRange: undefined }, { colorSpace: 'bt709' }, { colorPrimaries: 'bt709' },
       { colorTransfer: 'smpte2084' }, { colorTransfer: 'arib-std-b67' }, { unsupportedHdrMetadata: true },
       { width: 1280 }, { pixelFormat: 'yuv422p10le' },
-    ]) expect(() => resolveReferenceBoundOutputMetricBasis(source, { ...output, ...changed }, true)).toThrow()
-    expect(() => resolveReferenceBoundOutputMetricBasis({ ...source, colorRange: undefined },
-      { ...output, colorRange: undefined }, true)).toThrow()
+    ]) expect(() => verifyReferenceBoundScoredOutput(source, { ...output, ...changed }, basis, true)).toThrow()
+    const unknownRange = { ...source, colorRange: undefined }
+    expect(() => verifyReferenceBoundScoredOutput(unknownRange,
+      { ...output, colorRange: undefined }, resolveOptimizationMetricBasis(unknownRange), true)).toThrow()
+    expect(() => verifyReferenceBoundScoredOutput(source, { ...output, timestamps: [0, .75] }, basis, true)).toThrow(/timing/)
+    const tagged = { ...source, colorSpace: 'bt709', colorPrimaries: 'bt709', colorTransfer: 'bt709' }
+    expect(() => verifyReferenceBoundScoredOutput(source, tagged, basis, true)).toThrow(/color/)
+    expect(() => verifyReferenceBoundScoredOutput(tagged, { ...tagged, pixelFormat: 'yuv420p10le' },
+      resolveOptimizationMetricBasis(tagged), true)).not.toThrow()
   })
 
   it('infers metadata-free 8-bit 4:2:0 SDR for both legal ranges', () => {
