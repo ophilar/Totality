@@ -253,6 +253,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               if (prediction.cambiLower !== undefined && Number.isFinite(actual.cambiMean) && actual.cambiMean >= 0)
                 observedResiduals.logCambi = Math.max(observedResiduals.logCambi,
                   Math.log1p(prediction.cambiLower) - Math.log1p(actual.cambiMean))
+              const effort = (actual.encodingDurationMs ?? NaN) / 1000 / actual.sampledDurationSeconds
+              if (prediction.encodeEffortLower !== undefined && Number.isFinite(effort) && effort > 0)
+                observedResiduals.logEncodeEffort = Math.max(observedResiduals.logEncodeEffort ?? 0,
+                  Math.log1p(prediction.encodeEffortLower) - Math.log1p(effort))
             }
           }
           return true

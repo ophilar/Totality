@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createOptimizationSolver, optimizationSolverKinds } from '@main/services/OptimizationSolver'
 import { candidateEncodingKey, selectMeasuredCandidate, type MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
+import type { OptimStreamEconomicAssessment } from '@main/services/OptimStreamObjective'
 
 const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
 const observation = (quality: number, outputBytes: number): MeasuredCandidate => ({
@@ -90,4 +91,157 @@ describe('hybrid adaptive lexicographic search', () => {
     expect(state.attempted.has(candidateEncodingKey(point!))).toBe(false)
     expect(solver.selectFinal(state)).toEqual(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
   })
+})
+
+describe('automatic measured frontier contrast', () => {
+  it('refines a measured frontier group once, then resumes broad coverage', async () => {
+    const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
+    const state = { ...context([observation(25, 90)]), catalogue: [...catalogue, ...slow] }
+    const solver = createOptimizationSolver('lexicographic')
+    const decisions: string[] = []
+    const next = await solver.nextProbe(undefined, { ...state, probeOptions: { onDecision: d => decisions.push(d.reason) } })
+    expect(next?.preset).toBe('medium')
+    expect(decisions).toEqual(['objective-improvement'])
+    expect(state.attempted.has(candidateEncodingKey(next!))).toBe(false)
+    expect(solver.selectFinal(state)).toEqual(selectMeasuredCandidate(state.profile, state.measurements, state.maximumOutputBytesPerSecond))
+    const updated = { ...state, attempted: new Set([...state.attempted, candidateEncodingKey(next!)]) }
+    expect((await solver.nextProbe(undefined, updated))?.preset).toBe('slow')
+  })
+
+  it('respects legal coordinates and preserves the first probe and bracket coverage', async () => {
+    const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
+    const state = { ...context([observation(25, 90)]), catalogue: [...catalogue, ...slow] }
+    const solver = createOptimizationSolver('lexicographic')
+    expect((await solver.nextProbe(undefined, { ...state,
+      probeOptions: { candidateKeys: new Set(slow.map(candidateEncodingKey)) } }))?.preset).toBe('slow')
+    expect(await solver.nextProbe(undefined, context([]))).toEqual(catalogue[5])
+    for (const kind of ['size-bracket-linear', 'size-bracket-quadratic'] as const)
+      expect((await createOptimizationSolver(kind).nextProbe(undefined, state))?.preset).toBe('slow')
+  })
+})
+
+it('preserves the reserved software proposal and Hybrid legal-coordinate contract', async () => {
+  const gpu = catalogue.map(point => ({ ...point, encoder: 'nvenc_h265', gpuId: 'gpu' }))
+  const row = { ...observation(25, 90), ...gpu[5] }
+  const state = { ...context([row]), catalogue: [...gpu, ...catalogue], probeOptions: { reserveSoftwareProbe: true } }
+  for (const kind of ['lexicographic', 'hybrid-adaptive-lexicographic'] as const) {
+    const point = await createOptimizationSolver(kind).nextProbe(undefined, state)
+    expect(point).toBeDefined()
+    expect(point?.gpuId).toBeUndefined()
+  }
+  const restricted = { ...context([observation(30, 90), observation(20, 110)]),
+    probeOptions: { candidateKeys: new Set([candidateEncodingKey(catalogue[5])]) } }
+  expect(await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, restricted)).toEqual(catalogue[5])
+})
+
+
+it('Hybrid economic acquisition considers the full unresolved domain under a deadline', async () => {
+  const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
+  const measured = observation(25, 90)
+  const state = { ...context([measured]), catalogue: [...catalogue, ...slow] }
+  const forecastKeys = new Set<string>()
+  const decisions: string[] = []
+  const point = await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: {
+      timeBudget: { remainingMs: 60000 },
+      probeWallMs: new Map([[candidateEncodingKey(measured), 200]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 0 },
+        onForecast: forecast => forecastKeys.add(candidateEncodingKey(forecast.point)) },
+      onDecision: decision => decisions.push(decision.reason),
+    },
+  })
+  expect(forecastKeys).toEqual(new Set(state.catalogue.map(candidateEncodingKey).filter(key => !state.attempted.has(key))))
+  expect(point).toBeDefined()
+  expect(forecastKeys.has(candidateEncodingKey(point!))).toBe(true)
+  expect(decisions).toHaveLength(1)
+})
+
+
+it('Hybrid automatically considers a bounded two-step continuation when time permits', async () => {
+  const measured = observation(25, 90)
+  const state = context([measured])
+  const assessments: OptimStreamEconomicAssessment[] = []
+  const point = await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: {
+      timeBudget: { remainingMs: 60000 },
+      probeWallMs: new Map([[candidateEncodingKey(measured), 200]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 0 } },
+      onDecision: decision => { if (decision.economicAssessment) assessments.push(decision.economicAssessment) },
+    },
+  })
+  expect(point).toBeDefined()
+  expect(assessments[0]?.lookahead?.budgeted?.status).toBe('completed')
+  expect(assessments[0]?.lookahead?.candidates).toBeGreaterThan(1)
+  expect(assessments[0]?.lookahead?.budgeted?.remainingMs).toBeGreaterThan(assessments[0]!.lookahead!.budgeted!.estimatedPairMs)
+})
+
+it('Lexico earns additional refinement from distinct surviving tradeoffs after interleaved discovery', async () => {
+  const slow = catalogue.map(point => ({ ...point, preset: 'slow' }))
+  const slower = catalogue.map(point => ({ ...point, preset: 'slower' }))
+  const first = observation(25, 80)
+  const second = { ...observation(26, 60), vmafP5: first.vmafP5 - 1, vmafMean: first.vmafMean - 1 }
+  const failed = slow[5]
+  const state = { ...context([first, second]), catalogue: [...catalogue, ...slow, ...slower],
+    attempted: new Set([candidateEncodingKey(first), candidateEncodingKey(second), candidateEncodingKey(failed)]) }
+  const solver = createOptimizationSolver('lexicographic')
+  const decisions: string[] = []
+  const result = await solver.nextProbe(undefined, { ...state, probeOptions: { onDecision: d => decisions.push(d.reason) } })
+  expect(result?.preset).toBe('medium')
+  expect(decisions).toEqual(['objective-improvement'])
+  const duplicate = { ...second, outputBytes: first.outputBytes, vmafP5: first.vmafP5, vmafMean: first.vmafMean }
+  expect((await solver.nextProbe(undefined, { ...state, measurements: [first, duplicate] }))?.preset).toBe('slower')
+})
+
+it('Hybrid measures terminal encoding effort separately from probe duration', async () => {
+  const measured = observation(25, 90)
+  const state = context([measured])
+  const assessments: OptimStreamEconomicAssessment[] = []
+  let effortLower: number | undefined
+  const point = await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: {
+      timeBudget: { remainingMs: 60000 },
+      probeWallMs: new Map([[candidateEncodingKey(measured), 2000]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 0 } },
+      onDecision: decision => {
+        if (decision.economicAssessment) assessments.push(decision.economicAssessment)
+        effortLower = decision.prediction?.encodeEffortLower
+      },
+    },
+  })
+  expect(point).toBeDefined()
+  expect(assessments[0]?.terminalObjectives).toEqual(['savings', 'p5', 'mean', 'banding', 'encode-effort'])
+  expect(assessments[0]?.missingEncodeEffortObservations).toBe(0)
+  expect(effortLower).toBeDefined()
+  expect(effortLower!).toBeLessThan(1)
+})
+
+it('Hybrid cannot claim an economic stop with missing measured encoding effort', async () => {
+  const measured = { ...observation(25, 90), encodingDurationMs: undefined }
+  const state = context([measured])
+  const assessments: OptimStreamEconomicAssessment[] = []
+  await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: {
+      timeBudget: { remainingMs: 60000 },
+      probeWallMs: new Map([[candidateEncodingKey(measured), 200]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 1000000 } },
+      onDecision: decision => { if (decision.economicAssessment) assessments.push(decision.economicAssessment) },
+    },
+  })
+  expect(assessments[0]?.missingEncodeEffortObservations).toBe(1)
+  expect(assessments[0]?.status).not.toBe('economical-to-stop')
+})
+
+
+it('Hybrid cannot price search cost from terminal encoding time alone', async () => {
+  const measured = observation(25, 90)
+  const assessments: OptimStreamEconomicAssessment[] = []
+  await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...context([measured]), probeOptions: {
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 1000000 } },
+      onDecision: decision => { if (decision.economicAssessment) assessments.push(decision.economicAssessment) },
+    },
+  })
+  expect(assessments[0]?.missingEncodeEffortObservations).toBe(0)
+  expect(assessments[0]?.status).toBe('unknown-probe-cost')
+  expect(assessments[0]?.forecastCoverage?.priced).toBe(0)
 })

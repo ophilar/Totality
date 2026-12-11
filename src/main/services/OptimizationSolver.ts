@@ -1,4 +1,4 @@
-import { proposeThresholdProbe, selectWarmStart } from '@fluxcommon/optimization'
+import { frontierContrastGroups, proposeThresholdProbe, selectWarmStart } from '@fluxcommon/optimization'
 import {
   getNonDominatedMeasuredCandidates,
   nextCandidateSearch,
@@ -53,34 +53,65 @@ abstract class MeasuredOptimizationSolver implements OptimizationSolver {
   }
 }
 
+/** Common ordered coordinate ranking used by the native and bracket proposals.
+ * Only the owned Lexico strategy supplies a frontier nomination. */
+async function proposeOrderedCoordinate(signal: AbortSignal | undefined, context: OptimizationSolverContext,
+  nominate?: (context: OptimizationSolverContext, candidates: readonly CandidateEncodingParameters[],
+    propose: (keys: ReadonlySet<string>) => CandidateEncodingParameters | undefined) => CandidateEncodingParameters | undefined) {
+  signal?.throwIfAborted()
+  const options = context.probeOptions
+  const pending = pendingCoordinates(context)
+  const budget = options?.timeBudget
+  const allowed = pending.filter(point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity) > 0)
+  const gpuFirst = (options?.firstProbe ?? context.attempted.size === 0) && pending.some(point => point.gpuId !== undefined)
+  const choices = gpuFirst ? allowed.filter(point => point.gpuId !== undefined) : allowed
+  const software = options?.reserveSoftwareProbe && !gpuFirst &&
+    context.measurements.some(point => point.gpuId !== undefined) &&
+    !context.measurements.some(point => point.gpuId === undefined)
+    ? choices.filter(point => point.gpuId === undefined) : []
+  const candidates = software.length ? software : choices
+  const eligible = new Set(candidates.map(candidateEncodingKey))
+  const warm = gpuFirst && options?.warmStarts ? selectWarmStart(options.warmStarts,
+    new Map(candidates.map(point => [candidateEncodingKey(point), point])),
+    point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity), () => true) : undefined
+
+  const propose = (keys: ReadonlySet<string>) =>
+    nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
+      Infinity, undefined, context.attempted, context.maximumOutputBytesPerSecond, keys)[0]
+  const contrast = !gpuFirst && !software.length && candidates.length && nominate
+    ? nominate(context, candidates, propose) : undefined
+  const point = warm?.point ?? contrast ?? propose(eligible)
+  options?.onDecision?.({ reason: point ? warm ? 'objective-warm-start' : contrast ? 'objective-improvement' : 'objective-coverage' :
+    pending.length && budget ? 'objective-no-time-fit' : 'no-eligible-coordinate',
+    point, pending: pending.length, observations: context.measurements.length,
+    expectedProbeMs: warm ? warm.expectedProbeMs : undefined })
+  return point
+}
+
 export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver {
   readonly kind = 'lexicographic' as const
 
-  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
-    signal?.throwIfAborted()
-    const options = context.probeOptions
-    const pending = pendingCoordinates(context)
-    const budget = options?.timeBudget
-    const allowed = pending.filter(point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity) > 0)
-    const gpuFirst = (options?.firstProbe ?? context.attempted.size === 0) && pending.some(point => point.gpuId !== undefined)
-    const choices = gpuFirst ? allowed.filter(point => point.gpuId !== undefined) : allowed
-    const software = options?.reserveSoftwareProbe && !gpuFirst &&
-      context.measurements.some(point => point.gpuId !== undefined) &&
-      !context.measurements.some(point => point.gpuId === undefined)
-      ? choices.filter(point => point.gpuId === undefined) : []
-    const candidates = software.length ? software : choices
-    const eligible = new Set(candidates.map(candidateEncodingKey))
-    const warm = gpuFirst && options?.warmStarts ? selectWarmStart(options.warmStarts,
-      new Map(candidates.map(point => [candidateEncodingKey(point), point])),
-      point => Math.min(budget?.remainingMs ?? Infinity, budget?.candidateMs?.(point) ?? Infinity), () => true) : undefined
-    const point = warm ? warm.point :
-      nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
-        Infinity, undefined, context.attempted, context.maximumOutputBytesPerSecond, eligible)[0]
-    options?.onDecision?.({ reason: point ? warm ? 'objective-warm-start' : 'objective-coverage' :
-      pending.length && budget ? 'objective-no-time-fit' : 'no-eligible-coordinate',
-      point, pending: pending.length, observations: context.measurements.length,
-      expectedProbeMs: warm ? warm.expectedProbeMs : undefined })
-    return point
+  nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+    return proposeOrderedCoordinate(signal, context, (state, candidates, propose) => {
+      // A measured frontier group needs a first contrast before allocating
+      // every remaining probe to breadth. Recompute from live evidence.
+      const frontier = getNonDominatedMeasuredCandidates(state.profile, [...state.measurements], state.maximumOutputBytesPerSecond)
+      if (!frontier.length) return undefined
+      const attemptedFamilies = new Map(state.catalogue.filter(point => state.attempted.has(candidateEncodingKey(point)))
+        .map(point => [candidateEncodingKey(point), candidateFamilyKey(point)]))
+      const responses = frontier.filter(row => state.attempted.has(candidateEncodingKey(row))).map(row => ({
+        group: candidateFamilyKey(row),
+        // Timing noise alone cannot earn another refinement. The measured
+        // frontier already considers encode effort when comparing outcomes.
+        response: JSON.stringify([measuredBytesPerSecond(row), row.vmafP5, row.vmafMean, row.cambiMean]),
+      }))
+      const chronology = [...state.attempted].flatMap(key => {
+        const group = attemptedFamilies.get(key)
+        return group === undefined ? [] : [group]
+      })
+      const groups = new Set(frontierContrastGroups(responses, chronology, candidates.map(candidateFamilyKey)))
+      return groups.size ? propose(new Set(candidates.filter(point => groups.has(candidateFamilyKey(point))).map(candidateEncodingKey))) : undefined
+    })
   }
 }
 
@@ -184,7 +215,6 @@ export class HierarchicalFamilyOptimizationSolver extends MeasuredOptimizationSo
  * lexicographic strategy retains global candidate ranking and final selection.
  * A bracket never resolves, eliminates or qualifies an unmeasured coordinate. */
 export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
-  private readonly ranking = new LexicographicOptimizationSolver()
   readonly kind: 'size-bracket-linear' | 'size-bracket-quadratic'
 
   constructor(private readonly interpolation: 'linear' | 'quadratic') {
@@ -198,7 +228,7 @@ export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
     const options = context.probeOptions
     if (cap === undefined || !Number.isFinite(cap) || cap <= 0 ||
         (options?.firstProbe ?? context.attempted.size === 0) || options?.reserveSoftwareProbe) {
-      return this.ranking.nextProbe(signal, context)
+      return proposeOrderedCoordinate(signal, context)
     }
 
     const families = new Map<string, CandidateEncodingParameters[]>()
@@ -241,8 +271,8 @@ export class SizeBracketOptimizationSolver extends MeasuredOptimizationSolver {
       for (const index of proposal && 'index' in proposal ? [proposal.index] : pending)
         preferred.add(candidateEncodingKey(grid[index]))
     }
-    if (!preferred.size) return this.ranking.nextProbe(signal, context)
-    return this.ranking.nextProbe(signal, { ...context, probeOptions: { ...options, candidateKeys: preferred } })
+    if (!preferred.size) return proposeOrderedCoordinate(signal, context)
+    return proposeOrderedCoordinate(signal, { ...context, probeOptions: { ...options, candidateKeys: preferred } })
   }
 }
 
@@ -260,9 +290,13 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
     signal?.throwIfAborted()
     const options = context.probeOptions
     const policy = options?.feasibilityPolicy
+    // This is Hybrid's objective contract, not a configurable feature flag.
+    const feasibilityPolicy = policy?.economics && !policy.calibration ? {
+      ...policy, economics: { ...policy.economics, terminalObjectives: ['savings', 'p5', 'mean', 'banding', 'encode-effort'] as const },
+    } : policy
     if ((options?.firstProbe ?? context.attempted.size === 0) || options?.reserveSoftwareProbe ||
         policy?.calibration || !context.measurements.length) {
-      return this.adaptive.nextProbe(signal, context)
+      return this.adaptive.nextProbe(signal, { ...context, probeOptions: { ...options, feasibilityPolicy } })
     }
     const started = performance.now()
     const budget = () => options?.timeBudget && {
@@ -294,7 +328,7 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
       }
     }
     return this.adaptive.nextProbe(signal, { ...context,
-      probeOptions: { ...options, timeBudget: budget(), acquisitionNominations: nominations },
+      probeOptions: { ...options, feasibilityPolicy, timeBudget: budget(), acquisitionNominations: nominations },
     })
   }
 }

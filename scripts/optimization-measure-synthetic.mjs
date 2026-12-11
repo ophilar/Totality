@@ -1350,7 +1350,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       profile: qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth,
       signal: searchSignal, ordered: Boolean(capture) || qualification, enforceBudget: searchBudgetMs !== undefined,
       explicitFirstProbe, probeWallMs: probeWallMsByCandidate, sizeLowerBounds: sampledSavingsRejections, warmStarts,
-      feasibilityPolicy: modules.options.solverKind && modules.options.solverKind !== 'current-adaptive' ? undefined : calibratedPolicy ?? { history: transferHistory, economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000) },
+      feasibilityPolicy: search.solverKind === 'current-adaptive' || search.solverKind === 'hybrid-adaptive-lexicographic'
+        ? (search.solverKind === 'current-adaptive' ? calibratedPolicy : undefined) ?? {
+          history: transferHistory, economics: qualification || capture ? undefined : policy.optimStreamEconomicSearch(analysis.durationMs / 1000),
+        } : undefined,
       onOrderedChoice: point => trace?.('search-choice', { reason: point ? 'capture-order' : 'no-eligible-coordinate', point, attempted: attempted.size }),
       onExplicitFirstProbe: point => trace?.('search-choice', { reason: 'explicit-first-probe', point, attempted: 0, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) }),
       onDecision: choice => trace?.('search-choice', { ...choice, attempted: attempted.size, remainingMs: Math.max(0, budget.tuningDeadline - performance.now()) }),

@@ -33,9 +33,13 @@ export type OptimStreamAdaptiveForecast = {
   qualityUpper: number
 }
 export type OptimStreamAdaptiveCalibration = { residual: number; toleranceParetoPercent: number }
-export type OptimStreamForecastResiduals = { logRate: number; p5: number; mean: number; logCambi: number }
+export type OptimStreamForecastResiduals = { logRate: number; p5: number; mean: number; logCambi: number; logEncodeEffort?: number }
+export type OptimStreamTerminalObjectives = readonly ['savings', 'p5', 'mean', 'banding'] |
+  readonly ['savings', 'p5', 'mean', 'banding', 'encode-effort']
 export type OptimStreamEconomicSearch = {
   sourceDurationSeconds: number
+  /** Strategy-owned terminal utility contract, distinct from probe cost. */
+  terminalObjectives?: OptimStreamTerminalObjectives
   /** Explicit valuation overrides measured opportunity cost. */
   bytesPerComputeSecond?: number
   /** Empirical, prequential forecast errors learned during this ordinary run. */
@@ -48,6 +52,8 @@ export type OptimStreamEconomicAssessment = {
   status: 'insufficient-evidence' | 'unknown-valuation' | 'quality-improvement-possible' |
     'unknown-probe-cost' | 'benefit-exceeds-cost' | 'economical-to-stop' | 'no-forecastable-coordinate' |
     'incomplete-evidence' | 'continuation-value-unresolved'
+  terminalObjectives?: OptimStreamTerminalObjectives
+  missingEncodeEffortObservations?: number
   bytesPerComputeSecond?: number
   valuationBasis?: 'configured' | 'observed-opportunity-cost'
   observedForecasts?: number
@@ -67,6 +73,7 @@ export type OptimStreamEconomicAssessment = {
   valueOfInformationCoordinate?: CandidateEncodingParameters
   lookahead?: { horizon: 2; candidates: number; fantasies: number; continuationNetBytes: number; oneStepNetBytes: number;
     wallMs: number; restricted: true;
+    budgeted?: { status: 'completed' | 'insufficient-time'; remainingMs: number; estimatedPairMs: number };
     refinement?: Pick<ParetoRefinementResult, 'status' | 'history' | 'rankingStable' | 'optimalityCertified'> &
       { absoluteTolerance: number; basis: 'explicit-replay' | 'probe-cost-relative' } }
   shortlistCoverage?: { status: 'enumerated' | 'bounded-omissions' | 'unresolved-omissions'; omitted: number;
@@ -74,7 +81,7 @@ export type OptimStreamEconomicAssessment = {
   forecastCoverage?: { resolvedTrajectory: boolean; priced: number; total: number }
   boundedContinuation?: { remainingUtilityBytes: number; maximumFirstGainBytes: number; minimumFirstCostBytes: number;
     minimumContinuationCostBytes: number; upperNetBytes: number; costAdmissibleActions: number }
-  objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number; cachedChannels: number; freshChannels: number }
+  objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number; cachedChannels: number; freshChannels: number; cachedFits?: number; freshFits?: number }
 }
 export type OptimStreamEconomicStop = { optimisticAdditionalBytes: number; minimumEstimatedProbeCostBytes: number }
 
@@ -108,6 +115,7 @@ export type OptimStreamProbePrediction = {
   qualityUpper?: number
   meanUpper?: number
   cambiLower?: number
+  encodeEffortLower?: number
   selectionMode?: 'conservative' | 'feasibility-discovery'
 }
 type CensoredProbe = { point: CandidateEncodingParameters; waitedMs: number }
@@ -142,7 +150,7 @@ export function createOptimStreamPosteriorCache() {
     full: factor(),
     quality: factor(),
     transferKernels: new Map<string, { shared: number; bandwidth: number }>(),
-    hierarchical: new Map<string, { signatures: Record<keyof HierarchicalChannels, string>; predictions: Map<string, Partial<HierarchicalChannels>> }>(),
+    hierarchical: new Map<string, HierarchicalLaneCache>(),
   }
 }
 
@@ -201,7 +209,13 @@ type HierarchicalRow = SourceCoordinate & { value: number; censored?: true }
 type Gaussian = { mean: number; sd: number }
 // The existing cold log-rate prior: unit scale in natural-log rate/cap.
 const weakLogRatePrior: Gaussian = { mean: 0, sd: 1 }
-type HierarchicalChannels = { rate: Gaussian; q?: Gaussian; cost?: Gaussian; mean?: Gaussian; banding?: Gaussian }
+type HierarchicalChannels = { rate: Gaussian; q?: Gaussian; cost?: Gaussian; mean?: Gaussian; banding?: Gaussian; encode?: Gaussian }
+type HierarchicalFit = ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never
+type HierarchicalLaneCache = {
+  signatures: Record<keyof HierarchicalChannels, string>
+  predictions: Map<string, Partial<HierarchicalChannels>>
+  fits?: Partial<Record<keyof HierarchicalChannels, HierarchicalFit | undefined>>
+}
 type TransferKernel = { shared: number; bandwidth: number }
 
 /** Empirical Bayes predictive prior across other encoder/device lanes of
@@ -230,7 +244,7 @@ function hierarchicalCovariance(a: SourceCoordinate, b: SourceCoordinate, p: Tra
 /** Shared title GP plus independent title residual. Exact and censored sites
  * use one conditional factor; censoring uses sequential assumed-density
  * filtering (Gaussian moment projection), not fabricated measurements. */
-function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time',
+function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode',
   parameters: TransferKernel, prior?: Gaussian) {
   const exact = rows.filter(row => !row.censored)
   const center = exact.length ? exact.reduce((sum, row) => sum + row.coordinate.numeric, 0) / exact.length : 0.5
@@ -238,7 +252,7 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
     prior?.mean ?? (channel === 'quality' || channel === 'mean' ? 0.5 : 0)
   const slopeRows = exact.map(row => ({ family: JSON.stringify([row.source, ...row.coordinate.categorical,
     [...row.coordinate.controls].sort()]), compression: row.coordinate.numeric, value: row.value }))
-  const fitted = channel === 'time' || channel === 'banding' ? 0 : softCompressionSlope(slopeRows, -1)
+  const fitted = channel === 'time' || channel === 'banding' || channel === 'encode' ? 0 : softCompressionSlope(slopeRows, -1)
   // With no within-family contrast, log-rate has a weak negative
   // half-normal mean-slope prior (one log-rate unit on the normalized axis).
   const hasContrast = slopeRows.some((row, i) => slopeRows.slice(0, i)
@@ -260,7 +274,7 @@ function* fitHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'qua
   return yield* fitCensoredGaussianSteps<SourceCoordinate>(rows, meanAt, covariance, scale ** 2 * 1e-6)
 }
 
-function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time',
+function* learnedHierarchicalChannel(rows: HierarchicalRow[], channel: 'rate' | 'quality' | 'mean' | 'banding' | 'time' | 'encode',
   cache: OptimStreamPosteriorCache, prior?: Gaussian) {
   const history = rows.filter(row => row.source !== '' && !row.censored)
   const key = JSON.stringify([channel, history.map(row => [row.source, row.logCapRatio, row.coordinate.numeric,
@@ -293,13 +307,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   history: readonly OptimStreamTransferObservation[],
   cap: number, budget: OptimStreamTimeBudget | undefined, cache: OptimStreamPosteriorCache,
   forecastPoints: readonly CandidateEncodingParameters[], policy: OptimStreamFeasibilityPolicy,
-  resolvedTrajectory: boolean): Generator<void, HierarchicalPrediction | undefined> {
+  resolvedTrajectory: boolean, decisionDeadline: number): Generator<void, HierarchicalPrediction | undefined> {
   const calibrationEligible = resolvedTrajectory && !budget && (!policy.calibration || !policy.unsupportedKeys?.size)
-  const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[] }>()
+  const objectives: OptimStreamTerminalObjectives = policy.economics?.terminalObjectives ?? ['savings', 'p5', 'mean', 'banding']
+  const encodingEffort = objectives.length === 5
+  const groups = new Map<string, { rate: HierarchicalRow[]; quality: HierarchicalRow[]; mean: HierarchicalRow[]; banding: HierarchicalRow[]; time: HierarchicalRow[]; encode: HierarchicalRow[] }>()
   const group = (key: string) => {
     let result = groups.get(key)
     if (!result) {
-      result = { rate: [], quality: [], mean: [], banding: [], time: [] }
+      result = { rate: [], quality: [], mean: [], banding: [], time: [], encode: [] }
       groups.set(key, result)
     }
     return result
@@ -334,6 +350,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
     if (policy.economics && !filtered && Number.isFinite(point.vmafMean)) g.mean.push({ ...x, value: point.vmafMean / 100 })
     if (policy.economics && Number.isFinite(point.cambiMean) && point.cambiMean >= 0) g.banding.push({ ...x, value: Math.log1p(point.cambiMean) })
+    if (encodingEffort) {
+      const effort = measuredEncodeEffort(point)
+      if (effort !== undefined) g.encode.push({ ...x, value: Math.log1p(effort) })
+    }
     if (Number.isFinite(probeMs) && probeMs! > 0)
       g.time.push({ ...x, value: Math.log(probeMs! / 1000 / point.sampledDurationSeconds) })
   }
@@ -341,14 +361,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const ratio = row.prefixOutputBytes / row.plannedSampleDurationSeconds / cap
     if (Number.isFinite(ratio) && ratio > 1) group(candidateDeviceKey(row)).rate.push({ ...current(row), value: Math.log(ratio), censored: true })
   }
-  type Fit = { rate: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
-    quality?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
-    mean?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
-    banding?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never;
-    time?: ReturnType<typeof fitHierarchicalChannel> extends Generator<void, infer T> ? T : never }
+  type Fit = { rate: HierarchicalFit; quality?: HierarchicalFit; mean?: HierarchicalFit;
+    banding?: HierarchicalFit; time?: HierarchicalFit; encode?: HierarchicalFit }
   const fits = new Map<string, Fit>()
-  const laneCache = new Map<string, { signatures: Record<keyof HierarchicalChannels, string>; predictions: Map<string, Partial<HierarchicalChannels>> }>()
-  const channelNames = ['rate', 'q', 'cost', 'mean', 'banding'] as const
+  const laneCache = new Map<string, HierarchicalLaneCache>()
+  const channelNames: (keyof HierarchicalChannels)[] = ['rate', 'q', 'cost', 'mean', 'banding']
+  if (encodingEffort) channelNames.push('encode')
   const candidateKeys = new Set(candidates.map(candidateEncodingKey))
   const measuredCoordinates = measured.map(row => coordinate(row.point))
   const forecasts: OptimStreamAdaptiveForecast[] = []
@@ -365,7 +383,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   const utilityScale = economic ? economic.sourceDurationSeconds * cap : 0
   const evidence = economic && economicValue !== undefined && Number.isFinite(economicValue) && economicValue >= 0 &&
     Number.isFinite(utilityScale) && utilityScale > 0
-    ? economicEvidence(measured.map(row => row.point), cap) : []
+    ? economicEvidence(measured.map(row => row.point), cap, objectives) : []
+  const missingEncodeEffortObservations = encodingEffort ? measured.filter(({ point }) =>
+    point.outputBytes / point.sampledDurationSeconds <= cap && measuredEncodeEffort(point) === undefined).length : 0
+  // Use only actual encoding durations, never transfer probe wall time into
+  // this terminal objective. The log-time prior uses the existing unit-scale
+  // regularization with one prior degree of freedom.
+  const effortRows = encodingEffort ? [...groups.values()].flatMap(group => group.encode.map(row => row.value)) : []
+  const effortMean = effortRows.length ? effortRows.reduce((sum, value) => sum + value, 0) / effortRows.length : undefined
+  const effortPrior = effortMean === undefined ? undefined : { mean: effortMean,
+    sd: Math.sqrt((1 + effortRows.reduce((sum, value) => sum + (value - effortMean) ** 2, 0)) / effortRows.length) }
   // Compute once per lane and channel. Transfer priors are derived from
   // current-title evidence only; unrelated titles still enter the GP's
   // existing scoped transfer model. Calibration keeps its frozen contract.
@@ -381,13 +408,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
     return priors
   }
-  const boxes = evidence.length ? uncoveredParetoBoxes(evidence, 4) : []
-  const expectedGain = prepareParetoGain(boxes, 4)
+  const dimensions = objectives.length
+  const boxes = evidence.length ? uncoveredParetoBoxes(evidence, dimensions) : []
+  const expectedGain = prepareParetoGain(boxes, dimensions)
   const utilityUpper = boxes.reduce((sum, box) => sum +
     box.upper.reduce((volume, upper, i) => volume * (upper - box.lower[i]), 1), 0) * utilityScale
   const measuredEncodingSeconds = measured.flatMap(row => Number.isFinite(row.point.encodingDurationMs) && row.point.encodingDurationMs! > 0
     ? [row.point.encodingDurationMs! / 1000] : [])
-  const fallbackSeconds = meanMeasuredSeconds ?? (measuredEncodingSeconds.length ?
+  // Hybrid's terminal encode effort must not substitute for missing search wall time.
+  const fallbackSeconds = meanMeasuredSeconds ?? (!encodingEffort && measuredEncodingSeconds.length ?
     measuredEncodingSeconds.reduce((sum, seconds) => sum + seconds, 0) / measuredEncodingSeconds.length : undefined)
   const fitFor = function* (key: string): Generator<void, Fit, unknown> {
     let fit = fits.get(key)
@@ -395,11 +424,28 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const fitStart = performance.now()
       const g = groups.get(key)!
       const priors = priorsFor(key)
-      fit = { rate: yield* learnedHierarchicalChannel(g.rate, 'rate', cache, priors.rate),
-        quality: g.quality.length || priors.quality ? yield* learnedHierarchicalChannel(g.quality, 'quality', cache, priors.quality) : undefined,
-        mean: g.mean.length || priors.mean ? yield* learnedHierarchicalChannel(g.mean, 'mean', cache, priors.mean) : undefined,
-        banding: g.banding.length ? yield* learnedHierarchicalChannel(g.banding, 'banding', cache) : undefined,
-        time: g.time.length ? yield* learnedHierarchicalChannel(g.time, 'time', cache) : undefined }
+      // The fitted conditional posterior is immutable. Reuse only the
+      // Hybrid channels whose existing prediction signature is unchanged.
+      const saved = encodingEffort ? (laneCache.get(key)!.fits ??= {}) : undefined
+      const fitChannel = function* (channel: keyof HierarchicalChannels, rows: HierarchicalRow[],
+        kind: Parameters<typeof learnedHierarchicalChannel>[1], enabled: boolean, prior?: Gaussian) {
+        if (saved && Object.hasOwn(saved, channel)) {
+          if (saved[channel]) cachedFits++
+          return saved[channel]
+        }
+        const result = enabled ? yield* learnedHierarchicalChannel(rows, kind, cache, prior) : undefined
+        if (saved) {
+          saved[channel] = result
+          if (result) freshFits++
+        }
+        return result
+      }
+      fit = { rate: (yield* fitChannel('rate', g.rate, 'rate', true, priors.rate))!,
+        quality: yield* fitChannel('q', g.quality, 'quality', Boolean(g.quality.length || priors.quality), priors.quality),
+        mean: yield* fitChannel('mean', g.mean, 'mean', Boolean(g.mean.length || priors.mean), priors.mean),
+        banding: yield* fitChannel('banding', g.banding, 'banding', g.banding.length > 0),
+        time: yield* fitChannel('cost', g.time, 'time', g.time.length > 0),
+        encode: yield* fitChannel('encode', g.encode, 'encode', Boolean(effortPrior), effortPrior) }
       fits.set(key, fit)
       fittingMs += performance.now() - fitStart
     }
@@ -411,12 +457,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // plus its cheapest measurement. Keep diverse sequences without a
   // quadratic expansion of the hundreds-of-thousands coordinate catalogue.
   const strictCoverage = economic?.lookaheadRefinement?.requireCoverage === true
-  const strictPayoffBound = strictCoverage ? preparePositiveParetoPayoffBound(boxes, 4) : undefined
+  const strictPayoffBound = strictCoverage ? preparePositiveParetoPayoffBound(boxes, dimensions) : undefined
   const binLimit = strictCoverage ? 3 : 2
   const laneBounds = new Map<string, { count: number; minCost: number; maxGain: number; sumPositiveGain: number; maxAdjustedNet: number }>()
   const lookaheadBins = new Map<string, LookaheadCandidate[]>()
   const cheapestByLane = new Map<string, LookaheadCandidate>()
   const nominatedLookahead: LookaheadCandidate[] = []
+  // Only Hybrid supplies nominations. Under a deadline retain the two
+  // strongest immediate actions (the horizon needs two) and its nominees.
+  const boundedLookahead = Boolean(budget && policy.acquisitionNominations?.size && !policy.coverageOnly)
+  const immediateActions: LookaheadCandidate[] = []
   const fantasyCount = 16
   let lookahead: OptimStreamEconomicAssessment['lookahead']
   let shortlistCoverage: OptimStreamEconomicAssessment['shortlistCoverage']
@@ -424,6 +474,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   let bestEligibleNet = -Infinity
   let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number; gainIsUpperBound: boolean } | undefined
   let fittingMs = 0, predictionMs = 0, utilityMs = 0, cachedPredictions = 0, freshPredictions = 0, cachedChannels = 0, freshChannels = 0
+  let cachedFits = 0, freshFits = 0
   let unknownCost = false
   let costAdmissibleActions = 0, maximumFirstGain = 0, minimumFirstCost = Infinity
   let maximumQualityUpper = 0, maximumQualityCoordinate: CandidateEncodingParameters | undefined
@@ -446,7 +497,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           row.coordinate.categorical, [...row.coordinate.controls].sort(), row.value, Boolean(row.censored)]), prior,
       ])
       const signatures = { rate: signature(g.rate, priors.rate), q: signature(g.quality, priors.quality),
-        cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding) }
+        cost: signature(g.time), mean: signature(g.mean, priors.mean), banding: signature(g.banding), encode: signature(g.encode, effortPrior) }
       const previous = cache.hierarchical.get(key)
       if (previous) {
         const changed = channelNames.filter(channel => previous.signatures[channel] !== signatures[channel])
@@ -455,6 +506,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           for (const prediction of previous.predictions.values()) {
             for (const channel of changed) delete prediction[channel]
           }
+        }
+        if (previous.fits) {
+          // Invalidate the optional fifth channel even if a four-axis
+          // strategy temporarily uses this cache between Hybrid decisions.
+          for (const channel of Object.keys(previous.fits) as (keyof HierarchicalChannels)[])
+            if (previous.signatures[channel] !== signatures[channel]) delete previous.fits[channel]
         }
         previous.signatures = signatures
       }
@@ -472,13 +529,13 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const fit = yield* fitFor(key)
       const predictStart = performance.now()
       // Undefined is itself a cached prediction for unavailable channels.
-      const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding }
+      const models = { rate: fit.rate, q: fit.quality, cost: fit.time, mean: fit.mean, banding: fit.banding, encode: fit.encode }
       const x = current(candidate)
       for (const channel of missing) channels[channel] = models[channel]?.predict(x)
       cached.predictions.set(predictionKey, channels)
       predictionMs += performance.now() - predictStart
     } else cachedPredictions++
-    const { rate, q, cost, mean, banding } = channels as HierarchicalChannels
+    const { rate, q, cost, mean, banding, encode } = channels as HierarchicalChannels
     const z = 1.6448536269514722
     const forecast = { point: candidate, logRateLower: rate.mean - z * rate.sd,
       logRateUpper: rate.mean + z * rate.sd, qualityUpper: q ? Math.min(1, Math.max(0, q.mean + z * q.sd)) : 1 }
@@ -488,6 +545,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const cambiLower = banding && Math.max(0, banding.mean - z * banding.sd)
     let net: number | undefined, economicProbeSeconds: number | undefined
     let lookaheadEntry: LookaheadCandidate | undefined
+    let boundedAxes: GaussianUtilityAxis[] | undefined, boundedCost: number | undefined
     if (economic && evidence.length && economicValue !== undefined) {
       const utilityStart = performance.now()
       const residual = economic.observedResiduals
@@ -527,6 +585,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           widen(q ?? { mean: .5, sd: 1 / Math.sqrt(12) }, residual?.p5, 'identity'),
           widen(mean ?? { mean: .5, sd: 1 / Math.sqrt(12) }, residual?.mean, 'identity'),
           widen(banding ?? { mean: 0, sd: 1 }, residual?.logCambi, 'inverse-exp'),
+          ...(encodingEffort ? [widen(encode!, residual?.logEncodeEffort, 'inverse-exp')] : []),
         ]
         const gain = axes ? expectedGain(axes) * utilityScale : utilityUpper
         if (!gainIsUpperBound) {
@@ -535,6 +594,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           minimumFirstCost = Math.min(minimumFirstCost, probeCost)
         }
         net = bayesianProbeValue(gain, probeCost)
+        if (boundedLookahead && candidateKeys.has(encodingKey)) {
+          boundedAxes = axes
+          boundedCost = probeCost
+        }
         if (!globalBest || net > globalBest.net) globalBest = { point: candidate, gain, cost: probeCost, net, gainIsUpperBound }
         economicForecastCount++
         // Total two-step gross improvement cannot exceed the entire
@@ -609,11 +672,28 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         sizeLowerBytesPerSecond: Math.exp(forecast.logRateLower) * cap,
         qualityUpper: forecast.qualityUpper, meanUpper,
         cambiLower: cambiLower === undefined ? undefined : Math.expm1(cambiLower),
+        ...(encode ? { encodeEffortLower: Math.max(0, Math.expm1(encode.mean - z * encode.sd)) } : {}),
         selectionMode: tier === 1 && hasIncumbent ? 'conservative' : 'feasibility-discovery',
       } : undefined,
       ...(budget && Number.isFinite(seconds) ? { completionProbability: Math.exp(logFinish), expectedProbeMs: seconds * 1000 } : {}) }
     }
     if (lookaheadEntry) lookaheadEntry.proposal = proposal
+    if (boundedAxes && boundedCost !== undefined && net !== undefined && economicProbeSeconds !== undefined &&
+        Number.isFinite(economicProbeSeconds) && economicProbeSeconds > 0 &&
+        !optimStreamDispatchBudgetBlock(available, economicProbeSeconds * 1000)) {
+      const nominated = policy.acquisitionNominations?.has(encodingKey)
+      const leading = immediateActions.length < 2 || net > immediateActions[immediateActions.length - 1].net
+      if (nominated || leading) {
+        const entry = { point: candidate, key, x: current(candidate), axes: boundedAxes, cost: boundedCost,
+          net, seconds: economicProbeSeconds, proposal }
+        if (nominated) nominatedLookahead.push(entry)
+        if (leading) {
+          immediateActions.push(entry)
+          immediateActions.sort((a,b) => b.net - a.net)
+          if (immediateActions.length > 2) immediateActions.pop()
+        }
+      }
+    }
     if (net !== undefined && net > bestEligibleNet) {
       bestEligibleNet = net
       economicBest = { ...proposal(), gainPerSecond: net / economicProbeSeconds! }
@@ -660,7 +740,23 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     }
   }
   if (economic) {
-    const shortlist = [...new Set([...lookaheadBins.values()].flatMap(entries => entries.slice(0, 2)).concat([...cheapestByLane.values()], nominatedLookahead))]
+    const shortlist = [...new Set((boundedLookahead ? immediateActions :
+      [...lookaheadBins.values()].flatMap(entries => entries.slice(0, 2)).concat([...cheapestByLane.values()])).concat(nominatedLookahead))]
+    // For a bounded horizon every possible pair in the retained set must
+    // fit the available wall time. Keep the strongest immediate action and
+    // admit other actions only while the two largest estimates fit.
+    const pairMs = (entries: readonly LookaheadCandidate[]) => entries.map(row => row.seconds * 1000)
+      .sort((a,b) => b - a).slice(0, 2).reduce((sum, ms) => sum + ms, 0)
+    if (boundedLookahead && shortlist.length > 1) {
+      const leader = immediateActions[0]
+      const candidates = shortlist.filter(row => row !== leader).sort((a,b) => b.net - a.net)
+      shortlist.length = 0
+      if (leader) {
+        shortlist.push(leader)
+        for (const candidate of candidates)
+          if (pairMs([...shortlist, candidate]) < decisionDeadline - performance.now()) shortlist.push(candidate)
+      }
+    }
     // Across lanes the posterior marginals are independent. If every
     // immediate net value is nonpositive, independent second actions
     // cannot yield positive continuation after any first observation.
@@ -715,7 +811,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const a = shortlist[i], b = shortlist[j]
         if (a.key !== b.key) return 0 // independent lane GPs conditional on fixed title priors
         const fit = fits.get(a.key)!
-        const channel = [fit.rate, fit.quality, fit.mean, fit.banding][axis]
+        const channel = [fit.rate, fit.quality, fit.mean, fit.banding, fit.encode][axis]
         if (channel) return channel.posteriorCovariance(a.x,b.x)
         // A missing channel has the existing weak prior kernel. Residual
         // widening is independent discrepancy, not extra cross-covariance.
@@ -736,13 +832,31 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       const explicitRefinement = economic.lookaheadRefinement && 'initialFantasyCount' in economic.lookaheadRefinement
         ? economic.lookaheadRefinement : undefined
       const refinementOptions = explicitRefinement ?? automatic
-      const refinement = refinementOptions
+      const refinement = !boundedLookahead && refinementOptions
         ? yield* twoStepParetoRefinementSteps(evidence, actions, covariance, {
           ...refinementOptions, observationMode: 'first-survival-censored',
         }) : undefined
-      const values = refinement?.values ?? (yield* twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount))
+      let values = refinement?.values
+      let budgeted: NonNullable<OptimStreamEconomicAssessment['lookahead']>['budgeted']
+      if (!values && boundedLookahead) {
+        const estimatedPairMs = pairMs(shortlist)
+        const steps = twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount)
+        // Stop optional quadrature before consuming the time reserved for
+        // the estimated pair. An incomplete stage never changes acquisition.
+        while (decisionDeadline - performance.now() > estimatedPairMs) {
+          const step = steps.next()
+          if (step.done) {
+            if (decisionDeadline - performance.now() > estimatedPairMs) values = step.value
+            break
+          }
+          yield
+        }
+        steps.return(undefined as never)
+        budgeted = { status: values ? 'completed' : 'insufficient-time',
+          remainingMs: Math.max(0, decisionDeadline - performance.now()), estimatedPairMs }
+      } else if (!values) values = yield* twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount)
       let selectedContinuation = 0, selectedImmediate = globalBest.net
-      for (let i = 0; i < shortlist.length; i++) {
+      for (let i = 0; values && i < shortlist.length; i++) {
         const entry = shortlist[i], value = values[i]
         // The first-step value was integrated on the full catalogue already.
         // Add only the conditional option value; retain the exact baseline.
@@ -758,15 +872,16 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           economicBest = { ...entry.proposal(), gainPerSecond: net / entry.seconds }
         }
       }
-      lookahead = { horizon: 2, candidates: shortlist.length, fantasies: refinement?.fantasyCount ?? fantasyCount,
+      lookahead = { horizon: 2, candidates: shortlist.length, fantasies: refinement?.fantasyCount ?? (values ? fantasyCount : 0),
         continuationNetBytes: selectedContinuation, oneStepNetBytes: selectedImmediate,
         wallMs: performance.now() - began, restricted: true,
+        ...(budgeted ? { budgeted } : {}),
         ...(refinement ? { refinement: { status: refinement.status, history: refinement.history,
           rankingStable: refinement.rankingStable, optimalityCertified: refinement.optimalityCertified,
           absoluteTolerance: refinementOptions!.absoluteTolerance,
           basis: explicitRefinement ? 'explicit-replay' : 'probe-cost-relative' } } : {}) }
     }
-    const completeForecast = resolvedTrajectory && evidence.length > 0 && !unknownCost &&
+    const completeForecast = resolvedTrajectory && evidence.length > 0 && !unknownCost && !missingEncodeEffortObservations &&
       economicForecastCount === forecastPoints.length && globalBest !== undefined
     // With fixed forecast costs, even perfect subsequent information cannot
     // add more than the remaining utility after the first measurement. The
@@ -798,6 +913,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         globalBest && globalBest.net > 0 ? 'benefit-exceeds-cost' :
           unknownCost ? 'unknown-probe-cost' :
             completeForecast ? 'continuation-value-unresolved' : 'incomplete-evidence',
+      ...(encodingEffort ? { terminalObjectives: objectives, missingEncodeEffortObservations } : {}),
       bytesPerComputeSecond: economicValue,
       valuationBasis: economic.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' : 'configured',
       observedForecasts: economic.observedForecasts, observedResiduals: economic.observedResiduals,
@@ -808,7 +924,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       expectedAdditionalUtilityBytes: globalBest?.gainIsUpperBound ? undefined : globalBest?.gain,
       gainIsUpperBound: globalBest?.gainIsUpperBound, optimisticAdditionalBytes: globalBest?.gainIsUpperBound ? globalBest.gain : undefined,
       probeCostBytes: globalBest?.cost,
-      objectiveTiming: { fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions, cachedChannels, freshChannels },
+      objectiveTiming: { fittingMs, predictionMs, utilityMs, cachedPredictions, freshPredictions, cachedChannels, freshChannels,
+        ...(encodingEffort ? { cachedFits, freshFits } : {}) },
       netValueBytes: globalBest?.net, valueOfInformationCoordinate: globalBest?.point, lookahead, shortlistCoverage,
     }
     policy.onEconomicAssessment?.(assessment)
@@ -859,15 +976,28 @@ function observedComputeOpportunity(measured: readonly MeasuredCandidate[],
   if (values.length) return (values[Math.floor(values.length / 2)] + values[Math.floor((values.length - 1) / 2)]) / 2
 }
 
-/** Normalized measured Pareto utility: savings, P5, mean, inverse CAMBI.
- * The size cap is a hard constraint; no forecast qualifies output. */
-function economicEvidence(measured: readonly MeasuredCandidate[], cap: number): number[][] {
+/** Actual encoding seconds per media second, excluding search/scoring time. */
+function measuredEncodeEffort(row: MeasuredCandidate): number | undefined {
+  const effort = (row.encodingDurationMs ?? NaN) / 1000 / row.sampledDurationSeconds
+  return Number.isFinite(effort) && effort > 0 ? effort : undefined
+}
+
+/** Normalized measured Pareto utility: savings, P5, mean, inverse CAMBI,
+ * and the strategy's optional terminal encode effort. The size cap is a
+ * hard constraint; no forecast qualifies output. */
+function economicEvidence(measured: readonly MeasuredCandidate[], cap: number, objectives: OptimStreamTerminalObjectives): number[][] {
   const evidence = measured.flatMap(row => {
     const rate = row.outputBytes / row.sampledDurationSeconds
     if (!(rate > 0 && rate <= cap && Number.isFinite(row.vmafP5) && row.vmafP5 >= 0 && row.vmafP5 <= 100 &&
         Number.isFinite(row.vmafMean) && row.vmafMean >= 0 && row.vmafMean <= 100 &&
         Number.isFinite(row.cambiMean) && row.cambiMean >= 0)) return []
-    return [[1 - rate / cap, row.vmafP5 / 100, row.vmafMean / 100, 1 / (1 + row.cambiMean)]]
+    const utility = [1 - rate / cap, row.vmafP5 / 100, row.vmafMean / 100, 1 / (1 + row.cambiMean)]
+    if (objectives.length === 5) {
+      const effort = measuredEncodeEffort(row)
+      if (effort === undefined) return []
+      utility.push(1 / (1 + effort))
+    }
+    return [utility]
   })
   return evidence.filter((row, i) => !evidence.some((other, j) => i !== j &&
     other.every((v, k) => v >= row[k]) && (j < i || other.some((v, k) => v > row[k]))))
@@ -920,6 +1050,7 @@ export function* optimStreamObjectiveSteps(
   feasibilityPolicy?: OptimStreamFeasibilityPolicy,
 ): Generator<void, { point: CandidateEncodingParameters; gainPerSecond?: number; completionProbability?: number; expectedProbeMs?: number; prediction?: OptimStreamProbePrediction } | undefined> {
   if (!pending.length || budget && !(budget.remainingMs > 0)) return undefined
+  const decisionDeadline = budget ? performance.now() + budget.remainingMs : Infinity
   // Cached evidence may inform scoring, not waive the first live hardware probe.
   const gpuFirst = firstProbe && pending.some(point => point.gpuId !== undefined)
   const candidates = gpuFirst ? pending.filter(point => point.gpuId !== undefined) : pending
@@ -956,7 +1087,7 @@ export function* optimStreamObjectiveSteps(
     const resolvedTrajectory = !feasibilityPolicy.coverageOnly && attempted.every(point =>
       resolved.has(candidateEncodingKey(point)) || feasibilityPolicy.unsupportedKeys?.has(candidateEncodingKey(point)))
     return yield* hierarchicalObjectiveSteps(candidates, measured, bounds, coordinate, numericCoordinate, history, byteRateCap, budget,
-      posteriorCache, forecastPoints, feasibilityPolicy, resolvedTrajectory)
+      posteriorCache, forecastPoints, feasibilityPolicy, resolvedTrajectory, decisionDeadline)
   }
   const explored = attempted.map(coordinate)
   // A censored prefix proves only that the eventual sampled rate exceeds
