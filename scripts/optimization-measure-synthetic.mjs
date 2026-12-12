@@ -1231,7 +1231,9 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         if (measurementScope !== session.nativeScope) throw new Error('Native solver measurement scope changed')
       }
     }
-    // Cached metrics may inform diagnostics only, never approve an output.
+    // Compatible cached metrics may seed search and posterior reuse. Finalist
+    // selection still requires the independent validation panel below, so a
+    // reused observation never approves a published output by itself.
     if (!capture && !output && !experimentalMeasurement && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
@@ -1260,7 +1262,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         scope, catalogue, sourceSha256: sourceIdentity.sha256, cap: maximumOutputBytesPerSecond,
       })
     }
-    if (measurementKey && !explicitFirstProbe && !modules.options.solverKind && !qualification && !calibratedPolicy) {
+    if (measurementKey && !explicitFirstProbe && !qualification && !calibratedPolicy) {
       const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
       const observations = await modules.observationStore.read(measurementKey).catch(error => {
         throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
@@ -1296,7 +1298,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     }
     if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
     else if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
-    else if (modules.options.solverKind) trace?.('measurement-cache', { readsSkipped: 'isolated-solver-comparison' })
     const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs)
     const { searchSignal } = budget
     signal = budget.validationSignal

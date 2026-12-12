@@ -106,7 +106,7 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
         signalGroup('SIGTERM')
       } else child.kill('SIGKILL')
     }
-    void ensureOptimStreamBelowNormalPriority(child.pid ?? 0).catch(error => {
+    if (child.pid !== undefined) void ensureOptimStreamBelowNormalPriority(child.pid).catch(error => {
       if (!settled) stop(error)
     })
     const abortListener = lifetime && addAbortListener(lifetime, () => stop(lifetime.reason === deadline?.reason
