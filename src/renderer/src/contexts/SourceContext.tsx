@@ -307,6 +307,10 @@ export function SourceProvider({ children }: SourceProviderProps) {
   }, [detectLibraryTypesFromList])
 
   // Refresh sources from backend
+  // This callback is intentionally stable because the scan-completion effect
+  // subscribes to it. The compiler cannot prove the stability of the shared
+  // IPC callbacks, so preserve the explicit dependency contract here.
+  // oxlint-disable-next-line react/preserve-manual-memoization
   const refreshSources = useCallback(async () => {
     const isCurrent = beginRequest('sources')
     setIsLoading(true)
