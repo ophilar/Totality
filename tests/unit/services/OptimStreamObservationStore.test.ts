@@ -325,3 +325,25 @@ it('shares measured observation admission and removes run-local paths before per
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it('reuses exact censored observations only with command-bound evidence and the same scope', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-exact-size-'))
+  try {
+    const store = createOptimStreamObservationStore(directory)
+    const source = { sourceSha256: 'b'.repeat(64), compatibility: 'c'.repeat(64), maximumVideoRate: 500 }
+    const bound = { ...candidate, prefixOutputBytes: 2400, plannedSampleDurationSeconds: 3 }
+    const { optimStreamObservationMatches } = await import('@main/services/transcoding/OptimStreamSourceIdentity.mjs')
+    await store.upsertSizeRejection(identity, source, bound)
+    expect(await store.readSizeRejections(identity)).toEqual([])
+    const command = ['-c:v', 'hevc_nvenc', '-cq', '18']
+    await store.upsertSizeRejection(identity, source, bound, 'isolated', command)
+    const rows = await store.readSizeRejections(identity)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].bound).toEqual(bound)
+    expect(optimStreamObservationMatches(rows[0].commandFingerprint, command)).toBe(true)
+    expect(optimStreamObservationMatches(rows[0].commandFingerprint, [...command, '-preset', 'p7'])).toBe(false)
+    expect(await store.readSizeRejections('d'.repeat(64))).toEqual([])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

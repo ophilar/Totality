@@ -1280,7 +1280,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // selection still requires the independent validation panel below, so a
     // reused observation never approves a published output by itself.
     const nativeComparison = session && modules.options.experiment.sampling === 'native' && !session.cold
-    if (!capture && !output && (!experimentalMeasurement || nativeComparison) && modules.observationStore) {
+    if (!capture && (!experimentalMeasurement || nativeComparison) && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
         if (!await sourceUnchanged()) throw new Error('source changed after hashing')
@@ -1311,7 +1311,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     if (nativeComparison && session.seed) {
       const seed = structuredClone(session.seed)
       measured.push(...seed.measured)
-      for (const row of measured) attempted.add(policy.candidateEncodingKey(row))
+      sampledSavingsRejections.push(...seed.sizeLowerBounds)
+      for (const row of [...measured, ...sampledSavingsRejections]) attempted.add(policy.candidateEncodingKey(row))
       for (const [key, ms] of seed.costs) probeWallMsByCandidate.set(key, ms)
       warmStarts = seed.warmStarts
       transferHistory = seed.transferHistory
@@ -1341,6 +1342,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         else measurementCache.reusedWithoutCompatibleTiming++
         measurementCache.reused++
       }
+      for (const { bound, commandFingerprint } of await modules.observationStore.readSizeRejections(measurementKey)) {
+        const key = policy.candidateEncodingKey(bound)
+        const point = byKey.get(key)
+        if (!point || attempted.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
+          !(bound.prefixOutputBytes > maximumOutputBytesPerSecond * bound.plannedSampleDurationSeconds)) continue
+        sampledSavingsRejections.push(bound)
+        attempted.add(key)
+      }
       if (maximumOutputBytesPerSecond > 0) {
         warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceIdentity.sha256,
           maximumOutputBytesPerSecond)
@@ -1349,7 +1358,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Other titles enter the hierarchical posterior through transfer evidence.
       if (warmSource) transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode)
       if (nativeComparison) {
-        const seed = { measured, costs: [...probeWallMsByCandidate], warmStarts, transferHistory, cache: measurementCache }
+        const seed = { measured, sizeLowerBounds: sampledSavingsRejections, costs: [...probeWallMsByCandidate], warmStarts, transferHistory, cache: measurementCache }
         const key = optimStreamMeasurementKey([measurementScope, seed])
         if (session.seedKey && session.seedKey !== key) throw new Error('Comparison starting observations changed')
         measurementCache.seedKey = key
@@ -1357,7 +1366,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
     }
     if (measurementKey && !explicitFirstProbe && !qualification && !calibratedPolicy)
-      trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length })
+      trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length, reusedSizeRejections: sampledSavingsRejections.length })
     else if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
     else if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
     const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs)
@@ -1472,7 +1481,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           if (!session && measurementKey && warmSource && result.sampledSavingsRejections?.length) {
             if (!await sourceUnchanged()) throw new Error('Source changed before persisting size rejections')
             for (const rejection of result.sampledSavingsRejections) {
-              await modules.observationStore.upsertSizeRejection(measurementKey, warmSource, rejection, timingMode)
+              await modules.observationStore.upsertSizeRejection(measurementKey, warmSource, rejection, timingMode, commandFor(rejection))
             }
           }
           traceScores('tuning', point, result, probeWallMs, dispatchWallMs)
@@ -1604,6 +1613,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           if (stagedStat.size <= 0n || stagedStat.size > input.size) throw new Error('Encoded result is empty or exceeds the original size')
           const stagedMetadata = await exportStage('output-metadata', () => probe(staged))
           const outputAnalysis = modules.parser.parseFFprobeOutput(staged, stagedMetadata)
+          if (!finalOutputPlan?.independent) throw new Error('Completed output requires independent verification windows')
+          const validationPositions = finalOutputPlan.positions
+          const heldOutWindows = finalOutputPlan.windows
+          const quality = await exportStage('quality-verification', () => service.verifyOutputQuality({
+            sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch,
+            durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
+            approvedFinalist: auditPlan && validation?.winner ? { plan: auditPlan, measurement: validation.winner } : undefined,
+          }))
           const completeAnalysis = async (file, metadataAnalysis) => modules.packetScanner.applyPacketMetricsToAnalysis(metadataAnalysis,
             await modules.packetScanner.scanFFprobePacketMetrics(modules.ffprobe, file, { signal, inputArgs: localInput }))
           const timingAnalysis = await exportStage('source-packet-timing', () => completeAnalysis(sourcePath, analysis))
@@ -1627,14 +1644,6 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
               if ((await copyHash(sourcePath)).trim() !== (await copyHash(staged)).trim()) throw new Error('Retained audio or subtitle packet payloads changed')
             })
           }
-          if (!finalOutputPlan?.independent) throw new Error('Completed output requires independent verification windows')
-          const validationPositions = finalOutputPlan.positions
-          const heldOutWindows = finalOutputPlan.windows
-          const quality = await exportStage('quality-verification', () => service.verifyOutputQuality({
-            sourcePath: sourcePath, outputPath: staged, outputDirectory: encodeScratch,
-            durationMs: analysis.durationMs, samplePositions: validationPositions, qualityProfile, signal, referenceFilter,
-            approvedFinalist: auditPlan && validation?.winner ? { plan: auditPlan, measurement: validation.winner } : undefined,
-          }))
           const finalSource = await lstat(sourcePath, { bigint: true })
           if (!sameOptimStreamSourceStat(input, finalSource)) throw new Error('The input changed during encoding; verification was discarded')
           signal.throwIfAborted()
@@ -1643,13 +1652,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             outputQuality: quality, outputQualityPlan: { heldOut: true, windows: heldOutWindows }, retainedAudio: analysis.audioTracks.length, retainedSubtitles: analysis.subtitleTracks.length }
         } catch (error) {
           terminationUnconfirmed = error instanceof measurement.OptimStreamTerminationError
-          throw error
+          if (terminationUnconfirmed) throw error
+          encoding = { status: 'not-qualified', reason: error instanceof Error ? error.message : String(error), encodeTimeoutMs, verificationTimeoutMs, stageTimesMs: stageTimes }
         } finally {
           if (!terminationUnconfirmed) await cleanMeasurementDirectory(encodeScratch)
         }
       }
     }
-    if ((contentSha256 || experimentalMeasurement || session) && !await sourceUnchanged()) throw new Error('The input changed during benchmark measurement')
+    if ((measurementKey || contentSha256 || experimentalMeasurement || session) && !await sourceUnchanged()) throw new Error('The input changed during benchmark measurement')
     trace?.('file-result', { decision, qualityAcceptanceEvaluated: !absoluteQualityUnestablished,
       finalistStatus: validation?.status, encodingStatus: encoding?.status })
     return {

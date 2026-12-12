@@ -60,6 +60,7 @@ const DEFAULT_WARM_START_LIMIT = 256
 type StoredSizeRejection = {
   source: OptimStreamWarmSource
   bound: OptimStreamSizeLowerBound
+  commandFingerprint?: string
   timingMode: NonNullable<OptimStreamObservation['timingMode']>
 }
 const MAX_OBSERVATION_BYTES = 5 * 1024 * 1024
@@ -94,7 +95,8 @@ type IndexedSizeRejection = { identity: string; candidate_key: string; timing_mo
 function validateCensoredSizeReceipt(value: StoredSizeRejection): number {
   if (!value || !value.source || !value.bound ||
       !isString(value.source.sourceSha256) || !isString(value.source.compatibility) ||
-      !['isolated', 'parallel-devices', 'desktop-review'].includes(value.timingMode)) {
+      !['isolated', 'parallel-devices', 'desktop-review'].includes(value.timingMode) ||
+      (value.commandFingerprint !== undefined && !SHA256.test(value.commandFingerprint))) {
     throw new Error('Invalid OptimStream censored size receipt')
   }
   return censoredSizeRateRatio(value.source, value.bound)
@@ -487,9 +489,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   /** Censored receipts remain distinct from scored measurements in one database. */
   const upsertSizeRejection = async (identity: string, source: OptimStreamWarmSource,
-    bound: OptimStreamSizeLowerBound, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated') => {
+    bound: OptimStreamSizeLowerBound, timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated', command?: readonly string[]) => {
     assertIdentity(identity)
-    const value: StoredSizeRejection = { source, bound, timingMode }
+    const value: StoredSizeRejection = { source, bound, timingMode, ...(command ? { commandFingerprint: optimStreamCommandFingerprint(command) } : {}) }
     validateCensoredSizeReceipt(value)
     await withDatabase(db => {
       db.prepare(`INSERT INTO size_rejections (identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload)
@@ -497,6 +499,18 @@ export function createOptimStreamObservationStore(directory: string, options: Op
         compatibility=excluded.compatibility,source_sha256=excluded.source_sha256,source_rate=excluded.source_rate`)
         .run(identity,candidateEncodingKey(bound),timingMode,source.compatibility,source.sourceSha256,source.maximumVideoRate,JSON.stringify(value))
     })
+  }
+
+  /** Exact censored evidence requires the same scope and candidate command.
+   * Older receipts without a command fingerprint remain transfer evidence only. */
+  const readSizeRejections = (identity: string) => {
+    assertIdentity(identity)
+    return withDatabase(db => db.prepare<[string], IndexedSizeRejection>(
+      'SELECT identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload FROM size_rejections WHERE identity = ?'
+    ).all(identity).flatMap(row => {
+      const { value } = decodeIndexedSizeRejection(row)
+      return value.commandFingerprint ? [{ bound: value.bound, commandFingerprint: value.commandFingerprint }] : []
+    }))
   }
 
   /** Both feasible and oversized scored evidence, excluding the current title. */
@@ -547,5 +561,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
     'SELECT count(*) AS count FROM archived_observations').get()!.count)
 
-  return { read, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, archivedObservationCount }
+  return { read, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount }
 }
