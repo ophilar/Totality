@@ -116,6 +116,32 @@ test('comparison checkpoints persist completed arms before a later failure and n
   }
 })
 
+test('resume preserves the completed prefix and rejects mixed budgets, duplicate arms and terminal files', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'optimstream-resume-'))
+  const file = path.join(dir, 'comparison.jsonl')
+  const arm = { solverKind: 'lexicographic', sampling: 'native' }
+  const contract = { plannedArms: [arm], sourceIdentity: { sha256: 'a'.repeat(64), bytes: '42' },
+    searchBudgetMs: 300000, searchVersion: 71, measurementVersion: 25 }
+  const report = { ...contract, solverKind: arm.solverKind, experiment: arm, measurementScope: 'b'.repeat(64),
+    comparisonCatalogueKey: 'c'.repeat(64) }
+  const row = { event: 'comparison-arm-completed', ...arm, report }
+  try {
+    await withComparisonCheckpoint(file, append => append(row), contract)
+    const before = readFileSync(file)
+    await assert.rejects(withComparisonCheckpoint(file, assert.fail, { ...contract, searchBudgetMs: 900000 }), /Incompatible/)
+    assert.deepEqual(readFileSync(file), before)
+    await withComparisonCheckpoint(file, async (append, results) => {
+      assert.deepEqual(results, [{ ...arm, report }])
+      await append({ event: 'comparison-end' })
+    }, contract)
+    assert.deepEqual(readFileSync(file).subarray(0, before.length), before)
+    await assert.rejects(withComparisonCheckpoint(file, assert.fail, contract), /terminal/)
+    const duplicate = path.join(dir, 'duplicate.jsonl')
+    await withComparisonCheckpoint(duplicate, async append => { await append(row); await append(row) }, contract)
+    await assert.rejects(withComparisonCheckpoint(duplicate, assert.fail, contract), /Invalid/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('grouped solver domains retain measured, censored, unsupported and unscored coordinates', () => {
   const point = { encoder: 'x265', preset: 'medium' }
   const rows = [1,2,3,4].map(quality => ({ ...point, quality }))

@@ -769,33 +769,54 @@ export async function runLocalExportStage(stage, signal, trace, work) {
 /** Explicit append-only evidence file. Never replace an earlier capture;
  * records are provisional until the final source identity is rechecked.
  * Sync each completed arm before starting the next one. */
-export async function withComparisonCheckpoint(file, work) {
+export async function withComparisonCheckpoint(file, work, contract) {
   if (file === undefined) return work(async () => {})
   if (!path.isAbsolute(file) || /^[/\\]{2}/.test(file))
-    throw new Error('Comparison checkpoint requires a new absolute local file')
-  const handle = await open(file, 'wx')
-  try {
-    return await work(async record => {
-      await handle.writeFile(JSON.stringify(record) + '\n', 'utf8')
-      await handle.sync()
-    })
-  } finally {
-    await handle.close()
-  }
-}
-
-/** Resume an interrupted comparison without rewriting its durable receipts. */
-async function resumeComparisonCheckpoint(file, work) {
-  if (!path.isAbsolute(file) || /^[/\\]{2}/.test(file))
     throw new Error('Comparison checkpoint requires an absolute local file')
-  const handle = await open(file, 'a+')
+  let previous
+  const handle = await open(file, 'wx').catch(async error => {
+    if (!contract || error.code !== 'EEXIST') throw error
+    previous = await lstat(file, { bigint: true })
+    if (!previous.isFile() || previous.nlink !== 1n) throw new Error('Invalid comparison checkpoint file')
+    return open(file, 'r+')
+  })
   try {
-    const content = await readFile(file, 'utf8')
-    const records = content.trim() ? content.trim().split('\n').map(line => JSON.parse(line)) : []
-    return await work(async record => {
-      await handle.writeFile(JSON.stringify(record) + '\n', 'utf8')
+    let records = []
+    if (previous) {
+      if (!sameOptimStreamSourceStat(previous, await handle.stat({ bigint: true }))) throw new Error('Checkpoint changed')
+      const content = await handle.readFile('utf8')
+      if (!content.endsWith('\n')) throw new Error('Incomplete comparison checkpoint record')
+      const [start, ...rows] = content.slice(0, -1).split('\n').map(JSON.parse)
+      if (start.event !== 'comparison-start' || start.sourceIdentity?.sha256 !== contract.sourceIdentity.sha256 ||
+          start.sourceIdentity?.bytes !== contract.sourceIdentity.bytes ||
+          JSON.stringify(start.plannedArms) !== JSON.stringify(contract.plannedArms) ||
+          (start.searchBudgetMs !== undefined && (start.searchBudgetMs !== contract.searchBudgetMs ||
+            start.searchVersion !== contract.searchVersion || start.measurementVersion !== contract.measurementVersion)))
+        throw new Error('Incompatible comparison checkpoint')
+      records = rows.map(({ event, solverKind, sampling, report }, index) => {
+        const arm = contract.plannedArms[index]
+        if (event !== 'comparison-arm-completed' || !arm || solverKind !== arm.solverKind || sampling !== arm.sampling ||
+            report?.solverKind !== solverKind || report.experiment?.sampling !== sampling ||
+            report.searchBudgetMs !== contract.searchBudgetMs || report.searchVersion !== contract.searchVersion ||
+            report.measurementVersion !== contract.measurementVersion ||
+            optimStreamReportBinding(report, { ...contract, measurementScope: report.measurementScope }) !== 'exact' ||
+            (start.searchBudgetMs !== undefined && (!report.comparisonCatalogueKey ||
+              report.comparisonCatalogueKey !== rows[0].report.comparisonCatalogueKey)) ||
+            (sampling === 'native' && report.measurementScope !== rows[0].report.measurementScope))
+          throw new Error('Invalid or terminal comparison checkpoint receipt')
+        return { solverKind, sampling, report }
+      })
+    }
+    let size = previous?.size ?? 0n
+    const append = async record => {
+      if ((await handle.stat({ bigint: true })).size !== size) throw new Error('Checkpoint changed during comparison')
+      const line = JSON.stringify(record) + '\n'
+      await handle.writeFile(line, 'utf8')
       await handle.sync()
-    }, records)
+      size += BigInt(Buffer.byteLength(line))
+    }
+    if (contract && !previous) await append({ event: 'comparison-start', ...contract, sourceVerification: 'provisional' })
+    return await work(append, records)
   } finally {
     await handle.close()
   }
@@ -818,23 +839,14 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
   const arms = [...modules.solver.optimizationSolverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
     { solverKind: 'current-adaptive', sampling: 'equal-gap' }]
   const checkpointFile = modules.options.comparisonCheckpoint
-  const existing = checkpointFile ? await readFile(checkpointFile, 'utf8').then(content =>
-    content.trim() ? content.trim().split('\n').map(line => JSON.parse(line)) : []).catch(error => {
-      if (error.code === 'ENOENT') return []
-      throw error
-    }) : []
-  const run = existing.length ? resumeComparisonCheckpoint : withComparisonCheckpoint
-  return run(checkpointFile, async (checkpoint, records = []) => {
-    const start = records.find(record => record.event === 'comparison-start')
-    if (start && (start.sourceIdentity?.sha256 !== identity.sha256 || start.sourceIdentity?.bytes !== identity.bytes))
-      throw new Error('Comparison checkpoint source identity does not match the requested source')
-    if (!start) await checkpoint({ event: 'comparison-start', sourceIdentity: identity, plannedArms: arms, sourceVerification: 'provisional' })
-    const completed = new Map(records.filter(record => record.event === 'comparison-arm-completed')
-      .map(record => [`${record.solverKind}:${record.sampling}`, record]))
-    const results = [...completed.values()].map(record => ({ solverKind: record.solverKind, sampling: record.sampling, report: record.report }))
+  const contract = { sourceIdentity: identity, plannedArms: arms, searchBudgetMs: modules.options.timeoutSeconds * 1000,
+    searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, measurementVersion: policy.MEASUREMENT_VERSION }
+  return withComparisonCheckpoint(checkpointFile, async (checkpoint, results = []) => {
+    const resumedArms = results.length
+    session.nativeScope = results[0]?.report.measurementScope
+    session.catalogueKey = results[0]?.report.comparisonCatalogueKey
     let failure
-    for (const arm of arms) {
-      if (completed.has(`${arm.solverKind}:${arm.sampling}`)) continue
+    for (const arm of arms.slice(resumedArms)) {
       const trace = modules.options.trace && (event => modules.options.trace({ ...event, arm }))
       let report
       try {
@@ -858,20 +870,20 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
         await checkpoint({ event: 'comparison-arm-failed', ...failure, sourceVerification: 'provisional' })
         break
       }
-      const row = { ...arm, report }
+      const row = { ...arm, report: { ...report, comparisonCatalogueKey: session.catalogueKey } }
       results.push(row)
       await checkpoint({ event: 'comparison-arm-completed', ...row, sourceVerification: 'provisional' })
     }
     if (!sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true })))
       throw new Error('Source metadata changed during solver comparison; discard all arm results')
     const result = { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 1,
-      initialHashWallMs, totalWallMs: performance.now() - started,
+      initialHashWallMs, resumedArms, totalWallMs: performance.now() - started,
       executionMode: 'serial-independent-searches', catalogueKey: session.catalogueKey, partial: Boolean(failure) || results.some(row => row.report.partial),
       ...(failure ? { failure } : {}), results }
     await checkpoint({ event: 'comparison-end', sourceIdentity: identity, sourceVerification: 'verified-by-stat',
       completedArms: results.length, plannedArms: arms.length, partial: result.partial })
     return result
-  })
+  }, contract)
 }
 
 /** Preserve exact per-family report evidence, using one grouping pass
