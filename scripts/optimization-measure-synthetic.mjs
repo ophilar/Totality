@@ -845,6 +845,8 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
     const resumedArms = results.length
     session.nativeScope = results[0]?.report.measurementScope
     session.catalogueKey = results[0]?.report.comparisonCatalogueKey
+    session.seedKey = results[0]?.report.measurementCache?.seedKey
+    session.cold = results[0]?.report.measurementCache?.status === 'disabled'
     let failure
     for (const arm of arms.slice(resumedArms)) {
       const trace = modules.options.trace && (event => modules.options.trace({ ...event, arm }))
@@ -1276,7 +1278,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     // Compatible cached metrics may seed search and posterior reuse. Finalist
     // selection still requires the independent validation panel below, so a
     // reused observation never approves a published output by itself.
-    if (!capture && !output && !experimentalMeasurement && modules.observationStore) {
+    const nativeComparison = session && modules.options.experiment.sampling === 'native' && !session.cold
+    if (!capture && !output && (!experimentalMeasurement || nativeComparison) && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
         if (!await sourceUnchanged()) throw new Error('source changed after hashing')
@@ -1304,7 +1307,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         scope, catalogue, sourceSha256: sourceIdentity.sha256, cap: maximumOutputBytesPerSecond,
       })
     }
-    if (measurementKey && !explicitFirstProbe && !qualification && !calibratedPolicy) {
+    if (nativeComparison && session.seed) {
+      const seed = structuredClone(session.seed)
+      measured.push(...seed.measured)
+      for (const row of measured) attempted.add(policy.candidateEncodingKey(row))
+      for (const [key, ms] of seed.costs) probeWallMsByCandidate.set(key, ms)
+      warmStarts = seed.warmStarts
+      transferHistory = seed.transferHistory
+      Object.assign(measurementCache, seed.cache)
+    } else if (measurementKey && !explicitFirstProbe && !qualification && !calibratedPolicy) {
       const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
       const observations = await modules.observationStore.read(measurementKey).catch(error => {
         throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
@@ -1336,9 +1347,17 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // Ordinary adaptive search admits only same-source warm starts.
       // Other titles enter the hierarchical posterior through transfer evidence.
       if (warmSource) transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode)
-      trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length })
+      if (nativeComparison) {
+        const seed = { measured, costs: [...probeWallMsByCandidate], warmStarts, transferHistory, cache: measurementCache }
+        const key = optimStreamMeasurementKey([measurementScope, seed])
+        if (session.seedKey && session.seedKey !== key) throw new Error('Comparison starting observations changed')
+        measurementCache.seedKey = key
+        session.seed = structuredClone(seed)
+      }
     }
-    if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
+    if (measurementKey && !explicitFirstProbe && !qualification && !calibratedPolicy)
+      trace?.('measurement-cache', { ...measurementCache, compatibleWarmStarts: warmStarts.length, transferObservations: transferHistory.length })
+    else if (experimentalMeasurement) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'isolated-measurement-experiment' })
     else if (explicitFirstProbe) trace?.('measurement-cache', { ...measurementCache, readsSkipped: 'explicit-first-probe-fresh-measurement' })
     const budget = captureBudget ?? createOptimizationTimeBudget(searchBudgetMs)
     const { searchSignal } = budget
@@ -1449,7 +1468,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
-          if (measurementKey && warmSource && result.sampledSavingsRejections?.length) {
+          if (!session && measurementKey && warmSource && result.sampledSavingsRejections?.length) {
             if (!await sourceUnchanged()) throw new Error('Source changed before persisting size rejections')
             for (const rejection of result.sampledSavingsRejections) {
               await modules.observationStore.upsertSizeRejection(measurementKey, warmSource, rejection, timingMode)
@@ -1460,10 +1479,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             !row.incompleteMeasurement && !row.qualityRejectedReason && !row.playbackBlockers?.length)) {
             throw new Error('Explicit first probe produced no complete comparable measurement')
           }
-          if (measurementKey && result.candidates.length && !await sourceUnchanged()) {
+          if (!session && measurementKey && result.candidates.length && !await sourceUnchanged()) {
             throw new Error('The input changed before OptimStream could store measurements')
           }
-          if (measurementKey) for (const candidate of result.candidates) {
+          if (!session && measurementKey) for (const candidate of result.candidates) {
             try {
               if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { probeWallMs, timingMode, warmSource },
                 () => commandFor(candidate))) measurementCache.saved++
