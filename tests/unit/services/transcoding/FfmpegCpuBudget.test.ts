@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { windowsBelowNormalPriorityCommand, withOptimStreamCpuBudget, withSingleThreadX265Pool } from '@main/services/transcoding/FfmpegCpuBudget'
+import { constants } from 'node:os'
+import { withOptimStreamCpuBudget, withSingleThreadX265Pool } from '@main/services/transcoding/FfmpegCpuBudget'
+import { runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 
 describe('OptimStream FFmpeg CPU budget', () => {
   it('caps explicit, automatic and default pools without moving input/output arguments', () => {
     expect(withOptimStreamCpuBudget(['-cpucount', '64', '-threads', '1', '-i', 'a.mkv', '-threads:v', '0', '-filter_threads', '24', 'out.mkv'], 32))
       .toEqual(['-cpucount', '8', '-filter_complex_threads', '8', '-threads', '1', '-i', 'a.mkv', '-threads:v', '8', '-filter_threads', '8', 'out.mkv'])
   })
-  it('assigns the shared BelowNormal Windows priority without changing FFmpeg arguments', () => {
-    expect(windowsBelowNormalPriorityCommand(1234)).toContain('PriorityClass]::BelowNormal')
-    expect(() => windowsBelowNormalPriorityCommand(0)).toThrow('Invalid Windows media process id')
+  it('starts a media child at below-normal priority', async () => {
+    const { stdout } = await runOptimStreamMediaProcess(process.execPath, ['-p', "require('node:os').getPriority()"])
+    expect(Number(stdout)).toBe(constants.priority.PRIORITY_BELOW_NORMAL)
   })
   it('respects a smaller host allowance and rejects malformed input', () => {
     expect(withOptimStreamCpuBudget(['-threads', '12', '-i', 'a', '-f', 'null', '-'], 4))

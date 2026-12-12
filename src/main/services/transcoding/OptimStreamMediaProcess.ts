@@ -1,6 +1,5 @@
-import { spawn } from 'node:child_process'
 import { addAbortListener } from 'node:events'
-import { ensureOptimStreamBelowNormalPriority } from './FfmpegCpuBudget'
+import { spawnMediaProcess } from './FfmpegCpuBudget'
 
 const MAX_DIAGNOSTIC_BYTES = 4 * 1024 * 1024
 const PROCESS_TIME_LIMIT_MS = 30 * 60 * 1_000
@@ -54,7 +53,7 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
   lifetime?.throwIfAborted()
   const startedAt = performance.now()
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, windowsHide: true, detached: processGroup === true })
+    const child = spawnMediaProcess(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, detached: processGroup === true })
     const stdout: Buffer[] = [], stderr: Buffer[] = []
     let bytes = 0
     let failure: { reason: unknown } | undefined
@@ -106,9 +105,6 @@ export function runOptimStreamMediaProcess(binary: string, args: readonly string
         signalGroup('SIGTERM')
       } else child.kill('SIGKILL')
     }
-    if (child.pid !== undefined) void ensureOptimStreamBelowNormalPriority(child.pid).catch(error => {
-      if (!settled) stop(error)
-    })
     const abortListener = lifetime && addAbortListener(lifetime, () => stop(lifetime.reason === deadline?.reason
       ? new DOMException('Media process exceeded its 30-minute hard limit', 'TimeoutError') : lifetime.reason))
     const heartbeat = () => {

@@ -1,6 +1,7 @@
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { spawnMediaProcess } from './transcoding/FfmpegCpuBudget'
 
 export interface RemuxStream {
   index: number
@@ -97,9 +98,9 @@ export class LanguageRemuxService {
   static createDefaultRunner(ffmpegPath: string, ffprobePath: string): RemuxRunner {
     return {
       run: async (args: string[]) => {
-        const { spawn } = await import('node:child_process')
         return new Promise<void>((resolve, reject) => {
-          const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+          const child = spawnMediaProcess(ffmpegPath, args)
+          child.stdout.resume()
           let stderr = ''
           child.stderr?.on('data', (d) => { stderr += d.toString() })
           child.on('error', reject)
@@ -107,9 +108,8 @@ export class LanguageRemuxService {
         })
       },
       probe: async (filePath: string) => {
-        const { spawn } = await import('node:child_process')
         return new Promise<RemuxProbe>((resolve, reject) => {
-          const child = spawn(ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', filePath], { stdio: ['ignore', 'pipe', 'pipe'] })
+          const child = spawnMediaProcess(ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', filePath], { stdio: ['ignore', 'pipe', 'pipe'] })
           let stdout = '', stderr = ''
           child.stdout?.on('data', (d) => { stdout += d.toString() })
           child.stderr?.on('data', (d) => { stderr += d.toString() })

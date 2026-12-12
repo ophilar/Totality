@@ -1,35 +1,29 @@
-import { execFile } from 'node:child_process'
-import { availableParallelism } from 'node:os'
+import { execFile, spawn, type SpawnOptionsWithStdioTuple } from 'node:child_process'
+import { availableParallelism, constants, setPriority } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
 export const OPTIMSTREAM_MAX_CPU_THREADS = 8
 
-const executeFile = promisify(execFile)
 let windowsAffinity: Promise<number | undefined> | undefined
 
 function windowsPowerShellPath(): string {
   const root = process.env.SystemRoot
-  if (!root || !path.isAbsolute(root)) throw new Error('Missing Windows system directory for OptimStream priority')
+  if (!root || !path.isAbsolute(root)) throw new Error('Missing Windows system directory for OptimStream affinity')
   return path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 }
 
-export function windowsBelowNormalPriorityCommand(pid: number): string {
-  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid Windows media process id')
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    `$process = [Diagnostics.Process]::GetProcessById(${pid})`,
-    '$process.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal',
-    "if ($process.PriorityClass -ne [Diagnostics.ProcessPriorityClass]::BelowNormal) { throw 'Windows refused BelowNormal priority' }",
-  ].join('; ')
-}
-
-/** Apply the shared Windows priority policy to every live FFmpeg process. */
-export async function ensureOptimStreamBelowNormalPriority(pid: number): Promise<void> {
-  if (process.platform !== 'win32') return
-  await executeFile(windowsPowerShellPath(), ['-NoProfile', '-NonInteractive', '-Command', windowsBelowNormalPriorityCommand(pid)], {
-    windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024,
-  })
+export function spawnMediaProcess(binary: string, args: readonly string[],
+  options: SpawnOptionsWithStdioTuple<'ignore', 'pipe', 'pipe'> = { stdio: ['ignore', 'pipe', 'pipe'] }) {
+  const child = spawn(binary, args, { ...options, windowsHide: true })
+  if (child.pid) {
+    try { setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL) }
+    catch (error) {
+      child.kill('SIGKILL')
+      process.nextTick(() => child.emit('error', error))
+    }
+  }
+  return child
 }
 
 /** Limit this Windows optimizer host before spawning any of its media children. */
@@ -51,7 +45,7 @@ export function ensureOptimStreamWindowsAffinity(): Promise<number | undefined> 
       "if ($parent.ProcessorAffinity.ToInt64() -ne $mask) { throw 'Windows refused the logical CPU limit' }",
       '[Console]::WriteLine($count)',
     ].join('; ')
-    const { stdout } = await executeFile(shell, ['-NoProfile', '-NonInteractive', '-Command', command], {
+    const { stdout } = await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', command], {
       windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024,
     })
     const count = Number(stdout.trim())

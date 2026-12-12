@@ -10,7 +10,7 @@ import { getLoggingService } from './LoggingService'
  * Can use system FFprobe or download it automatically.
  */
 
-import { spawn } from 'child_process'
+import { spawnMediaProcess } from './transcoding/FfmpegCpuBudget'
 import * as fs from 'fs'
 import * as path from 'node:path'
 import * as http from 'http'
@@ -197,7 +197,7 @@ export class MediaFileAnalyzer {
     }
 
     return new Promise((resolve) => {
-      const proc = spawn(this.ffprobePath!, ['-version'])
+      const proc = spawnMediaProcess(this.ffprobePath!, ['-version'])
       let output = ''
 
       proc.stdout.on('data', (data) => {
@@ -640,7 +640,7 @@ export class MediaFileAnalyzer {
    */
   private runCommand(command: string, args: string[], timeoutMs = 120000): Promise<void> {
     return new Promise((resolve, reject) => {
-      const proc = spawn(command, args, {
+      const proc = spawnMediaProcess(command, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
       })
 
@@ -1009,7 +1009,7 @@ export class MediaFileAnalyzer {
 
   private async testFFprobe(probePath: string): Promise<boolean> {
     return new Promise((resolve) => {
-      const proc = spawn(probePath, ['-version'], {
+      const proc = spawnMediaProcess(probePath, ['-version'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 5000,
       })
@@ -1029,7 +1029,7 @@ export class MediaFileAnalyzer {
    */
   private async verifyFFprobeBinary(probePath: string): Promise<boolean> {
     return new Promise((resolve) => {
-      const proc = spawn(probePath, ['-version'], {
+      const proc = spawnMediaProcess(probePath, ['-version'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 5000,
       })
@@ -1089,7 +1089,7 @@ export class MediaFileAnalyzer {
         outputPath
       ]
 
-      const proc = spawn(actualFFmpegPath, args, {
+      const proc = spawnMediaProcess(actualFFmpegPath, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 30000,
       })
@@ -1121,7 +1121,7 @@ export class MediaFileAnalyzer {
    */
   private async isFFmpegInPath(): Promise<boolean> {
     return new Promise((resolve) => {
-      const proc = spawn('ffmpeg', ['-version'], {
+      const proc = spawnMediaProcess('ffmpeg', ['-version'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 5000,
       })

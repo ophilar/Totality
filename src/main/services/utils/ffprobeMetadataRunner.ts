@@ -1,4 +1,4 @@
-import { spawn } from 'child_process'
+import { spawnMediaProcess } from '../transcoding/FfmpegCpuBudget'
 import { parseFFprobeOutput, type FFprobeOutput } from './ffprobeParser'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 
@@ -12,7 +12,7 @@ export async function probeFileMetadata(
 ): Promise<FileAnalysisResult> {
   const output = await new Promise<FFprobeOutput>((resolve, reject) => {
     const args = ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath]
-    const proc = spawn(executable, args, {
+    const proc = spawnMediaProcess(executable, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       signal: options.signal,
       killSignal: 'SIGKILL',
