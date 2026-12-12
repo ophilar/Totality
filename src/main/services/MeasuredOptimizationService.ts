@@ -1332,7 +1332,7 @@ export class MeasuredOptimizationService {
             const { vmafScores, cambiScores } = metrics ?? await scoreWindow('primary', logPath, async () => {
               const expectedFrames = referenceSamples[index].frames
               const metric = fullWindowScorer(metricBasis!, referenceSamples[index])
-              // Windows test host real-FFmpeg smoke qualification matched every primary
+              // Windows FFmpeg smoke test matched every primary
               // and structural VMAF/CAMBI value against separate invocations.
               if (!legacyAudit && !screeningOnly && grainSource.status === 'measured' &&
                   !validationFilter && !request.referenceInputArgs?.length &&
