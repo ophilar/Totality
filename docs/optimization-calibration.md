@@ -1207,4 +1207,8 @@ The revision-71 Lower Decks comparator completed seven arms before FFmpeg exited
 
 ### Offline NOFE research
 
+### Media-process scheduling policy (2026-12-12)
+
+All Totality FFmpeg and FFprobe children launched through the shared media-process runner are assigned Windows `BelowNormal` priority immediately after creation. The assignment is centralized in `FfmpegCpuBudget`; failure is surfaced to the owning operation while it is still live. This keeps benchmark scheduling below interactive work without adding a caller flag or codec-specific behavior. Hashing and source verification remain outside the encode time budget and use the existing single fingerprint authority.
+
 The offline research utilities and tests formerly isolated in the NOFE video branch are retained here. They extract source-only grayscale fields, verify historical native window receipts, prepare title-disjoint data and read trial responses from an existing SQLite snapshot. These are research scripts, not a production optimization or sampling policy. Native receipt compatibility must be checked against the current measurement contract before use; the historical receipt adapter deliberately rejects unsupported evidence. Do not use the historical labels or field extractor as a replacement for independent VMAF, playback or size qualification. Run the independent checks with `node --test tests/nofe-native-window-features.test.mjs` (FFmpeg required) and `python -m pytest tests/test_nofe_optimstream_trials.py`. The old research branch's dependency and release experiments are superseded by the current version's packaging pipeline; no production wiring changed.
