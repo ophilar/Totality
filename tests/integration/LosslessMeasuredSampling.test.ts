@@ -131,7 +131,7 @@ describe.skipIf(!toolsAvailable)('verified lossless scoring reference reuse', ()
     const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, runner)
     try {
       run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x96:rate=24000/1001:duration=5',
-        '-vf', 'select=not(eq(mod(n\\,7)\\,0)),format=' + pixelFormat, '-fps_mode', 'passthrough',
+        '-vf', 'select=not(eq(mod(n\\,7)\\,0)),format=' + pixelFormat + ',setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709', '-fps_mode', 'passthrough',
         '-c:v', 'ffv1', '-threads', '1', '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', source])
       const window = { startSeconds: .73, durationSeconds: 1.7 }
       const expected = await service['inspectWindow']('ffmpeg', source, window)
