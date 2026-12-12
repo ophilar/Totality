@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createOptimizationSolver, optimizationSolverKinds } from '@main/services/OptimizationSolver'
-import { candidateEncodingKey, selectMeasuredCandidate, type MeasuredCandidate } from '@main/services/MeasuredOptimizationPolicy'
+import { candidateEncodingKey, selectMeasuredCandidate, type MeasuredCandidate, type OptimStreamProbeOptions } from '@main/services/MeasuredOptimizationPolicy'
 import type { OptimStreamEconomicAssessment } from '@main/services/OptimStreamObjective'
 
 const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
@@ -253,7 +253,7 @@ it('Hybrid explores unattempted hardware presets before refining an observed pre
   const veryslow = medium.map(point => ({ ...point, preset: 'veryslow' }))
   const measured = { ...observation(25, 90), ...medium[5] }
   const state = { ...context([measured]), catalogue: [...medium, ...slow, ...veryslow] }
-  const decisions: Parameters<NonNullable<import('@main/services/MeasuredOptimizationPolicy').OptimStreamProbeOptions['onDecision']>>[0][] = []
+  const decisions: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0][] = []
   const next = await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
     ...state, probeOptions: { probeWallMs: new Map([[candidateEncodingKey(measured), 200]]),
       feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 0 } },
@@ -262,4 +262,25 @@ it('Hybrid explores unattempted hardware presets before refining an observed pre
   expect(['slow', 'veryslow']).toContain(next?.preset)
   expect(decisions[0]?.acquisitionScope).toMatchObject({ stage: 'hardware-preset',
     hardwarePresets: { total: 3, attempted: 1, pendingUnattempted: 2 } })
+})
+
+
+it('Hybrid logs nomination origins and prices only future optimizer work', async () => {
+  const measured = observation(25, 90)
+  const state = context([measured])
+  const decisions: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0][] = []
+  await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: { probeWallMs: new Map([[candidateEncodingKey(measured), 4000]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 1000, bytesPerComputeSecond: 1,
+        previousSelectionMs: 250, previousLookahead: { candidates: 20, fantasies: 16, wallMs: 100000 } } },
+      onDecision: decision => decisions.push(decision) },
+  })
+  expect(decisions).toHaveLength(1)
+  expect(decisions[0].hybridNominations?.map(row => row.strategy)).toEqual(['lexicographic', 'size-bracket'])
+  expect(decisions[0].hybridNominations?.every(row => row.wallMs >= 0)).toBe(true)
+  const allocation = decisions[0].economicAssessment?.lookahead?.allocation
+  expect(allocation?.continuationDecisionCostBytes).toBe(.25)
+  expect(allocation?.candidateCapacity).toBeGreaterThanOrEqual(2)
+  expect(decisions[0].economicAssessment?.lookahead?.candidates).toBeLessThanOrEqual(allocation!.candidateCapacity!)
+  expect(decisions[0].economicAssessment?.stopEvidence?.previousSelectionMs).toBe(250)
 })

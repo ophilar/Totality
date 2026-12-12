@@ -102,6 +102,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let lastPrediction: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['prediction']
   let observedForecasts = 0
   let previousSelectionMs: number | undefined
+  let previousLookahead: { candidates: number; fantasies: number; wallMs: number } | undefined
   const observedResiduals: OptimStreamForecastResiduals = { logRate: 0, p5: 0, mean: 0, logCambi: 0 }
   const dispatchDeferred = new Set<string>()
   const unsupportedKeys = new Set<string>()
@@ -148,7 +149,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           feasibilityPolicy: context.probeOptions?.feasibilityPolicy?.economics ? {
             ...context.probeOptions.feasibilityPolicy,
             economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts,
-              ...(solver.kind === 'hybrid-adaptive-lexicographic' ? { previousSelectionMs } : {}) },
+              ...(solver.kind === 'hybrid-adaptive-lexicographic' ? { previousSelectionMs, previousLookahead } : {}) },
           } : context.probeOptions?.feasibilityPolicy,
           timeBudget: Number.isFinite(currentDeadline()) || budget ? {
             ...budget, enforceDispatchFit: Number.isFinite(currentDeadline()) || budget?.enforceDispatchFit,
@@ -169,6 +170,11 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
               .map(key => ({ key, reason: unresolvedReasons.get(key) ?? 'no-comparable-measurement-or-size-proof' }))
             const optimizerWallMs = performance.now() - selectionStarted
             previousSelectionMs = optimizerWallMs
+            const lookahead = decision.economicAssessment?.lookahead
+            if (lookahead && lookahead.candidates > 1 && lookahead.fantasies > 0 &&
+                Number.isFinite(lookahead.wallMs) && lookahead.wallMs > 0) {
+              previousLookahead = { candidates: lookahead.candidates, fantasies: lookahead.fantasies, wallMs: lookahead.wallMs }
+            }
             context.probeOptions?.onDecision?.({ ...decision, optimizerWallMs, resolution: { unsupportedCount: unsupportedKeys.size, unresolvedAttempted } })
           },
         },

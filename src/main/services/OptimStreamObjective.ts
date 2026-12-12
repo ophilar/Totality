@@ -47,6 +47,8 @@ export type OptimStreamEconomicSearch = {
   observedForecasts?: number
   /** Previous actual optimizer wall time, used only to price a future decision. */
   previousSelectionMs?: number
+  /** Actual preceding lookahead workload and elapsed time, for allocation only. */
+  previousLookahead?: { candidates: number; fantasies: number; wallMs: number }
   /** Optional explicit replay override for numerical resolution and normalized utility tolerance. */
   lookaheadRefinement?: (Omit<ParetoRefinementOptions, 'observationMode'> & { requireCoverage?: boolean }) | { requireCoverage: true }
 }
@@ -76,7 +78,8 @@ export type OptimStreamEconomicAssessment = {
   lookahead?: { horizon: 2; candidates: number; fantasies: number; continuationNetBytes: number; oneStepNetBytes: number;
     wallMs: number; restricted: true;
     allocation?: { initialCandidates: number; addedCandidates: number; nominationCount: number;
-      computeBudgetMs?: number; computationLimited: boolean; continuationDecisionCostBytes: number };
+      computeBudgetMs?: number; candidateCapacity?: number; removedCandidates: number;
+      computationLimited: boolean; continuationDecisionCostBytes: number };
     budgeted?: { status: 'completed' | 'insufficient-time'; remainingMs: number; estimatedPairMs: number };
     refinement?: Pick<ParetoRefinementResult, 'status' | 'history' | 'rankingStable' | 'optimalityCertified'> &
       { absoluteTolerance: number; basis: 'explicit-replay' | 'probe-cost-relative' } }
@@ -473,6 +476,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // strongest immediate actions (the horizon needs two) and its nominees.
   const boundedLookahead = Boolean(budget && (encodingEffort || policy.acquisitionNominations?.size) && !policy.coverageOnly)
   const immediateActions: LookaheadCandidate[] = []
+  const boundedLaneLeaders = new Map<string, LookaheadCandidate>()
   const fantasyCount = 16
   let lookahead: OptimStreamEconomicAssessment['lookahead']
   let shortlistCoverage: OptimStreamEconomicAssessment['shortlistCoverage']
@@ -690,10 +694,12 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         !optimStreamDispatchBudgetBlock(available, economicProbeSeconds * 1000)) {
       const nominated = policy.acquisitionNominations?.has(encodingKey)
       const leading = immediateActions.length < 2 || net > immediateActions[immediateActions.length - 1].net
-      if (nominated || leading) {
+      const laneLeader = encodingEffort && (!boundedLaneLeaders.has(key) || net > boundedLaneLeaders.get(key)!.net)
+      if (nominated || leading || laneLeader) {
         const entry = { point: candidate, key, x: current(candidate), axes: boundedAxes, cost: boundedCost,
           net, seconds: economicProbeSeconds, proposal }
         if (nominated) nominatedLookahead.push(entry)
+        if (laneLeader) boundedLaneLeaders.set(key, entry)
         if (leading) {
           immediateActions.push(entry)
           immediateActions.sort((a,b) => b.net - a.net)
@@ -750,6 +756,48 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     const shortlist = [...new Set((boundedLookahead ? immediateActions :
       [...lookaheadBins.values()].flatMap(entries => entries.slice(0, 2)).concat([...cheapestByLane.values()])).concat(nominatedLookahead))]
     const initialCandidates = shortlist.length
+    // Predict the number of action pairs affordable at the initial quadrature
+    // resolution from the preceding actual workload. This is a work estimate,
+    // not a pruning or stopping proof. Explicit numerical replay is unchanged.
+    const previous = encodingEffort && !economic.lookaheadRefinement ? economic.previousLookahead : undefined
+    const previousWork = previous ? previous.candidates * (previous.candidates - 1) * previous.fantasies : 0
+    const priorPairFantasyMs = previous && previousWork > 0 ? previous.wallMs / previousWork : undefined
+    const cheapestProbeMs = shortlist.reduce((min, row) => Math.min(min, row.seconds * 1000), Infinity)
+    const estimatedWorkBudget = Math.min(cheapestProbeMs, Math.max(0, decisionDeadline - performance.now()))
+    const capacity = priorPairFantasyMs !== undefined && priorPairFantasyMs > 0 && Number.isFinite(priorPairFantasyMs) &&
+      Number.isFinite(estimatedWorkBudget) && estimatedWorkBudget > 0
+      ? Math.max(2, Math.floor((1 + Math.sqrt(1 + 4 * estimatedWorkBudget / (priorPairFantasyMs * fantasyCount))) / 2))
+      : undefined
+    let removedCandidates = 0
+    const trimToCapacity = () => {
+      if (capacity === undefined || shortlist.length <= capacity) return
+      const ranked = [...shortlist].sort((a,b) => b.net - a.net)
+      const bestByLane = new Map<string, LookaheadCandidate>()
+      for (const row of ranked) if (!bestByLane.has(row.key)) bestByLane.set(row.key, row)
+      // Preserve the strongest immediate action, legal solver nominations
+      // and lane diversity before spending capacity on repeated refinement.
+      const preferred = [...new Set([ranked[0], ...ranked.filter(row => policy.acquisitionNominations?.has(candidateEncodingKey(row.point))),
+        ...bestByLane.values(), ...ranked])].slice(0, capacity)
+      removedCandidates += shortlist.length - preferred.length
+      shortlist.splice(0, shortlist.length, ...preferred)
+    }
+    if (boundedLookahead && capacity !== undefined && capacity > shortlist.length) {
+      const existing = new Set(shortlist)
+      for (const row of boundedLaneLeaders.values()) if (!existing.has(row)) { shortlist.push(row); existing.add(row) }
+    } else if (!budget && encodingEffort && capacity !== undefined && capacity > shortlist.length &&
+        globalBest && globalBest.net > 0 && Number.isFinite(minimumFirstCost)) {
+      const existing = new Set(shortlist)
+      // A further anchor is useful only if its optimistic two-step value
+      // can compete with the full-domain immediate leader.
+      for (const entries of lookaheadBins.values()) {
+        const extra = entries[2]
+        if (extra && !existing.has(extra) && twoStepNetUpperBound(utilityUpper,
+          Math.max(0, Math.min(utilityUpper, extra.net + extra.cost)), extra.cost, minimumFirstCost) > globalBest.net) {
+          shortlist.push(extra)
+          existing.add(extra)
+        }
+      }
+    }
     // For a bounded horizon every possible pair in the retained set must
     // fit the available wall time. Keep the strongest immediate action and
     // admit other actions only while the two largest estimates fit.
@@ -765,6 +813,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           if (pairMs([...shortlist, candidate]) < decisionDeadline - performance.now()) shortlist.push(candidate)
       }
     }
+    if (budget || !globalBest || globalBest.net > 0) trimToCapacity()
     // Across lanes the posterior marginals are independent. If every
     // immediate net value is nonpositive, independent second actions
     // cannot yield positive continuation after any first observation.
@@ -805,9 +854,11 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           }
         }
       }
+      const expanded = shortlist.length - initialCount
+      trimToCapacity()
       const final = unresolved(shortlist)
       shortlistCoverage = { status: final.omitted === 0 ? 'enumerated' : final.lanes.size ? 'unresolved-omissions' : 'bounded-omissions',
-        omitted: final.omitted, expanded: shortlist.length - initialCount,
+        omitted: final.omitted, expanded,
         maxOmittedLaneUpperBytes: final.upper, strictReplay: strictCoverage }
     }
     // A full-domain optional-continuation ceiling is valid before any
@@ -913,8 +964,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         continuationNetBytes: selectedContinuation, oneStepNetBytes: selectedImmediate,
         wallMs: performance.now() - began, restricted: true,
         ...(encodingEffort ? { allocation: { initialCandidates, addedCandidates: Math.max(0, shortlist.length - initialCandidates),
-          nominationCount: policy.acquisitionNominations?.size ?? 0, computeBudgetMs, computationLimited,
-          continuationDecisionCostBytes } } : {}),
+          nominationCount: policy.acquisitionNominations?.size ?? 0, computeBudgetMs, candidateCapacity: capacity,
+          removedCandidates, computationLimited, continuationDecisionCostBytes } } : {}),
         ...(budgeted ? { budgeted } : {}),
         ...(refinement ? { refinement: { status: refinement.status, history: refinement.history,
           rankingStable: refinement.rankingStable, optimalityCertified: refinement.optimalityCertified,

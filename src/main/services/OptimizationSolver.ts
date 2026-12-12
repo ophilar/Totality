@@ -312,16 +312,24 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
     const budget = () => options?.timeBudget && {
       ...options.timeBudget, remainingMs: Math.max(0, options.timeBudget.remainingMs - (performance.now() - started)),
     }
-    const nominationContext = () => ({ ...context, probeOptions: { ...options, timeBudget: budget(), onDecision: undefined } })
+    type Decision = Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]
+    const nominationReceipts: NonNullable<Decision['hybridNominations']> = []
     const nominations = new Set<string>()
-    const nominate = async (propose: (context: OptimizationSolverContext) => Promise<CandidateEncodingParameters | undefined>) => {
+    const nominate = async (strategy: NonNullable<Decision['hybridNominations']>[number]['strategy'],
+      propose: (context: OptimizationSolverContext) => Promise<CandidateEncodingParameters | undefined>) => {
       signal?.throwIfAborted()
       if (budget()?.remainingMs === 0) return
-      const point = await propose(nominationContext())
+      const began = performance.now()
+      let decision: Decision | undefined
+      const point = await propose({ ...context, probeOptions: { ...options, timeBudget: budget(),
+        onDecision: value => { decision = value } } })
       if (point && isPendingCoordinate(candidateEncodingKey(point), context)) nominations.add(candidateEncodingKey(point))
+      nominationReceipts.push({ strategy, point, wallMs: performance.now() - began,
+        reason: decision?.reason, allocation: decision?.lexicographicAllocation })
     }
-    await nominate(context => this.lexicographic.nextProbe(signal, context))
-    await nominate(context => this.bracket.nextProbe(signal, context, true))
+    const publish = (decision: Decision) => options?.onDecision?.({ ...decision, hybridNominations: nominationReceipts })
+    await nominate('lexicographic', context => this.lexicographic.nextProbe(signal, context))
+    await nominate('size-bracket', context => this.bracket.nextProbe(signal, context, true))
     // Hierarchical economic search evaluates the full domain and incorporates
     // these at most two extra candidates in its existing Bayesian lookahead.
     // In the legacy uncalibrated comparison, use them as a proposal shortlist
@@ -333,12 +341,12 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
           onDecision: value => { decision = value } },
       })
       if (point) {
-        if (decision) options?.onDecision?.(decision)
+        if (decision) publish(decision)
         return point
       }
     }
     return this.adaptive.nextProbe(signal, { ...context,
-      probeOptions: { ...options, feasibilityPolicy, timeBudget: budget(), acquisitionNominations: nominations },
+      probeOptions: { ...options, feasibilityPolicy, timeBudget: budget(), acquisitionNominations: nominations, onDecision: publish },
     })
   }
 }

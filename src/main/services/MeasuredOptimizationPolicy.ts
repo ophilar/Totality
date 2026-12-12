@@ -807,8 +807,10 @@ type OptimStreamProbeDecision = {
   lexicographicAllocation?: { eligibleFamilies: number; attemptedFamilies: number; earnedContrastFamilies: number;
     selectedContrastFamilies: number; selectedFamily?: string }
   optimizerWallMs?: number
+  hybridNominations?: Array<{ strategy: 'lexicographic' | 'size-bracket'; point?: CandidateEncodingParameters; wallMs: number;
+    reason?: OptimStreamProbeDecision['reason']; allocation?: OptimStreamProbeDecision['lexicographicAllocation'] }>
   acquisitionScope?: { stage: 'hardware-seed' | 'hardware-preset' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean; retriedSeedDomain?: boolean; hardwarePresets?: { total: number; attempted: number; pendingUnattempted: number };
-    controlContrast?: { ready: number; deferred: number } }
+    controlContrast?: { stage: 'awaiting-coverage' | 'evaluated'; ready: number; deferred: number } }
 }
 
 export type OptimStreamProbeOptions = {
@@ -958,7 +960,7 @@ export async function nextOptimStreamProbeAsync(
   const hybrid = options.feasibilityPolicy?.economics?.terminalObjectives?.length === 5 && !options.feasibilityPolicy.calibration
   const baselineHardware = (point: CandidateEncodingParameters) => point.gpuId !== undefined &&
     !point.measuredEncoderControl && !point.measuredRateControlMode
-  const hardwareFamilies = new Set(catalogue.filter(baselineHardware).map(candidateFamilyKey))
+  const hardwareFamilies = new Set(catalogue.filter(point => baselineHardware(point) && !options.unsupportedKeys?.has(candidateEncodingKey(point))).map(candidateFamilyKey))
   const attemptedHardwareFamilies = new Set(explored.filter(baselineHardware).map(candidateFamilyKey))
   const unseededPresets = hybrid && !reservedSoftware.length && !unseededLanes.length
     ? pending.filter(point => baselineHardware(point) && !attemptedHardwareFamilies.has(candidateFamilyKey(point)) && timeAllowed(point)) : []
@@ -1014,8 +1016,11 @@ export async function nextOptimStreamProbeAsync(
   let restricted = choices.length !== pending.length
   acquisitionScope = { stage: reservedSoftware.length ? 'software-reserve' : seedChoices.length ? seedStage :
     restricted ? 'control-contrast' : 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false,
-    ...(hybrid ? { hardwarePresets, controlContrast: { ready: staged.filter(point => point.measuredEncoderControl).length,
-      deferred: pending.filter(point => point.measuredEncoderControl).length - staged.filter(point => point.measuredEncoderControl).length } } : {}) }
+    ...(hybrid ? { hardwarePresets, controlContrast: {
+      stage: seedChoices.length || reservedSoftware.length ? 'awaiting-coverage' : 'evaluated',
+      ready: seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length,
+      deferred: pending.filter(point => point.measuredEncoderControl).length -
+        (seedChoices.length || reservedSoftware.length ? 0 : staged.filter(point => point.measuredEncoderControl).length) } } : {}) }
   const feasibilityPolicy = options.feasibilityPolicy && {
     ...options.feasibilityPolicy, unsupportedKeys: options.unsupportedKeys, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
