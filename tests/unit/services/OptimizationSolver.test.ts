@@ -245,3 +245,21 @@ it('Hybrid cannot price search cost from terminal encoding time alone', async ()
   expect(assessments[0]?.status).toBe('unknown-probe-cost')
   expect(assessments[0]?.forecastCoverage?.priced).toBe(0)
 })
+
+
+it('Hybrid explores unattempted hardware presets before refining an observed preset', async () => {
+  const medium = catalogue.map(point => ({ ...point, encoder: 'qsv_h265', gpuId: 'intel' }))
+  const slow = medium.map(point => ({ ...point, preset: 'slow' }))
+  const veryslow = medium.map(point => ({ ...point, preset: 'veryslow' }))
+  const measured = { ...observation(25, 90), ...medium[5] }
+  const state = { ...context([measured]), catalogue: [...medium, ...slow, ...veryslow] }
+  const decisions: Parameters<NonNullable<import('@main/services/MeasuredOptimizationPolicy').OptimStreamProbeOptions['onDecision']>>[0][] = []
+  const next = await createOptimizationSolver('hybrid-adaptive-lexicographic').nextProbe(undefined, {
+    ...state, probeOptions: { probeWallMs: new Map([[candidateEncodingKey(measured), 200]]),
+      feasibilityPolicy: { history: [], economics: { sourceDurationSeconds: 10, bytesPerComputeSecond: 0 } },
+      onDecision: decision => decisions.push(decision) },
+  })
+  expect(['slow', 'veryslow']).toContain(next?.preset)
+  expect(decisions[0]?.acquisitionScope).toMatchObject({ stage: 'hardware-preset',
+    hardwarePresets: { total: 3, attempted: 1, pendingUnattempted: 2 } })
+})

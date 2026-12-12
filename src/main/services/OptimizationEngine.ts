@@ -101,6 +101,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
   let dispatchEstimateMs: number | undefined
   let lastPrediction: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['prediction']
   let observedForecasts = 0
+  let previousSelectionMs: number | undefined
   const observedResiduals: OptimStreamForecastResiduals = { logRate: 0, p5: 0, mean: 0, logCambi: 0 }
   const dispatchDeferred = new Set<string>()
   const unsupportedKeys = new Set<string>()
@@ -136,6 +137,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
         .filter(key => !dispatchDeferred.has(key) && !unsupportedKeys.has(key) && (!allowed || allowed.has(key)))) : allowed
       const remainingMs = currentDeadline() - performance.now()
       const budget = context.probeOptions?.timeBudget
+      const selectionStarted = performance.now()
       const point = await solver.nextProbe(signal, {
         ...context,
         probeOptions: {
@@ -145,7 +147,8 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           posteriorCache,
           feasibilityPolicy: context.probeOptions?.feasibilityPolicy?.economics ? {
             ...context.probeOptions.feasibilityPolicy,
-            economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts },
+            economics: { ...context.probeOptions.feasibilityPolicy.economics, observedResiduals: { ...observedResiduals }, observedForecasts,
+              ...(solver.kind === 'hybrid-adaptive-lexicographic' ? { previousSelectionMs } : {}) },
           } : context.probeOptions?.feasibilityPolicy,
           timeBudget: Number.isFinite(currentDeadline()) || budget ? {
             ...budget, enforceDispatchFit: Number.isFinite(currentDeadline()) || budget?.enforceDispatchFit,
@@ -164,7 +167,9 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             const resolved = resolvedOptimizationCoordinateKeys(context.measurements, proofs, unsupportedKeys)
             const unresolvedAttempted = [...context.attempted].filter(key => !resolved.has(key))
               .map(key => ({ key, reason: unresolvedReasons.get(key) ?? 'no-comparable-measurement-or-size-proof' }))
-            context.probeOptions?.onDecision?.({ ...decision, resolution: { unsupportedCount: unsupportedKeys.size, unresolvedAttempted } })
+            const optimizerWallMs = performance.now() - selectionStarted
+            previousSelectionMs = optimizerWallMs
+            context.probeOptions?.onDecision?.({ ...decision, optimizerWallMs, resolution: { unsupportedCount: unsupportedKeys.size, unresolvedAttempted } })
           },
         },
       })

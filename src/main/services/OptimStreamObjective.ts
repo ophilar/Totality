@@ -45,6 +45,8 @@ export type OptimStreamEconomicSearch = {
   /** Empirical, prequential forecast errors learned during this ordinary run. */
   observedResiduals?: OptimStreamForecastResiduals
   observedForecasts?: number
+  /** Previous actual optimizer wall time, used only to price a future decision. */
+  previousSelectionMs?: number
   /** Optional explicit replay override for numerical resolution and normalized utility tolerance. */
   lookaheadRefinement?: (Omit<ParetoRefinementOptions, 'observationMode'> & { requireCoverage?: boolean }) | { requireCoverage: true }
 }
@@ -73,12 +75,16 @@ export type OptimStreamEconomicAssessment = {
   valueOfInformationCoordinate?: CandidateEncodingParameters
   lookahead?: { horizon: 2; candidates: number; fantasies: number; continuationNetBytes: number; oneStepNetBytes: number;
     wallMs: number; restricted: true;
+    allocation?: { initialCandidates: number; addedCandidates: number; nominationCount: number;
+      computeBudgetMs?: number; computationLimited: boolean; continuationDecisionCostBytes: number };
     budgeted?: { status: 'completed' | 'insufficient-time'; remainingMs: number; estimatedPairMs: number };
     refinement?: Pick<ParetoRefinementResult, 'status' | 'history' | 'rankingStable' | 'optimalityCertified'> &
       { absoluteTolerance: number; basis: 'explicit-replay' | 'probe-cost-relative' } }
   shortlistCoverage?: { status: 'enumerated' | 'bounded-omissions' | 'unresolved-omissions'; omitted: number;
     expanded: number; maxOmittedLaneUpperBytes?: number; strictReplay: boolean }
   forecastCoverage?: { resolvedTrajectory: boolean; priced: number; total: number }
+  stopEvidence?: { completeForecast: boolean; refinementBlocksStop: boolean; coverageBlocksStop: boolean;
+    fullDomainUpperNetBytes?: number; previousSelectionMs?: number }
   boundedContinuation?: { remainingUtilityBytes: number; maximumFirstGainBytes: number; minimumFirstCostBytes: number;
     minimumContinuationCostBytes: number; upperNetBytes: number; costAdmissibleActions: number }
   objectiveTiming?: { fittingMs: number; predictionMs: number; utilityMs: number; cachedPredictions: number; freshPredictions: number; cachedChannels: number; freshChannels: number; cachedFits?: number; freshFits?: number }
@@ -458,18 +464,19 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   // quadratic expansion of the hundreds-of-thousands coordinate catalogue.
   const strictCoverage = economic?.lookaheadRefinement?.requireCoverage === true
   const strictPayoffBound = strictCoverage ? preparePositiveParetoPayoffBound(boxes, dimensions) : undefined
-  const binLimit = strictCoverage ? 3 : 2
+  const binLimit = strictCoverage || encodingEffort ? 3 : 2
   const laneBounds = new Map<string, { count: number; minCost: number; maxGain: number; sumPositiveGain: number; maxAdjustedNet: number }>()
   const lookaheadBins = new Map<string, LookaheadCandidate[]>()
   const cheapestByLane = new Map<string, LookaheadCandidate>()
   const nominatedLookahead: LookaheadCandidate[] = []
   // Only Hybrid supplies nominations. Under a deadline retain the two
   // strongest immediate actions (the horizon needs two) and its nominees.
-  const boundedLookahead = Boolean(budget && policy.acquisitionNominations?.size && !policy.coverageOnly)
+  const boundedLookahead = Boolean(budget && (encodingEffort || policy.acquisitionNominations?.size) && !policy.coverageOnly)
   const immediateActions: LookaheadCandidate[] = []
   const fantasyCount = 16
   let lookahead: OptimStreamEconomicAssessment['lookahead']
   let shortlistCoverage: OptimStreamEconomicAssessment['shortlistCoverage']
+  let computationLimited = false
   let economicBest: HierarchicalPrediction | undefined
   let bestEligibleNet = -Infinity
   let globalBest: { point: CandidateEncodingParameters; gain: number; cost: number; net: number; gainIsUpperBound: boolean } | undefined
@@ -742,6 +749,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
   if (economic) {
     const shortlist = [...new Set((boundedLookahead ? immediateActions :
       [...lookaheadBins.values()].flatMap(entries => entries.slice(0, 2)).concat([...cheapestByLane.values()])).concat(nominatedLookahead))]
+    const initialCandidates = shortlist.length
     // For a bounded horizon every possible pair in the retained set must
     // fit the available wall time. Keep the strongest immediate action and
     // admit other actions only while the two largest estimates fit.
@@ -787,7 +795,7 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       }
       const initialCount = shortlist.length
       const initial = unresolved(shortlist)
-      if (strictCoverage && initial.lanes.size) {
+      if ((strictCoverage || encodingEffort) && initial.lanes.size) {
         const existing = new Set(shortlist)
         for (const entries of lookaheadBins.values()) {
           const extra = entries[2]
@@ -802,7 +810,15 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         omitted: final.omitted, expanded: shortlist.length - initialCount,
         maxOmittedLaneUpperBytes: final.upper, strictReplay: strictCoverage }
     }
-    if (!policy.coverageOnly && shortlist.length > 1 && utilityScale > 0 && globalBest) {
+    // A full-domain optional-continuation ceiling is valid before any
+    // restricted numerical lookahead. Current decision time is sunk.
+    const fullDomainUpper = encodingEffort && costAdmissibleActions > 0 &&
+      Number.isFinite(minimumFirstCost) && minimumFirstCost > 0 && utilityUpper > 0
+      ? twoStepNetUpperBound(utilityUpper, maximumFirstGain, minimumFirstCost,
+        costAdmissibleActions === 1 ? utilityUpper : minimumFirstCost) : undefined
+    const fullDomainStop = fullDomainUpper !== undefined &&
+      fullDomainUpper < -64 * Number.EPSILON * Math.max(1, utilityUpper)
+    if (!policy.coverageOnly && !fullDomainStop && shortlist.length > 1 && utilityScale > 0 && globalBest) {
       const began = performance.now()
       // Rebuild a fit only if its predictions were cached but its
       // cross-covariance is now needed for the shortlisted coordinates.
@@ -818,43 +834,64 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         const scale = axis === 3 ? 1 : 1 / Math.sqrt(12)
         return scale ** 2 * hierarchicalCovariance(a.x,b.x,{ shared: .5, bandwidth: 1 })
       }
-      const actions = shortlist.map(row => ({ axes: row.axes, cost: row.cost / utilityScale }))
+      const previousSelectionMs = economic.previousSelectionMs
+      const continuationDecisionCostBytes = encodingEffort && previousSelectionMs !== undefined &&
+        Number.isFinite(previousSelectionMs) && previousSelectionMs > 0 && economicValue !== undefined
+        ? economicValue * previousSelectionMs / 1000 : 0
+      const actions = shortlist.map(row => ({ axes: row.axes, cost: row.cost / utilityScale,
+        ...(encodingEffort ? { continuationCost: continuationDecisionCostBytes / utilityScale } : {}) }))
       // Positive immediate value already justifies continuing. When it
       // does not, resolve the sign of the two-step continuation using
       // nested refinement rather than a fixed 16-fantasy stopping test.
       // Numerical resolution is in utility units, not a quality gate.
       const positiveCosts = actions.map(action => action.cost).filter(cost => cost > 0)
       const automaticTolerance = positiveCosts.length ? Math.min(...positiveCosts) / 100 : undefined
-      const automatic = globalBest.net <= 0 && automaticTolerance !== undefined &&
+      const automatic = (encodingEffort || globalBest.net <= 0) && automaticTolerance !== undefined &&
         Number.isFinite(automaticTolerance) && automaticTolerance > 0
-        ? { initialFantasyCount: fantasyCount, maxFantasyCount: 256, absoluteTolerance: automaticTolerance }
+        ? { initialFantasyCount: fantasyCount, maxFantasyCount: 256, absoluteTolerance: automaticTolerance,
+          ...(encodingEffort ? { resolveRanking: true } : {}) }
         : undefined
       const explicitRefinement = economic.lookaheadRefinement && 'initialFantasyCount' in economic.lookaheadRefinement
         ? economic.lookaheadRefinement : undefined
       const refinementOptions = explicitRefinement ?? automatic
-      const refinement = !boundedLookahead && refinementOptions
-        ? yield* twoStepParetoRefinementSteps(evidence, actions, covariance, {
-          ...refinementOptions, observationMode: 'first-survival-censored',
-        }) : undefined
-      let values = refinement?.values
+      let refinement: ParetoRefinementResult | undefined
+      let values: ReturnType<typeof twoStepParetoValuesSteps> extends Generator<void, infer T, unknown> ? T | undefined : never
       let budgeted: NonNullable<OptimStreamEconomicAssessment['lookahead']>['budgeted']
-      if (!values && boundedLookahead) {
-        const estimatedPairMs = pairMs(shortlist)
+      // Spend at most the predicted duration of the cheapest actual probe
+      // on optional Hybrid lookahead; an explicit replay keeps its requested
+      // numerical resolution. A deadline also reserves the predicted pair.
+      const estimatedPairMs = boundedLookahead ? pairMs(shortlist) : 0
+      const computeBudgetMs = encodingEffort && !explicitRefinement
+        ? Math.min(...shortlist.map(row => row.seconds * 1000)) : undefined
+      const computeDeadline = Math.min(decisionDeadline - estimatedPairMs,
+        computeBudgetMs === undefined ? Infinity : began + computeBudgetMs)
+      if (refinementOptions && (!boundedLookahead || encodingEffort)) {
+        const steps = twoStepParetoRefinementSteps(evidence, actions, covariance, {
+          ...refinementOptions, observationMode: 'first-survival-censored',
+        }, stage => { refinement = stage })
+        while (performance.now() < computeDeadline) {
+          const step = steps.next()
+          if (step.done) { refinement = step.value; break }
+          yield
+        }
+        computationLimited = performance.now() >= computeDeadline
+        steps.return(undefined as never)
+        values = refinement?.values
+      } else if (boundedLookahead || computeBudgetMs !== undefined) {
         const steps = twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount)
-        // Stop optional quadrature before consuming the time reserved for
-        // the estimated pair. An incomplete stage never changes acquisition.
-        while (decisionDeadline - performance.now() > estimatedPairMs) {
+        while (performance.now() < computeDeadline) {
           const step = steps.next()
           if (step.done) {
-            if (decisionDeadline - performance.now() > estimatedPairMs) values = step.value
+            if (performance.now() < computeDeadline) values = step.value
             break
           }
           yield
         }
+        computationLimited = !values
         steps.return(undefined as never)
-        budgeted = { status: values ? 'completed' : 'insufficient-time',
-          remainingMs: Math.max(0, decisionDeadline - performance.now()), estimatedPairMs }
-      } else if (!values) values = yield* twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount)
+      } else values = yield* twoStepParetoValuesSteps(evidence, actions, covariance, fantasyCount)
+      if (boundedLookahead) budgeted = { status: values ? 'completed' : 'insufficient-time',
+        remainingMs: Math.max(0, decisionDeadline - performance.now()), estimatedPairMs }
       let selectedContinuation = 0, selectedImmediate = globalBest.net
       for (let i = 0; values && i < shortlist.length; i++) {
         const entry = shortlist[i], value = values[i]
@@ -875,6 +912,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       lookahead = { horizon: 2, candidates: shortlist.length, fantasies: refinement?.fantasyCount ?? (values ? fantasyCount : 0),
         continuationNetBytes: selectedContinuation, oneStepNetBytes: selectedImmediate,
         wallMs: performance.now() - began, restricted: true,
+        ...(encodingEffort ? { allocation: { initialCandidates, addedCandidates: Math.max(0, shortlist.length - initialCandidates),
+          nominationCount: policy.acquisitionNominations?.size ?? 0, computeBudgetMs, computationLimited,
+          continuationDecisionCostBytes } } : {}),
         ...(budgeted ? { budgeted } : {}),
         ...(refinement ? { refinement: { status: refinement.status, history: refinement.history,
           rankingStable: refinement.rankingStable, optimalityCertified: refinement.optimalityCertified,
@@ -903,9 +943,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
     // A refined but unresolved sign cannot authorize economic
     // stopping. A supported negative sign is still only a restricted,
     // model-based two-step estimate, not a global convergence certificate.
-    const refinementBlocksStop = lookahead?.refinement !== undefined &&
-      lookahead.refinement.status !== 'stop-supported'
-    const coverageBlocksStop = strictCoverage && (!shortlistCoverage || shortlistCoverage.status === 'unresolved-omissions')
+    const refinementBlocksStop = !fullDomainStop && (lookahead?.refinement !== undefined &&
+      lookahead.refinement.status !== 'stop-supported' || encodingEffort && computationLimited)
+    const coverageBlocksStop = !fullDomainStop && (strictCoverage || encodingEffort && !budget) &&
+      (!shortlistCoverage || shortlistCoverage.status === 'unresolved-omissions')
     const canStop = complete && economicValue !== undefined && economicValue > 0 &&
       globalBest!.net <= 0 && !refinementBlocksStop && !coverageBlocksStop
     const assessment: OptimStreamEconomicAssessment = {
@@ -913,7 +954,9 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
         globalBest && globalBest.net > 0 ? 'benefit-exceeds-cost' :
           unknownCost ? 'unknown-probe-cost' :
             completeForecast ? 'continuation-value-unresolved' : 'incomplete-evidence',
-      ...(encodingEffort ? { terminalObjectives: objectives, missingEncodeEffortObservations } : {}),
+      ...(encodingEffort ? { terminalObjectives: objectives, missingEncodeEffortObservations,
+        stopEvidence: { completeForecast, refinementBlocksStop, coverageBlocksStop,
+          fullDomainUpperNetBytes: fullDomainUpper, previousSelectionMs: economic.previousSelectionMs } } : {}),
       bytesPerComputeSecond: economicValue,
       valuationBasis: economic.bytesPerComputeSecond === undefined ? 'observed-opportunity-cost' : 'configured',
       observedForecasts: economic.observedForecasts, observedResiduals: economic.observedResiduals,
@@ -933,8 +976,8 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
       // Legacy receipt field names denote the first-step gain plus estimated
       // conditional continuation net value, paired with first-probe cost,
       // not separate extrema or a calibrated quality certificate.
-      policy.onEconomicStop?.(boundedStop ? {
-        optimisticAdditionalBytes: Math.max(0, minimumFirstCost + boundedContinuation!.upperNetBytes),
+      policy.onEconomicStop?.(boundedStop || fullDomainStop ? {
+        optimisticAdditionalBytes: Math.max(0, minimumFirstCost + (boundedStop ? boundedContinuation!.upperNetBytes : fullDomainUpper!)),
         minimumEstimatedProbeCostBytes: minimumFirstCost,
       } : { optimisticAdditionalBytes: globalBest!.gain,
         minimumEstimatedProbeCostBytes: globalBest!.cost })

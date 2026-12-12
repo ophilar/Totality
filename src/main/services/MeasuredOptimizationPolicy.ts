@@ -804,7 +804,11 @@ type OptimStreamProbeDecision = {
   economicAssessment?: OptimStreamEconomicAssessment
   resolution?: { unsupportedCount: number; unresolvedAttempted: Array<{ key: string; reason: string }> }
   selectionTiming?: { preparationMs: number; objectiveMs: number; totalMs: number; cooperativeYields: number; predictedNoFit: number }
-  acquisitionScope?: { stage: 'hardware-seed' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean; retriedSeedDomain?: boolean }
+  lexicographicAllocation?: { eligibleFamilies: number; attemptedFamilies: number; earnedContrastFamilies: number;
+    selectedContrastFamilies: number; selectedFamily?: string }
+  optimizerWallMs?: number
+  acquisitionScope?: { stage: 'hardware-seed' | 'hardware-preset' | 'control-contrast' | 'software-reserve' | 'unrestricted'; eligible: number; pending: number; retriedUnrestricted: boolean; retriedSeedDomain?: boolean; hardwarePresets?: { total: number; attempted: number; pendingUnattempted: number };
+    controlContrast?: { ready: number; deferred: number } }
 }
 
 export type OptimStreamProbeOptions = {
@@ -947,10 +951,22 @@ export async function nextOptimStreamProbeAsync(
   }
   // Coverage is an acquisition restriction, not a bypass of the size model.
   // Try a fresh encoder/device/depth lane before refining seeded lanes.
-  const unseeded = options.feasibilityPolicy && !options.feasibilityPolicy.calibration &&
+  const unseededLanes = options.feasibilityPolicy && !options.feasibilityPolicy.calibration &&
     !reservedSoftware.length
     ? pending.filter(point => point.gpuId !== undefined && !attemptsByDevice.has(candidateDepthLaneKey(point)) &&
         !point.measuredEncoderControl && !point.measuredRateControlMode && timeAllowed(point)) : []
+  const hybrid = options.feasibilityPolicy?.economics?.terminalObjectives?.length === 5 && !options.feasibilityPolicy.calibration
+  const baselineHardware = (point: CandidateEncodingParameters) => point.gpuId !== undefined &&
+    !point.measuredEncoderControl && !point.measuredRateControlMode
+  const hardwareFamilies = new Set(catalogue.filter(baselineHardware).map(candidateFamilyKey))
+  const attemptedHardwareFamilies = new Set(explored.filter(baselineHardware).map(candidateFamilyKey))
+  const unseededPresets = hybrid && !reservedSoftware.length && !unseededLanes.length
+    ? pending.filter(point => baselineHardware(point) && !attemptedHardwareFamilies.has(candidateFamilyKey(point)) && timeAllowed(point)) : []
+  const unseeded = unseededLanes.length ? unseededLanes : unseededPresets
+  const seedStage = unseededLanes.length ? 'hardware-seed' : 'hardware-preset'
+  const hardwarePresets = hybrid ? { total: hardwareFamilies.size, attempted: attemptedHardwareFamilies.size,
+    pendingUnattempted: new Set(pending.filter(point => baselineHardware(point) &&
+      !attemptedHardwareFamilies.has(candidateFamilyKey(point))).map(candidateFamilyKey)).size } : undefined
   // The same midpoint rule used by Lexicographic supplies an informative
   // starting coordinate in each cold family. Compatible transfer observations
   // can instead inform the full lane's learned proposal. This restriction is
@@ -958,7 +974,7 @@ export async function nextOptimStreamProbeAsync(
   const historicalLanes = new Set(options.feasibilityPolicy?.history.map(row => candidateDepthLaneKey(row.point)))
   const seedChoices = options.feasibilityPolicy?.economics
     ? [...groupMeasurementsBy(unseeded, candidateFamilyKey).values()].flatMap(family =>
-      historicalLanes.has(candidateDepthLaneKey(family[0])) ? family :
+      historicalLanes.has(candidateDepthLaneKey(family[0])) && !unseededPresets.length ? family :
         [middleQuality([...family].sort((a, b) => a.quality - b.quality))])
     : unseeded
   let retrySeedDomain = seedChoices.length > 0 && seedChoices.length < unseeded.length
@@ -996,8 +1012,10 @@ export async function nextOptimStreamProbeAsync(
   const choices = reservedSoftware.length ? reservedSoftware : seedChoices.length ? seedChoices :
     staged.length ? staged : pending
   let restricted = choices.length !== pending.length
-  acquisitionScope = { stage: reservedSoftware.length ? 'software-reserve' : seedChoices.length ? 'hardware-seed' :
-    restricted ? 'control-contrast' : 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false }
+  acquisitionScope = { stage: reservedSoftware.length ? 'software-reserve' : seedChoices.length ? seedStage :
+    restricted ? 'control-contrast' : 'unrestricted', eligible: choices.length, pending: pending.length, retriedUnrestricted: false,
+    ...(hybrid ? { hardwarePresets, controlContrast: { ready: staged.filter(point => point.measuredEncoderControl).length,
+      deferred: pending.filter(point => point.measuredEncoderControl).length - staged.filter(point => point.measuredEncoderControl).length } } : {}) }
   const feasibilityPolicy = options.feasibilityPolicy && {
     ...options.feasibilityPolicy, unsupportedKeys: options.unsupportedKeys, acquisitionNominations: options.acquisitionNominations, onConvergenceBound: (gap: number) => {
       calibratedGap = gap
@@ -1034,14 +1052,14 @@ export async function nextOptimStreamProbeAsync(
       if (!model && retrySeedDomain) {
         retrySeedDomain = false
         restricted = unseeded.length !== pending.length
-        acquisitionScope = { stage: 'hardware-seed', eligible: unseeded.length, pending: pending.length,
+        acquisitionScope = { ...acquisitionScope, stage: seedStage, eligible: unseeded.length, pending: pending.length,
           retriedUnrestricted: false, retriedSeedDomain: true }
         steps = objective(unseeded, true)
         continue
       }
       if (!model && restricted) {
         restricted = false
-        acquisitionScope = { stage: 'unrestricted', eligible: pending.length, pending: pending.length, retriedUnrestricted: true,
+        acquisitionScope = { ...acquisitionScope, stage: 'unrestricted', eligible: pending.length, pending: pending.length, retriedUnrestricted: true,
           retriedSeedDomain: acquisitionScope?.retriedSeedDomain }
         steps = objective(pending)
         continue

@@ -57,7 +57,8 @@ abstract class MeasuredOptimizationSolver implements OptimizationSolver {
  * Only the owned Lexico strategy supplies a frontier nomination. */
 async function proposeOrderedCoordinate(signal: AbortSignal | undefined, context: OptimizationSolverContext,
   nominate?: (context: OptimizationSolverContext, candidates: readonly CandidateEncodingParameters[],
-    propose: (keys: ReadonlySet<string>) => CandidateEncodingParameters | undefined) => CandidateEncodingParameters | undefined) {
+    propose: (keys: ReadonlySet<string>) => CandidateEncodingParameters | undefined) => { point?: CandidateEncodingParameters;
+      allocation: NonNullable<Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0]['lexicographicAllocation']> }) {
   signal?.throwIfAborted()
   const options = context.probeOptions
   const pending = pendingCoordinates(context)
@@ -80,10 +81,11 @@ async function proposeOrderedCoordinate(signal: AbortSignal | undefined, context
       Infinity, undefined, context.attempted, context.maximumOutputBytesPerSecond, keys)[0]
   const contrast = !gpuFirst && !software.length && candidates.length && nominate
     ? nominate(context, candidates, propose) : undefined
-  const point = warm?.point ?? contrast ?? propose(eligible)
-  options?.onDecision?.({ reason: point ? warm ? 'objective-warm-start' : contrast ? 'objective-improvement' : 'objective-coverage' :
+  const point = warm?.point ?? contrast?.point ?? propose(eligible)
+  options?.onDecision?.({ reason: point ? warm ? 'objective-warm-start' : contrast?.point ? 'objective-improvement' : 'objective-coverage' :
     pending.length && budget ? 'objective-no-time-fit' : 'no-eligible-coordinate',
     point, pending: pending.length, observations: context.measurements.length,
+    ...(contrast ? { lexicographicAllocation: { ...contrast.allocation, selectedFamily: point && candidateFamilyKey(point) } } : {}),
     expectedProbeMs: warm ? warm.expectedProbeMs : undefined })
   return point
 }
@@ -96,7 +98,6 @@ export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver 
       // A measured frontier group needs a first contrast before allocating
       // every remaining probe to breadth. Recompute from live evidence.
       const frontier = getNonDominatedMeasuredCandidates(state.profile, [...state.measurements], state.maximumOutputBytesPerSecond)
-      if (!frontier.length) return undefined
       const attemptedFamilies = new Map(state.catalogue.filter(point => state.attempted.has(candidateEncodingKey(point)))
         .map(point => [candidateEncodingKey(point), candidateFamilyKey(point)]))
       const responses = frontier.filter(row => state.attempted.has(candidateEncodingKey(row))).map(row => ({
@@ -109,8 +110,17 @@ export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver 
         const group = attemptedFamilies.get(key)
         return group === undefined ? [] : [group]
       })
-      const groups = new Set(frontierContrastGroups(responses, chronology, candidates.map(candidateFamilyKey)))
-      return groups.size ? propose(new Set(candidates.filter(point => groups.has(candidateFamilyKey(point))).map(candidateEncodingKey))) : undefined
+      const families = new Set(candidates.map(candidateFamilyKey))
+      const groups = new Set(frontierContrastGroups(responses, chronology, [...families]))
+      const counts = new Map<string, number>()
+      for (const family of chronology) counts.set(family, (counts.get(family) ?? 0) + 1)
+      // Within earned refinement credit, prefer the least-refined family.
+      // This preserves discovery and never eliminates a legal coordinate.
+      const least = Math.min(...[...groups].map(group => counts.get(group) ?? 0))
+      const selected = new Set([...groups].filter(group => (counts.get(group) ?? 0) === least))
+      return { point: selected.size ? propose(new Set(candidates.filter(point => selected.has(candidateFamilyKey(point))).map(candidateEncodingKey))) : undefined,
+        allocation: { eligibleFamilies: families.size, attemptedFamilies: counts.size, earnedContrastFamilies: groups.size,
+          selectedContrastFamilies: selected.size } }
     })
   }
 }
