@@ -827,16 +827,13 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
       results.push(row)
       await checkpoint({ event: 'comparison-arm-completed', ...row, sourceVerification: 'provisional' })
     }
-    const finalHashStarted = performance.now()
-    const finalIdentity = await hashOptimStreamSourceIdentity(sourcePath, input)
-    const finalHashWallMs = performance.now() - finalHashStarted
-    if (identity.sha256 !== finalIdentity.sha256 || identity.bytes !== finalIdentity.bytes)
-      throw new Error('Source content changed during solver comparison; discard all arm results')
-    const result = { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 2,
-      initialHashWallMs, finalHashWallMs, totalWallMs: performance.now() - started,
+    if (!sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true })))
+      throw new Error('Source metadata changed during solver comparison; discard all arm results')
+    const result = { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 1,
+      initialHashWallMs, totalWallMs: performance.now() - started,
       executionMode: 'serial-independent-searches', partial: Boolean(failure) || results.some(row => row.report.partial),
       ...(failure ? { failure } : {}), results }
-    await checkpoint({ event: 'comparison-end', sourceIdentity: finalIdentity, sourceVerification: 'verified',
+    await checkpoint({ event: 'comparison-end', sourceIdentity: identity, sourceVerification: 'verified-by-stat',
       completedArms: results.length, plannedArms: arms.length, partial: result.partial })
     return result
   })
