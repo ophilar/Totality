@@ -784,6 +784,23 @@ export async function withComparisonCheckpoint(file, work) {
   }
 }
 
+/** Resume an interrupted comparison without rewriting its durable receipts. */
+async function resumeComparisonCheckpoint(file, work) {
+  if (!path.isAbsolute(file) || /^[/\\]{2}/.test(file))
+    throw new Error('Comparison checkpoint requires an absolute local file')
+  const handle = await open(file, 'a+')
+  try {
+    const content = await readFile(file, 'utf8')
+    const records = content.trim() ? content.trim().split('\n').map(line => JSON.parse(line)) : []
+    return await work(async record => {
+      await handle.writeFile(JSON.stringify(record) + '\n', 'utf8')
+      await handle.sync()
+    }, records)
+  } finally {
+    await handle.close()
+  }
+}
+
 /** One comparison operation, not a persistent mutable-file digest cache.
  * Every arm has an independent search budget and isolated observations. */
 export async function compareLocalSolvers(policy, measurement, modules, sourcePath) {
@@ -800,11 +817,24 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
   const session = { sourcePath, input, identity }
   const arms = [...modules.solver.optimizationSolverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
     { solverKind: 'current-adaptive', sampling: 'equal-gap' }]
-  return withComparisonCheckpoint(modules.options.comparisonCheckpoint, async checkpoint => {
-    await checkpoint({ event: 'comparison-start', sourceIdentity: identity, plannedArms: arms, sourceVerification: 'provisional' })
-    const results = []
+  const checkpointFile = modules.options.comparisonCheckpoint
+  const existing = checkpointFile ? await readFile(checkpointFile, 'utf8').then(content =>
+    content.trim() ? content.trim().split('\n').map(line => JSON.parse(line)) : []).catch(error => {
+      if (error.code === 'ENOENT') return []
+      throw error
+    }) : []
+  const run = existing.length ? resumeComparisonCheckpoint : withComparisonCheckpoint
+  return run(checkpointFile, async (checkpoint, records = []) => {
+    const start = records.find(record => record.event === 'comparison-start')
+    if (start && (start.sourceIdentity?.sha256 !== identity.sha256 || start.sourceIdentity?.bytes !== identity.bytes))
+      throw new Error('Comparison checkpoint source identity does not match the requested source')
+    if (!start) await checkpoint({ event: 'comparison-start', sourceIdentity: identity, plannedArms: arms, sourceVerification: 'provisional' })
+    const completed = new Map(records.filter(record => record.event === 'comparison-arm-completed')
+      .map(record => [`${record.solverKind}:${record.sampling}`, record]))
+    const results = [...completed.values()].map(record => ({ solverKind: record.solverKind, sampling: record.sampling, report: record.report }))
     let failure
     for (const arm of arms) {
+      if (completed.has(`${arm.solverKind}:${arm.sampling}`)) continue
       const trace = modules.options.trace && (event => modules.options.trace({ ...event, arm }))
       let report
       try {
