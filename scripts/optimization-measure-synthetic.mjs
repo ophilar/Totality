@@ -836,8 +836,9 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
   if (modules.options.expectedSourceSha256 && modules.options.expectedSourceSha256 !== identity.sha256)
     throw new Error('Source SHA-256 mismatch')
   const session = { sourcePath, input, identity }
-  const arms = [...modules.solver.optimizationSolverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
-    { solverKind: 'current-adaptive', sampling: 'equal-gap' }]
+  const solverKinds = modules.options.comparisonSolverKinds ?? modules.solver.optimizationSolverKinds
+  const arms = [...solverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
+    ...(modules.options.comparisonIncludeEqualGap === false ? [] : [{ solverKind: 'current-adaptive', sampling: 'equal-gap' }])]
   const checkpointFile = modules.options.comparisonCheckpoint
   const contract = { sourceIdentity: identity, plannedArms: arms, searchBudgetMs: modules.options.timeoutSeconds * 1000,
     searchVersion: policy.OPTIMIZATION_SEARCH_VERSION, measurementVersion: policy.MEASUREMENT_VERSION }
