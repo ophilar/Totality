@@ -1,5 +1,28 @@
 # OptimStream stopping contract
 
+## Comparing live searches
+
+```sh
+node scripts/optimization-replay.mjs --measure-file <absolute-source> --compare-solvers --timeout-seconds <seconds-per-arm> --trace-search
+```
+
+The comparison runs every registered solver serially with native sampling.
+One additional Adaptive run uses equal-gap sampling as a separate control.
+Each arm starts with isolated observations and the same time allowance.
+Source hashing happens once before the searches. The runner checks source
+metadata between arms and rejects changes to the ordered candidate catalogue
+or native measurement scope. The common audit windows exclude both tuning plans.
+
+All legal target codecs, verified hardware and software encoders, eligible
+bit depths and controls enter the search. A solver may converge before testing
+every candidate. Use the trace to distinguish eligibility from actual probes.
+Single-point diagnostics and recorded replay subsets cannot establish a live winner.
+
+Compare repeated runs with matched cache conditions. Check the same probe counts
+and cumulative compute budgets as well as elapsed time. Require independent
+quality and stream checks on full outputs, overall improvement across the suite
+and no material regression on any title. Keep inconclusive results separate.
+
 OptimStream must distinguish **search completion** from **optimality**.
 
 `decideOptimizationStopping` is the shared decision contract:

@@ -2,7 +2,7 @@ import { independentComparisonPlan, independentValidationPlan, isAbortFrom, crea
 import { link, lstat, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
-import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function optimStreamReportBinding(report, trace) {
   const complete = record => /^[a-f0-9]{64}$/.test(record?.sourceIdentity?.sha256 ?? '') &&
@@ -786,7 +786,7 @@ export async function withComparisonCheckpoint(file, work) {
 
 /** One comparison operation, not a persistent mutable-file digest cache.
  * Every arm has an independent search budget and isolated observations. */
-export async function compareLocalSolvers(policy, measurement, modules, sourcePath, solverKinds) {
+export async function compareLocalSolvers(policy, measurement, modules, sourcePath) {
   const started = performance.now()
   if (!path.isAbsolute(sourcePath) || !supportedFileExtensions.has(path.extname(sourcePath).toLowerCase()))
     throw new Error('Solver comparison requires an absolute local video path')
@@ -798,7 +798,7 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
   if (modules.options.expectedSourceSha256 && modules.options.expectedSourceSha256 !== identity.sha256)
     throw new Error('Source SHA-256 mismatch')
   const session = { sourcePath, input, identity }
-  const arms = [...solverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
+  const arms = [...modules.solver.optimizationSolverKinds.map(solverKind => ({ solverKind, sampling: 'native' })),
     { solverKind: 'current-adaptive', sampling: 'equal-gap' }]
   return withComparisonCheckpoint(modules.options.comparisonCheckpoint, async checkpoint => {
     await checkpoint({ event: 'comparison-start', sourceIdentity: identity, plannedArms: arms, sourceVerification: 'provisional' })
@@ -823,6 +823,11 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
         if (!(error instanceof measurement.MediaProcessExitError)) throw error
         break
       }
+      if (report.decision === 'unsupported-scoring-domain') {
+        failure = { arm, reason: report.decision, scoringEligibility: report.scoringEligibility }
+        await checkpoint({ event: 'comparison-arm-failed', ...failure, sourceVerification: 'provisional' })
+        break
+      }
       const row = { ...arm, report }
       results.push(row)
       await checkpoint({ event: 'comparison-arm-completed', ...row, sourceVerification: 'provisional' })
@@ -831,7 +836,7 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
       throw new Error('Source metadata changed during solver comparison; discard all arm results')
     const result = { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 1,
       initialHashWallMs, totalWallMs: performance.now() - started,
-      executionMode: 'serial-independent-searches', partial: Boolean(failure) || results.some(row => row.report.partial),
+      executionMode: 'serial-independent-searches', catalogueKey: session.catalogueKey, partial: Boolean(failure) || results.some(row => row.report.partial),
       ...(failure ? { failure } : {}), results }
     await checkpoint({ event: 'comparison-end', sourceIdentity: identity, sourceVerification: 'verified-by-stat',
       completedArms: results.length, plannedArms: arms.length, partial: result.partial })
@@ -981,19 +986,16 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     throw new Error('Encoded input HDR signaling and the scoring route disagree')
   }
   const absoluteQualityUnestablished = metricBasis?.qualityContract === 'uncalibrated'
-  const requestedCodec = modules.options.codec
-  if (requestedCodec) modules.codec.assertVideoCodecConversion(analysis.video.codec, requestedCodec)
-  const targetCodecs = (requestedCodec ? [requestedCodec] : modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value))
+  const targetCodecs = modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value)
     .filter(codec => !modules.codec.isSameVideoCodec(analysis.video.codec, codec))
   trace?.('preflight', { stage: 'encoder-capabilities', targetCodecs })
   const { snapshot, fingerprint } = await modules.capabilities()
-  const encoderPolicy = modules.options.software ? 'software' : 'automatic'
   // The catalogue is a pure expansion of the verified device snapshot and the
   // current policy. Only those durable inputs and actual probes need persistence.
   let catalogue = targetCodecs.flatMap(codec => {
     const devices = modules.eligibility.verifiedOptimizationDevices(codec, snapshot)
       .filter(device => modules.grain.supportsGrainPolicyEncoder(device.encoder, grainPolicy))
-    const eligible = policy.buildJointComparisonLadder(codec, modules.options.software ? devices.filter(row => !row.gpuId) : devices, true)
+    const eligible = policy.buildJointComparisonLadder(codec, devices, true)
     return policy.buildMeasuredSearchCatalogue(eligible.map(point => ({ ...point, measuredBitDepth: nativeBitDepth })))
   })
   if (!catalogue.length) throw new Error('No verified encoder supports a legal target codec for this source')
@@ -1220,6 +1222,15 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       capabilityFingerprint: fingerprint, measurementFingerprint, metricBasis, windows: searchWindows,
       outputExtension, grainPolicy, referenceFilter,
     })
+    if (session) {
+      const catalogueKey = optimStreamMeasurementKey(catalogue)
+      session.catalogueKey ??= catalogueKey
+      if (session.catalogueKey !== catalogueKey) throw new Error('Solver comparison candidate catalogue changed')
+      if (modules.options.experiment.sampling === 'native') {
+        session.nativeScope ??= measurementScope
+        if (measurementScope !== session.nativeScope) throw new Error('Native solver measurement scope changed')
+      }
+    }
     // Cached metrics may inform diagnostics only, never approve an output.
     if (!capture && !output && !experimentalMeasurement && modules.observationStore) {
       trace?.('preflight', { stage: 'measurement-cache-identity' })
@@ -1585,7 +1596,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       measurementVersion: policy.MEASUREMENT_VERSION, searchVersion: policy.OPTIMIZATION_SEARCH_VERSION,
       measurementFingerprint, ffmpegVersion,
       targetCodecs: [...new Set(catalogue.map(row => modules.registry.ENCODER_PROBES[row.encoder].codec))],
-      encoderPolicy, hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
+      encoderPolicy: 'automatic', hardwareSnapshotFingerprint: fingerprint, hardwareCapabilityQueries: modules.capabilityQueries(), hardwareCapabilityRechecks: modules.capabilityRechecks(),
       qualityProfile, elapsedMs, measurements: measured, selected, decision, encoding, partial: partialSearch,
       qualityChoices: policy.summarizeMeasuredOptimizationQualityChoices({
         candidates: measured, complete: !partialSearch, sourceSize: Number(input.size),
@@ -1693,10 +1704,9 @@ export async function measureLocalFolder(policy, measurement, modules, directory
   // Use the existing folder limit for normal searches. Explicit fixed-plan
   // throughput runs measure every supported file in the requested batch.
   const fileLimit = modules.options.fileLimit ?? (modules.options.throughputCapture ? entries.length : 8)
-  const snapshot = modules.options.parallelDevices && !modules.options.software ? (await modules.capabilities()).snapshot : undefined
+  const snapshot = modules.options.parallelDevices ? (await modules.capabilities()).snapshot : undefined
   const verifiedGpuIds = snapshot ? [...new Set(
-    (modules.options.codec ? [modules.options.codec] : modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value))
-      .flatMap(codec => modules.eligibility.verifiedOptimizationDevices(codec, snapshot))
+    modules.codec.OPTIMIZATION_VIDEO_CODECS.flatMap(({ value }) => modules.eligibility.verifiedOptimizationDevices(value, snapshot))
       .flatMap(device => device.gpuId === undefined ? [] : [device.gpuId]))] : []
   const workerCount = Math.max(1, verifiedGpuIds.length)
   const batchModules = workerCount > 1 ? { ...modules, deviceScheduler: modules.engine.createOptimizationDeviceScheduler() } : modules

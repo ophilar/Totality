@@ -232,13 +232,14 @@ test('replay selects registered solvers and records complete coordinates and sep
   await assert.rejects(replayOptimStreamBenchmark({ ...input, solverKinds: ['lexicographic', 'lexicographic'] }), /distinct registered solver kinds/)
 })
 
-test('all six solvers share one finite oracle and recorded probe-wall budget', async () => {
+const solverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family',
+  'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic']
+
+test('all registered solvers share one finite oracle and recorded probe-wall budget', async () => {
   const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
   const measurements = catalogue.map(point => ({ ...point, outputBytes: 150 - 2 * point.quality,
     sampledDurationSeconds: 1, encodingDurationMs: 5, probeWallMs: 10,
     vmafMean: 100 - point.quality / 10, vmafP5: 99 - point.quality / 10, cambiMean: 1 }))
-  const solverKinds = ['lexicographic', 'current-adaptive', 'constrained-pareto', 'hierarchical-family',
-    'size-bracket-linear', 'size-bracket-quadratic', 'hybrid-adaptive-lexicographic']
   const result = await replayOptimStreamBenchmark({ catalogue, measurements, qualityProfile: 'balanced',
     maximumOutputBytesPerSecond: 100, probeLimit: 11, encodeBudgetMs: 50, costBasis: 'probe-wall', solverKinds })
   assert.equal(result.oracleScope, 'entire-pinned-catalogue')
@@ -514,7 +515,7 @@ test('response-adaptive scout tests one improving neighborhood without calling t
 
 function runStandalone(args, options = {}) {
   return spawnSync(process.execPath, [path.resolve(import.meta.dirname, 'optimization-replay.mjs'), ...args], {
-    cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL', ...options,
+    cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 45_000, killSignal: 'SIGKILL', ...options,
   })
 }
 
@@ -544,7 +545,7 @@ test('standalone CLI separates invalid input, successful replay, and incomplete 
 test('standalone help does not require a switch to explore encoder controls', () => {
   const result = runStandalone(['--help'])
   assert.equal(result.status, 0, result.stderr)
-  assert.doesNotMatch(result.stdout, /--explore-controls/)
+  assert.doesNotMatch(result.stdout, /--(?:explore-controls|software|codec|solver)\b/)
   assert.match(result.stdout, /--noise-diagnostics/)
   assert.match(result.stdout, /--assess-grain/)
   assert.match(result.stdout, /--assess-output/)
@@ -568,9 +569,9 @@ test('experiment manifests reject unknown components, unbounded search and outpu
     assert.match(publish.stderr, /requires bounded measurement-only search/)
     assert.equal(existsSync(path.join(temp, 'output.mkv')), false)
     writeFileSync(manifest, JSON.stringify({ sampling: 'native', solverKind: 'lexicographic' }))
-    const conflict = runStandalone(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10', '--solver', 'current-adaptive'])
+    const conflict = runStandalone(['--measure-file', input, '--experiment', manifest, '--timeout-seconds', '10'])
     assert.equal(conflict.status, 1)
-    assert.match(conflict.stderr, /Select the solver in the manifest or --solver, not both/)
+    assert.match(conflict.stderr, /solverKind/)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
@@ -582,7 +583,7 @@ test('standalone rejects an unexpected source digest before media probing', () =
   try {
     writeFileSync(input, 'abc124')
     const expected = '6ca13d52ca70c883e0f0bb101e425a89e8624de51db2d2392593af6a84118090'
-    const result = runStandalone(['--measure-file', input, '--software', '--expected-source-sha256', expected.toUpperCase(), '--trace-search'])
+    const result = runStandalone(['--measure-file', input, '--expected-source-sha256', expected.toUpperCase(), '--trace-search'])
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
     assert.match(result.stderr, /Source SHA-256 mismatch: expected/)
@@ -602,7 +603,7 @@ test('standalone --encode-to does not overwrite an existing path even before pro
   try {
     writeFileSync(input, 'only testing path admission')
     writeFileSync(output, 'keep this output intact')
-    const result = runStandalone(['--measure-file', input, '--encode-to', output, '--software'])
+    const result = runStandalone(['--measure-file', input, '--encode-to', output])
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
     assert.match(result.stderr, /refusing to overwrite/)
@@ -676,7 +677,7 @@ test('real stand-alone FFmpeg switches fixture and removes generated artifacts',
 })
 
 test('public file CLI scans and samples its explicit input without writing media; folder reports skips and failure', {
-  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the CPU-only real FFmpeg smoke',
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
 }, async () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-cli-test-'))
   const fixture = path.join(temp, 'a sample.mkv'), bad = path.join(temp, 'z unreadable.mkv')
@@ -694,16 +695,18 @@ test('public file CLI scans and samples its explicit input without writing media
     writeFileSync(bad, 'not a movie')
     writeFileSync(skipFile, 'ignored')
     mkdirSync(nested)
-    const timeout = 35_000
+    const timeout = 90_000
     const isolatedHome = directory => ({ APPDATA: directory, HOME: directory, XDG_CONFIG_HOME: directory })
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir|appdata|home|xdg_config_home)$/i.test(key))),
       ...isolatedHome(nested), TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: nested }
     const expected = await hashOptimStreamSourceIdentity(fixture)
-    const file = runStandalone(['--measure-file', fixture, '--expected-source-sha256', expected.sha256, '--software', '--codec', 'hevc', '--timeout-seconds', '10', '--trace-search'], { env, timeout })
+    const file = runStandalone(['--measure-file', fixture, '--expected-source-sha256', expected.sha256, '--timeout-seconds', '10', '--trace-search'], { env, timeout })
     assert.ok([0, 2].includes(file.status), file.stderr)
     const measured = JSON.parse(file.stdout)
     assert.equal(measured.evidenceKind, 'local-file-sample')
-    assert.equal(measured.hardwareMeasured, false)
+    assert.equal(measured.encoderPolicy, 'automatic')
+    assert.deepEqual(measured.targetCodecs.toSorted(), ['av1', 'hevc'])
+    assert.equal(measured.hardwareMeasured, measured.measurements.some(row => row.gpuId !== undefined))
     assert.equal(Object.hasOwn(measured, 'sourceNoise'), false)
     assert.ok(['observed-no-qualification', 'insufficient-validation', 'search-incomplete-no-sample-qualifier'].includes(measured.decision))
     assert.equal(measured.scoringEvidence.model, 'vmaf_v1.0.16_3d0h')
@@ -755,7 +758,7 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.equal(stop.attempted, probes.length)
     assert.equal(trace.at(-1).decision, measured.decision)
     assert.ok(!file.stderr.includes(temp))
-    const folder = runStandalone(['--measure-folder', temp, '--software', '--codec', 'hevc', '--timeout-seconds', '8'], { env, timeout })
+    const folder = runStandalone(['--measure-folder', temp, '--timeout-seconds', '8'], { env, timeout })
     assert.equal(folder.status, 2, folder.stderr)
     assert.ok(!folder.stderr.includes('{"trace":"optimstream"'))
     const summary = JSON.parse(folder.stdout)
@@ -768,7 +771,7 @@ test('public file CLI scans and samples its explicit input without writing media
     ])
     // Durable observations are rooted in the canonical home, not the execution profile override.
     // A regular file blocking that root must fail before a new search.
-    const withoutCache = runStandalone(['--measure-file', fixture, '--software', '--codec', 'hevc', '--timeout-seconds', '3'],
+    const withoutCache = runStandalone(['--measure-file', fixture, '--timeout-seconds', '3'],
       { env: { ...env, ...isolatedHome(bad) }, timeout })
     assert.equal(withoutCache.status, 1)
     assert.match(withoutCache.stderr, /Could not read OptimStream observations/)
@@ -1207,7 +1210,7 @@ test('real low-resolution SDR measurement does not manufacture a calibrated qual
     assert.equal(generated.status, 0, generated.stderr)
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(temp|tmp|tmpdir)$/i.test(key))),
       TEMP: temp, TMP: temp, TMPDIR: temp, TOTALITY_USER_DATA_DIR: path.join(temp, 'profile') }
-    const result = runStandalone(['--measure-file', source, '--software', '--codec', 'hevc', '--timeout-seconds', '30'], { env, timeout: 90_000 })
+    const result = runStandalone(['--measure-file', source, '--timeout-seconds', '30'], { env, timeout: 90_000 })
     assert.ok([0, 2].includes(result.status), result.stderr)
     const report = JSON.parse(result.stdout)
     assert.equal(report.scoringEvidence.qualityContract, 'uncalibrated')
@@ -1324,11 +1327,52 @@ test('solver comparison requires a bounded isolated measurement-only operation',
   const source = path.resolve('fixture.mkv')
   for (const args of [
     ['--compare-solvers'],
-    ['--compare-solvers', '--timeout-seconds', '10', '--solver', 'lexicographic'],
+    ['--compare-solvers', '--timeout-seconds', '10', '--grain-policy', 'remove'],
     ['--compare-solvers', '--timeout-seconds', '10', '--encode-to', path.resolve('output.mkv')],
   ]) {
     const result = runStandalone(['--measure-file', source, ...args])
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /--compare-solvers requires bounded measurement-only search/)
   }
+})
+
+test('live searches reject overrides that restrict the comparison catalogue or solver registry', () => {
+  for (const mode of [['--measure-file'], ['--measure-folder'], ['--measure-file', '--compare-solvers', '--timeout-seconds', '10']]) {
+    for (const override of [['--software'], ['--codec', 'hevc'], ['--solver', 'lexicographic'], ['--refresh-capabilities']]) {
+      const result = runStandalone([mode[0], path.resolve('fixture.mkv'), ...mode.slice(1), ...override])
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /Unknown or repeated measurement option/)
+    }
+  }
+})
+
+test('real comparison shares the full native catalogue and isolates the sampling control', {
+  skip: process.env.TOTALITY_FFMPEG_SMOKE !== '1' && 'set TOTALITY_FFMPEG_SMOKE=1 for the real FFmpeg smoke',
+}, () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'optimstream-comparison-'))
+  const source = path.join(temp, 'source.mkv')
+  try {
+    const generated = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      'testsrc2=size=320x240:rate=4,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+      '-t', '60', '-c:v', 'ffv1', '-threads', '1', source], { encoding: 'utf8', timeout: 30_000 })
+    assert.equal(generated.status, 0, generated.stderr)
+    const result = runStandalone(['--measure-file', source, '--compare-solvers', '--timeout-seconds', '3'],
+      { env: { ...process.env, TOTALITY_USER_DATA_DIR: temp, TEMP: temp, TMP: temp, TMPDIR: temp }, timeout: 120_000 })
+    assert.ok([0, 2].includes(result.status), result.error?.message ?? result.stderr)
+    const comparison = JSON.parse(result.stdout)
+    assert.equal(comparison.failure, undefined)
+    assert.equal(comparison.sourceHashReads, 1)
+    assert.match(comparison.catalogueKey, /^[a-f0-9]{64}$/)
+    const native = comparison.results.filter(row => row.sampling === 'native')
+    assert.deepEqual(native.map(row => row.solverKind), solverKinds)
+    assert.equal(new Set(native.map(row => row.report.measurementScope)).size, 1)
+    assert.deepEqual(comparison.results.filter(row => row.sampling === 'equal-gap').map(row => row.solverKind), ['current-adaptive'])
+    for (const { solverKind, report } of comparison.results) {
+      assert.equal(report.solverKind, solverKind)
+      assert.equal(report.searchBudgetMs, 3000)
+      assert.equal(report.encoderPolicy, 'automatic')
+      assert.deepEqual(report.targetCodecs.toSorted(), ['av1', 'hevc'])
+      assert.equal(report.catalogueCoverage.total, native[0].report.catalogueCoverage.total)
+    }
+  } finally { rmSync(temp, { recursive: true, force: true }) }
 })

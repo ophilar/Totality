@@ -23,7 +23,7 @@ Verified software encoders include the independently probed libaom AV1 and SVT-A
 The optimizer consumes measured quality, output byte rate and probe runtime, not a guessed mapping from bit-plane randomness to encoder denoising strength. Grain controls are independent search coordinates with the same admission, measurement and held-out validation as their unmodified baselines. No source-only scan is required to let either native model operate. For explicit comparison diagnostics, use:
 
 ```sh
-node scripts/optimization-replay.mjs --measure-file /absolute/source.mkv --codec av1 --noise-diagnostics
+node scripts/optimization-replay.mjs --measure-file /absolute/source.mkv --noise-diagnostics
 ```
 
 SVT-AV1's resolution-adaptive grain block size is already enabled by default in builds that support it; do not multiply the catalogue by repeating that default. Native grain estimation does not establish that synthesized grain preserves creative intent: randomized grain placement can distort full-reference objective scores. Keep existing quality gates and avoid inventing a noise-to-strength threshold. Grain-specific subjective or validated objective assessment is a separate research requirement.
