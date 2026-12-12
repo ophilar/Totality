@@ -8,13 +8,35 @@ export const OPTIMSTREAM_MAX_CPU_THREADS = 8
 const executeFile = promisify(execFile)
 let windowsAffinity: Promise<number | undefined> | undefined
 
+function windowsPowerShellPath(): string {
+  const root = process.env.SystemRoot
+  if (!root || !path.isAbsolute(root)) throw new Error('Missing Windows system directory for OptimStream priority')
+  return path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+}
+
+export function windowsBelowNormalPriorityCommand(pid: number): string {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid Windows media process id')
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$process = [Diagnostics.Process]::GetProcessById(${pid})`,
+    '$process.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal',
+    "if ($process.PriorityClass -ne [Diagnostics.ProcessPriorityClass]::BelowNormal) { throw 'Windows refused BelowNormal priority' }",
+  ].join('; ')
+}
+
+/** Apply the shared Windows priority policy to every live FFmpeg process. */
+export async function ensureOptimStreamBelowNormalPriority(pid: number): Promise<void> {
+  if (process.platform !== 'win32') return
+  await executeFile(windowsPowerShellPath(), ['-NoProfile', '-NonInteractive', '-Command', windowsBelowNormalPriorityCommand(pid)], {
+    windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024,
+  })
+}
+
 /** Limit this Windows optimizer host before spawning any of its media children. */
 export function ensureOptimStreamWindowsAffinity(): Promise<number | undefined> {
   if (process.platform !== 'win32') return Promise.resolve(undefined)
   if (!windowsAffinity) windowsAffinity = (async () => {
-    const root = process.env.SystemRoot
-    if (!root || !path.isAbsolute(root)) throw new Error('Missing Windows system directory for OptimStream affinity')
-    const shell = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const shell = windowsPowerShellPath()
     const command = [
       "$ErrorActionPreference = 'Stop'",
       `$parent = [Diagnostics.Process]::GetProcessById(${process.pid})`,
