@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { QualityScore } from '../src/main/types/database'
 import { BetterSQLiteService } from '../src/main/database/BetterSQLiteService'
+import { createOptimStreamObservationStore } from '../src/main/services/transcoding/OptimStreamObservationStore'
+import { LEGACY_VMAF_AUDIT } from '../src/main/services/OptimizationMetricBasis'
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir() } }))
 
@@ -296,4 +298,30 @@ test('version synchronization rolls back the entire replacement on a failed writ
     inspect.close()
     service.close()
   }
+})
+
+
+test('OptimStream retains dispatch costs and normalizes transfer rates to the current job cap', async () => {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), 'optimstream-observations-'))
+  const store = createOptimStreamObservationStore(temporaryDirectory)
+  const identity = 'a'.repeat(64), compatibility = 'b'.repeat(64)
+  const source = { sourceSha256: 'c'.repeat(64), compatibility, maximumVideoRate: 1000 }
+  const current = { sourceSha256: 'd'.repeat(64), compatibility, maximumVideoRate: 800 }
+  const candidate = { encoder: 'hevc_nvenc', gpuId: 'gpu', preset: 'p4', quality: 28, outputBytes: 100,
+    sampledDurationSeconds: 1, vmafMean: 97, vmafP5: 95, cambiMean: 1,
+    metricBasis: LEGACY_VMAF_AUDIT, incompleteMeasurement: false }
+  expect(await store.upsertMeasured(identity, candidate, { warmSource: source, probeWallMs: 20,
+    dispatchWallMs: 50, timingMode: 'isolated' }, () => ['-c:v', 'hevc_nvenc'])).toBe(true)
+  expect(await store.upsertMeasured(identity, { ...candidate, quality: 29 }, { warmSource: source,
+    probeWallMs: 30, timingMode: 'isolated' }, () => ['-c:v', 'hevc_nvenc', '-cq', '29'])).toBe(true)
+  const reopened = createOptimStreamObservationStore(temporaryDirectory)
+  const exact = await reopened.read(identity)
+  expect(exact.find(row => row.candidate.quality === 28)?.dispatchWallMs).toBe(50)
+  expect(exact.find(row => row.candidate.quality === 29)?.dispatchWallMs).toBeUndefined()
+  const history = await reopened.readTransferObservations(current, 'isolated', 500)
+  expect(history.find(row => row.point.quality === 28)).toMatchObject({ rateRatio: 0.1,
+    sourceRateRatio: 2, probeSecondsPerSampleSecond: 0.05 })
+  expect(history.find(row => row.point.quality === 29)).toMatchObject({ rateRatio: 0.1, sourceRateRatio: 2 })
+  expect(history.find(row => row.point.quality === 29)?.probeSecondsPerSampleSecond).toBeUndefined()
+  expect(await reopened.readTransferObservations(current, 'desktop-review', 500)).toEqual([])
 })

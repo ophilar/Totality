@@ -2647,14 +2647,14 @@ export class TranscodingService {
       const warmSource = observationScope && grainPolicy(options) === 'preserve' && metricEligibility.status === 'supported'
         ? optimStreamWarmSource(optimSourceIdentity.sha256, analysis.video,
           [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension],
-          maximumOutputBytesPerSecond) : undefined
+          stat.size * 1000 / durationMs) : undefined
       const observationStore = observationScope ? createCanonicalOptimStreamObservationStore(app.getPath('userData')) : undefined
       // Exact pathless metrics are shared with CLI, but never replace the
       // review's verified sample artifacts or current playback evidence.
       const warmStarts = !measurementComplete && observationStore && maximumOutputBytesPerSecond > 0
         ? await observationStore.readSameSourceWarmStarts(optimSourceIdentity.sha256, maximumOutputBytesPerSecond) : []
-      const transferHistory = warmSource && observationStore && !measurementComplete
-        ? await observationStore.readTransferObservations(warmSource, 'desktop-review') : []
+      const transferHistory = warmSource && observationStore && !measurementComplete && maximumOutputBytesPerSecond > 0
+        ? await observationStore.readTransferObservations(warmSource, 'desktop-review', maximumOutputBytesPerSecond) : []
       const attemptLimit = options.measurementCandidateBudget
       if (attemptLimit !== undefined && (!Number.isInteger(attemptLimit) || attemptLimit <= 0)) throw new Error('Measured candidate budget must be a positive integer')
       const maximumCandidates = searchContext?.calibration ? ladder.length : Math.min(ladder.length, attemptLimit ?? ladder.length)
@@ -2847,11 +2847,12 @@ export class TranscodingService {
           })
           if (!measured) return
           const probeDuration = performance.now() - probeStarted
-          probeWallMs.set(coordinate, performance.now() - roundStartedAt)
+          const dispatchWallMs = performance.now() - roundStartedAt
+          probeWallMs.set(coordinate, dispatchWallMs)
           if (observationStore && observationScope) {
             if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true }))) throw new Error('Source changed before storing OptimStream observations')
             for (const candidate of measured.candidates) {
-              await observationStore.upsertMeasured(observationScope, candidate, { warmSource, probeWallMs: probeDuration,
+              await observationStore.upsertMeasured(observationScope, candidate, { warmSource, probeWallMs: probeDuration, dispatchWallMs,
                 timingMode: 'desktop-review' }, () => candidates[0].ffmpegArgs)
             }
           }

@@ -1402,8 +1402,11 @@ test('real comparison shares the full native catalogue and isolates the sampling
     assert.equal(new Set(native.map(row => row.report.measurementScope)).size, 1)
     assert.match(native[0].report.measurementCache.seedKey, /^[a-f0-9]{64}$/)
     for (const { report } of native) {
-      assert.deepEqual(report.measurementCache, native[0].report.measurementCache)
-      assert.equal(report.measurementCache.saved, 0)
+      const { saved, ...seedCache } = report.measurementCache
+      const { saved: _firstSaved, ...firstSeedCache } = native[0].report.measurementCache
+      assert.deepEqual(seedCache, firstSeedCache)
+      assert.equal(saved, report.measurements.filter(row => row.incompleteMeasurement === false &&
+        !row.qualityRejectedReason && !row.playbackBlockers?.length && row.metricBasis).length - seedCache.reused)
     }
     assert.deepEqual(comparison.results.filter(row => row.sampling === 'equal-gap').map(row => row.solverKind), ['current-adaptive'])
     for (const { solverKind, report } of comparison.results) {

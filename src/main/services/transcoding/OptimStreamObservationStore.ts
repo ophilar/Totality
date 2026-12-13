@@ -36,6 +36,8 @@ export interface OptimStreamObservation {
   candidate: CachedOptimStreamCandidate
   /** Wall time of the positive probe, for diagnostics only. */
   probeWallMs: number
+  /** Elapsed dispatch cost including admission and source preparation; absent in older rows. */
+  dispatchWallMs?: number
   /** Absent for historical isolated observations. Throughput times are not isolated costs. */
   timingMode?: 'isolated' | 'parallel-devices' | 'desktop-review'
   /** Measurement identity of the actual FFmpeg command, independent of the search catalogue. */
@@ -154,6 +156,7 @@ function validateObservation(value: unknown): value is OptimStreamObservation {
   if (source !== undefined && (!source || !isString(source.sourceSha256) || !SHA256.test(source.sourceSha256) ||
       !isString(source.compatibility) || !SHA256.test(source.compatibility) || !isFinitePositive(source.maximumVideoRate))) return false
   return validateCandidate(observation.candidate) && isFinitePositive(observation.probeWallMs) &&
+    (observation.dispatchWallMs === undefined || isFinitePositive(observation.dispatchWallMs) && observation.dispatchWallMs >= observation.probeWallMs) &&
     (observation.timingMode === undefined || observation.timingMode === 'isolated' || observation.timingMode === 'parallel-devices' || observation.timingMode === 'desktop-review') &&
     (observation.commandFingerprint === undefined || isString(observation.commandFingerprint) && SHA256.test(observation.commandFingerprint))
 }
@@ -520,7 +523,9 @@ export function createOptimStreamObservationStore(directory: string, options: Op
 
   /** Both feasible and oversized scored evidence, excluding the current title. */
   const readTransferObservations = (source: OptimStreamWarmSource,
-    timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated'): Promise<OptimStreamTransferObservation[]> => withDatabase(db => {
+    timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated',
+    currentVideoCap = source.maximumVideoRate): Promise<OptimStreamTransferObservation[]> => withDatabase(db => {
+    if (!isFinitePositive(currentVideoCap)) throw new Error('Invalid current video cap for OptimStream transfer evidence')
     const rows = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
       { payload: string }>(`
       SELECT payload FROM observations
@@ -535,15 +540,15 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     const scored: OptimStreamTransferObservation[] = rows.flatMap(({ payload }) => {
       const value: unknown = JSON.parse(payload)
       if (!validateObservation(value) || !value.warmSource) throw new Error('Invalid stored OptimStream transfer evidence')
-      const { candidate, warmSource, probeWallMs } = value
+      const { candidate, warmSource, dispatchWallMs } = value
       const key = JSON.stringify([warmSource.sourceSha256, candidateEncodingKey(candidate)])
       if (seen.has(key)) return []
       seen.add(key)
       return [{ point: candidate, sourceSha256: warmSource.sourceSha256,
         rateRatio: candidate.outputBytes / candidate.sampledDurationSeconds / warmSource.maximumVideoRate,
-        sourceRateRatio: warmSource.maximumVideoRate / source.maximumVideoRate,
+        sourceRateRatio: warmSource.maximumVideoRate / currentVideoCap,
         p5: candidate.vmafP5, mean: candidate.vmafMean, cambi: candidate.cambiMean,
-        probeSecondsPerSampleSecond: probeWallMs / 1000 / candidate.sampledDurationSeconds }]
+        ...(dispatchWallMs === undefined ? {} : { probeSecondsPerSampleSecond: dispatchWallMs / 1000 / candidate.sampledDurationSeconds }) }]
     })
     const rejected = db.prepare<{ compatibility: string; sourceSha256: string; rate: number; limit: number; timingMode: string },
       IndexedSizeRejection>(`SELECT identity,candidate_key,timing_mode,compatibility,source_sha256,source_rate,payload FROM size_rejections WHERE compatibility=@compatibility
@@ -558,7 +563,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
       if (seen.has(key)) continue
       seen.add(key)
       scored.push({ point: bound, sourceSha256: previous.sourceSha256, rateRatio: ratio,
-        sourceRateRatio: previous.maximumVideoRate / source.maximumVideoRate, censored: true })
+        sourceRateRatio: previous.maximumVideoRate / currentVideoCap, censored: true })
     }
     return scored
   })

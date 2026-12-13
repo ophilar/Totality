@@ -1268,7 +1268,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const sampledSavingsRejections = []
     const timingMode = modules.deviceScheduler ? 'parallel-devices' : 'isolated'
     const measurementCache = { status: 'disabled', reused: 0, reusedWithoutCompatibleTiming: 0, saved: 0 }
-    let measurementKey, warmSource
+    let measurementKey, warmSource, sizeRejectionSource
     let warmStarts = []
     let transferHistory = []
     const measurementScope = optimStreamMeasurementScope({
@@ -1293,11 +1293,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       trace?.('preflight', { stage: 'measurement-cache-identity' })
       try {
         if (!await sourceUnchanged()) throw new Error('source changed after hashing')
-        warmSource = grainPolicy === 'preserve' ? modules.optimStreamWarmSource(sourceIdentity.sha256, analysis.video,
-          [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension],
-          // Holdout and final export enforce the job's retained-stream rate cap.
-          // The physical source rate must not vary with the command's output mode.
-          Number(input.size) * 1000 / analysis.durationMs) : undefined
+        // Keep the source-rate baseline independent of the job's retained-stream cap.
+        // Denoised size proofs have their own scope and are not preserve-grain priors.
+        sizeRejectionSource = modules.optimStreamWarmSource(sourceIdentity.sha256, analysis.video,
+          [policy.MEASUREMENT_VERSION, fingerprint, measurementFingerprint, metricBasis, outputExtension,
+            ...(grainPolicy === 'remove' ? [grainPolicy, referenceFilter] : [])],
+          Number(input.size) * 1000 / analysis.durationMs)
+        warmSource = grainPolicy === 'preserve' ? sizeRejectionSource : undefined
         measurementKey = measurementScope
         measurementCache.status = 'ready'
       } catch (error) {
@@ -1339,7 +1341,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       // supply exact quality/size when no matching timing exists.
       const preferred = observations.toReversed()
       const sameMode = row => (row.timingMode ?? 'isolated') === timingMode
-      for (const { candidate, probeWallMs, commandFingerprint, timingMode: recordedMode = 'isolated' } of [
+      for (const { candidate, dispatchWallMs, commandFingerprint, timingMode: recordedMode = 'isolated' } of [
         ...preferred.filter(sameMode), ...preferred.filter(row => !sameMode(row)),
       ]) {
         const key = policy.candidateEncodingKey(candidate)
@@ -1349,7 +1351,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         const compatibleTiming = recordedMode === timingMode
         measured.push({ ...candidate, ...(compatibleTiming ? {} : { encodingDurationMs: undefined }), playbackBlockers: [] })
         attempted.add(key)
-        if (compatibleTiming) probeWallMsByCandidate.set(key, probeWallMs)
+        if (compatibleTiming && Number.isFinite(dispatchWallMs) && dispatchWallMs > 0) probeWallMsByCandidate.set(key, dispatchWallMs)
         else measurementCache.reusedWithoutCompatibleTiming++
         measurementCache.reused++
       }
@@ -1367,7 +1369,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       }
       // Ordinary adaptive search admits only same-source warm starts.
       // Other titles enter the hierarchical posterior through transfer evidence.
-      if (warmSource) transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode)
+      if (warmSource && maximumOutputBytesPerSecond > 0)
+        transferHistory = await modules.observationStore.readTransferObservations(warmSource, timingMode, maximumOutputBytesPerSecond)
       if (nativeComparison) {
         const seed = { measured, sizeLowerBounds: sampledSavingsRejections, costs: [...probeWallMsByCandidate], warmStarts, transferHistory, cache: measurementCache }
         const key = optimStreamMeasurementKey([measurementScope, seed])
@@ -1495,14 +1498,14 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
-          if (measurementKey && warmSource && result.sampledSavingsRejections?.length) {
+          if (measurementKey && sizeRejectionSource && result.sampledSavingsRejections?.length) {
             if (!await sourceUnchanged()) throw new Error('Source changed before persisting size rejections')
             for (const rejection of result.sampledSavingsRejections) {
               // A cutoff under a stricter export cap is valid for this job, but
               // may not prove oversize against the shared source-rate baseline.
               if (measurement.isSampledSavingsImpossible(rejection.prefixOutputBytes, rejection.plannedSampleDurationSeconds,
-                warmSource.maximumVideoRate)) {
-                await modules.observationStore.upsertSizeRejection(measurementKey, warmSource, rejection, timingMode, commandFor(rejection))
+                sizeRejectionSource.maximumVideoRate)) {
+                await modules.observationStore.upsertSizeRejection(measurementKey, sizeRejectionSource, rejection, timingMode, commandFor(rejection))
               }
             }
           }
@@ -1512,7 +1515,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           }
           if (measurementKey) for (const candidate of result.candidates) {
             try {
-              if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { probeWallMs, timingMode, warmSource },
+              if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { probeWallMs, dispatchWallMs, timingMode, warmSource },
                 () => commandFor(candidate))) measurementCache.saved++
             } catch (error) {
               throw new Error('Could not persist OptimStream observations: ' + error.message, { cause: error })
@@ -1532,6 +1535,13 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const resolvedCount = policy.countResolvedOptimizationCoordinates(catalogue, measured, sampledSavingsRejections, search.unsupportedKeys)
     searchTimedOut ||= resolvedCount < catalogue.length && performance.now() >= budget.tuningDeadline
     const tuningElapsedMs = Math.round(performance.now() - startedAt)
+    const stopping = search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
+    const partialSearch = !policy.isOptimizationSearchComplete(stopping)
+    const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
+      : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
+    trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,
+      measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping, economicStop: search.economicStop,
+      unsupportedCount: search.unsupportedKeys.size })
     const economics = { sourceDurationSeconds: analysis.durationMs / 1000, sourceSizeBytes: Number(input.size),
       searchWallSeconds: tuningElapsedMs / 1000, verificationSeconds: budget.reserveMs / 1000,
       bytesPerComputeSecond: policy.configuredOptimStreamComputeValue() }
@@ -1546,14 +1556,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     const ranked = audit ? policy.rankAlternativeMeasuredFinalists(measured, maximumOutputBytesPerSecond, qualityProfile, economics) : []
     const auditOutcome = await finalistPanel?.qualify(policy, qualityProfile, maximumOutputBytesPerSecond, economics,
       profileValidation, () => ranked.length ? ranked : undefined)
-    const stopping = search.stoppingEvidence(catalogue.length, resolvedCount, searchTimedOut)
-    const partialSearch = !policy.isOptimizationSearchComplete(stopping)
-    const searchStop = stopping.reason === 'operational-budget' ? 'measurement-deadline'
-      : stopping.reason === 'catalogue-exhausted' ? 'configured-catalogue-exhausted' : stopping.reason
     const elapsedMs = Math.round(performance.now() - startedAt)
-    trace?.('search-stop', { reason: searchStop, searchElapsedMs: tuningElapsedMs, finalistValidationReserveMs: budget.reserveMs, attempted: attempted.size, resolved: resolvedCount,
-      measured: measured.length, probeFailures, catalogueSize: catalogue.length, stopping, economicStop: search.economicStop,
-      unsupportedCount: search.unsupportedKeys.size })
     const after = await lstat(sourcePath, { bigint: true })
     if (!sameOptimStreamSourceStat(input, after)) {
       throw new Error('The input changed during measurement; the result was discarded')
