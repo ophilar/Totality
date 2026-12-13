@@ -23,16 +23,22 @@ on:
     branches:
       - '0.9.0'
   workflow_dispatch:
+    inputs:
+      native_ffmpeg_only:
+        description: Run only the native FFmpeg, AV1 grain, and VMAF smoke checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: validation-${{ github.ref }}
+  group: validation-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.native_ffmpeg_only && '-native-ffmpeg' || '' }}
   cancel-in-progress: true
 
 jobs:
   verify:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.native_ffmpeg_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -85,3 +91,41 @@ jobs:
             release/*.zip
             release/*.blockmap
             release/latest*.yml
+
+  ffmpeg-native:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.native_ffmpeg_only }}
+    name: Native FFmpeg checks
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - name: Install pinned FFmpeg with native VMAF
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-9.1-full_build.7z"
+          $root = Join-Path $env:RUNNER_TEMP "optimstream-ffmpeg"
+          Invoke-WebRequest -Uri "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.7z" -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne "1a86f2c8b51b4990ae9a0b0f8bd4f345f5c79389d293ac3fda128a58ec507b16") {
+            throw "FFmpeg archive checksum mismatch"
+          }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          tar -xf $archive -C $root
+          if ($LASTEXITCODE -ne 0) { throw "FFmpeg extraction failed" }
+          $bin = Join-Path $root "ffmpeg-9.1-full_build/bin"
+          if (!(Test-Path -LiteralPath (Join-Path $bin "ffmpeg.exe"))) { throw "Pinned FFmpeg not found" }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Run real CLI, AV1 grain, and VMAF checks
+        shell: pwsh
+        env:
+          TOTALITY_FFMPEG_SMOKE: '1'
+        run: |
+          node node_modules/vitest/vitest.mjs run tests/unit/services/transcoding/TargetTranscodePlanBuilders.test.ts -t 'writes native AV1 grain parameters|uses reproducible native-depth grain reduction'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test --test-name-pattern='^(real |public file CLI)' scripts/optimization-replay.test.mjs

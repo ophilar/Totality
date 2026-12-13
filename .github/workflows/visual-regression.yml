@@ -8,6 +8,7 @@ on:
       - 'src/main/**'
       - 'src/preload/**'
       - 'scripts/visual-regression.mjs'
+      - 'data/timelines/**'
       - 'scripts/benchmark-*.mjs'
       - 'scripts/calibration-output-evaluation*.mjs'
       - '.node-version'
@@ -87,6 +88,8 @@ jobs:
           xvfb-run -a node candidate/scripts/visual-regression.mjs capture \
             "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/visual-media" \
             "$GITHUB_WORKSPACE/visual-report" candidate "$DB"
+          xvfb-run -a node candidate/scripts/visual-regression.mjs timeline-acceptance \
+            "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/visual-timeline"
           SESSION
       - name: Generate visual difference report
         run: node candidate/scripts/visual-regression.mjs report "$GITHUB_WORKSPACE/visual-report"
