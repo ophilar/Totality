@@ -325,7 +325,6 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
   readonly kind = 'hybrid-adaptive-lexicographic' as const
   private readonly adaptive = new CurrentAdaptiveOptimizationSolver()
   private readonly lexicographic = new LexicographicOptimizationSolver()
-  private readonly bracket = new SizeBracketOptimizationSolver('quadratic')
 
   async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     signal?.throwIfAborted()
@@ -360,12 +359,15 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
         reason: decision?.reason, allocation: decision?.lexicographicAllocation })
     }
     const publish = (decision: Decision) => options?.onDecision?.({ ...decision, hybridNominations: nominationReceipts })
+    // The shared Bayesian lookahead already models the size boundary. Running
+    // the bracket solver here as a second nomination duplicated catalogue
+    // fitting and consumed search budget without adding independent evidence.
+    // Lexico remains the single advisory nomination. It never restricts the
+    // domain, and the adaptive pass still evaluates every legal coordinate.
     await nominate('lexicographic', context => this.lexicographic.nominateProbe(signal, context))
-    await nominate('size-bracket', context => this.bracket.nextProbe(signal, context, true))
     // Hierarchical economic search evaluates the full domain and incorporates
-    // these at most two extra candidates in its existing Bayesian lookahead.
-    // In the legacy uncalibrated comparison, use them as a proposal shortlist
-    // with an unrestricted fallback. Never reinterpret a restricted stop.
+    // the nomination in its existing Bayesian lookahead. Never reinterpret a
+    // restricted stop.
     if (nominations.size && !policy) {
       let decision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
       const point = await this.adaptive.nextProbe(signal, {

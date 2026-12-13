@@ -307,7 +307,7 @@ it('Hybrid logs nomination origins and prices only future optimizer work', async
       onDecision: decision => decisions.push(decision) },
   })
   expect(decisions).toHaveLength(1)
-  expect(decisions[0].hybridNominations?.map(row => row.strategy)).toEqual(['lexicographic', 'size-bracket'])
+  expect(decisions[0].hybridNominations?.map(row => row.strategy)).toEqual(['lexicographic'])
   expect(decisions[0].hybridNominations?.every(row => row.wallMs >= 0)).toBe(true)
   const allocation = decisions[0].economicAssessment?.lookahead?.allocation
   expect(allocation?.continuationDecisionCostBytes).toBe(.25)
