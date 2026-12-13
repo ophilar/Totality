@@ -14,6 +14,15 @@ export function isOptimizationMetricBasis(value) {
     ['embedded', 'measured', 'unknown'].includes(m.rangeEvidence)
 }
 
+/** Decision margins used when independent finalist evidence compares nearby
+ * quality-size points. Display precision remains separate from these margins. */
+export const OPTIMIZATION_DECISION_MARGINS = Object.freeze({
+  vmafMean: 0.05,
+  vmafP5: 0.05,
+  cambiMean: 0.05,
+  outputMb: 0.01,
+})
+
 /** Compare the scoring contract, not the route by which color tags were established. */
 export function sameOptimizationMetricContract(expected, observed) {
   return isOptimizationMetricBasis(expected) && isOptimizationMetricBasis(observed) &&
