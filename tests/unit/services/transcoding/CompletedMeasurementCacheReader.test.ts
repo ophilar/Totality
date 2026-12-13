@@ -23,6 +23,7 @@ describe('desktop completed measurement cache', () => {
   const deleteSetting = vi.fn()
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'totality-completed-cache-'))
+    vi.stubEnv('TOTALITY_OPTIMSTREAM_DATA_DIR', root)
     directory = path.join(root, 'transcoding-samples', 'cache', cacheKey)
     await fs.mkdir(directory, { recursive: true })
     vi.spyOn(app, 'getPath').mockReturnValue(root)
@@ -43,6 +44,7 @@ describe('desktop completed measurement cache', () => {
     }
   })
   afterEach(async () => {
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
     await fs.rm(root, { recursive: true, force: true })
   })
