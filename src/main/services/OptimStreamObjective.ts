@@ -954,10 +954,10 @@ function* hierarchicalObjectiveSteps(candidates: readonly CandidateEncodingParam
           selectedImmediate = entry.net
           selectedContinuation = continuation
           globalBest = { point: entry.point, gain: net + entry.cost, cost: entry.cost, net, gainIsUpperBound: false }
-        }
-        if (entry.proposal && net > bestEligibleNet) {
-          bestEligibleNet = net
-          economicBest = { ...entry.proposal(), gainPerSecond: net / entry.seconds }
+          if (entry.proposal) {
+            bestEligibleNet = net
+            economicBest = { ...entry.proposal(), point: entry.point, gainPerSecond: net / entry.seconds }
+          }
         }
       }
       lookahead = { horizon: 2, candidates: shortlist.length, fantasies: refinement?.fantasyCount ?? (values ? fantasyCount : 0),
