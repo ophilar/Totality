@@ -2,6 +2,7 @@ import { frontierContrastGroups, proposeThresholdProbe, selectWarmStart } from '
 import {
   getNonDominatedMeasuredCandidates,
   nextCandidateSearch,
+  indexCandidateSearch,
   nextOptimStreamProbeAsync,
   candidateEncodingKey,
   candidateFamilyKey,
@@ -24,6 +25,8 @@ export interface OptimizationSolverContext {
   readonly profile: OptimizationQualityProfile
   readonly maximumOutputBytesPerSecond?: number
   readonly probeOptions?: Omit<OptimStreamProbeOptions, 'maximumOutputBytesPerSecond'>
+  /** Immutable grouping owned by one Hybrid decision, never retained across probes. */
+  readonly candidateSearchIndex?: ReturnType<typeof indexCandidateSearch>
 }
 
 export interface OptimizationSolver {
@@ -78,7 +81,7 @@ async function proposeOrderedCoordinate(signal: AbortSignal | undefined, context
 
   const propose = (keys: ReadonlySet<string>) =>
     nextCandidateSearch([...context.catalogue], [...context.measurements], context.profile,
-      Infinity, undefined, context.attempted, context.maximumOutputBytesPerSecond, keys)[0]
+      Infinity, undefined, context.attempted, context.maximumOutputBytesPerSecond, keys, context.candidateSearchIndex)[0]
   const contrast = !gpuFirst && !software.length && candidates.length && nominate
     ? nominate(context, candidates, propose) : undefined
   const point = warm?.point ?? contrast?.point ?? propose(eligible)
@@ -93,7 +96,7 @@ async function proposeOrderedCoordinate(signal: AbortSignal | undefined, context
 export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver {
   readonly kind = 'lexicographic' as const
 
-  nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+  nominateProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
     return proposeOrderedCoordinate(signal, context, (state, candidates, propose) => {
       // A measured frontier group needs a first contrast before allocating
       // every remaining probe to breadth. Recompute from live evidence.
@@ -122,6 +125,34 @@ export class LexicographicOptimizationSolver extends MeasuredOptimizationSolver 
         allocation: { eligibleFamilies: families.size, attemptedFamilies: counts.size, earnedContrastFamilies: groups.size,
           selectedContrastFamilies: selected.size } }
     })
+  }
+
+  async nextProbe(signal: AbortSignal | undefined, context: OptimizationSolverContext) {
+    const started = performance.now()
+    let orderedDecision: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0] | undefined
+    const options = context.probeOptions
+    const point = await this.nominateProbe(signal, { ...context,
+      probeOptions: { ...options, onDecision: decision => { orderedDecision = decision } },
+    })
+    // Preserve ordered family discovery and earned contrast. Once a size
+    // cutoff supplies censored evidence, the shared posterior ranks remaining
+    // coordinates within that family without treating the prefix as quality.
+    if (point && options?.sizeLowerBounds?.length &&
+        !(options.firstProbe ?? context.attempted.size === 0) && !options.reserveSoftwareProbe) {
+      const family = candidateFamilyKey(point)
+      const candidateKeys = new Set(context.catalogue.filter(candidate =>
+        candidateFamilyKey(candidate) === family && isPendingCoordinate(candidateEncodingKey(candidate), context))
+        .map(candidateEncodingKey))
+      return nextOptimStreamProbeAsync(signal, context.catalogue, context.measurements, context.attempted, {
+        ...options, candidateKeys, maximumOutputBytesPerSecond: context.maximumOutputBytesPerSecond,
+        timeBudget: options.timeBudget && { ...options.timeBudget,
+          remainingMs: Math.max(0, options.timeBudget.remainingMs - (performance.now() - started)) },
+        onDecision: decision => options.onDecision?.({ ...decision,
+          lexicographicAllocation: orderedDecision?.lexicographicAllocation }),
+      })
+    }
+    if (orderedDecision) options?.onDecision?.(orderedDecision)
+    return point
   }
 }
 
@@ -309,6 +340,7 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
       return this.adaptive.nextProbe(signal, { ...context, probeOptions: { ...options, feasibilityPolicy } })
     }
     const started = performance.now()
+    context = { ...context, candidateSearchIndex: indexCandidateSearch(context.catalogue, context.measurements) }
     const budget = () => options?.timeBudget && {
       ...options.timeBudget, remainingMs: Math.max(0, options.timeBudget.remainingMs - (performance.now() - started)),
     }
@@ -328,7 +360,7 @@ export class HybridAdaptiveLexicographicSolver extends MeasuredOptimizationSolve
         reason: decision?.reason, allocation: decision?.lexicographicAllocation })
     }
     const publish = (decision: Decision) => options?.onDecision?.({ ...decision, hybridNominations: nominationReceipts })
-    await nominate('lexicographic', context => this.lexicographic.nextProbe(signal, context))
+    await nominate('lexicographic', context => this.lexicographic.nominateProbe(signal, context))
     await nominate('size-bracket', context => this.bracket.nextProbe(signal, context, true))
     // Hierarchical economic search evaluates the full domain and incorporates
     // these at most two extra candidates in its existing Bayesian lookahead.

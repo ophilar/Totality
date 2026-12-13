@@ -25,7 +25,7 @@ export { decideOptimizationStopping, isOptimizationSearchComplete, optimStreamDi
 export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '../../shared/optimizationQualityProfiles'
 
 export const MEASUREMENT_VERSION = 33
-export const OPTIMIZATION_SEARCH_VERSION = 71
+export const OPTIMIZATION_SEARCH_VERSION = 72
 export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
@@ -501,6 +501,18 @@ function hasRepeatedMeasuredResponse(observations: readonly MeasuredCandidate[])
 }
 
 /** Returns the next measurement batch for adaptive search across the configured encoder and preset domain. */
+/** Decision-scoped grouping shared by ordered nomination strategies. Rebuild
+ * after any catalogue or measurement change. */
+export function indexCandidateSearch(
+  domainCatalogue: readonly CandidateEncodingParameters[],
+  measuredCandidates: readonly MeasuredCandidate[],
+) {
+  return {
+    domainsByFamily: groupMeasurementsBy([...domainCatalogue], candidateFamilyKey),
+    observationsByFamily: groupMeasurementsBy([...measuredCandidates], candidateFamilyKey),
+  }
+}
+
 export function nextCandidateSearch(
   domainCatalogue: CandidateEncodingParameters[],
   measuredCandidates: MeasuredCandidate[],
@@ -510,9 +522,9 @@ export function nextCandidateSearch(
   attempted?: ReadonlySet<string>,
   maximumOutputBytesPerSecond = calibrationPrior?.maximumOutputBytesPerSecond,
   candidateKeys?: ReadonlySet<string>,
+  index = indexCandidateSearch(domainCatalogue, measuredCandidates),
 ): CandidateEncodingParameters[] {
-  const domainsByFamily = groupMeasurementsBy(domainCatalogue, candidateFamilyKey)
-  const observationsByFamily = groupMeasurementsBy(measuredCandidates, candidateFamilyKey)
+  const { domainsByFamily, observationsByFamily } = index
   // Preserve the historical last representative and first family insertion order.
   const presets = [...domainsByFamily.values()].map(points => points[points.length - 1])
   const evaluations = new Map<MeasuredCandidate, ReturnType<typeof evaluateMeasuredCandidates>[number]>()

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { gaussianAxisIntegral } from '@fluxcommon/optimization'
 import { nextOptimStreamProbeAsync, candidateEncodingKey, countResolvedOptimizationCoordinates } from '@main/services/MeasuredOptimizationPolicy'
 import { optimStreamObjectiveSteps, solveOptimStreamProbe, boundedQualityImprovement, createOptimStreamPosteriorCache, softCompressionSlope, logBoundedQualityImprovement, logNormalCdf, lowerBoundGaussianUpdate, calibratedAdaptiveParetoGap, titleLaneQualityPrior } from '@main/services/OptimStreamObjective'
 import { createOptimizationSolver } from '@main/services/OptimizationSolver'
@@ -13,6 +14,19 @@ const measured = (p: CandidateEncodingParameters, overrides: Partial<MeasuredCan
 })
 
 describe('objective-driven OptimStream proposals', () => {
+  it.each(['identity', 'survival', 'inverse-exp'] as const)(
+    'matches independent numerical integration of the %s posterior utility', transform => {
+      for (const [mean, sd] of [[0, 1], [-2, .3], [2, .7], [0, 0]]) {
+        let expected = 0
+        const step = .002
+        for (let z = -10 + step / 2; z < 10; z += step) {
+          const x = mean + sd * z
+          const utility = transform === 'identity' ? x : transform === 'survival' ? 1 - Math.exp(x) : Math.exp(-x)
+          expected += Math.max(0, Math.min(1, utility)) * Math.exp(-z * z / 2) / Math.sqrt(2 * Math.PI) * step
+        }
+        expect(gaussianAxisIntegral(mean, sd, transform, 0, 1)).toBeCloseTo(expected, 6)
+      }
+    })
   it('remeasures the same-title winner before adaptive refinement and covers an untried encoder', async () => {
     const qsv = { ...point('medium', 21), encoder: 'qsv_h265', gpuId: 'intel' }
     const qsvNext = { ...qsv, quality: 22 }
@@ -302,7 +316,13 @@ describe('objective-driven OptimStream proposals', () => {
     expect(qualityMiss.qualityBlockingCoordinate).toEqual(c)
   })
 
-  it('reuses immutable Hybrid posterior factors and invalidates changed channels', () => {
+  it.each([
+    { encodingDurationMs: 1500 },
+    { outputBytes: 75 },
+    { vmafP5: 95 },
+    { vmafMean: 97 },
+    { cambiMean: 2 },
+  ])('reuses immutable Hybrid posterior factors after changing %j', change => {
     const a = point('a', 20), b = point('a', 22), c = point('a', 24), d = point('a', 26)
     const domain = [a,b,c,d]
     const cache = createOptimStreamPosteriorCache()
@@ -324,7 +344,7 @@ describe('objective-driven OptimStream proposals', () => {
     const warm = run(seen)
     expect(warm.timing).toMatchObject({ freshFits: 0, cachedFits: 6 })
     expect(warm.evidence).toEqual(run(seen, createOptimStreamPosteriorCache()).evidence)
-    const updated = [{ point: measured(a, { encodingDurationMs: 1500 }), probeMs: 4000 }]
+    const updated = [{ point: measured(a, change), probeMs: 4000 }]
     const changed = run(updated)
     expect(changed.timing).toMatchObject({ freshFits: 1, cachedFits: 5 })
     expect(changed.evidence).toEqual(run(updated, createOptimStreamPosteriorCache()).evidence)

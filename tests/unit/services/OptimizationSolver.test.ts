@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createOptimizationSolver, optimizationSolverKinds } from '@main/services/OptimizationSolver'
-import { candidateEncodingKey, selectMeasuredCandidate, type MeasuredCandidate, type OptimStreamProbeOptions } from '@main/services/MeasuredOptimizationPolicy'
+import { candidateEncodingKey, selectMeasuredCandidate, indexCandidateSearch, nextCandidateSearch, type MeasuredCandidate, type OptimStreamProbeOptions } from '@main/services/MeasuredOptimizationPolicy'
 import type { OptimStreamEconomicAssessment } from '@main/services/OptimStreamObjective'
 
 const catalogue = Array.from({ length: 11 }, (_, i) => ({ encoder: 'x265', preset: 'medium', quality: 20 + i }))
@@ -11,6 +11,37 @@ const observation = (quality: number, outputBytes: number): MeasuredCandidate =>
 const context = (measurements: MeasuredCandidate[]) => ({
   catalogue, measurements, attempted: new Set(measurements.map(candidateEncodingKey)),
   profile: 'balanced' as const, maximumOutputBytesPerSecond: 100,
+})
+
+it('shares ordered grouping without changing nominations under different restrictions', () => {
+  const state = context([observation(30, 90), observation(20, 110)])
+  const index = indexCandidateSearch(state.catalogue, state.measurements)
+  for (const keys of [undefined, new Set([candidateEncodingKey(catalogue[3])]), new Set<string>()]) {
+    const args = [state.catalogue, state.measurements, state.profile, Infinity, undefined,
+      state.attempted, state.maximumOutputBytesPerSecond, keys] as const
+    expect(nextCandidateSearch(...args, index)).toEqual(nextCandidateSearch(...args))
+  }
+})
+
+it('Lexico uses censored evidence within its ordered family and preserves deadline reporting', async () => {
+  const state = context([observation(25, 90)])
+  const decisions: Parameters<NonNullable<OptimStreamProbeOptions['onDecision']>>[0][] = []
+  const options: OptimStreamProbeOptions = {
+    sizeLowerBounds: [{ ...catalogue[0], prefixOutputBytes: 150, plannedSampleDurationSeconds: 1 }],
+    onDecision: decision => decisions.push(decision),
+  }
+  const solver = createOptimizationSolver('lexicographic')
+  const point = await solver.nextProbe(undefined, { ...state, probeOptions: options })
+  expect(point).toBeDefined()
+  expect(point?.preset).toBe('medium')
+  expect(state.attempted.has(candidateEncodingKey(point!))).toBe(false)
+  expect(decisions).toHaveLength(1)
+  expect(decisions[0].lexicographicAllocation).toBeDefined()
+  decisions.length = 0
+  expect(await solver.nextProbe(undefined, { ...state, probeOptions: {
+    ...options, timeBudget: { remainingMs: 0 },
+  } })).toBeUndefined()
+  expect(decisions.map(decision => decision.reason)).toEqual(['objective-no-time-fit'])
 })
 
 describe('experimental size boundary solvers', () => {
