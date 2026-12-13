@@ -1495,7 +1495,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           probeWallMsByCandidate.set(policy.candidateEncodingKey(point), dispatchWallMs)
           measured.push(...result.candidates.map(row => capture ? { ...row, probeWallMs } : row))
           sampledSavingsRejections.push(...result.sampledSavingsRejections ?? [])
-          if (!session && measurementKey && warmSource && result.sampledSavingsRejections?.length) {
+          if (measurementKey && warmSource && result.sampledSavingsRejections?.length) {
             if (!await sourceUnchanged()) throw new Error('Source changed before persisting size rejections')
             for (const rejection of result.sampledSavingsRejections) {
               // A cutoff under a stricter export cap is valid for this job, but
@@ -1507,10 +1507,10 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
             }
           }
           traceScores('tuning', point, result, probeWallMs, dispatchWallMs)
-          if (!session && measurementKey && result.candidates.length && !await sourceUnchanged()) {
+          if (measurementKey && result.candidates.length && !await sourceUnchanged()) {
             throw new Error('The input changed before OptimStream could store measurements')
           }
-          if (!session && measurementKey) for (const candidate of result.candidates) {
+          if (measurementKey) for (const candidate of result.candidates) {
             try {
               if (await modules.observationStore.upsertMeasured(measurementKey, candidate, { probeWallMs, timingMode, warmSource },
                 () => commandFor(candidate))) measurementCache.saved++
