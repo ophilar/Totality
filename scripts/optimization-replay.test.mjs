@@ -1,4 +1,4 @@
-import { resolveBenchmarkCapturePoints, chooseOptimStreamFirstProbe, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint } from './optimization-measure-synthetic.mjs'
+import { resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -49,16 +49,6 @@ test('content SHA-256 binds exact bytes across identical copies and rejects stal
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
-})
-
-test('explicit first probe resolves only a verified hardware coordinate', () => {
-  const policy = { candidateEncodingKey: p => JSON.stringify([p.encoder, p.gpuId, p.preset, p.quality, p.measuredBitDepth, p.measuredEncoderControl]) }
-  const hw = { encoder: 'nvenc_av1', gpuId: 'fixture', preset: 'p7', quality: 20, measuredBitDepth: 10, measuredEncoderControl: 'spatial-aq-on' }
-  const next = { ...hw, quality: 21 }
-  const sw = { encoder: 'x265', preset: 'medium', quality: 20, measuredBitDepth: 8 }
-  assert.deepEqual(chooseOptimStreamFirstProbe(policy, [hw, next, sw], hw, 8), hw)
-  assert.throws(() => chooseOptimStreamFirstProbe(policy, [hw, sw], sw, 8), /verified hardware/)
-  assert.throws(() => chooseOptimStreamFirstProbe(policy, [hw, sw], { ...hw, quality: 99 }, 8), /verified encoder catalogue/)
 })
 
 test('pinned capture matches depth and control against the live catalogue and starts on GPU', () => {
@@ -123,7 +113,8 @@ test('resume preserves the completed prefix and rejects mixed budgets, duplicate
   const contract = { plannedArms: [arm], sourceIdentity: { sha256: 'a'.repeat(64), bytes: '42' },
     searchBudgetMs: 300000, searchVersion: 71, measurementVersion: 25 }
   const report = { ...contract, solverKind: arm.solverKind, experiment: arm, measurementScope: 'b'.repeat(64),
-    comparisonCatalogueKey: 'c'.repeat(64) }
+    comparisonCatalogueKey: 'c'.repeat(64), comparisonCatalogue: [{ encoder: 'x265', preset: 'medium', quality: 20 }],
+    comparisonSeed: { measured: [], sizeLowerBounds: [], costs: [], warmStarts: [], transferHistory: [], cache: {} } }
   const row = { event: 'comparison-arm-completed', ...arm, report }
   try {
     await withComparisonCheckpoint(file, append => append(row), contract)
@@ -139,6 +130,12 @@ test('resume preserves the completed prefix and rejects mixed budgets, duplicate
     const duplicate = path.join(dir, 'duplicate.jsonl')
     await withComparisonCheckpoint(duplicate, async append => { await append(row); await append(row) }, contract)
     await assert.rejects(withComparisonCheckpoint(duplicate, assert.fail, contract), /Invalid/)
+    const changed = path.join(dir, 'changed.jsonl')
+    await withComparisonCheckpoint(changed, async append => { await append(row); await append(row) }, contract)
+    const changedRecords = readFileSync(changed, 'utf8').trim().split('\n').map(JSON.parse)
+    changedRecords[2].report.comparisonCatalogue[0].quality = 21
+    writeFileSync(changed, changedRecords.map(record => JSON.stringify(record) + '\n').join(''))
+    await assert.rejects(withComparisonCheckpoint(changed, assert.fail, contract), /Invalid/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -623,6 +620,14 @@ test('standalone rejects an unexpected source digest before media probing', () =
   }
 })
 
+test('standalone adaptive search rejects caller-supplied encoding coordinates before media access', () => {
+  for (const flags of [[], ['--encode-to', 'unused.mkv']]) {
+    const result = runStandalone(['--measure-file', 'nonexistent.mkv', '--first-probe', 'coordinate.json', ...flags])
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Unknown or repeated measurement option/)
+  }
+})
+
 test('standalone --encode-to does not overwrite an existing path even before probing', () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'totality-output-guard-'))
   const input = path.join(temp, 'input.mkv'), output = path.join(temp, 'existing.mkv')
@@ -1069,7 +1074,9 @@ test('CLI exit status distinguishes complete keep-original, unfinished evidence,
   const keep = { partial: false, finalistValidation: { status: 'no-audited-qualifier' } }
   assert.equal(optimizationResultExitCode(keep), 0)
   assert.equal(optimizationResultExitCode({ ...keep, partial: true }), 2)
-  assert.equal(optimizationResultExitCode({ ...keep, encoding: { status: 'not-qualified' } }), 2)
+  for (const status of ['not-qualified', 'encoding-incomplete', 'verification-incomplete', 'no-verified-output']) {
+    assert.equal(optimizationResultExitCode({ ...keep, encoding: { status } }), 2)
+  }
   assert.equal(optimizationResultExitCode({ partial: true, encoding: { status: 'verified-output' } }), 0)
   assert.equal(optimizationResultExitCode({ partial: false, finalistValidation: { status: 'insufficient-validation' } }), 2)
 })
@@ -1271,7 +1278,8 @@ test('independent panel re-ranks finalists and never promotes a winner from an i
   const policy = { MeasuredQualityError, selectMeasuredCandidate: (_profile, rows) =>
     [...rows].sort((a,b)=>b.vmafP5-a.vmafP5)[0] }
   const panel = createIndependentFinalistPanel(new AbortController().signal, async point => ({
-    candidates: [{ ...point, outputBytes: 50, sampledDurationSeconds: 1, vmafP5: point === a ? 85 : 97, incompleteMeasurement: false }]
+    candidates: [{ ...point, outputBytes: 50, sampledDurationSeconds: 1, vmafMean: point === a ? 90 : 97,
+      vmafP5: point === a ? 85 : 97, cambiMean: point === a ? 1 : 0.5, incompleteMeasurement: false }]
   }))
   const measured = await panel.auditChoices(choices,[a,b])
   const outcome = selectIndependentPanelFinalist(policy,'transparent',100,undefined,measured)

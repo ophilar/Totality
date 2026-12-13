@@ -358,8 +358,19 @@ export interface MeasuredCandidateSample {
   samplePath: string
 }
 
+export interface MeasuredQualityWindow {
+  startSeconds: number
+  durationSeconds: number
+  frames: number
+  vmafMean: number
+  vmafP5: number
+  cambiMean: number
+}
+
 export interface MeasuredCandidate {
   grainDiagnostics?: GrainWindowEvidence[]
+  /** Compact per-scene evidence for independent finalists, not tuning probes. */
+  qualityWindows?: MeasuredQualityWindow[]
   metricBasis?: OptimizationMetricBasis
   measuredBitDepth?: 8 | 10
   measuredRateControlMode?: MeasuredRateControlMode
@@ -1251,13 +1262,13 @@ function structuralVmafForRanking(row: MeasuredCandidate) {
   let frames = 0, mean = 0, worstSceneP5 = 100
   const plan: number[][] = []
   for (const [index, window] of windows.entries()) {
-    if (!window || window.sampleIndex !== index || !('structural' in window) || !window.structural || !(window.source?.signalledFrames &&
-        Number.isSafeInteger(window.source.signalledFrames) && window.source.signalledFrames > 0)) return
+    if (!window || window.sampleIndex !== index || !('structural' in window) || !window.structural) return
     const { structural } = window
-    if (!Number.isSafeInteger(structural.frames) || structural.frames < window.source.signalledFrames ||
-        structural.frames !== window.source.sourceRemoved?.frames ||
+    const sourceFrames = window.source.sourceRemoved?.frames
+    if (!Number.isSafeInteger(sourceFrames) || sourceFrames <= 0 || !Number.isSafeInteger(structural.frames) ||
+        structural.frames !== sourceFrames ||
         ![structural.vmafMean, structural.vmafP5].every(v => Number.isFinite(v) && v >= 0 && v <= 100)) return
-    plan.push([structural.frames, window.source.signalledFrames])
+    plan.push([structural.frames, sourceFrames])
     frames += structural.frames
     mean += structural.frames * structural.vmafMean
     worstSceneP5 = Math.min(worstSceneP5, structural.vmafP5)
@@ -1274,8 +1285,8 @@ function comparableStructuralVmaf(rows: readonly MeasuredCandidate[]) {
 
 export function optimStreamGrainRankingBasis(rows: readonly MeasuredCandidate[]) {
   return comparableStructuralVmaf(rows)
-    ? { mode: 'symmetric-filtered', reason: 'native-grain-signalled-in-all-windows', percentile: 'worst-window-p5', grainSimilarityEvaluated: false } as const
-    : { mode: 'primary-reference', reason: 'no-comparable-native-grain-evidence', grainSimilarityEvaluated: false } as const
+    ? { mode: 'symmetric-filtered', reason: 'measured-source-residual-in-all-windows', percentile: 'worst-window-p5', grainSimilarityEvaluated: false } as const
+    : { mode: 'primary-reference', reason: 'no-comparable-structural-evidence', grainSimilarityEvaluated: false } as const
 }
 
 function measuredCandidateOrder(filtered: ReturnType<typeof comparableStructuralVmaf>) {
@@ -1376,6 +1387,7 @@ export interface OptimStreamEconomics {
   sourceDurationSeconds: number
   sourceSizeBytes?: number
   searchWallSeconds?: number
+  verificationSeconds?: number
   bytesPerComputeSecond?: number
 }
 
@@ -1387,10 +1399,13 @@ function measuredEconomics(row: MeasuredCandidate, cap: number, economics: Optim
   const projectedSavingsPercent = economics.sourceSizeBytes && economics.sourceSizeBytes > 0
     ? 100 * projectedSavingsBytes / economics.sourceSizeBytes : undefined
   const breakEvenBytesPerComputeSecond = projectedEncodeSeconds === undefined ? undefined : projectedSavingsBytes / projectedEncodeSeconds
-  const totalSeconds = projectedEncodeSeconds === undefined ? undefined : projectedEncodeSeconds + (economics.searchWallSeconds ?? 0)
+  const totalSeconds = projectedEncodeSeconds === undefined ? undefined : projectedEncodeSeconds +
+    (economics.searchWallSeconds ?? 0) + (economics.verificationSeconds ?? 0)
   const fullOperationBreakEven = totalSeconds === undefined ? undefined : projectedSavingsBytes / totalSeconds
-  const netSavingsBytes = economics.bytesPerComputeSecond === undefined || projectedEncodeSeconds === undefined ? undefined
-    : projectedSavingsBytes - economics.bytesPerComputeSecond * projectedEncodeSeconds
+  // Price the complete operation. Search time is real work even when it does
+  // not produce a published file, so it cannot disappear inside encode cost.
+  const netSavingsBytes = economics.bytesPerComputeSecond === undefined || totalSeconds === undefined ? undefined
+    : projectedSavingsBytes - economics.bytesPerComputeSecond * totalSeconds
   return { projectedSavingsBytes, projectedSavingsPercent, projectedEncodeSeconds,
     breakEvenBytesPerComputeSecond, fullOperationBreakEven, netSavingsBytes,
     worthEncoding: netSavingsBytes === undefined ? undefined : netSavingsBytes > 0 }

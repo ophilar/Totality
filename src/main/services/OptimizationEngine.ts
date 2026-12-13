@@ -69,7 +69,6 @@ export interface OptimizationEngineRun {
   maximumOutputBytesPerSecond?: number
   nativeBitDepth?: 8 | 10
   signal?: AbortSignal
-  explicitFirstProbe?: CandidateEncodingParameters
   ordered: boolean
   enforceBudget: boolean
   maximumCandidates?: number
@@ -79,7 +78,6 @@ export interface OptimizationEngineRun {
   warmStarts?: OptimStreamProbeOptions['warmStarts']
   onDecision?: OptimStreamProbeOptions['onDecision']
   onOrderedChoice?: (point: CandidateEncodingParameters | undefined) => void
-  onExplicitFirstProbe?: (point: CandidateEncodingParameters) => void
   onDispatchBlocked?: (point: CandidateEncodingParameters, reason: 'deadline' | 'predicted-no-fit', remainingMs: number, estimateMs: number | undefined) => void
   onProbeStart?: (point: CandidateEncodingParameters, remainingMs: number) => void
   onAdmissionRejected?: (point: CandidateEncodingParameters, status: 'unsupported' | 'unverified') => void
@@ -127,12 +125,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
     async nextRound(
       signal: AbortSignal | undefined,
       context: OptimizationSolverContext,
-      explicitFirstProbe?: CandidateEncodingParameters,
     ): Promise<CandidateEncodingParameters[]> {
       if (noProbeFits) return []
       dispatchEstimateMs = undefined
       lastPrediction = undefined
-      if (explicitFirstProbe && !context.attempted.size) return [explicitFirstProbe]
       const allowed = context.probeOptions?.candidateKeys
       const candidateKeys = dispatchDeferred.size || unsupportedKeys.size ? new Set(context.catalogue.map(candidateEncodingKey)
         .filter(key => !dispatchDeferred.has(key) && !unsupportedKeys.has(key) && (!allowed || allowed.has(key)))) : allowed
@@ -190,10 +186,10 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
     },
     async run(options: OptimizationEngineRun) {
       const { catalogue, measurements, attempted, admission, profile, maximumOutputBytesPerSecond,
-        nativeBitDepth, signal, explicitFirstProbe, ordered, enforceBudget, maximumCandidates, probeWallMs, warmStarts } = options
+        nativeBitDepth, signal, ordered, enforceBudget, maximumCandidates, probeWallMs, warmStarts } = options
       const calibrated = options.feasibilityPolicy?.calibration !== undefined
       if (calibrated && (solver.kind !== 'current-adaptive' || ordered || Number.isFinite(currentDeadline()) || enforceBudget ||
-        explicitFirstProbe || attempted.size || maximumCandidates !== undefined && maximumCandidates !== catalogue.length)) {
+        attempted.size || maximumCandidates !== undefined && maximumCandidates !== catalogue.length)) {
         throw new Error('Adaptive calibration requires a fresh, unbounded, full-catalogue current-adaptive run')
       }
       await runMeasuredSearchRounds({
@@ -206,7 +202,6 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
             options.onOrderedChoice?.(point)
             return point ? [point] : []
           }
-          if (explicitFirstProbe && !attempted.size) options.onExplicitFirstProbe?.(explicitFirstProbe)
           return engine.nextRound(signal, {
             catalogue: calibrated || options.feasibilityPolicy?.economics ? catalogue : activeOptimStreamSearchCatalogue(catalogue, measurements, nativeBitDepth, attempted,
               admission.firstProbe ? warmStarts?.filter(seed => seed.sameSource).map(seed => seed.candidateKey) : undefined),
@@ -217,7 +212,7 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
                 !admission.hasMeasurementSlot(maximumCandidates - 1),
               probeWallMs, warmStarts, sizeLowerBounds: options.sizeLowerBounds, feasibilityPolicy: options.feasibilityPolicy, onDecision: options.onDecision,
             },
-          }, explicitFirstProbe)
+          })
         },
         async measureRound([point]) {
           const dispatch = async () => {
@@ -225,14 +220,12 @@ export function createOptimizationEngine(deadline: number | (() => number), solv
           const remainingMs = currentDeadline() - dispatchStartedAt
           const block = enforceBudget && engine.checkDispatch(remainingMs, point)
           if (block) {
-            if (point === explicitFirstProbe) throw new Error('Explicit first probe cannot fit the remaining search budget')
             options.onDispatchBlocked?.(point, block, remainingMs, engine.dispatchEstimateMs)
             return
           }
           attempted.add(candidateEncodingKey(point))
           options.onProbeStart?.(point, Math.max(0, currentDeadline() - performance.now()))
           if (!await admission.admit(point, signal)) {
-            if (point === explicitFirstProbe) throw new Error('Explicit first probe failed live encoder admission')
             const reason = admission.unsupportedReason(point)
             if (reason && !ordered && !calibrated) {
               // The admission authority scopes explicit negative feature

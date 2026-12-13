@@ -46,7 +46,7 @@ describe('OptimStream search catalogue', () => {
       .toEqual([{ ...native, measuredBitDepth: undefined }])
   })
 
-  it.each(optimizationSolverKinds)('honors an explicit first probe and delegates subsequent choices to the live %s solver', async solverKind => {
+  it.each(optimizationSolverKinds)('delegates both the first and subsequent choices to the live %s solver', async solverKind => {
     const first: CandidateEncodingParameters = { encoder: 'nvenc_h265', gpuId: 'gpu', preset: 'p7', quality: 20 }
     const second = { ...first, quality: 24 }
     const catalogue = [first, second]
@@ -54,12 +54,15 @@ describe('OptimStream search catalogue', () => {
     const measurements: MeasuredCandidate[] = []
     const context = { catalogue, measurements, attempted, profile: 'balanced' as const }
     const search = createOptimizationEngine(Infinity, solverKind)
-    expect(await search.nextRound(undefined, context, second)).toEqual([second])
-    attempted.add(candidateEncodingKey(second))
-    measurements.push({ ...second, outputBytes: 75, sampledDurationSeconds: 1,
+    const solver = createOptimizationSolver(solverKind)
+    const initial = await solver.nextProbe(undefined, context)
+    expect(initial).toBeDefined()
+    expect(await search.nextRound(undefined, context)).toEqual([initial])
+    attempted.add(candidateEncodingKey(initial!))
+    measurements.push({ ...initial!, outputBytes: 75, sampledDurationSeconds: 1,
       encodingDurationMs: 100, vmafMean: 95, vmafP5: 90, cambiMean: 0 })
-    const expected = await createOptimizationSolver(solverKind).nextProbe(undefined, context)
-    expect(await search.nextRound(undefined, context, second)).toEqual(expected ? [expected] : [])
+    const expected = await solver.nextProbe(undefined, context)
+    expect(await search.nextRound(undefined, context)).toEqual(expected ? [expected] : [])
     expect(search.checkDispatch(0)).toBe('deadline')
     expect(search.noProbeFits).toBe(true)
     expect(await search.nextRound(undefined, context)).toEqual([])
@@ -140,7 +143,6 @@ describe('OptimStream search catalogue', () => {
       await createOptimizationEngine(Infinity).run({
         catalogue, measurements, attempted, admission, profile: 'balanced', nativeBitDepth: 8,
         ordered, enforceBudget: true, probeWallMs: new Map(),
-        explicitFirstProbe: ordered ? undefined : first,
         async measure(point) {
           events.push(`measure-${point.quality}`)
           measurements.push({ ...point, outputBytes: 75, sampledDurationSeconds: 1, encodingDurationMs: 100, vmafMean: 95, vmafP5: 90, cambiMean: 0 })
@@ -152,7 +154,10 @@ describe('OptimStream search catalogue', () => {
       expect(admission.liveProbeCount).toBe(2)
       return events
     }
-    expect(await run(false)).toEqual(await run(true))
+    expect(await run(true)).toEqual(['measure-20', 'audit', 'measure-24', 'audit', 'exhausted'])
+    const adaptive = await run(false)
+    expect(adaptive.filter(event => event.startsWith('measure-')).sort()).toEqual(['measure-20', 'measure-24'])
+    expect(adaptive.filter(event => !event.startsWith('measure-'))).toEqual(['audit', 'audit', 'exhausted'])
   })
 
   it('reserves the final bounded live measurement for verified software after a hardware probe', async () => {
@@ -597,18 +602,22 @@ describe('selectMeasuredCandidate', () => {
   it('uses symmetric VMAF only for comparable native source grain and keeps raw rejection', () => {
     const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
       qualityContract: 'calibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
-    const window = (vmafP5: number, signalledFrames: number) => ({
+    const window = (vmafP5: number, signalledFrames?: number) => ({
       sampleIndex: 0,
-      source: { status: 'measured' as const, signalledFrames, sourceRemoved: { frames: 24, bitDepth: 8 as const,
+      source: { status: 'measured' as const, ...(signalledFrames === undefined ? {} : { signalledFrames }), sourceRemoved: { frames: 24, bitDepth: 8 as const,
         normalizedRms: { y: .01, u: .005, v: .005 } } },
       structural: { frames: 24, vmafP5, vmafMean: vmafP5, cambiMean: 0 },
       acceptanceEvaluated: false as const,
     })
     const raw = candidate({ metricBasis: basis, quality: 20, vmafP5: 97, grainDiagnostics: [window(92, 2)] })
     const filtered = candidate({ metricBasis: basis, quality: 22, vmafP5: 94, grainDiagnostics: [window(96, 2)] })
-    const ambiguous = { ...filtered, grainDiagnostics: [window(96, 0)] }
+    const ambiguous = { ...filtered, grainDiagnostics: [{ ...window(96), source: { ...window(96).source, sourceRemoved: { ...window(96).source.sourceRemoved, frames: 0 } } }] }
     expect(optimStreamGrainRankingBasis([raw, filtered])).toMatchObject({ mode: 'symmetric-filtered', grainSimilarityEvaluated: false })
     expect(selectMeasuredCandidate('balanced', [raw, filtered])).toBe(filtered)
+    const unclassifiedRaw = { ...raw, grainDiagnostics: [window(92)] }
+    const unclassifiedFiltered = { ...filtered, grainDiagnostics: [window(96)] }
+    expect(optimStreamGrainRankingBasis([unclassifiedRaw, unclassifiedFiltered])).toMatchObject({ mode: 'symmetric-filtered', grainSimilarityEvaluated: false })
+    expect(selectMeasuredCandidate('balanced', [unclassifiedRaw, unclassifiedFiltered])).toBe(unclassifiedFiltered)
     expect(optimStreamGrainRankingBasis([raw, ambiguous])).toMatchObject({ mode: 'primary-reference', grainSimilarityEvaluated: false })
     expect(selectMeasuredCandidate('balanced', [raw, ambiguous])).toBe(raw)
     expect(selectMeasuredCandidate('balanced', [raw, { ...filtered, qualityRejectedReason: 'Raw reference rejected' }])).toBe(raw)
@@ -1156,6 +1165,9 @@ it('reports all three profile roles and merges coincident diagnostic winners wit
     { sourceDurationSeconds: 10, sourceSizeBytes: 1000, searchWallSeconds: 5 })[0]
   expect(tiny.economics).toMatchObject({ projectedSavingsBytes: 10, projectedSavingsPercent: 1,
     projectedEncodeSeconds: 10, breakEvenBytesPerComputeSecond: 1, fullOperationBreakEven: 10 / 15 })
+  const priced = inBudgetOptimStreamChoices([row(10, 99, 99, 1000)], 100,
+    { sourceDurationSeconds: 10, searchWallSeconds: 5, bytesPerComputeSecond: 1 })[0]
+  expect(priced).toBeUndefined()
   expect(inBudgetOptimStreamChoices([row(10, 99, 99, 1000)], 100,
     { sourceDurationSeconds: 10, bytesPerComputeSecond: 2 })).toEqual([])
   expect(inBudgetOptimStreamChoices([row(10, 99, 99, 1000)], 100,

@@ -1,5 +1,16 @@
 # OptimStream stopping contract
 
+## Local data directory
+
+Set the environment variable TOTALITY_OPTIMSTREAM_DATA_DIR to an existing
+absolute local directory and create its scratch subdirectory. The application
+and standalone client share its observation database, reviewed samples,
+encoder-capability snapshot, and calibration profile. Put standalone reports
+and export targets under the same directory. Normal sample scratch follows
+the setting and fails explicitly if unavailable. Isolated system-temp
+diagnostics and atomic media-library replacement retain their own placement
+requirements. This setting is separate from the general Totality profile.
+
 ## Comparing live searches
 
 ```sh
@@ -124,13 +135,17 @@ catalogue, including legal explicit bit depth and encoder control keys.
 legacy plans must now name it explicitly. Do not use the old scratch
 no-deadline launcher, mix metric bases, or calibrate v1 on legacy measurements.
 
-For one explicit starting setting followed by normal adaptive measurement,
-use `--measure-file <source> --first-probe <point.json> --timeout-seconds N`.
-The JSON is a single coordinate in the same schema as one v1 capture point.
-The run verifies the coordinate against the live hardware catalogue and
-measures it fresh on the current source and normal search windows. Prior
-observations are not loaded into this run. It requires positive sampled size
-ceiling evidence, and cannot be combined with capture, software, or export.
+Live adaptive search does not accept a starting coordinate or a fixed preset.
+Explicit coordinates are for isolated benchmark captures and decode diagnostics
+only; neither path may export an optimized output.
+
+Standalone export can try another independently qualified coordinate only
+after a comparable matched-scene quality failure. It excludes the rejected
+coordinate, reuses stable source packet evidence for the job, and charges all
+attempts to the same encoding and verification allowances. A timeout remains
+incomplete; a verified file does not certify that search converged.
+Desktop activation still requires its own saved review; it never substitutes
+an unapproved command.
 
 Every file measurement binds its report to full source SHA-256 and byte
 count. The measurement scope additionally captures windows, metric, tool and
@@ -193,7 +208,7 @@ The transformed reference, not an encoded candidate's metadata, establishes the 
 
 Normal desktop and standalone searches have no automatic wall-clock deadline. Explicit standalone `--timeout-seconds` and fixed benchmark capture budgets still apply, and desktop explicit candidate limits and cancellation remain authoritative. A finite configured catalogue is the current termination boundary; a repeated sample response is not a convergence certificate, and the calibrated upper bound is not yet available for production stopping. Held-out audit starts after tuning using the final complete canonical ranking, rather than interleaving audit work or comparing winners pairwise. A bounded run reserves its audit time inside the total budget. A validated finalist must still pass original-reference quality and size gates; insufficient evidence never promotes an unaudited candidate.
 
-The live Lexicographic solver covers encoder/device/depth lanes before refinement and is not subject to the historical five-probe replay limit. Both bit-depth lanes are exposed immediately where supported, and attempted roots activate encoder controls. The adaptive objective maximizes bounded expected quality improvement per predicted wall-second, weighted by size feasibility and completion probability. It uses a common structural P5 only with comparable native-grain evidence; raw acceptance remains unchanged. This is an acquisition heuristic, not a calibrated optimality certificate. Pareto reporting is independent of the acquisition heuristic.
+The live Lexicographic solver covers encoder/device/depth lanes before refinement and is not subject to the historical five-probe replay limit. Both bit-depth lanes are exposed immediately where supported, and attempted roots activate encoder controls. The adaptive objective maximizes bounded expected quality improvement per predicted wall-second, weighted by size feasibility and completion probability. It uses a common structural P5 only when every finalist has measured source-residual and denoised structural evidence on the same windows; raw acceptance remains unchanged and no grain-preservation claim is inferred. This is an acquisition heuristic, not a calibrated optimality certificate. Pareto reporting is independent of the acquisition heuristic.
 
 The hierarchical solver restricts proposals to the least-explored family without restricting the shared coordinate evidence, and tries the next family if the first cannot fit. Structural quality training excludes incompatible quality scores while retaining their measured size and timing evidence. The tuning stop and elapsed-time receipt are recorded before independent audit; incomplete desktop searches cannot become completed-cache receipts.
 

@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
 import { EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
-import { ChildProcessMeasurementRunner, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+import { ChildProcessMeasurementRunner, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-encoder-adapter-'))
@@ -852,12 +852,15 @@ it('distinguishes observed AV1 synthesis from no observed pixel change and rejec
 
 
 it('verifies actual output against the approved finalist on matched scenes without a calibration threshold', async () => {
-  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg' }, { run: async () => '' })
+  const error = vi.fn()
+  const log = { debug: vi.fn(), info: vi.fn(), error }
+  const service = new MeasuredOptimizationService({ getFFmpegPath: () => 'ffmpeg', log }, { run: async () => '' })
   const basis = { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100, qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } as const
   const plan = { independent: true, overlaps: [], positions: [.25,.65,.75],
     windows: [{startSeconds:249.5,durationSeconds:1},{startSeconds:649.5,durationSeconds:1},{startSeconds:749.5,durationSeconds:1}] }
+  const approvedWindow = { ...plan.windows[0], frames: 24, vmafMean: 90, vmafP5: 85, cambiMean: 2 }
   const measurement = { encoder:'x265',preset:'medium',quality:22,outputBytes:100,sampledDurationSeconds:3,
-    vmafMean:90,vmafP5:85,cambiMean:2,metricBasis:basis }
+    vmafMean:90,vmafP5:85,cambiMean:2,metricBasis:basis,qualityWindows:[approvedWindow] }
   const request = { sourcePath:'source.mkv', outputPath:'output.mkv', outputDirectory:'unused',
     durationMs:1000000,qualityProfile:'balanced' as const,approvedFinalist:{plan,measurement} }
   const score = { evidenceKind:'completed-output-assessment' as const,metricBasis:basis,referenceFilter:undefined,
@@ -867,6 +870,32 @@ it('verifies actual output against the approved finalist on matched scenes witho
   await expect(service.verifyOutputQuality(request)).resolves.toMatchObject({comparison:'no-observed-regression-on-matched-finalist-windows'})
   expect(assess.mock.calls[0][0].samplePositions).toEqual(plan.positions)
   expect(assess.mock.calls[0][1]).toBe(1)
-  assess.mockResolvedValue({...score,vmafP5:84})
-  await expect(service.verifyOutputQuality(request)).rejects.toThrow('regresses against approved finalist')
+  assess.mockClear()
+  const outputWindow = { ...approvedWindow, vmafMean: 89.5, vmafP5: 86, cambiMean: 2.25 }
+  const unmatchedWindow = { ...outputWindow, startSeconds: plan.windows[1].startSeconds }
+  assess.mockResolvedValue({ ...score, ...outputWindow, windows: [outputWindow, unmatchedWindow] })
+  const measuredFailure = service.verifyOutputQuality(request)
+  await expect(measuredFailure).rejects.toBeInstanceOf(FullOutputQualityRegressionError)
+  await expect(measuredFailure).rejects.toThrow(/regresses against approved finalist.*VMAF mean, CAMBI mean/)
+  expect(assess).toHaveBeenCalledTimes(1)
+  expect(error).toHaveBeenLastCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.objectContaining({
+    failures: ['VMAF mean', 'CAMBI mean'],
+    delta: { vmafMean: -0.5, vmafP5: 1, cambiMean: 0.25 },
+    windows: [
+      { output: outputWindow, approved: approvedWindow, delta: { vmafMean: -0.5, vmafP5: 1, cambiMean: 0.25 } },
+      { output: unmatchedWindow },
+    ],
+  }))
+
+  assess.mockResolvedValue({ ...score, vmafP5: 84, windows: [{ ...approvedWindow, frames: 23, vmafP5: 84 }] })
+  await expect(service.verifyOutputQuality(request)).rejects.toThrow(/regresses against approved finalist.*VMAF P5/)
+  expect(error).toHaveBeenLastCalledWith('[MeasuredOptimization]', 'Matched finalist quality rejected', expect.objectContaining({
+    failures: ['VMAF P5'],
+    windows: [{ output: { ...approvedWindow, frames: 23, vmafP5: 84 }, approved: approvedWindow }],
+  }))
+
+  assess.mockResolvedValue({ ...score, metricBasis: { ...basis, qualityContract: 'calibrated' } })
+  const contractFailure = service.verifyOutputQuality(request)
+  await expect(contractFailure).rejects.not.toBeInstanceOf(FullOutputQualityRegressionError)
+  await expect(contractFailure).rejects.toThrow('scoring contract mismatch')
 })

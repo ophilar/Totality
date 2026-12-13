@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { optimStreamDataDirectory } from './OptimStreamDataDirectory.mjs'
 
 export const ENCODER_CAPABILITY_SNAPSHOT_KEY = 'transcoding.capabilities.snapshot.v2'
 
@@ -23,7 +24,7 @@ export function canonicalTotalityDataDirectory(): string {
 
 /** One disposable, atomic snapshot file per Totality profile, usable without SQLite. */
 export function createEncoderCapabilitySnapshotStore(directory: string) {
-  return createAtomicProfileFile(directory, ENCODER_CAPABILITY_SNAPSHOT_KEY)
+  return createAtomicProfileFile(optimStreamDataDirectory(directory), ENCODER_CAPABILITY_SNAPSHOT_KEY)
 }
 
 function createAtomicProfileFile(directory: string, key: string) {

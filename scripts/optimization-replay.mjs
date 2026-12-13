@@ -44,7 +44,7 @@ const inputSchema = z.strictObject({
   })).max(512),
 })
 
-async function withPolicy(run, measure = false, localFile = null, replayEngine = false) {
+export async function withPolicy(run, measure = false, localFile = null, replayEngine = false) {
   if ((measure || localFile) && process.platform === 'win32') {
     const { ensureOptimStreamWindowsAffinity } = await import('../src/main/services/transcoding/FfmpegCpuBudget.ts')
     await ensureOptimStreamWindowsAffinity()
@@ -404,7 +404,7 @@ async function readEvidence(filePath) {
 async function main() {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --first-probe <point.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -481,16 +481,10 @@ async function main() {
         if (!/^\d+$/.test(value ?? '') || Number(value) < 1 || Number(value) > 86_400) throw new Error(flag + ' requires an integer between 1 and 86400')
         options[key] = Number(value)
       }
-      else if (((args[0] === '--measure-file' && ['--benchmark-capture', '--first-probe'].includes(args[index])) || (args[0] === '--measure-folder' && args[index] === '--throughput-capture')) && args[index + 1]) {
-        const flag = args[index]
+      else if (((args[0] === '--measure-file' && args[index] === '--benchmark-capture') || (args[0] === '--measure-folder' && args[index] === '--throughput-capture')) && args[index + 1]) {
         const point = z.strictObject({ encoder: z.string().min(1), preset: z.string().min(1), quality: z.number().finite(),
           gpuId: z.string().min(1).optional(), measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(),
           measuredEncoderControl: z.string().min(1).optional() })
-        if (flag === '--first-probe') {
-          if (options.firstProbe) throw new Error('Specify --first-probe once')
-          options.firstProbe = point.parse(await readEvidence(args[++index]))
-          continue
-        }
         if (options.capture) throw new Error('Specify one capture plan')
         if (flag === '--throughput-capture') options.throughputCapture = true
         options.capture = z.discriminatedUnion('metric', [
@@ -504,7 +498,7 @@ async function main() {
       else if (args[0] === '--measure-file' && args[index] === '--encode-to' && !options.encodeTo && args[index + 1]) options.encodeTo = args[++index]
       else throw new Error('Unknown or repeated measurement option; use --help for usage')
     }
-    if (options.qsvDiagnostic && (options.capture || options.encodeTo || options.firstProbe || options.compareSolvers ||
+    if (options.qsvDiagnostic && (options.capture || options.encodeTo || options.compareSolvers ||
         options.experiment || options.replaySeedOnly || options.grainPolicy === 'remove' ||
         options.timeoutSeconds === undefined || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
       throw new Error('--diagnose-qsv requires a bounded isolated preserve-grain run without search, capture or publication options')
@@ -512,25 +506,22 @@ async function main() {
     if (options.comparisonCheckpoint && !options.compareSolvers)
       throw new Error('--comparison-checkpoint requires --compare-solvers')
     if (options.compareSolvers && (options.timeoutSeconds === undefined || options.experiment || options.grainPolicy === 'remove' ||
-        options.capture || options.encodeTo || options.firstProbe || options.replaySeedOnly ||
+        options.capture || options.encodeTo || options.replaySeedOnly ||
         process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION))
       throw new Error('--compare-solvers requires bounded measurement-only search with preserved grain and no capture, publication or experiment')
     if (options.experiment) {
-      if (options.capture || options.encodeTo || options.firstProbe || options.replaySeedOnly || options.timeoutSeconds === undefined ||
+      if (options.capture || options.encodeTo || options.replaySeedOnly || options.timeoutSeconds === undefined ||
           process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
         throw new Error('--experiment requires bounded measurement-only search without capture, publication, explicit first probe, replay seed or adaptive qualification/calibration')
     }
     if (options.replaySeedOnly) {
-      if (options.capture || options.encodeTo || options.firstProbe || options.timeoutSeconds !== undefined)
+      if (options.capture || options.encodeTo || options.timeoutSeconds !== undefined)
         throw new Error('--replay-seed-only requires ordinary unbounded measurement mode')
       options.trace ??= event => process.stderr.write(JSON.stringify({ trace: 'optimstream', ...event }) + '\n')
     }
     if (options.throughputCapture && options.capture.metric !== 'v1') throw new Error('Throughput capture requires v1 measurement')
     if (options.libaomNoiseModel) options.noiseDiagnostics = true
     if (options.capture && options.encodeTo) throw new Error('Benchmark capture is measurement-only and cannot use --encode-to')
-    if (options.firstProbe && (options.capture || options.encodeTo)) {
-      throw new Error('--first-probe is hardware-first adaptive measurement only; omit --benchmark-capture and --encode-to')
-    }
     const measure = args[0] === '--measure-file' ? measureLocalVideo : measureLocalFolder
     result = await withPolicy((policy, measurement, _, modules) => options.compareSolvers
       ? compareLocalSolvers(policy, measurement, modules, args[1])
@@ -569,7 +560,7 @@ export function optimizationResultExitCode(result) {
   if (result.evidenceKind === 'matched-recorded-search-comparison') return result.comparisonComplete ? 0 : 2
   if (typeof result.replayComplete === 'boolean') return result.replayComplete ? 0 : 2
   if (result.encoding?.status === 'verified-output') return 0
-  if (result.encoding?.status === 'not-qualified' || result.decision === 'no-comparable-model-observations' ||
+  if (['not-qualified', 'encoding-incomplete', 'verification-incomplete', 'no-verified-output'].includes(result.encoding?.status) || result.decision === 'no-comparable-model-observations' ||
     result.decision === 'unsupported-scoring-domain') return 2
   if (result.decision === 'observed-no-qualification') return 0
   return result.comparison === null || result.partial === true || result.attempted === 0 ||

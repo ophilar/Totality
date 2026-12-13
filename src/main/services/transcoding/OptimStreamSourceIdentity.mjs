@@ -4,9 +4,27 @@ import { hashFileIdentity } from '../utils/FileHash.mjs'
 export { sha256File, sameHashFileStat as sameOptimStreamSourceStat } from '../utils/FileHash.mjs'
 
 /** Content identity for exact measurement reuse; stat only guards the read. */
-export async function hashOptimStreamSourceIdentity(sourcePath, expected, signal) {
-  const { sha256, bytes } = await hashFileIdentity(sourcePath, { expected, signal })
+export async function hashOptimStreamSourceIdentity(sourcePath, expectedStat, signal) {
+  const { sha256, bytes } = await hashFileIdentity(sourcePath, { expected: expectedStat, signal })
   return { sha256, bytes }
+}
+
+/** Resolve one source identity for a measurement operation.
+ * A comparison session supplies the already verified identity to every arm;
+ * a fresh operation hashes once and validates any caller-supplied digest.
+ * Keeping this contract here prevents callers from accidentally treating an
+ * expected digest as evidence or implementing a second cache authority. */
+export async function resolveOptimStreamSourceIdentity(sourcePath, {
+  expectedStat,
+  expectedSha256,
+  sessionIdentity,
+  signal,
+} = {}) {
+  const identity = sessionIdentity ?? await hashOptimStreamSourceIdentity(sourcePath, expectedStat, signal)
+  if (expectedSha256 !== undefined && identity.sha256 !== expectedSha256) {
+    throw new Error(`Source SHA-256 mismatch: expected ${expectedSha256}, measured ${identity.sha256}`)
+  }
+  return identity
 }
 
 // Search order and other available candidates are not measurement inputs.

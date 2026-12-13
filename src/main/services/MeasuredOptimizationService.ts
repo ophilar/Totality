@@ -95,6 +95,8 @@ export interface MeasuredSampleRequest {
   metricMode?: 'automatic' | 'legacy-audit'
   /** Extra model evidence only. Never changes quality selection or cached approval. */
   includeSdrV1Diagnostic?: boolean
+  /** Retain compact primary score summaries for later matched finalist diagnostics. */
+  captureQualityWindows?: boolean
   sourceSha256?: string
   inputPath: string
   outputDirectory: string
@@ -191,6 +193,20 @@ export function summarizeFrameScores(vmafScores: readonly number[], cambiScores:
     vmafP5: [...vmafScores].sort((a, b) => a - b)[Math.floor(vmafScores.length * VMAF_LOW_PERCENTILE)],
     cambiMean: cambiScores.reduce((sum, score) => sum + score, 0) / cambiScores.length }
 }
+
+type QualityScores = Pick<MeasuredCandidate, 'vmafMean' | 'vmafP5' | 'cambiMean'>
+
+function qualityScoreDelta(actual: QualityScores, approved: QualityScores): QualityScores {
+  return {
+    vmafMean: actual.vmafMean - approved.vmafMean,
+    vmafP5: actual.vmafP5 - approved.vmafP5,
+    cambiMean: actual.cambiMean - approved.cambiMean,
+  }
+}
+
+/** A comparable full encode lost quality on the same audit frames.
+ * Contract, timing, infrastructure and cancellation failures are not this evidence. */
+export class FullOutputQualityRegressionError extends Error {}
 
 export interface OutputQualityVerificationResult {
   vmafModel: OptimizationMetricBasis['model']
@@ -994,11 +1010,31 @@ export class MeasuredOptimizationService {
       throw new Error('Approved finalist window plan is inconsistent')
     }
     const matched = await this.assessOutputQuality({ ...request, samplePositions: approved.plan.positions }, duration)
-    if (!sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis) ||
-        matched.vmafMean < approved.measurement.vmafMean ||
-        matched.vmafP5 < approved.measurement.vmafP5 ||
-        matched.cambiMean > approved.measurement.cambiMean) {
-      throw new Error('Completed output regresses against approved finalist on matched scenes; refusing output activation')
+    const delta = qualityScoreDelta(matched, approved.measurement)
+    const failures = [
+      ...(!sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis) ? ['scoring contract mismatch'] : []),
+      ...(delta.vmafMean < 0 ? ['VMAF mean'] : []),
+      ...(delta.vmafP5 < 0 ? ['VMAF P5'] : []),
+      ...(delta.cambiMean > 0 ? ['CAMBI mean'] : []),
+    ]
+    if (failures.length) {
+      const diagnostics = matched.windows.map(output => {
+        const reference = approved.measurement.qualityWindows?.find(window =>
+          window.startSeconds === output.startSeconds && window.durationSeconds === output.durationSeconds)
+        return {
+          output,
+          ...(reference ? { approved: reference } : {}),
+          ...(reference?.frames === output.frames ? { delta: qualityScoreDelta(output, reference) } : {}),
+        }
+      })
+      this.environment.log?.error('[MeasuredOptimization]', 'Matched finalist quality rejected', {
+        failures, delta, windows: diagnostics,
+        approvedMetricBasis: approved.measurement.metricBasis, outputMetricBasis: matched.metricBasis,
+      })
+      const detail = `VMAF mean ${delta.vmafMean.toPrecision(4)}, VMAF P5 ${delta.vmafP5.toPrecision(4)}, CAMBI mean ${delta.cambiMean.toPrecision(4)}`
+      const message = `Completed output regresses against approved finalist on matched scenes (${failures.join(', ')}; output minus finalist: ${detail}); refusing output activation`
+      if (!sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis)) throw new Error(message)
+      throw new FullOutputQualityRegressionError(message)
     }
     const positions = request.samplePositions ?? COMPLETED_OUTPUT_VALIDATION_POSITIONS
     const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions,
@@ -1469,7 +1505,11 @@ export class MeasuredOptimizationService {
           sample.vmafScores, sample.cambiScores,
         ]))).digest('hex')
         const grainDiagnostics = candidateSamples.flatMap(sample => sample.grainDiagnostic ? [sample.grainDiagnostic] : [])
-        measured.push({ metricBasis, grainDiagnostics, ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), ...pooledScores, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
+        const qualityWindows = request.captureQualityWindows ? candidateSamples.filter(sample => !sample.screeningOnly).map(sample => ({
+          startSeconds: starts[sample.sampleIndex], durationSeconds: length, frames: sample.vmafScores.length,
+          ...summarizeFrameScores(sample.vmafScores, sample.cambiScores),
+        })) : undefined
+        measured.push({ metricBasis, grainDiagnostics, ...(qualityWindows ? { qualityWindows } : {}), ...(candidate.measuredEncoderControl ? { measuredEncoderControl: candidate.measuredEncoderControl } : {}), ...(candidate.measuredBitDepth === undefined ? {} : { measuredBitDepth: candidate.measuredBitDepth }), ...(candidate.measuredRateControlMode ? { measuredRateControlMode: candidate.measuredRateControlMode } : {}), sampleResponseFingerprint, incompleteMeasurement: candidateSamples.reduce((sum, sample) => sum + sample.vmafScores.length, 0) < referenceSamples.reduce((sum, sample) => sum + sample.frames, 0), qualityRejectedReason, encoder: candidate.encoder, gpuId: candidate.gpuId, quality: candidate.quality, preset: candidate.preset, outputBytes: candidateSamples.reduce((sum, sample) => sum + sample.outputBytes, 0), sampledDurationSeconds: candidateSamples.reduce((sum, sample) => sum + sample.sampledDurationSeconds, 0), encodingDurationMs: candidateSamples.reduce((sum, sample) => sum + sample.encodingDurationMs, 0), ...pooledScores, ...poolSourceControlMetrics(candidateSamples.map(sample => ({ frames: sourceSamples[sample.sampleIndex].frames, sourceSelfVmaf: sample.sourceSelfVmaf, sourceCambiMean: sample.sourceCambiMean }))), samplePaths: request.retainSamples === false ? undefined : candidateSamples.map(sample => sample.samplePath), playbackBlockers: [...playbackBlockers] })
         await request.onCandidateMeasured?.(structuredClone(measured), measured.length === request.candidates.length)
         if (request.retainSamples === false) {
           for (const sample of candidateSamples) {

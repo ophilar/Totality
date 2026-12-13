@@ -597,7 +597,7 @@ export const PreflightShowTranscodeSchema = z.tuple([
     seriesIdentityKey: z.string().min(1).optional(),
     sourceId: z.string().min(1),
     libraryId: z.string().min(1).optional(),
-    options: TranscodeOptionsSchema.unwrap()
+    options: TranscodeOptionsSchema.unwrap().extend({ encoder: z.never().optional(), crf: z.never().optional(), preset: z.never().optional() })
   }).refine(request => request.mediaItemId === undefined || request.seasonNumber === undefined, {
     message: 'An optimization preflight can target an episode or a season, not both.'
   }).refine(request => request.options.outputMode !== undefined, {

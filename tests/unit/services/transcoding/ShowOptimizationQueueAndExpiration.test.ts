@@ -467,6 +467,13 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     }
   })
 
+  it.each([{ preset: 'p5' }, { crf: 26 }, { encoder: 'nvenc_av1' }])('does not admit a caller encoding coordinate to preflight: %o', coordinate => {
+    expect(PreflightShowTranscodeSchema.safeParse([{
+      requestId: 'no-encoding-override', mediaItemId: 123, sourceId: 'src1',
+      options: { outputMode: 'copy', ...coordinate },
+    }]).success).toBe(false)
+  })
+
   it('accepts an explicitly selected representative episode for a show preflight', () => {
     expect(PreflightShowTranscodeSchema.safeParse([{
       requestId: 'representative-retry',

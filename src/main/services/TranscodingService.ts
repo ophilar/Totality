@@ -48,6 +48,7 @@ import { getSourceManager } from './SourceManager'
 import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredOutputBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
+import { optimStreamDataDirectory } from './transcoding/OptimStreamDataDirectory.mjs'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from './transcoding/OptimStreamScratch.mjs'
 import { createCanonicalOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
 import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope } from './transcoding/OptimStreamSourceIdentity.mjs'
@@ -600,7 +601,7 @@ export class TranscodingService {
     if (this.sampleCachePrunePromise) return this.sampleCachePrunePromise
     const prune = (async () => {
       const db = getDatabase()
-      const root = path.join(app.getPath('userData'), 'transcoding-samples', 'cache')
+      const root = path.join(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', 'cache')
       const [records, reviews, checkpoints] = await Promise.all([
         db.getSettingsByPrefix(MEASUREMENT_SETTING_PREFIX),
         db.getSettingsByPrefix(SHOW_PREFLIGHT_SETTING_PREFIX),
@@ -631,7 +632,7 @@ export class TranscodingService {
 
   private transientSampleDirectory(preflightId: string): string {
     if (!/^[a-zA-Z0-9_-]+$/.test(preflightId) || preflightId.toLowerCase() === 'cache') throw new Error('Invalid preflight sample directory')
-    return path.resolve(app.getPath('userData'), 'transcoding-samples', preflightId)
+    return path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', preflightId)
   }
 
   async cleanupMeasuredSamples(): Promise<void> {
@@ -643,7 +644,7 @@ export class TranscodingService {
     try {
     if (this.sampleCachePrunePromise) await this.sampleCachePrunePromise
     const db = getDatabase()
-    const root = path.resolve(app.getPath('userData'), 'transcoding-samples')
+    const root = path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples')
     const cacheRoot = path.join(root, 'cache')
     const records = await db.getSettingsByPrefix(MEASUREMENT_SETTING_PREFIX)
     const removedCache = await pruneMeasuredSampleCache({
@@ -675,7 +676,7 @@ export class TranscodingService {
     ]
     const artifactSettings = Object.keys(settings).filter(key => artifactSettingPrefixes.some(prefix => key.startsWith(prefix)))
     for (const key of artifactSettings) await db.deleteSetting(key)
-    await writeOptimizationCalibrationProfile(path.join(app.getPath('userData'), 'optimization-profile.json'), [])
+    await writeOptimizationCalibrationProfile(path.join(optimStreamDataDirectory(app.getPath('userData')), 'optimization-profile.json'), [])
     this.sampleCacheUsers.clear()
     this.sampleCacheLastPrunedAt = 0
     getLoggingService().info('[TVOptimization]', 'Optimization artifacts cleaned', {
@@ -690,11 +691,11 @@ export class TranscodingService {
   }
 
   async mergeOptimizationCalibration(entries: OptimizationCalibrationEntry[]): Promise<void> {
-    await mergeOptimizationCalibrationProfile(path.join(app.getPath('userData'), 'optimization-profile.json'), entries)
+    await mergeOptimizationCalibrationProfile(path.join(optimStreamDataDirectory(app.getPath('userData')), 'optimization-profile.json'), entries)
   }
 
   private async loadOptimizationCalibration(): Promise<OptimizationCalibrationEntry[]> {
-    return readOptimizationCalibrationProfile(path.join(app.getPath('userData'), 'optimization-profile.json'))
+    return readOptimizationCalibrationProfile(path.join(optimStreamDataDirectory(app.getPath('userData')), 'optimization-profile.json'))
   }
 
   async preflightShowTranscode(request: ShowTranscodeRequest, operation?: {
@@ -1087,7 +1088,7 @@ export class TranscodingService {
         const sampleDirectory = operation?.calibration
           ? path.join(this.transientSampleDirectory(preflightId), String(episode.id))
           : measurementCacheKey
-          ? path.join(app.getPath('userData'), 'transcoding-samples', 'cache', measurementCacheKey)
+          ? path.join(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', 'cache', measurementCacheKey)
           : path.join(this.transientSampleDirectory(preflightId), String(episode.id))
         if (measurementCacheKey && !operation?.calibration && !operation?.parameterPreview) {
           analysis.optimizationMeasurement = {
@@ -1112,7 +1113,7 @@ export class TranscodingService {
               samplingState.representativeMeasurement ??= await this.getCachedMeasurement(
                 reference.cacheKey,
                 reusableRepresentativePlan.sourceSha256,
-                path.join(app.getPath('userData'), 'transcoding-samples', 'cache', reference.cacheKey),
+                path.join(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', 'cache', reference.cacheKey),
                 (options.measurementSamplePositions ?? APP_CONFIG.transcoding.samplePositions).length,
               )
               cachedMeasurement = samplingState.representativeMeasurement
@@ -2281,11 +2282,6 @@ export class TranscodingService {
         throw new Error(`Transcoded output verification failed: ${outputAnalysis.error || 'video stream not detected'}`)
       }
       outputAnalysis.sourceFingerprint = { size: stats.size, mtimeMs: stats.mtimeMs, sha256: await sha256File(tempPath) }
-      const { sourceVideoDurationMs } = await verifyCompletedOutputStreams({
-        sourceAnalysis, timingAnalysis, outputAnalysis, options, params,
-        runner: new ChildProcessMeasurementRunner(), binary: getMediaFileAnalyzer().getFFmpegPath()!,
-        outputPath: tempPath, signal: controller.signal,
-      })
       const playbackVerification = queuePayload?.targetProfile ? evaluatePlaybackTarget(queuePayload.targetProfile, outputAnalysis) : undefined
       if (playbackVerification && !isCompatibleWithPlaybackPolicy(options.playbackPolicy ?? 'direct-play', playbackVerification)) throw new Error('Verified output is incompatible with the approved playback policy')
       controller.signal.throwIfAborted()
@@ -2293,6 +2289,8 @@ export class TranscodingService {
 
       let outputQualityVerification: Awaited<ReturnType<MeasuredOptimizationService['verifyOutputQuality']>> | undefined
       if (params.measuredCandidate) {
+        const sourceVideoDurationMs = timingAnalysis.video?.durationMs
+        if (sourceVideoDurationMs === undefined) throw new Error('Complete video stream timestamps are required before activation')
         if (!options.qualityProfile) throw new Error('Measured optimization has no quality profile')
         if (queuePayload && !queuePayload?.preflightId) throw new Error('Approved measured optimization has no saved review identity')
         if (stats.size > sourceStat.size) throw new Error(`Verified output exceeds the original size (${stats.size} > ${sourceStat.size} bytes)`)
@@ -2350,6 +2348,12 @@ export class TranscodingService {
           if (!verificationTerminationUnconfirmed) await cleanOptimStreamScratch(verificationDirectory)
         }
       }
+
+      await verifyCompletedOutputStreams({
+        sourceAnalysis, timingAnalysis, outputAnalysis, options, params,
+        runner: new ChildProcessMeasurementRunner(), binary: getMediaFileAnalyzer().getFFmpegPath()!,
+        outputPath: tempPath, signal: controller.signal,
+      })
 
       // Guard against size inflation for replacement modes: if transcoded result is larger than source, abort replacement
       if ((effectiveOutputMode === 'quarantine-replace' || effectiveOutputMode === 'replace') && stats.size > sourceStat.size) {
@@ -2728,6 +2732,7 @@ export class TranscodingService {
         const result = await this.optimizationDeviceScheduler.run(candidate.gpuId, validationSignal, () => this.measuredOptimizationService.measure({
           inputPath: filePath, sourceSha256, durationMs, outputExtension,
           outputDirectory: path.join(referenceDirectory, 'finalist-validation'),
+          captureQualityWindows: true,
           referenceFilter: grainReferenceFilter(options),
           referenceInputArgs: options.targetConversion?.inputArgs,
           sourcePreparation: auditPreparation, referenceClips,
@@ -3081,7 +3086,7 @@ export class TranscodingService {
   }
 
   private async getCachedMeasurement(cacheKey: string, sourceSha256: string, sampleDirectory: string, sampleCount: number): Promise<CachedMeasurement | undefined> {
-    if (!/^[a-f0-9]{64}$/.test(cacheKey) || path.resolve(sampleDirectory) !== path.resolve(app.getPath('userData'), 'transcoding-samples', 'cache', cacheKey)) throw new Error('Invalid measured sample cache directory')
+    if (!/^[a-f0-9]{64}$/.test(cacheKey) || path.resolve(sampleDirectory) !== path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', 'cache', cacheKey)) throw new Error('Invalid measured sample cache directory')
     const settingKey = `${MEASUREMENT_SETTING_PREFIX}${cacheKey}`
     const raw = await getDatabase().getSetting(settingKey)
     if (!raw) return undefined

@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import os from 'node:os'
 import path from 'node:path'
+import { configuredOptimStreamDataDirectory } from './OptimStreamDataDirectory.mjs'
 
 // Only directories created by this helper are eligible for pruning. A live
 // owner (or an inaccessible PID) is always protected. A grace period protects
@@ -111,6 +112,12 @@ export async function selectOptimStreamScratchRoot({ mode = 'auto', candidateRoo
     throw new Error('Invalid OptimStream scratch selection options')
   const system = os.tmpdir()
   if (mode === 'system') return system
+  const configured = configuredOptimStreamDataDirectory()
+  if (configured) {
+    const candidate = await writableRoot(path.join(configured, 'scratch'), minimumFreeBytes)
+    if (!candidate) throw new Error('Configured OptimStream scratch must exist, be writable, and have enough free space')
+    return candidate.root
+  }
   const mounts = await solidStateMounts()
   const ssdDevices = new Set()
   for (const mount of mounts) {
@@ -173,7 +180,7 @@ export async function createOptimStreamScratch(options) {
   }
   try { return await create(root) }
   catch (error) {
-    if (root === os.tmpdir() || !['EACCES', 'EPERM', 'ENOSPC', 'ENOENT', 'EROFS'].includes(error?.code)) throw error
+    if (configuredOptimStreamDataDirectory() || root === os.tmpdir() || !['EACCES', 'EPERM', 'ENOSPC', 'ENOENT', 'EROFS'].includes(error?.code)) throw error
     if (options?.minimumFreeBytes && !await writableRoot(os.tmpdir(), options.minimumFreeBytes)) throw error
     return create(os.tmpdir())
   }

@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { cleanOptimStreamScratch, createOptimStreamScratch, pruneOptimStreamScratch, selectOptimStreamScratchRoot } from '@main/services/transcoding/OptimStreamScratch.mjs'
 
 describe('OptimStream disposable scratch', () => {
@@ -26,6 +26,23 @@ describe('OptimStream disposable scratch', () => {
     }
     expect(await readdir(path.dirname(directory))).not.toContain(path.basename(directory))
   }, 30000)
+  it('uses the dedicated data root for normal scratch and refuses to scatter if it is unavailable', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'optimstream-configured-test-'))
+    try {
+      vi.stubEnv('TOTALITY_OPTIMSTREAM_DATA_DIR', root)
+      await expect(createOptimStreamScratch()).rejects.toThrow('Configured OptimStream scratch')
+      await mkdir(path.join(root, 'scratch'))
+      const directory = await createOptimStreamScratch()
+      try {
+        expect(path.basename(path.dirname(directory))).toBe('scratch')
+      } finally {
+        await cleanOptimStreamScratch(directory)
+      }
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
   it('rejects invalid capacity and root inputs', async () => {
     await expect(selectOptimStreamScratchRoot({ minimumFreeBytes: -1 })).rejects.toThrow('Invalid')
     await expect(selectOptimStreamScratchRoot({ candidateRoots: ['relative'] })).rejects.toThrow('Invalid')
