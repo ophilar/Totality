@@ -1256,7 +1256,7 @@ function compareMeasuredCandidateQualityThenSize(left: MeasuredCandidate, right:
   return right.vmafP5 - left.vmafP5 || right.vmafMean - left.vmafMean || bytes || effort || (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0)
 }
 
-function structuralVmafForRanking(row: MeasuredCandidate) {
+export function structuralVmafForRanking(row: MeasuredCandidate) {
   const windows = row.grainDiagnostics
   if (row.incompleteMeasurement || row.metricBasis?.model !== SDR_VMAF_V1_MODEL || !windows?.length) return
   let frames = 0, mean = 0, worstSceneP5 = 100

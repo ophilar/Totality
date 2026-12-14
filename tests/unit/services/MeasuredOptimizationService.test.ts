@@ -894,6 +894,17 @@ it('verifies actual output against the approved finalist on matched scenes witho
     windows: [{ output: { ...approvedWindow, frames: 23, vmafP5: 84 }, approved: approvedWindow }],
   }))
 
+  const grainDiagnostics = plan.windows.map((_, sampleIndex) => ({
+    sampleIndex, source: { status: 'measured' as const, sourceRemoved: { frames: 24, bitDepth: 8 as const, normalizedRms: { y: .01, u: .01, v: .01 } } },
+    structural: { frames: 24, vmafMean: 95, vmafP5: 94, cambiMean: 1 }, acceptanceEvaluated: false as const,
+  }))
+  const grainRequest = { ...request, approvedFinalist: { plan, measurement: { ...measurement, grainDiagnostics } } }
+  assess.mockResolvedValue({ ...score, structuralWindows: grainDiagnostics.map(window => ({ ...window.structural, vmafP5: 93 })) })
+  await expect(service.verifyOutputQuality(grainRequest)).rejects.toThrow('matched symmetric denoised VMAF')
+  expect(assess).toHaveBeenLastCalledWith(expect.objectContaining({ samplePositions: plan.positions }), 1, true)
+  assess.mockResolvedValue(score)
+  await expect(service.verifyOutputQuality(grainRequest)).rejects.toThrow('Missing matched structural quality evidence')
+
   assess.mockResolvedValue({ ...score, metricBasis: { ...basis, qualityContract: 'calibrated' } })
   const contractFailure = service.verifyOutputQuality(request)
   await expect(contractFailure).rejects.not.toBeInstanceOf(FullOutputQualityRegressionError)

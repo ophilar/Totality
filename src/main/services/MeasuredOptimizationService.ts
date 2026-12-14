@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { PathUtils } from './utils/PathUtils'
 import { APP_CONFIG } from '@main/config'
-import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQualityReason, VMAF_LOW_PERCENTILE, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, type GrainSourceEvidence, type GrainWindowEvidence, type Av1SynthesisEvidence, type OptimizationQualityProfile } from './MeasuredOptimizationPolicy'
+import { candidateEncodingKey, findLongestContinuousLowVmafRun, getImpossibleQualityReason, structuralVmafForRanking, VMAF_LOW_PERCENTILE, type CandidateEncodingParameters, type MeasuredCandidate, type MeasuredCandidateSample, type GrainSourceEvidence, type GrainWindowEvidence, type Av1SynthesisEvidence, type OptimizationQualityProfile } from './MeasuredOptimizationPolicy'
 import { getErrorMessage } from './utils/errorUtils'
 import { requireFfmpegFilters, parseFfmpegFilterNames, ffmpegVersionEvidence } from './transcoding/FfmpegFilterCapabilities'
 import { ensureOptimStreamWindowsAffinity, withOptimStreamCpuBudget, withSingleThreadX265Pool } from './transcoding/FfmpegCpuBudget'
@@ -943,17 +943,19 @@ export class MeasuredOptimizationService {
 
   /** Read-only, independently selected completed-output measurements. A score is
    * evidence, not a calibrated publication contract or proof of grain fidelity. */
-  async assessOutputQuality(request: OutputQualityVerificationRequest, sampleDurationSeconds = APP_CONFIG.transcoding.sampleDurationSeconds) {
+  async assessOutputQuality(request: OutputQualityVerificationRequest, sampleDurationSeconds = APP_CONFIG.transcoding.sampleDurationSeconds, structural = false) {
+    if (structural && (request.referenceFilter || request.referenceInputArgs?.length)) throw new Error('Structural verification requires an untransformed source')
     request.signal?.throwIfAborted()
     const binary = await this.environment.getFFmpegPath()
     requireFfmpegFilters(await this.getFilterListing(binary, request.signal), [
-      ...this.frameMetricScorer.requiredFilters, ...(request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : []),
+      ...this.frameMetricScorer.requiredFilters, ...(structural || request.referenceFilter?.includes(GRAIN_REMOVAL_FILTER_NAME) ? [GRAIN_REMOVAL_FILTER_NAME] : []),
       ...(request.referenceFilter?.includes('libplacebo') ? ['libplacebo'] : []),
     ])
     const positions = request.samplePositions ?? APP_CONFIG.transcoding.samplePositions
     const { windows, windowCoverage } = planDisjointAssessmentWindows(request.durationMs, positions, sampleDurationSeconds)
     const vmaf: number[] = [], cambi: number[] = []
     const evidence = []
+    const structuralWindows: Array<{ frames: number } & QualityScores> = []
     let basis: OptimizationMetricBasis | undefined
     // A private child directory avoids deleting or overwriting caller-owned logs.
     await fs.mkdir(request.outputDirectory, { recursive: true })
@@ -981,9 +983,16 @@ export class MeasuredOptimizationService {
         vmaf.push(...scores.vmafScores)
         cambi.push(...scores.cambiScores)
         evidence.push({ ...window, frames: reference.frames, ...summarizeFrameScores(scores.vmafScores, scores.cambiScores) })
+        if (structural) {
+          const filtered = await this.measureFrameMetrics(binary, request.outputPath, request.sourcePath, path.join(directory, `structural-${index}.json`),
+            reference.frames, window, request.signal, undefined, window.startSeconds, GRAIN_REMOVAL_FILTER, [],
+            fullWindowScorer(current, reference), [], GRAIN_REMOVAL_FILTER)
+          structuralWindows.push({ frames: reference.frames, ...summarizeFrameScores(filtered.vmafScores, filtered.cambiScores) })
+        }
       }
       return { evidenceKind: 'completed-output-assessment' as const, metricBasis: basis!, referenceFilter: request.referenceFilter,
         ...summarizeFrameScores(vmaf, cambi), sampleCount: evidence.length, frameCount: vmaf.length, windows: evidence,
+        ...(structural ? { structuralWindows } : {}),
         measurementFingerprint: await this.getMeasurementFingerprint(request.signal), acceptanceEvaluated: false as const,
         publicationQualified: false as const, windowCoverage }
     } catch (error) {
@@ -1009,7 +1018,11 @@ export class MeasuredOptimizationService {
         !independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, approved.plan.positions, duration, []).independent) {
       throw new Error('Approved finalist window plan is inconsistent')
     }
-    const matched = await this.assessOutputQuality({ ...request, samplePositions: approved.plan.positions }, duration)
+    const approvedStructural = structuralVmafForRanking(approved.measurement)
+    const matchedRequest = { ...request, samplePositions: approved.plan.positions }
+    const matched = approvedStructural
+      ? await this.assessOutputQuality(matchedRequest, duration, true)
+      : await this.assessOutputQuality(matchedRequest, duration)
     const delta = qualityScoreDelta(matched, approved.measurement)
     const failures = [
       ...(!sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis) ? ['scoring contract mismatch'] : []),
@@ -1035,6 +1048,21 @@ export class MeasuredOptimizationService {
       const message = `Completed output regresses against approved finalist on matched scenes (${failures.join(', ')}; output minus finalist: ${detail}); refusing output activation`
       if (!sameOptimizationMetricContract(approved.measurement.metricBasis, matched.metricBasis)) throw new Error(message)
       throw new FullOutputQualityRegressionError(message)
+    }
+    if (approvedStructural) {
+      const windows = matched.structuralWindows
+      const original = approved.measurement.grainDiagnostics!
+      if (!windows || windows.length !== original.length || windows.length !== approved.plan.windows.length) {
+        throw new Error('Missing matched structural quality evidence')
+      }
+      const structural = structuralVmafForRanking({ ...approved.measurement,
+        grainDiagnostics: original.map((window, index) => ({ ...window, structural: windows[index] })),
+      })
+      if (!structural || structural.plan !== approvedStructural.plan) throw new Error('Matched structural quality evidence differs from the approved frame plan')
+      if (structural.worstSceneP5 < approvedStructural.worstSceneP5 || structural.mean < approvedStructural.mean) {
+        this.environment.log?.error('[MeasuredOptimization]', 'Matched finalist structural quality rejected', { approved: approvedStructural, output: structural })
+        throw new FullOutputQualityRegressionError('Completed output regresses against approved finalist on matched symmetric denoised VMAF; refusing output activation')
+      }
     }
     const positions = request.samplePositions ?? COMPLETED_OUTPUT_VALIDATION_POSITIONS
     const plan = independentValidationPlan({ planMeasuredSampleWindows }, request.durationMs, positions,
