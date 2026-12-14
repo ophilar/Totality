@@ -6,6 +6,7 @@ export type ApfsEvidence = { kind: 'apfs'; status: 'unavailable'; wallMs: number
     device: string; inode: string; bytes: string; birthSeconds: string; birthNanoseconds: string; generation: number
   }
 }
+export function fileStatIdentity(stat: BigIntStats): Record<'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs', string>
 export function sameHashFileStat(a: BigIntStats, b: BigIntStats): boolean
 export function hashFileIdentity(filePath: string, options?: {
   expected?: BigIntStats; signal?: AbortSignal; fsverityExecutable?: string; priorReceipt?: VerityHashReceipt; apfsEvidenceExecutable?: string

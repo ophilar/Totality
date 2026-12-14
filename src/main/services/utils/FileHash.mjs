@@ -17,6 +17,12 @@ function requireRegularStat(value) {
     throw new Error('File identity requires a regular file with nanosecond stat evidence')
 }
 
+/** Serialize the same identity fields used by the stable-file guard. */
+export function fileStatIdentity(value) {
+  requireRegularStat(value)
+  return Object.fromEntries(identityFields.map(field => [field, String(value[field])]))
+}
+
 export function sameHashFileStat(a, b) {
   requireRegularStat(a)
   return b?.isFile?.() === true && identityFields.every(field => a[field] === b[field])
