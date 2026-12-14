@@ -1,7 +1,7 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
-import { runOptimStreamVerification, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
+import { runOptimStreamVerification, runOptimStreamReview, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
 export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -1264,7 +1264,7 @@ export class TranscodingService {
             }
           }
         } catch (error) {
-          if (!measurementCacheHit && !measurementCacheStored) await fs.rm(sampleDirectory, { recursive: true, force: true })
+          if (!(error instanceof OptimStreamTerminationError) && !measurementCacheHit && !measurementCacheStored) await fs.rm(sampleDirectory, { recursive: true, force: true })
           throw error
         } finally {
           if (measurementCacheKey) {
@@ -2762,6 +2762,65 @@ export class TranscodingService {
         }
         return blockers
       }
+      // Use the installed process for the fresh, native review contract.
+      // Checkpoint resume, calibration and target-conversion requests retain
+      // their current path until those contracts have been migrated.
+      const externalOptimizer = process.env.OPTIMSTREAM_EXECUTABLE
+      const externalReviewEligible = externalOptimizer && sampleDirectory && onMeasuredCandidates && onMeasuredSample &&
+        onSourcePrepared && sourceSha256 && !measurementComplete && !previouslyMeasured.length &&
+        !previouslyMeasuredSamples.length && !sourcePreparation.samples.length && !searchContext?.calibration &&
+        !calibration.length && !options.targetConversion && !options.customArgs?.length && !options.targetHdrFormat &&
+        !options.measurementCandidateBudget && maximumOutputBytesPerSecond > 0 &&
+        (outputExtension === '.mkv' || outputExtension === '.mp4') && observationScope &&
+        metricEligibility.status === 'supported' && analysis.video.bitDepth === measurementDepth
+      if (externalReviewEligible && externalOptimizer && sampleDirectory && onMeasuredCandidates && onMeasuredSample && onSourcePrepared && sourceSha256) {
+        const analyzer = getMediaFileAnalyzer()
+        const ffprobe = analyzer.getFFprobePath()
+        if (!ffprobe) throw new Error('FFprobe is unavailable for external review')
+        getLoggingService().info('[TVOptimization]', 'Review delegated to installed OptimStream', { event: 'candidate-search.external', preflightId: searchContext?.preflightId })
+        const { report, candidates } = await this.optimizationDeviceScheduler.run(undefined, signal, async () => {
+          try {
+            return await runOptimStreamReview(externalOptimizer, {
+              protocolVersion: 1, sourcePath: filePath, expectedSourceSha256: sourceSha256,
+              reviewDirectory: await fs.realpath(sampleDirectory), measurementVersion: MEASUREMENT_VERSION,
+              expectedCapabilityFingerprint: legacyCapabilityFingerprint, expectedMeasurementFingerprint: measurementFingerprint,
+              samplePositions: [...samplePositions], sampleDurationSeconds, targetCodec: options.targetCodec!,
+              encoderPolicy: options.encoderPolicy!, ...(options.encoderPolicy === 'hardware' ? { gpuId: selectedHardware!.gpuId } : {}),
+              qualityProfile: options.qualityProfile!, grainPolicy: grainPolicy(options),
+              outputContainer: outputExtension === '.mp4' ? 'mp4' : 'mkv', videoRateCeiling: maximumOutputBytesPerSecond,
+              ffmpegPath: PathUtils.resolveExecutablePath(analyzer.getFFmpegPath()),
+              ffprobePath: PathUtils.resolveExecutablePath(ffprobe),
+            }, referenceDirectory, {
+              signal, onProgress, onSourcePrepared, onMeasuredSample, validateSample,
+              onMeasuredCandidates: (rows, complete) => onMeasuredCandidates(rows, complete, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints),
+            })
+          } catch (error) {
+            if (error instanceof OptimStreamProcessUnconfirmedError) throw new OptimStreamTerminationError(error)
+            throw error
+          }
+        })
+        signal?.throwIfAborted()
+        if (report.searchVersion !== OPTIMIZATION_SEARCH_VERSION) throw new Error('External OptimStream search version differs from the review')
+        const audit = report.finalistValidation, winner = report.validatedWinner
+        if (audit?.status !== 'validated' || !audit.plan.independent || !winner || winner.incompleteMeasurement ||
+            winner.qualityRejectedReason || winner.playbackBlockers?.length) {
+          throw new MeasuredQualityError('Independent external finalist validation did not qualify a candidate: ' + report.decision, 'incompatible')
+        }
+        const tuning = candidates.find(candidate => candidateEncodingKey(candidate) === candidateEncodingKey(winner))
+        if (!tuning || tuning.incompleteMeasurement || tuning.qualityRejectedReason || tuning.playbackBlockers?.length)
+          throw new Error('External finalist has no qualified tuning evidence')
+        if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true })))
+          throw new Error('Source changed during external optimization review')
+        const selected: MeasuredCandidate = { ...tuning, finalistValidation: { plan: audit.plan, measurement: winner },
+          searchSummary: { measuredCount: candidates.length, maximumCandidates: report.catalogueCoverage.total,
+            catalogueSize: report.catalogueCoverage.total, resolvedCount: report.catalogueCoverage.resolved,
+            budgetReached: report.partial, stopping: report.catalogueCoverage.stopping, grainRankingBasis: report.grainRankingBasis } }
+        return { encoder: selected.encoder, crf: selected.quality, preset: selected.preset, gpuId: selected.gpuId,
+          useGpu: selected.gpuId !== undefined, measuredRateControlMode: selected.measuredRateControlMode,
+          measuredBitDepth: selected.measuredBitDepth, measuredEncoderControl: selected.measuredEncoderControl, measuredCandidate: selected }
+      }
+      if (externalOptimizer && sampleDirectory)
+        getLoggingService().info('[TVOptimization]', 'Review requires the existing in-process contract during migration', { event: 'candidate-search.external-not-eligible', preflightId: searchContext?.preflightId })
       for (const candidate of previouslyMeasured) {
         if (candidate.qualityRejectedReason || candidate.incompleteMeasurement) continue
         const blockers = new Set<string>()
