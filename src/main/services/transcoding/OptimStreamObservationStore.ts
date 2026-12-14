@@ -4,12 +4,12 @@ import Database from 'better-sqlite3'
 import { configuredOptimStreamDataDirectory } from './OptimStreamDataDirectory.mjs'
 import path from 'node:path'
 
-import { candidateEncodingKey, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
+import { candidateEncodingKey, type CandidateEncodingParameters, type MeasuredCandidate } from '../MeasuredOptimizationPolicy'
 import type { OptimStreamSizeLowerBound, OptimStreamTransferObservation } from '../OptimStreamObjective'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { parseMeasuredEncoderControl } from './OptimizationEncoderPolicy'
-import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
-import { optimStreamCommandFingerprint } from './OptimStreamSourceIdentity.mjs'
+import { hasValidMeasuredCandidateMetrics, isOptimizationMetricBasis, sameOptimizationMetricContract, type OptimizationMetricBasis, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricBasis'
+import { optimStreamCommandFingerprint, optimStreamObservationMatches } from './OptimStreamSourceIdentity.mjs'
 import { canonicalTotalityDataDirectory } from './EncoderCapabilitySnapshotStore'
 
 /** The durable observation deliberately has no source/sample path.  Paths are
@@ -548,6 +548,41 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     }))
   }
 
+  /** Exact metrics are independent of review artifacts. Keep incompatible timing
+   * out of both acquisition costs and the terminal encoding-effort objective. */
+  const readExact = async (identity: string, catalogue: readonly CandidateEncodingParameters[],
+    metricBasis: OptimizationMetricBasis | undefined, timingMode: NonNullable<OptimStreamObservation['timingMode']>,
+    maximumOutputBytesPerSecond: number | undefined, commandFor: (point: CandidateEncodingParameters) => readonly string[],
+    excluded: ReadonlySet<string> = new Set()) => {
+    const byKey = new Map(catalogue.map(point => [candidateEncodingKey(point), point]))
+    const seen = new Set(excluded)
+    const observations = (await read(identity)).toReversed()
+    const sameMode = (row: OptimStreamObservation) => (row.timingMode ?? 'isolated') === timingMode
+    const measurements: Array<{ candidate: MeasuredCandidate; compatibleTiming: boolean; dispatchWallMs?: number }> = []
+    for (const row of [...observations.filter(sameMode), ...observations.filter(row => !sameMode(row))]) {
+      const { candidate, commandFingerprint, dispatchWallMs } = row
+      const key = candidateEncodingKey(candidate)
+      const point = byKey.get(key)
+      if (!point || seen.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
+          !sameOptimizationMetricContract(metricBasis, candidate.metricBasis)) continue
+      const compatibleTiming = sameMode(row)
+      measurements.push({ candidate: { ...candidate, ...(compatibleTiming ? {} : { encodingDurationMs: undefined }), playbackBlockers: [] },
+        compatibleTiming, ...(compatibleTiming && isFinitePositive(dispatchWallMs) ? { dispatchWallMs } : {}) })
+      seen.add(key)
+    }
+    const sizeLowerBounds: OptimStreamSizeLowerBound[] = []
+    for (const { bound, commandFingerprint } of await readSizeRejections(identity)) {
+      const key = candidateEncodingKey(bound)
+      const point = byKey.get(key)
+      if (!point || seen.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
+          maximumOutputBytesPerSecond === undefined ||
+          !(bound.prefixOutputBytes > maximumOutputBytesPerSecond * bound.plannedSampleDurationSeconds)) continue
+      sizeLowerBounds.push(bound)
+      seen.add(key)
+    }
+    return { measurements, sizeLowerBounds }
+  }
+
   /** Both feasible and oversized scored evidence, excluding the current title. */
   const readTransferObservations = (source: OptimStreamWarmSource,
     timingMode: NonNullable<OptimStreamObservation['timingMode']> = 'isolated',
@@ -598,5 +633,5 @@ export function createOptimStreamObservationStore(directory: string, options: Op
   const archivedObservationCount = () => withDatabase(db => db.prepare<[], { count: number }>(
     'SELECT count(*) AS count FROM archived_observations').get()!.count)
 
-  return { read, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount }
+  return { read, readExact, upsert, upsertMany, upsertMeasured, readWarmStarts, readSameSourceWarmStarts, readTransferObservations, upsertSizeRejection, readSizeRejections, archivedObservationCount }
 }

@@ -2,7 +2,7 @@ import { independentComparisonPlan, independentValidationPlan, isAbortFrom, crea
 import { link, lstat, mkdtemp, open, readFile, readdir, stat, statfs } from 'node:fs/promises'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from '../src/main/services/transcoding/OptimStreamScratch.mjs'
 import path from 'node:path'
-import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamObservationMatches } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, resolveOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementKey, optimStreamMeasurementScope } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 
 export function optimStreamReportBinding(report, trace) {
   const complete = record => /^[a-f0-9]{64}$/.test(record?.sourceIdentity?.sha256 ?? '') &&
@@ -1382,37 +1382,21 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
       transferHistory = seed.transferHistory
       Object.assign(measurementCache, seed.cache)
     } else if (measurementKey && !qualification && !calibratedPolicy) {
-      const byKey = new Map(catalogue.map(point => [policy.candidateEncodingKey(point), point]))
-      const observations = await modules.observationStore.read(measurementKey).catch(error => {
+      const exact = await modules.observationStore.readExact(measurementKey, catalogue, metricBasis, timingMode,
+        maximumOutputBytesPerSecond, commandFor).catch(error => {
         throw new Error('Could not read OptimStream observations: ' + error.message, { cause: error })
       })
-      // A miss must not build every FFmpeg command just to guess an older
-      // catalogue-wide key. Exact-key JSON evidence still imports in the store.
-      // Prefer the newest matching cost context; other contexts can still
-      // supply exact quality/size when no matching timing exists.
-      const preferred = observations.toReversed()
-      const sameMode = row => (row.timingMode ?? 'isolated') === timingMode
-      for (const { candidate, dispatchWallMs, commandFingerprint, timingMode: recordedMode = 'isolated' } of [
-        ...preferred.filter(sameMode), ...preferred.filter(row => !sameMode(row)),
-      ]) {
+      for (const { candidate, dispatchWallMs } of exact.measurements) {
         const key = policy.candidateEncodingKey(candidate)
-        const point = byKey.get(key)
-        if (!point || attempted.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
-          !policy.sameOptimizationMetricContract(metricBasis, candidate.metricBasis)) continue
-        const compatibleTiming = recordedMode === timingMode
-        measured.push({ ...candidate, ...(compatibleTiming ? {} : { encodingDurationMs: undefined }), playbackBlockers: [] })
+        measured.push(candidate)
         attempted.add(key)
-        if (compatibleTiming && Number.isFinite(dispatchWallMs) && dispatchWallMs > 0) probeWallMsByCandidate.set(key, dispatchWallMs)
+        if (dispatchWallMs !== undefined) probeWallMsByCandidate.set(key, dispatchWallMs)
         else measurementCache.reusedWithoutCompatibleTiming++
         measurementCache.reused++
       }
-      for (const { bound, commandFingerprint } of await modules.observationStore.readSizeRejections(measurementKey)) {
-        const key = policy.candidateEncodingKey(bound)
-        const point = byKey.get(key)
-        if (!point || attempted.has(key) || !optimStreamObservationMatches(commandFingerprint, commandFor(point)) ||
-          !(bound.prefixOutputBytes > maximumOutputBytesPerSecond * bound.plannedSampleDurationSeconds)) continue
+      for (const bound of exact.sizeLowerBounds) {
         sampledSavingsRejections.push(bound)
-        attempted.add(key)
+        attempted.add(policy.candidateEncodingKey(bound))
       }
       if (maximumOutputBytesPerSecond > 0) {
         warmStarts = await modules.observationStore.readSameSourceWarmStarts(sourceIdentity.sha256,

@@ -33,6 +33,24 @@ describe('OptimStreamObservationStore', () => {
     expect(await store.read(identity)).toEqual(result)
   })
 
+  it('reuses exact commands across callers but keeps timing context separate', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-exact-'))
+    try {
+      const store = createOptimStreamObservationStore(directory)
+      const command = ['-c:v', 'hevc_nvenc']
+      await store.upsertMeasured(identity, candidate, { probeWallMs: 42, dispatchWallMs: 50, timingMode: 'isolated' }, () => command)
+      const result = await store.readExact(identity, [candidate], candidate.metricBasis, 'desktop-review', 500, () => command)
+      expect(result.measurements).toHaveLength(1)
+      expect(result.measurements[0]).toMatchObject({ compatibleTiming: false, candidate: { encodingDurationMs: undefined, vmafP5: 94 } })
+      expect(result.measurements[0].dispatchWallMs).toBeUndefined()
+      expect((await store.readExact(identity, [candidate], candidate.metricBasis, 'isolated', 500, () => ['different'])).measurements).toEqual([])
+      const sameMode = await store.readExact(identity, [candidate], candidate.metricBasis, 'isolated', 500, () => command)
+      expect(sameMode.measurements[0]).toMatchObject({ compatibleTiming: true, dispatchWallMs: 50, candidate: { encodingDurationMs: 40 } })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('ranks the best under-cap hardware measurement from the closest compatible source', async () => {
     const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-warm-')))
     const context = 'f'.repeat(64)

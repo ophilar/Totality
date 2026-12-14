@@ -38,9 +38,10 @@ import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
 import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, configuredOptimStreamComputeValue, optimStreamEconomicSearch, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, inBudgetOptimStreamChoices, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
 import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
 import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
+import type { OptimStreamSizeLowerBound } from './OptimStreamObjective'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
 import { isOptimizationSearchComplete, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
-import { CandidateMeasurementError, planMeasuredSampleWindows, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
+import { CandidateMeasurementError, isSampledSavingsImpossible, planMeasuredSampleWindows, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
 import { getTaskQueueService } from './TaskQueueService'
@@ -2523,6 +2524,9 @@ export class TranscodingService {
     }
     if (options.encoderPolicy === 'software' && !software) throw new Error(`Verified software encoding for ${options.targetCodec.toUpperCase()} is unavailable`)
     const measuredCandidates = [...previouslyMeasured]
+    // A direct job needs measured parameters, not persisted review artifacts.
+    const ephemeral = !searchContext?.calibration && !sampleDirectory && !onMeasuredCandidates &&
+      !onMeasuredSample && !onSourcePrepared && !previouslyMeasuredSamples.length
     let measuredSamples = [...previouslyMeasuredSamples]
     let probeAdmission: ReturnType<typeof createOptimStreamControlVerification> | undefined
     const scratchOptions = { candidateRoots: [app.getPath('userData')], mode: searchContext?.calibration ? 'system' as const : 'auto' as const }
@@ -2530,7 +2534,7 @@ export class TranscodingService {
     const referenceDirectory = !searchContext?.calibration && sampleDirectory ? await createOptimStreamScratch(scratchOptions) : outputDirectory
     const referenceClips = searchContext?.calibration ? undefined : createMeasurementReferenceCache(referenceDirectory)
     let referenceTerminationUnconfirmed = false
-    const observeCandidatePackets = searchContext?.calibration ? undefined : createCandidatePacketCollisionObserver(
+    const observeCandidatePackets = searchContext?.calibration || ephemeral ? undefined : createCandidatePacketCollisionObserver(
       samplePath => getMediaFileAnalyzer().getGeneratedSampleVideoPacketIdentity(samplePath, outputDirectory, signal),
     )
     try {
@@ -2644,10 +2648,12 @@ export class TranscodingService {
           windows: searchWindows,
           outputExtension, grainPolicy: grainPolicy(options), referenceFilter: grainReferenceFilter(options),
         }) : undefined
-      const warmSource = observationScope && grainPolicy(options) === 'preserve' && metricEligibility.status === 'supported'
+      const sizeRejectionSource = observationScope && metricEligibility.status === 'supported'
         ? optimStreamWarmSource(optimSourceIdentity.sha256, analysis.video,
-          [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension],
+          [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension,
+            ...(grainPolicy(options) === 'remove' ? [grainPolicy(options), grainReferenceFilter(options)] : [])],
           stat.size * 1000 / durationMs) : undefined
+      const warmSource = grainPolicy(options) === 'preserve' ? sizeRejectionSource : undefined
       const observationStore = observationScope ? createCanonicalOptimStreamObservationStore(app.getPath('userData')) : undefined
       // Exact pathless metrics are shared with CLI, but never replace the
       // review's verified sample artifacts or current playback evidence.
@@ -2694,7 +2700,22 @@ export class TranscodingService {
       function optionsForCandidate(candidate: CandidateEncodingParameters): TranscodeOptions {
         return TranscodeCommandFactory.resolveMeasuredCandidateOptions(candidate, capabilities.gpus, options)
       }
-      const admission = probeAdmission = createOptimStreamControlVerification(smoke, previouslyMeasured, measurementDepth, outcome => {
+      const sizeLowerBounds: OptimStreamSizeLowerBound[] = []
+      if (ephemeral && !measurementComplete && observationStore && observationScope && metricEligibility.status === 'supported') {
+        const exact = await observationStore.readExact(observationScope, ladder, metricEligibility.metricBasis, 'desktop-review',
+          maximumOutputBytesPerSecond, point => TranscodeCommandFactory.buildMeasuredCandidateTemplate(optionsForCandidate(point), analysis, outputExtension), attempted)
+        for (const { candidate, dispatchWallMs } of exact.measurements) {
+          measuredCandidates.push(candidate)
+          const key = candidateEncodingKey(candidate)
+          attempted.add(key)
+          if (dispatchWallMs !== undefined) probeWallMs.set(key, dispatchWallMs)
+        }
+        for (const bound of exact.sizeLowerBounds) {
+          sizeLowerBounds.push(bound)
+          attempted.add(candidateEncodingKey(bound))
+        }
+      }
+      const admission = probeAdmission = createOptimStreamControlVerification(smoke, measuredCandidates, measurementDepth, outcome => {
         getLoggingService().info('[TVOptimization]', 'Encoder combination verification', { event: 'candidate-search.combination-preflight', ...outcome })
       })
       const budgetReached = () => !searchContext?.calibration && (search.noProbeFits || !admission.hasMeasurementSlot(maximumCandidates) && attempted.size < ladder.length)
@@ -2757,7 +2778,7 @@ export class TranscodingService {
       const fromCompletedCache = measurementComplete
       const stoppingEvidence = () => search.stoppingEvidence(ladder.length, resolvedCoordinateCount(),
         budgetReached() && !search.noProbeFits)
-      const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates, [], search.unsupportedKeys)
+      const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates, sizeLowerBounds, search.unsupportedKeys)
       const finishMeasurement = async (complete: boolean) => {
         measurementComplete = complete
         for (const candidate of measuredCandidates) {
@@ -2771,7 +2792,7 @@ export class TranscodingService {
         catalogue: ladder, measurements: measuredCandidates, attempted, admission,
         profile: options.qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth: measurementDepth,
         signal: searchSignal, ordered: Boolean(searchContext?.calibration), enforceBudget: false,
-        maximumCandidates: searchContext?.calibration ? undefined : maximumCandidates, probeWallMs, warmStarts,
+        maximumCandidates: searchContext?.calibration ? undefined : maximumCandidates, probeWallMs, warmStarts, sizeLowerBounds,
         feasibilityPolicy: { history: transferHistory, economics: searchContext?.calibration ? undefined : optimStreamEconomicSearch(durationMs / 1000) },
         onDecision: decision => {
           if (decision.economicAssessment || decision.resolution?.unresolvedAttempted.length || decision.resolution?.unsupportedCount)
@@ -2815,14 +2836,15 @@ export class TranscodingService {
               probeStarted = performance.now()
             },
             qualityProfile: searchContext?.calibration ? 'maximum_savings' : options.qualityProfile,
-            retainSamples: !searchContext?.calibration,
+            retainSamples: !searchContext?.calibration && !ephemeral,
+            ...(ephemeral ? { maximumSampleOutputBytesPerSecond: maximumOutputBytesPerSecond } : {}),
             allowSdrBitDepthChange: !options.targetConversion,
             candidates,
             signal: searchSignal,
             onProgress,
             validateSample,
             previouslyMeasuredSamples: measuredSamples,
-            onSampleMeasured: searchContext?.calibration ? undefined : async sample => {
+            onSampleMeasured: searchContext?.calibration || ephemeral ? undefined : async sample => {
               measuredSamples = [...measuredSamples.filter(existing => candidateEncodingKey(existing) !== candidateEncodingKey(sample) || existing.sampleIndex !== sample.sampleIndex), sample]
               const checkpointHash = await onMeasuredSample?.(sample)
               const collision = await observeCandidatePackets?.observeWindow(sample, checkpointHash || undefined)
@@ -2833,7 +2855,7 @@ export class TranscodingService {
                 ...collision, scope: 'sample-window-only', fullPlanIdentity: 'unknown',
               })
             },
-            onCandidateMeasured: async roundCandidates => onMeasuredCandidates?.([...measuredCandidates.slice(0, roundStart), ...roundCandidates], false, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints),
+            onCandidateMeasured: ephemeral ? undefined : async roundCandidates => onMeasuredCandidates?.([...measuredCandidates.slice(0, roundStart), ...roundCandidates], false, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints),
             sampleDurationSeconds,
             samplePositions,
             sampleWindows: searchWindows,
@@ -2851,12 +2873,17 @@ export class TranscodingService {
           probeWallMs.set(coordinate, dispatchWallMs)
           if (observationStore && observationScope) {
             if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true }))) throw new Error('Source changed before storing OptimStream observations')
+            if (sizeRejectionSource) for (const rejection of measured.sampledSavingsRejections ?? []) {
+              if (isSampledSavingsImpossible(rejection.prefixOutputBytes, rejection.plannedSampleDurationSeconds, sizeRejectionSource.maximumVideoRate))
+                await observationStore.upsertSizeRejection(observationScope, sizeRejectionSource, rejection, 'desktop-review', candidates[0].ffmpegArgs)
+            }
             for (const candidate of measured.candidates) {
               await observationStore.upsertMeasured(observationScope, candidate, { warmSource, probeWallMs: probeDuration, dispatchWallMs,
                 timingMode: 'desktop-review' }, () => candidates[0].ffmpegArgs)
             }
           }
           measuredCandidates.push(...measured.candidates)
+          sizeLowerBounds.push(...measured.sampledSavingsRejections ?? [])
           signal?.throwIfAborted()
           if (observeCandidatePackets && sourceSha256 && /^[a-f0-9]{64}$/.test(sourceSha256) &&
               sourcePreparation.samples.length === samplePositions.length) {
