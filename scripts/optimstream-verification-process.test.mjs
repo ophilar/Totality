@@ -64,10 +64,17 @@ const reviewWorker = [
   "try {",
   "await send('review-started',{windows:[{startSeconds:0,durationSeconds:1}]})",
   "await send('review-source-prepared',{preparation:{samples:[{}]}})",
+  "if(request.reviewResume) {",
+  "const {finalistValidation,searchSummary,...prior} = request.reviewResume.checkpoint.candidates[0]",
+  "await send('review-resume-admitted',{candidateCount:1,sampleCount:1})",
+  "const blockers = await send('review-validate-sample',{phase:'resume',samplePath:prior.samplePaths[0],sha256:request.reviewResume.checkpoint.sampleHashes[0][0]})",
+  "await send('review-candidates-measured',{resumed:true,candidates:[{...prior,...(request.mutateResume?{outputBytes:prior.outputBytes+1}:{}),playbackBlockers:blockers}]})",
+  "} else {",
   "const candidate = {encoder:'x265',preset:'medium',quality:20,outputBytes:bytes.length}",
   "await send('review-sample-scored',{sample:{...candidate,sampleIndex:0,samplePath:file},sha256:request.corruptDigest?'0'.repeat(64):hash})",
   "const blockers=await send('review-validate-sample',{phase:'tuning',samplePath:file,sha256:hash})",
   "await send('review-candidates-measured',{candidates:[{...candidate,samplePaths:[file],playbackBlockers:blockers}]})",
+  "}",
   "console.log(JSON.stringify({protocolVersion:1,operation:'review',report:{...binding,decision:'fixture',reviewArtifacts:{directory,sampleCount:1},hardwareSnapshotFingerprint:request.expectedCapabilityFingerprint,measurementFingerprint:request.expectedMeasurementFingerprint,maximumOutputBytesPerSecond:request.videoRateCeiling,partial:false,catalogueCoverage:{total:1,resolved:1,unsupportedCount:0},probeFailureCount:0}}))",
   "} catch(error) { console.log(JSON.stringify({protocolVersion:1,operation:'review',error:{kind:'cancelled',message:error.message}})); process.exitCode=1 } finally { lines.close(); process.stdin.destroy() }",
 ].join('\n')
@@ -101,6 +108,52 @@ test('corrupt review sample cannot reach the checkpoint writer or playback valid
       async validateSample() { assert.fail('corrupt sample reached playback') },
       async onMeasuredCandidates() { assert.fail('corrupt sample reached candidate checkpoint') },
     }), /digest mismatch/)
+  })
+})
+
+async function resumeFixture(request, mutateResume) {
+  const result = await reviewRequest(request, false)
+  const file = path.join(result.reviewDirectory, 'prior.mkv')
+  await writeFile(file, 'measured sample')
+  const candidate = { encoder: 'x265', preset: 'medium', quality: 20,
+    outputBytes: Buffer.byteLength('measured sample'), samplePaths: [file], finalistValidation: { old: true } }
+  return { ...result, mutateResume, reviewResume: { checkpoint: {
+    candidates: [candidate], sampleHashes: [[reviewHash]],
+  } } }
+}
+
+test('resumed candidate reuses verified prior bytes and refreshes playback findings', async () => {
+  const calls = []
+  await fixture(reviewWorker, async (executable, request) => {
+    const resume = await resumeFixture(request, false)
+    const { candidates } = await runOptimStreamReview(executable, resume, request.outputDirectory, {
+      async onSourcePrepared() { calls.push('preparation') },
+      async onMeasuredSample() { assert.fail('resumed candidate was encoded again') },
+      async validateSample(file) {
+        assert.equal(file, resume.reviewResume.checkpoint.candidates[0].samplePaths[0])
+        calls.push('playback')
+        return ['refreshed blocker']
+      },
+      async onMeasuredCandidates(rows, complete) {
+        assert.equal(rows.length, 1)
+        assert.equal(rows[0].finalistValidation, undefined)
+        assert.deepEqual(rows[0].playbackBlockers, ['refreshed blocker'])
+        calls.push(complete ? 'complete' : 'candidate')
+      },
+    })
+    assert.equal(candidates.length, 1)
+  })
+  assert.deepEqual(calls, ['preparation', 'playback', 'candidate', 'complete'])
+})
+
+test('resumed candidate metrics cannot be changed by a playback update', async () => {
+  await fixture(reviewWorker, async (executable, request) => {
+    await assert.rejects(runOptimStreamReview(executable, await resumeFixture(request, true), request.outputDirectory, {
+      async onSourcePrepared() {},
+      async onMeasuredSample() { assert.fail('unexpected encode') },
+      async validateSample() { return [] },
+      async onMeasuredCandidates() { assert.fail('changed metrics reached checkpoint') },
+    }), /measurement was modified/)
   })
 })
 
