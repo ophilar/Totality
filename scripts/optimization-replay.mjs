@@ -333,10 +333,16 @@ export async function replayOptimStreamCapture(report, events, options) {
       censored.set(key, { bound, probeWallMs: event.probeWallMs })
     }
   }
+  const compactTrace = events.some(event => event.traceSchema === 2)
+  const compactCandidate = value => {
+    const { samplePaths: _samplePaths, finalistValidation: _finalistValidation,
+      grainDiagnostics: _grainDiagnostics, ...compact } = value
+    return compact
+  }
   const measurements = report.measurements.map(raw => {
     const row = replayRow.strip().parse(raw)
     const traceRow = observed.get(candidateEncodingKey(row))
-    if (!traceRow || !isDeepStrictEqual(row, traceRow))
+    if (!traceRow || !isDeepStrictEqual(compactTrace ? compactCandidate(row) : row, traceRow))
       throw new Error('Capture report measurements disagree with trace')
     return row
   })

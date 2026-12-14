@@ -329,6 +329,23 @@ test('capture replay binds source, exact recorded observations and a sparse fixe
   assert.equal(structuralRun.qualityAcceptanceEvaluated, false)
 })
 
+test('capture replay accepts compact schema-2 probe evidence', async () => {
+  const point = { encoder: 'x265', preset: 'medium', quality: 20 }
+  const row = { ...point, outputBytes: 90, sampledDurationSeconds: 1, encodingDurationMs: 5,
+    probeWallMs: 10, vmafMean: 97, vmafP5: 96, cambiMean: 1, metricBasis: { model: 'vmaf_v1.0.16_3d0h', domain: 'sdr', vmafMaximum: 100,
+      qualityContract: 'uncalibrated', colorEvidence: 'embedded', rangeEvidence: 'embedded' } }
+  const binding = { sourceIdentity: { sha256: 'd'.repeat(64), bytes: '12345' }, measurementScope: 'e'.repeat(64) }
+  const report = { ...binding, evidenceKind: 'local-file-sample', runtimeMeasured: true, executionMode: 'isolated-search',
+    benchmarkCaptureMetric: 'v1', benchmarkCapture: [point], measurements: [{ ...row,
+      grainDiagnostics: [{ sampleIndex: 0, source: { status: 'unavailable', reason: 'unsupported-filter' }, acceptanceEvaluated: false }] }],
+    qualityProfile: 'balanced', maximumOutputBytesPerSecond: 100 }
+  const events = [{ ...binding, event: 'search-start', traceSchema: 2 },
+    { event: 'probe-result', traceSchema: 2, phase: 'tuning', point, scores: [row], probeWallMs: 10 }]
+  const result = await replayOptimStreamCapture(report, events, { probeLimit: 1, encodeBudgetMs: 30, costBasis: 'probe-wall', solverKinds: ['lexicographic'] })
+  assert.equal(result.recordedCount, 1)
+  assert.equal(result.sourceBinding, 'exact')
+})
+
 test('OS benchmark replays the production first probe and keeps current-model results observational', async () => {
   const catalogue = [10, 11, 20, 30].map(quality => ({
     encoder: 'nvenc_h265', gpuId: 'fixture', preset: 'p7', quality,
@@ -778,7 +795,7 @@ test('public file CLI scans and samples its explicit input without writing media
     assert.equal(preparations[0].samples, measured.samplePlan.samplePositions.length)
     const scores = trace.filter(row => row.event === 'sample-scores')
     assert.ok(scores.length > 0)
-    assert.ok(scores.every(row => row.vmafScores.length > 0 && row.vmafScores.length === row.cambiScores.length))
+    assert.ok(scores.every(row => row.frames > 0 && Number.isFinite(row.vmafMean) && Number.isFinite(row.vmafP5) && Number.isFinite(row.cambiMean)))
     assert.ok(trace.findIndex(row => row.event === 'sample-scores') < trace.findIndex(row => row.event === 'probe-result'))
     const complete = trace.flatMap(row => row.event === 'probe-result' && row.phase === 'tuning' ? row.scores : [])
     assert.deepEqual(complete, measured.measurements)

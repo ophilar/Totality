@@ -15,6 +15,14 @@ export function optimStreamReportBinding(report, trace) {
   return 'exact'
 }
 
+/** Schema-2 traces retain replay metrics while omitting recursive reports and
+ * raw per-frame grain vectors. The full candidate remains in the report. */
+function compactTraceCandidate(candidate) {
+  const { samplePaths: _samplePaths, finalistValidation: _finalistValidation,
+    grainDiagnostics: _grainDiagnostics, ...compact } = candidate
+  return compact
+}
+
 import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
@@ -937,7 +945,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   const traceStarted = performance.now()
   const trace = modules.options.trace && ((event, details) => modules.options.trace({
-    event, file: path.basename(sourcePath), elapsedMs: Math.round(performance.now() - traceStarted), ...details,
+    traceSchema: 2, event, file: path.basename(sourcePath), elapsedMs: Math.round(performance.now() - traceStarted), ...details,
   }))
   trace?.('preflight', { stage: 'source-probe' })
   const input = await lstat(sourcePath, { bigint: true }).catch(error => {
@@ -1210,7 +1218,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
         qualityAcceptance: { evaluated: false }, publicationQualified: false }
     }
     const traceScores = (phase, point, result, wallMs, dispatchWallMs) => trace?.('probe-result', { phase, point, probeWallMs: wallMs, dispatchWallMs,
-      scores: result.candidates.map(observableCandidate), savingsRejections: result.sampledSavingsRejections ?? [] })
+      scores: result.candidates.map(candidate => compactTraceCandidate(observableCandidate(candidate))), savingsRejections: result.sampledSavingsRejections ?? [] })
     const softwareDecodeByProbe = []
     const measureRows = async (rows, { positions, durationSeconds, preparation, requestSignal, maximumSampleRate, onSourcePrepared, phase = 'tuning' }) => {
       // Local search and audit both submit a single coordinate and visit its windows in planner order.
@@ -1232,8 +1240,11 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
           onSampleScored: trace && (sample => {
             const { sampleIndex, metricBasis, outputBytes, encodingDurationMs, screeningOnly, vmafScores, cambiScores,
               sourceSelfVmaf, sourceCambiMean, grainDiagnostic } = sample
+            const scoreSummary = measurement.summarizeFrameScores(vmafScores, cambiScores)
             trace('sample-scores', { phase, point: policy.candidateEncodingKey(rows[0]), sampleIndex, window: windows[sampleIndex],
-              model: metricBasis?.model, outputBytes, encodingDurationMs, screeningOnly, vmafScores, cambiScores, sourceSelfVmaf, sourceCambiMean, grainDiagnostic })
+              model: metricBasis?.model, outputBytes, encodingDurationMs, screeningOnly, frames: vmafScores.length,
+              ...scoreSummary, sourceSelfVmaf, sourceCambiMean,
+              ...(grainDiagnostic?.structural ? { structural: grainDiagnostic.structural } : {}) })
           }),
           samplePositions: positions, sampleDurationSeconds: durationSeconds, sampleWindows: windows, qualityProfile, retainSamples: false,
           maximumSampleOutputBytesPerSecond: maximumSampleRate,
