@@ -18,7 +18,7 @@ export type OptimStreamVerificationReceipt = {
 export function runOptimStreamVerification(executable: string, request: OptimStreamVerificationRequest,
   options?: { signal?: AbortSignal; onProgress?: (phase: string) => void }): Promise<OptimStreamVerificationReceipt>
 
-import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityProfile } from '../MeasuredOptimizationPolicy'
+import type { CachedMeasurement, MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityProfile } from '../MeasuredOptimizationPolicy'
 import type { MeasurementSourcePreparation } from '../MeasuredOptimizationService'
 import type { OptimizationStoppingDecision } from '../OptimizationStoppingDecision'
 import type { IndependentValidationPlan } from '../OptimizationFinalistValidation.mjs'
@@ -28,6 +28,7 @@ export interface OptimStreamReviewRequest {
   sourcePath: string
   expectedSourceSha256: string
   reviewDirectory: string
+  reviewResume?: { checkpoint: CachedMeasurement; scope: string; commands: Array<[string, string]> }
   measurementVersion: number
   searchVersion: number
   expectedCapabilityFingerprint: string

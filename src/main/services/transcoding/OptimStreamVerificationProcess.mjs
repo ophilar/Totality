@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { addAbortListener } from 'node:events'
 import { writeFile, lstat, realpath } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, candidateEncodingKey } from './OptimStreamSourceIdentity.mjs'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -44,7 +45,8 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
     throw new Error('OPTIMSTREAM_EXECUTABLE must identify an absolute executable or .mjs entry point; shell wrappers are unsupported')
   }
   const serialized = JSON.stringify(request)
-  if (Buffer.byteLength(serialized) > MAX_RECEIPT_BYTES) throw new Error('OptimStream request exceeds 1 MiB')
+  const maximumRequestBytes = request.reviewResume ? 32 * MAX_RECEIPT_BYTES : MAX_RECEIPT_BYTES
+  if (Buffer.byteLength(serialized) > maximumRequestBytes) throw new Error('OptimStream request exceeds ' + maximumRequestBytes / MAX_RECEIPT_BYTES + ' MiB')
   const requestPath = path.join(requestDirectory, 'optimstream-request-' + randomUUID() + '.json')
   await writeFile(requestPath, serialized, { flag: 'wx', mode: 0o600 })
   signal?.throwIfAborted()
@@ -126,14 +128,16 @@ export async function runOptimStreamReview(executable, request, requestDirectory
     throw new Error('Review requires an exact source and measurement version')
   const root = await realpath(request.reviewDirectory)
   if (!(await lstat(request.reviewDirectory)).isDirectory()) throw new Error('Review root is not an ordinary directory')
-  const candidates = new Map(), samples = new Map()
-  let directory, scope, sequence = 0, preparationSeen = false
+  const candidates = new Map(), samples = new Map(), resumedKeys = new Set(), updatedResumeKeys = new Set()
+  let directory, scope, sequence = 0, preparationSeen = false, resumeAdmitted = false
   const bind = value => value?.sourceIdentity?.sha256 === request.expectedSourceSha256 &&
     value.measurementVersion === request.measurementVersion && value.searchVersion === request.searchVersion && isDigest(value.measurementScope) &&
     (scope === undefined || value.measurementScope === scope)
   async function checkFile(file, expectedDigest, phase = 'tuning') {
-    const parent = phase === 'audit' ? path.join(directory, 'audit') : directory
-    if (typeof file !== 'string' || !path.isAbsolute(file) || path.dirname(file) !== parent ||
+    if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('Review sample path is invalid')
+    const parent = phase === 'resume' ? path.dirname(file) : phase === 'audit' ? path.join(directory, 'audit') : directory
+    const relative = path.relative(root, file)
+    if (path.dirname(file) !== parent || !relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
         !isDigest(expectedDigest) || await realpath(parent) !== parent || await realpath(file) !== file)
       throw new Error('Review sample path or digest is invalid')
     const before = await lstat(file, { bigint: true })
@@ -169,6 +173,32 @@ export async function runOptimStreamReview(executable, request, requestDirectory
         await onSourcePrepared(event.preparation)
         preparationSeen = true
         return
+      case 'review-resume-admitted': {
+        const checkpoint = request.reviewResume?.checkpoint
+        if (!preparationSeen || resumeAdmitted || !checkpoint || candidates.size || samples.size ||
+            event.candidateCount !== checkpoint.candidates.length)
+          throw new Error('Unexpected review resume admission')
+        for (const [index, old] of checkpoint.candidates.entries()) {
+          const { finalistValidation: _oldFinalist, searchSummary: _oldSearch, ...candidate } = old
+          const key = candidateEncodingKey(candidate)
+          if (candidates.has(key)) throw new Error('Duplicate resumed candidate')
+          let bytes = 0
+          for (const [sampleIndex, file] of candidate.samplePaths.entries()) {
+            if (samples.has(file)) throw new Error('Duplicate resumed sample')
+            const sha256 = checkpoint.sampleHashes[index][sampleIndex]
+            const stat = await checkFile(file, sha256, 'resume')
+            const outputBytes = Number(stat.size)
+            bytes += outputBytes
+            samples.set(file, { sample: { ...candidate, sampleIndex, samplePath: file, outputBytes }, sha256, resumed: true })
+          }
+          if (bytes !== candidate.outputBytes) throw new Error('Resumed candidate byte count mismatch')
+          candidates.set(key, candidate)
+          resumedKeys.add(key)
+        }
+        if (event.sampleCount !== samples.size) throw new Error('Resumed sample count mismatch')
+        resumeAdmitted = true
+        return
+      }
       case 'review-sample-scored': {
         const sample = event.sample
         if (!preparationSeen || !sample || !Number.isInteger(sample.sampleIndex) || sample.sampleIndex < 0 ||
@@ -183,8 +213,9 @@ export async function runOptimStreamReview(executable, request, requestDirectory
         return
       }
       case 'review-validate-sample': {
-        if (!['tuning', 'audit'].includes(event.phase) ||
-            event.phase === 'tuning' && samples.get(event.samplePath)?.sha256 !== event.sha256)
+        if (!['tuning', 'audit', 'resume'].includes(event.phase) ||
+            event.phase !== 'audit' && samples.get(event.samplePath)?.sha256 !== event.sha256 ||
+            event.phase === 'resume' && !samples.get(event.samplePath)?.resumed)
           throw new Error('Review playback validation lacks a scored sample receipt')
         const before = await checkFile(event.samplePath, event.sha256, event.phase)
         const blockers = await validateSample(event.samplePath, signal)
@@ -197,7 +228,16 @@ export async function runOptimStreamReview(executable, request, requestDirectory
         if (!preparationSeen || !Array.isArray(event.candidates)) throw new Error('Missing review candidate evidence')
         for (const candidate of event.candidates) {
           const key = candidateEncodingKey(candidate)
-          if (candidates.has(key) || !Array.isArray(candidate.samplePaths) || !candidate.samplePaths.length ||
+          const prior = candidates.get(key)
+          if (event.resumed === true) {
+            if (!resumedKeys.has(key) || updatedResumeKeys.has(key) || !prior)
+              throw new Error('Unrecognized resumed candidate update')
+            const { playbackBlockers: _priorBlockers, ...priorEvidence } = prior
+            const { playbackBlockers: _newBlockers, ...newEvidence } = candidate
+            if (!isDeepStrictEqual(priorEvidence, newEvidence)) throw new Error('Resumed candidate measurement was modified')
+            updatedResumeKeys.add(key)
+          } else if (prior) throw new Error('Duplicate measured candidate')
+          if (!Array.isArray(candidate.samplePaths) || !candidate.samplePaths.length ||
               new Set(candidate.samplePaths).size !== candidate.samplePaths.length ||
               candidate.samplePaths.some((file, index) => {
                 const sample = samples.get(file)?.sample
@@ -219,7 +259,7 @@ export async function runOptimStreamReview(executable, request, requestDirectory
   } })
   if (receipt.error) throw new Error(receipt.error.message)
   const report = receipt.report
-  if (!directory || !bind(report) || report.reviewArtifacts?.directory !== directory ||
+  if (!directory || !bind(report) || (request.reviewResume && (!resumeAdmitted || updatedResumeKeys.size !== resumedKeys.size)) || report.reviewArtifacts?.directory !== directory ||
       report.reviewArtifacts.sampleCount !== samples.size ||
       report.hardwareSnapshotFingerprint !== request.expectedCapabilityFingerprint ||
       report.measurementFingerprint !== request.expectedMeasurementFingerprint ||

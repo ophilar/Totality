@@ -53,7 +53,7 @@ import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVide
 import { optimStreamDataDirectory } from './transcoding/OptimStreamDataDirectory.mjs'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from './transcoding/OptimStreamScratch.mjs'
 import { createCanonicalOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
-import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { sha256File } from './utils/FileHash.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
@@ -1149,6 +1149,7 @@ export class TranscodingService {
                   { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration },
                   sourceSha256,
                   analysis,
+                  cachedMeasurement,
                 ))
               } else {
                 publishPreflightProgress(episode, 'Measuring encode samples for this episode')
@@ -1223,6 +1224,7 @@ export class TranscodingService {
                   { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration, calibration: operation?.calibration, onCalibrationApplicability: evidence => { calibrationApplicability = evidence } },
                   sourceSha256,
                   analysis,
+                  cachedMeasurement,
                 )
                 Object.assign(options, measuredParameters)
               }
@@ -2519,6 +2521,7 @@ export class TranscodingService {
     searchContext?: { preflightId: string; batchId: string; mediaItemId: number; groupKey?: string; sourceId?: string; libraryId?: string; mediaType?: MediaItem['type']; activeCalibration?: OptimizationCalibrationEntry[]; calibration?: boolean; onCalibrationApplicability?: (evidence: CalibrationPriorApplicability) => void },
     sourceSha256?: string,
     reviewedAnalysis?: FileAnalysisResult,
+    reviewCheckpoint?: CachedMeasurement,
   ): Promise<Pick<TranscodingParams, 'encoder' | 'crf' | 'preset' | 'measuredCandidate'> & Pick<TranscodeOptions, 'gpuId' | 'useGpu' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>> {
     if (!options.targetCodec) throw new Error('Measurement requires a target codec')
     if (!options.qualityProfile) throw new Error('Measurement requires a quality profile')
@@ -2762,18 +2765,30 @@ export class TranscodingService {
         }
         return blockers
       }
-      // Use the installed process for the fresh, native review contract.
-      // Checkpoint resume, calibration and target-conversion requests retain
-      // their current path until those contracts have been migrated.
+      // The installed optimizer accepts fresh reviews and fully scored
+      // candidate checkpoints. Partial-window and conversion contracts are
+      // still handled by the existing route during migration.
       const externalOptimizer = process.env.OPTIMSTREAM_EXECUTABLE
-      const externalReviewEligible = externalOptimizer && sampleDirectory && onMeasuredCandidates && onMeasuredSample &&
-        onSourcePrepared && sourceSha256 && !measurementComplete && !previouslyMeasured.length &&
-        !previouslyMeasuredSamples.length && !sourcePreparation.samples.length && !searchContext?.calibration &&
+      const freshReview = !measurementComplete && !previouslyMeasured.length && !previouslyMeasuredSamples.length &&
+        !sourcePreparation.samples.length && onMeasuredSample && onSourcePrepared
+      const resumedReview = reviewCheckpoint && observationScope && !previouslyMeasuredSamples.length &&
+        !reviewCheckpoint.partialSamples.length && !reviewCheckpoint.partialSampleHashes.length &&
+        reviewCheckpoint.candidates.length > 0 && reviewCheckpoint.candidates.length === previouslyMeasured.length &&
+        reviewCheckpoint.sourcePreparation?.identity === sourcePreparation.identity &&
+        reviewCheckpoint.sourceSha256 === sourceSha256 && (measurementComplete || (onMeasuredSample && onSourcePrepared))
+        ? {
+          checkpoint: reviewCheckpoint,
+          scope: observationScope,
+          commands: previouslyMeasured.map((point): [string, string] => [candidateEncodingKey(point),
+            optimStreamCommandFingerprint(TranscodeCommandFactory.buildMeasuredCandidateTemplate(optionsForCandidate(point), analysis, outputExtension))]),
+        } : undefined
+      const externalReviewEligible = externalOptimizer && sampleDirectory && onMeasuredCandidates &&
+        sourceSha256 && (freshReview || resumedReview) && !searchContext?.calibration &&
         !calibration.length && !options.targetConversion && !options.customArgs?.length && !options.targetHdrFormat &&
         !options.measurementCandidateBudget && maximumOutputBytesPerSecond > 0 &&
         (outputExtension === '.mkv' || outputExtension === '.mp4') && observationScope &&
         metricEligibility.status === 'supported' && analysis.video.bitDepth === measurementDepth
-      if (externalReviewEligible && externalOptimizer && sampleDirectory && onMeasuredCandidates && onMeasuredSample && onSourcePrepared && sourceSha256) {
+      if (externalReviewEligible && externalOptimizer && sampleDirectory && onMeasuredCandidates && sourceSha256) {
         const analyzer = getMediaFileAnalyzer()
         const ffprobe = analyzer.getFFprobePath()
         if (!ffprobe) throw new Error('FFprobe is unavailable for external review')
@@ -2782,7 +2797,8 @@ export class TranscodingService {
           try {
             return await runOptimStreamReview(externalOptimizer, {
               protocolVersion: 1, sourcePath: filePath, expectedSourceSha256: sourceSha256,
-              reviewDirectory: await fs.realpath(sampleDirectory), measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION,
+              reviewDirectory: await fs.realpath(sampleDirectory), ...(resumedReview ? { reviewResume: resumedReview } : {}),
+              measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION,
               expectedCapabilityFingerprint: legacyCapabilityFingerprint, expectedMeasurementFingerprint: measurementFingerprint,
               samplePositions: [...samplePositions], sampleDurationSeconds, targetCodec: options.targetCodec!,
               encoderPolicy: options.encoderPolicy!, ...(options.encoderPolicy === 'hardware' ? { gpuId: selectedHardware!.gpuId } : {}),
@@ -2791,7 +2807,9 @@ export class TranscodingService {
               ffmpegPath: PathUtils.resolveExecutablePath(analyzer.getFFmpegPath()),
               ffprobePath: PathUtils.resolveExecutablePath(ffprobe),
             }, referenceDirectory, {
-              signal, onProgress, onSourcePrepared, onMeasuredSample, validateSample,
+              signal, onProgress, validateSample,
+              onSourcePrepared: onSourcePrepared ?? (async () => undefined),
+              onMeasuredSample: onMeasuredSample ?? (async () => { throw new Error('Completed review unexpectedly generated a new tuning sample') }),
               onMeasuredCandidates: (rows, complete) => onMeasuredCandidates(rows, complete, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints),
             })
           } catch (error) {
