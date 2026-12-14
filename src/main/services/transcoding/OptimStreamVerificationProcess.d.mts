@@ -62,12 +62,3 @@ export function runOptimStreamReview(executable: string, request: OptimStreamRev
   onMeasuredCandidates: (candidates: MeasuredCandidate[], complete: boolean) => Promise<void>
   validateSample: (filePath: string, signal?: AbortSignal) => Promise<string[]>
 }): Promise<{ report: OptimStreamReviewReport; candidates: MeasuredCandidate[] }>
-
-export interface OptimStreamFilesystemIdentity {
-  kind: 'filesystem-v1'
-  key: string
-  bytes: string
-  filesystem: Record<'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs', string>
-}
-export function runOptimStreamSourceIdentity(executable: string, sourcePath: string,
-  options?: { expectedSourceKey?: string; signal?: AbortSignal }): Promise<OptimStreamFilesystemIdentity>

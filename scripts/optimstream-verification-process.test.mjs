@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
-import { runOptimStreamSourceIdentity, runOptimStreamVerification, runOptimStreamReview, OptimStreamProcessUnconfirmedError } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
+import { runOptimStreamVerification, runOptimStreamReview, OptimStreamProcessUnconfirmedError } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
 
 const protocolVersion = 1, operation = 'verify-output'
 const scores = { vmafMean: 99, vmafP5: 98, cambiMean: 1, sampleCount: 1, frameCount: 24 }
@@ -187,29 +187,4 @@ test('unconfirmed receipt prevents further external work', async () => {
     await assert.rejects(runOptimStreamVerification(executable, request), OptimStreamProcessUnconfirmedError)
     await assert.rejects(runOptimStreamVerification(executable, request), OptimStreamProcessUnconfirmedError)
   })
-})
-
-test('identity client delegates key generation and rejects stale or malformed receipts', async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'os identity boundary '))
-  try {
-    const executable = path.join(directory, 'worker.mjs')
-    const sourcePath = path.join(directory, 'source.bin')
-    const identity = { kind: 'filesystem-v1', key: 'a'.repeat(64), bytes: '6',
-      filesystem: { dev: '1', ino: '2', size: '6', mtimeNs: '3', ctimeNs: '4' } }
-    const worker = "import { readFileSync } from 'node:fs'\nconst request=JSON.parse(readFileSync(0,'utf8'))\nif(process.argv[2]!=='--request'||process.argv[3]!=='-'||request.protocolVersion!==2||request.operation!=='identify-source') throw Error('wrong request')\n"
-    const receipt = { protocolVersion: 2, operation: 'identify-source', sourceIdentity: identity }
-    await writeFile(executable, worker + emit(receipt))
-    assert.deepEqual(await runOptimStreamSourceIdentity(executable, sourcePath), identity)
-    assert.deepEqual(await runOptimStreamSourceIdentity(executable, sourcePath, { expectedSourceKey: identity.key }), identity)
-    await assert.rejects(runOptimStreamSourceIdentity(executable, sourcePath, { expectedSourceKey: 'b'.repeat(64) }), /Invalid or stale/)
-    await writeFile(executable, worker + emit({ ...receipt, protocolVersion: 1 }))
-    await assert.rejects(runOptimStreamSourceIdentity(executable, sourcePath), /Invalid or stale/)
-    await writeFile(executable, worker + emit({ ...receipt, sourceIdentity: { sha256: identity.key, bytes: '6' } }))
-    await assert.rejects(runOptimStreamSourceIdentity(executable, sourcePath), /Invalid or stale/)
-    await writeFile(executable, worker + "throw Error('Source filesystem identity mismatch')\n")
-    await assert.rejects(runOptimStreamSourceIdentity(executable, sourcePath), /Source filesystem identity mismatch/)
-    const controller = new AbortController()
-    controller.abort()
-    await assert.rejects(runOptimStreamSourceIdentity(executable, sourcePath, { signal: controller.signal }), { name: 'AbortError' })
-  } finally { await rm(directory, { recursive: true, force: true }) }
 })

@@ -313,3 +313,7 @@ MIT License - See LICENSE file for details.
 ### Shared optimization dependency
 
 The optimizer uses the MIT-licensed `@fluxcommon/optimization` package included as a pinned source snapshot in this repository. Run `npm ci` normally; neither FluxCommon nor OptimStream needs to be installed or checked out. Totality retains its embedded optimizer. The vendored package's upstream revision and update procedure are recorded in [vendor/fluxcommon/UPSTREAM.md](vendor/fluxcommon/UPSTREAM.md).
+
+### Local file identity
+
+The dependency-free [filesystem identity module](src/main/services/utils/FilesystemIdentity.mjs) and its [conformance test](scripts/filesystem-identity.test.mjs) are byte-identical snapshots from OptimStream revision `f2779fc3fd357d57203a38c086eed073848d876369427edb2fa10772c615b2ea`. Neither requires an installed OptimStream executable. Keep the two snapshots synchronized when changing the versioned identity contract. The current review, cache and publication paths retain their existing content-hash contracts until their coordinated migration is verified.

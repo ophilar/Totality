@@ -3,24 +3,15 @@ import { execFile, spawn } from 'node:child_process'
 import { open, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { sameHashFileStat } from './FilesystemIdentity.mjs'
+export { fileStatIdentity, sameHashFileStat } from './FilesystemIdentity.mjs'
 
 // Reuse one bounded read buffer. A 1 MiB chunk reduced warm-cache
 // read-loop overhead without the larger allocation of a 4 MiB chunk.
 const readBytes = 1024 * 1024
 const execute = promisify(execFile)
-const identityFields = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']
 const sha256Pattern = /^[a-f0-9]{64}$/
 const verityPattern = /^(?:sha256:[a-f0-9]{64}|sha512:[a-f0-9]{128})$/
-
-function requireRegularStat(value) {
-  if (!value?.isFile?.() || identityFields.some(field => typeof value[field] !== 'bigint'))
-    throw new Error('File identity requires a regular file with nanosecond stat evidence')
-}
-
-export function sameHashFileStat(a, b) {
-  requireRegularStat(a)
-  return b?.isFile?.() === true && identityFields.every(field => a[field] === b[field])
-}
 
 async function withStableFile(filePath, expected, signal, action) {
   signal?.throwIfAborted()

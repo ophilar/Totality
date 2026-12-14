@@ -6,7 +6,7 @@ export type ApfsEvidence = { kind: 'apfs'; status: 'unavailable'; wallMs: number
     device: string; inode: string; bytes: string; birthSeconds: string; birthNanoseconds: string; generation: number
   }
 }
-export function sameHashFileStat(a: BigIntStats, b: BigIntStats): boolean
+export { fileStatIdentity, sameHashFileStat } from './FilesystemIdentity.mjs'
 export function hashFileIdentity(filePath: string, options?: {
   expected?: BigIntStats; signal?: AbortSignal; fsverityExecutable?: string; priorReceipt?: VerityHashReceipt; apfsEvidenceExecutable?: string
 }): Promise<{ sha256: string; bytes: string; method: 'verified-reuse' | 'full-sha256'; receipt?: VerityHashReceipt; nativeEvidence?: {
