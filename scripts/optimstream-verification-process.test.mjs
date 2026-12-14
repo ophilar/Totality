@@ -157,6 +157,31 @@ test('resumed candidate metrics cannot be changed by a playback update', async (
   })
 })
 
+test('resumed partial window enters candidate evidence without a second sample checkpoint', async () => {
+  const partialWorker = reviewWorker.replace(
+    "const {finalistValidation,searchSummary,...prior} = request.reviewResume.checkpoint.candidates[0]",
+    "const partial = request.reviewResume.checkpoint.partialSamples[0]; const prior = {encoder:partial.encoder,preset:partial.preset,quality:partial.quality,outputBytes:partial.outputBytes,samplePaths:[partial.samplePath]}"
+  ).replace("candidateCount:1,sampleCount:1", "candidateCount:0,sampleCount:1,partialSampleCount:1")
+    .replace("request.reviewResume.checkpoint.sampleHashes[0][0]", "request.reviewResume.checkpoint.partialSampleHashes[0]")
+    .replace("resumed:true,candidates:", "candidates:")
+  await fixture(partialWorker, async (executable, request) => {
+    const resume = await resumeFixture(request, false)
+    const prior = resume.reviewResume.checkpoint.candidates[0]
+    const checkpoint = resume.reviewResume.checkpoint
+    checkpoint.partialSamples = [{ ...prior, sampleIndex:0, samplePath:prior.samplePaths[0] }]
+    checkpoint.partialSampleHashes = checkpoint.sampleHashes[0]
+    checkpoint.candidates = []
+    checkpoint.sampleHashes = []
+    const { candidates } = await runOptimStreamReview(executable, resume, request.outputDirectory, {
+      async onSourcePrepared() {},
+      async onMeasuredSample() { assert.fail('retained partial window was encoded again') },
+      async validateSample(file) { assert.equal(file, prior.samplePaths[0]); return [] },
+      async onMeasuredCandidates(rows) { assert.equal(rows.length, 1); assert.deepEqual(rows[0].samplePaths, prior.samplePaths) },
+    })
+    assert.equal(candidates.length, 1)
+  })
+})
+
 test('unconfirmed receipt prevents further external work', async () => {
   await fixture("console.log('not a receipt')", async (executable, request) => {
     await assert.rejects(runOptimStreamVerification(executable, request), OptimStreamProcessUnconfirmedError)

@@ -2766,21 +2766,28 @@ export class TranscodingService {
         return blockers
       }
       // The installed optimizer accepts fresh reviews and fully scored
-      // candidate checkpoints. Partial-window and conversion contracts are
-      // still handled by the existing route during migration.
+      // candidate and partial-window checkpoints. Conversion contracts remain
+      // on the existing route during migration.
       const externalOptimizer = process.env.OPTIMSTREAM_EXECUTABLE
       const freshReview = !measurementComplete && !previouslyMeasured.length && !previouslyMeasuredSamples.length &&
         !sourcePreparation.samples.length && onMeasuredSample && onSourcePrepared
-      const resumedReview = reviewCheckpoint && observationScope && !previouslyMeasuredSamples.length &&
-        !reviewCheckpoint.partialSamples.length && !reviewCheckpoint.partialSampleHashes.length &&
-        reviewCheckpoint.candidates.length > 0 && reviewCheckpoint.candidates.length === previouslyMeasured.length &&
+      const completedReviewKeys = new Set(previouslyMeasured.map(candidateEncodingKey))
+      const resumablePartialSamples = previouslyMeasuredSamples.every(sample =>
+        sample.grainDiagnostic && !completedReviewKeys.has(candidateEncodingKey(sample)))
+      const resumedReview = reviewCheckpoint && observationScope && resumablePartialSamples &&
+        reviewCheckpoint.partialSamples.length === previouslyMeasuredSamples.length &&
+        reviewCheckpoint.partialSampleHashes.length === previouslyMeasuredSamples.length &&
+        (!measurementComplete || !previouslyMeasuredSamples.length) &&
+        (reviewCheckpoint.candidates.length > 0 || reviewCheckpoint.partialSamples.length > 0) &&
+        reviewCheckpoint.candidates.length === previouslyMeasured.length &&
         reviewCheckpoint.sourcePreparation?.identity === sourcePreparation.identity &&
         reviewCheckpoint.sourceSha256 === sourceSha256 && (measurementComplete || (onMeasuredSample && onSourcePrepared))
         ? {
           checkpoint: reviewCheckpoint,
           scope: observationScope,
-          commands: previouslyMeasured.map((point): [string, string] => [candidateEncodingKey(point),
-            optimStreamCommandFingerprint(TranscodeCommandFactory.buildMeasuredCandidateTemplate(optionsForCandidate(point), analysis, outputExtension))]),
+          commands: [...new Map([...previouslyMeasured, ...previouslyMeasuredSamples].map(point => [candidateEncodingKey(point), point])).values()]
+            .map((point): [string, string] => [candidateEncodingKey(point),
+              optimStreamCommandFingerprint(TranscodeCommandFactory.buildMeasuredCandidateTemplate(optionsForCandidate(point), analysis, outputExtension))]),
         } : undefined
       const externalReviewEligible = externalOptimizer && sampleDirectory && onMeasuredCandidates &&
         sourceSha256 && (freshReview || resumedReview) && !searchContext?.calibration &&

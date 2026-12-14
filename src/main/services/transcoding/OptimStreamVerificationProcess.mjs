@@ -195,6 +195,17 @@ export async function runOptimStreamReview(executable, request, requestDirectory
           candidates.set(key, candidate)
           resumedKeys.add(key)
         }
+        const partialSamples = checkpoint.partialSamples ?? []
+        if ((event.partialSampleCount ?? 0) !== partialSamples.length)
+          throw new Error('Resumed partial sample count mismatch')
+        for (const [index, sample] of partialSamples.entries()) {
+          if (samples.has(sample.samplePath) || candidates.has(candidateEncodingKey(sample)))
+            throw new Error('Duplicate or completed partial sample')
+          const sha256 = checkpoint.partialSampleHashes[index]
+          const stat = await checkFile(sample.samplePath, sha256, 'resume')
+          if (BigInt(sample.outputBytes) !== stat.size) throw new Error('Resumed partial sample byte count mismatch')
+          samples.set(sample.samplePath, { sample, sha256, resumed: true })
+        }
         if (event.sampleCount !== samples.size) throw new Error('Resumed sample count mismatch')
         resumeAdmitted = true
         return
