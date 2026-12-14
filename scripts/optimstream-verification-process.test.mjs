@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
-import { runOptimStreamVerification, OptimStreamProcessUnconfirmedError } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
+import { runOptimStreamVerification, runOptimStreamReview, OptimStreamProcessUnconfirmedError } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
 
 const protocolVersion = 1, operation = 'verify-output'
 const scores = { vmafMean: 99, vmafP5: 98, cambiMean: 1, sampleCount: 1, frameCount: 24 }
@@ -41,6 +42,65 @@ test('abort closes stdin and waits for the real child to report cleanup', async 
   const receipt = failure('cancelled')
   await fixture("process.stdin.resume()\nconsole.error(JSON.stringify({event:'verification-progress',phase:'ready'}))\nawait new Promise(resolve=>process.stdin.once('end',resolve))\n" + emit(receipt) + 'process.exitCode=1', async (executable, request) => {
     await assert.rejects(runOptimStreamVerification(executable, request, { signal: controller.signal, onProgress: () => controller.abort() }), { name: 'AbortError' })
+  })
+})
+
+const reviewWorker = [
+  "import { mkdir, writeFile } from 'node:fs/promises'",
+  "import { createHash } from 'node:crypto'",
+  "import path from 'node:path'",
+  "import { createInterface } from 'node:readline'",
+  "const directory = path.join(request.reviewDirectory, 'optimstream-review-test')",
+  "await mkdir(directory)",
+  "const file = path.join(directory, 'sample.mkv')",
+  "const bytes = Buffer.from('measured sample')",
+  "await writeFile(file, bytes)",
+  "const hash = createHash('sha256').update(bytes).digest('hex')",
+  "const binding = { protocolVersion:1, sourceIdentity:{sha256:request.expectedSourceSha256}, measurementVersion:request.measurementVersion, searchVersion:request.searchVersion, measurementScope:'a'.repeat(64), directory }",
+  "const lines = createInterface({input:process.stdin,crlfDelay:Infinity})",
+  "const replies = lines[Symbol.asyncIterator]()",
+  "let sequence = 0",
+  "async function send(event, payload) { console.error(JSON.stringify({...binding,event,sequence:++sequence,...payload})); const reply = await replies.next(); if(reply.done) throw Error('caller cancelled'); const ack=JSON.parse(reply.value); if(ack.sequence!==sequence) throw Error('wrong acknowledgement'); return ack.blockers }",
+  "try {",
+  "await send('review-started',{windows:[{startSeconds:0,durationSeconds:1}]})",
+  "await send('review-source-prepared',{preparation:{samples:[{}]}})",
+  "const candidate = {encoder:'x265',preset:'medium',quality:20,outputBytes:bytes.length}",
+  "await send('review-sample-scored',{sample:{...candidate,sampleIndex:0,samplePath:file},sha256:request.corruptDigest?'0'.repeat(64):hash})",
+  "const blockers=await send('review-validate-sample',{phase:'tuning',samplePath:file,sha256:hash})",
+  "await send('review-candidates-measured',{candidates:[{...candidate,samplePaths:[file],playbackBlockers:blockers}]})",
+  "console.log(JSON.stringify({protocolVersion:1,operation:'review',report:{...binding,decision:'fixture',reviewArtifacts:{directory,sampleCount:1},hardwareSnapshotFingerprint:request.expectedCapabilityFingerprint,measurementFingerprint:request.expectedMeasurementFingerprint,maximumOutputBytesPerSecond:request.videoRateCeiling,partial:false,catalogueCoverage:{total:1,resolved:1,unsupportedCount:0},probeFailureCount:0}}))",
+  "} catch(error) { console.log(JSON.stringify({protocolVersion:1,operation:'review',error:{kind:'cancelled',message:error.message}})); process.exitCode=1 } finally { lines.close(); process.stdin.destroy() }",
+].join('\n')
+
+const reviewHash = createHash('sha256').update('measured sample').digest('hex')
+const reviewRequest = async (request, corruptDigest) => ({
+  ...request, reviewDirectory: await realpath(request.outputDirectory), expectedSourceSha256:'b'.repeat(64),
+  measurementVersion:33, searchVersion:72, samplePositions:[.5], expectedCapabilityFingerprint:'c'.repeat(64),
+  expectedMeasurementFingerprint:'d'.repeat(64), videoRateCeiling:100, corruptDigest,
+})
+
+test('supervised review waits for persisted hashes and returns application playback findings', async () => {
+  const calls = []
+  await fixture(reviewWorker, async (executable, request) => {
+    const { candidates } = await runOptimStreamReview(executable, await reviewRequest(request, false), request.outputDirectory, {
+      async onSourcePrepared() { calls.push('preparation') },
+      async onMeasuredSample() { await new Promise(resolve => setTimeout(resolve, 15)); calls.push('sample'); return reviewHash },
+      async validateSample() { calls.push('playback'); return ['application playback blocker'] },
+      async onMeasuredCandidates(rows, complete) { assert.deepEqual(rows[0].playbackBlockers,['application playback blocker']); calls.push(complete?'complete':'candidate') },
+    })
+    assert.equal(candidates.length,1)
+  })
+  assert.deepEqual(calls,['preparation','sample','playback','candidate','complete'])
+})
+
+test('corrupt review sample cannot reach the checkpoint writer or playback validation', async () => {
+  await fixture(reviewWorker, async (executable, request) => {
+    await assert.rejects(runOptimStreamReview(executable, await reviewRequest(request, true), request.outputDirectory, {
+      async onSourcePrepared() {},
+      async onMeasuredSample() { assert.fail('corrupt sample reached persistence') },
+      async validateSample() { assert.fail('corrupt sample reached playback') },
+      async onMeasuredCandidates() { assert.fail('corrupt sample reached candidate checkpoint') },
+    }), /digest mismatch/)
   })
 })
 

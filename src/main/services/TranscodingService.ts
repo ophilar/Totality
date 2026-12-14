@@ -2782,7 +2782,7 @@ export class TranscodingService {
           try {
             return await runOptimStreamReview(externalOptimizer, {
               protocolVersion: 1, sourcePath: filePath, expectedSourceSha256: sourceSha256,
-              reviewDirectory: await fs.realpath(sampleDirectory), measurementVersion: MEASUREMENT_VERSION,
+              reviewDirectory: await fs.realpath(sampleDirectory), measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION,
               expectedCapabilityFingerprint: legacyCapabilityFingerprint, expectedMeasurementFingerprint: measurementFingerprint,
               samplePositions: [...samplePositions], sampleDurationSeconds, targetCodec: options.targetCodec!,
               encoderPolicy: options.encoderPolicy!, ...(options.encoderPolicy === 'hardware' ? { gpuId: selectedHardware!.gpuId } : {}),

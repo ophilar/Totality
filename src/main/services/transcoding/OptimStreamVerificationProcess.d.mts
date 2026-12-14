@@ -29,6 +29,7 @@ export interface OptimStreamReviewRequest {
   expectedSourceSha256: string
   reviewDirectory: string
   measurementVersion: number
+  searchVersion: number
   expectedCapabilityFingerprint: string
   expectedMeasurementFingerprint: string
   samplePositions: number[]

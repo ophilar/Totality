@@ -122,14 +122,14 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
  * existing review checkpoint store and all target-specific playback checks. */
 export async function runOptimStreamReview(executable, request, requestDirectory, callbacks) {
   const { signal, onProgress, onSourcePrepared, onMeasuredSample, onMeasuredCandidates, validateSample } = callbacks
-  if (!isDigest(request.expectedSourceSha256) || !Number.isSafeInteger(request.measurementVersion))
+  if (!isDigest(request.expectedSourceSha256) || !Number.isSafeInteger(request.measurementVersion) || !Number.isSafeInteger(request.searchVersion))
     throw new Error('Review requires an exact source and measurement version')
   const root = await realpath(request.reviewDirectory)
   if (!(await lstat(request.reviewDirectory)).isDirectory()) throw new Error('Review root is not an ordinary directory')
   const candidates = new Map(), samples = new Map()
   let directory, scope, sequence = 0, preparationSeen = false
   const bind = value => value?.sourceIdentity?.sha256 === request.expectedSourceSha256 &&
-    value.measurementVersion === request.measurementVersion && isDigest(value.measurementScope) &&
+    value.measurementVersion === request.measurementVersion && value.searchVersion === request.searchVersion && isDigest(value.measurementScope) &&
     (scope === undefined || value.measurementScope === scope)
   async function checkFile(file, expectedDigest, phase = 'tuning') {
     const parent = phase === 'audit' ? path.join(directory, 'audit') : directory
