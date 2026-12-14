@@ -13,6 +13,29 @@ import { buildAliases } from '../buildAliases.mts'
 
 const root = path.resolve(import.meta.dirname, '..')
 const codec = z.enum(['hevc', 'av1'])
+const protocolVersion = 1
+const absoluteLocalPath = z.string().refine(value => path.isAbsolute(value), 'Expected an absolute path')
+const optimizeRequest = z.strictObject({
+  protocolVersion: z.literal(protocolVersion),
+  sourcePath: absoluteLocalPath,
+  expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
+  outputPath: absoluteLocalPath.optional(),
+  targetCodec: codec.optional(),
+  qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']).optional(),
+  grainPolicy: z.enum(['preserve', 'remove']).optional(),
+  outputContainer: z.enum(['mkv', 'mp4']).optional(),
+  videoRateCeiling: z.number().finite().positive().optional(),
+  ffmpegPath: absoluteLocalPath.optional(),
+  ffprobePath: absoluteLocalPath.optional(),
+  timeoutSeconds: z.number().int().min(1).max(86400).optional(),
+}).superRefine((request, ctx) => {
+  if (Boolean(request.ffmpegPath) !== Boolean(request.ffprobePath))
+    ctx.addIssue({ code: 'custom', message: 'FFmpeg and FFprobe paths must be supplied together' })
+  if (request.outputPath && request.videoRateCeiling !== undefined)
+    ctx.addIssue({ code: 'custom', message: 'A video-rate ceiling is a measurement-only constraint' })
+  if (request.outputPath && request.outputContainer && path.extname(request.outputPath).toLowerCase() !== '.' + request.outputContainer)
+    ctx.addIssue({ code: 'custom', message: 'Output container differs from output path extension' })
+})
 const capabilitySnapshot = z.strictObject({
   gpus: z.array(z.strictObject({ id: z.string().min(1), vendor: z.enum(['NVIDIA', 'Intel', 'AMD', 'Apple', 'Unknown']) })).max(8),
   deviceEncoders: z.record(z.string(), z.array(z.string().min(1)).max(16)),
@@ -66,10 +89,11 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
     const bundledFFprobe = profileDirectory ? path.join(profileDirectory, 'ffprobe', 'ffprobe' + suffix) : null
     const hasBundledFfmpeg = Boolean(bundledFFmpeg && existsSync(bundledFFmpeg))
     const hasBundledFfprobe = Boolean(bundledFFprobe && existsSync(bundledFFprobe))
-    if (hasBundledFfmpeg !== hasBundledFfprobe) throw new Error('Incomplete bundled media tools: FFmpeg and FFprobe must be installed together')
-    const useBundled = hasBundledFfmpeg && hasBundledFfprobe
+    if (!localFile?.ffmpegPath && hasBundledFfmpeg !== hasBundledFfprobe) throw new Error('Incomplete bundled media tools: FFmpeg and FFprobe must be installed together')
+    const useBundled = !localFile?.ffmpegPath && hasBundledFfmpeg && hasBundledFfprobe
     const capabilityDiagnostics = []
-    const ffmpeg = useBundled ? bundledFFmpeg : 'ffmpeg', ffprobe = useBundled ? bundledFFprobe : 'ffprobe'
+    const ffmpeg = localFile?.ffmpegPath ?? (useBundled ? bundledFFmpeg : 'ffmpeg')
+    const ffprobe = localFile?.ffprobePath ?? (useBundled ? bundledFFprobe : 'ffprobe')
     const probe = capability ? new capability.EncoderCapabilityService({
       getFFmpegPath: () => ffmpeg, isFFmpegAvailable: async () => true, softwareOnly: localFile.software,
       log: (level, category, message) => {
@@ -116,7 +140,7 @@ export async function withPolicy(run, measure = false, localFile = null, replayE
         options: localFile, ffmpeg, ffprobe, capabilities, capabilityQueries: () => capabilityQueries,
         measurementExperiment,
         equalGapPlanner: localFile.compareSolvers ? new (await vite.ssrLoadModule('/src/main/services/transcoding/MeasuredSamplePlan.ts')).EqualGapTuningWindowPlanner() : undefined,
-        toolSource: useBundled ? 'bundled' : 'path', capabilityDiagnostics,
+        toolSource: localFile.ffmpegPath ? 'explicit' : useBundled ? 'bundled' : 'path', capabilityDiagnostics,
         observationStore: evidence.createCanonicalOptimStreamObservationStore(profileDirectory),
         optimStreamWarmSource: evidence.optimStreamWarmSource,
         recheckCapabilities: async () => {
@@ -409,8 +433,24 @@ async function readEvidence(filePath) {
 
 async function main() {
   const args = process.argv.slice(2)
+  if (args.length === 1 && args[0] === '--version') {
+    console.log(JSON.stringify({ name: 'OptimStream', protocolVersion }))
+    return
+  }
+  if (args.length === 2 && args[0] === '--request') {
+    const request = optimizeRequest.parse(await readEvidence(args[1]))
+    if (process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_QUALIFICATION === '1' || process.env.TOTALITY_OPTIMSTREAM_ADAPTIVE_CALIBRATION)
+      throw new Error('Production requests cannot run in experimental calibration mode')
+    const { sourcePath, outputPath, protocolVersion: version, ...options } = request
+    options.expectedSourceSha256 = options.expectedSourceSha256?.toLowerCase()
+    const report = await withPolicy((policy, measurement, _, modules) => measureLocalVideo(policy, measurement, modules, sourcePath),
+      true, { ...options, encodeTo: outputPath })
+    console.log(JSON.stringify({ protocolVersion: version, report }))
+    process.exitCode = optimizationResultExitCode(report)
+    return
+  }
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node scripts/optimization-replay.mjs --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
+    console.log('Usage: node scripts/optimization-replay.mjs --version | --request <json-file|-> | --fixture | --fixture-input | --measure-synthetic | --measure-mixed | --benchmark-prefix | --calibrate-vmaf|--calibrate-vmaf-hdr <reference> <encoded> [start-seconds] | --assess-grain <reference> <encoded> [start-seconds|auto] | --assess-hdr-grain-removal <reference> <encoded> [start-seconds] | --assess-output <reference> <encoded> [preserve|remove] | --measure-file <absolute-path> [--expected-source-sha256 HEX] [--timeout-seconds N] [--trace-search] [--replay-seed-only] [--experiment <manifest.json>] [--compare-solvers [--comparison-checkpoint <new-absolute-jsonl>]] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--diagnose-qsv <manifest.json> | --benchmark-capture <plan.json> | --encode-to <new-absolute-output> [--encode-timeout-seconds N] [--verification-timeout-seconds N]] | --measure-folder <absolute-path> [--timeout-seconds N] [--trace-search] [--noise-diagnostics] [--libaom-noise-model <absolute-executable>] [--grain-policy preserve|remove] [--parallel-devices] [--file-limit N] [--throughput-capture <plan.json>] | --capabilities [--refresh-capabilities] | --benchmark-os-replay <json-file|-> | --replay-capture <report.json> <trace.jsonl> <budget.json> | --compare-external-outputs <manifest.json> | --replay-search <trace.jsonl> [--lookahead-refinement <options.json>] | --compare-search <trace.jsonl> <options.json> | --replay-stopping <report.json> <trace.jsonl> | --evidence <json-file|->')
     return
   }
   if (args.length === 1 && args[0] === '--fixture-input') {
@@ -492,7 +532,7 @@ async function main() {
           gpuId: z.string().min(1).optional(), measuredRateControlMode: z.literal('nvenc-hevc-constqp').optional(), measuredBitDepth: z.union([z.literal(8), z.literal(10)]).optional(),
           measuredEncoderControl: z.string().min(1).optional() })
         if (options.capture) throw new Error('Specify one capture plan')
-        if (flag === '--throughput-capture') options.throughputCapture = true
+        if (args[index] === '--throughput-capture') options.throughputCapture = true
         options.capture = z.discriminatedUnion('metric', [
           z.strictObject({ metric: z.literal('legacy-audit'), points: z.array(point.omit({ measuredEncoderControl: true })).min(1).max(64),
             positions: z.array(z.number().min(0).max(1)).min(1).max(10), durationSeconds: z.number().min(1).max(30) }),

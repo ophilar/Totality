@@ -987,7 +987,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   if (!input.isFile()) throw new Error('The input must be an existing regular file, not a link or directory')
   const sourceUnchanged = async () => sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true }))
   const output = modules.options.encodeTo
-  const outputExtension = output ? path.extname(output).toLowerCase() : '.mkv'
+  const outputExtension = output ? path.extname(output).toLowerCase() : '.' + (modules.options.outputContainer ?? 'mkv')
   if (output) {
     if (!path.isAbsolute(output) || /^[/\\]{2}/.test(output) || !['.mkv', '.mp4'].includes(outputExtension)) {
       throw new Error('--encode-to requires a new absolute local MKV or MP4 file path')
@@ -1026,7 +1026,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
     throw new Error('Standalone measurement requires one native 8-bit or 10-bit 4:2:0 video stream without attached artwork')
   }
   const analysis = modules.parser.parseFFprobeOutput(sourcePath, metadata)
-  const qualityProfile = 'balanced'
+  const qualityProfile = modules.options.qualityProfile ?? 'balanced'
   const grainPolicy = modules.grain.grainPolicy(modules.options)
   const referenceFilter = modules.grain.grainReferenceFilter({ grainPolicy })
   modules.grain.assertGrainPolicySource({ grainPolicy }, analysis.video)
@@ -1081,7 +1081,7 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   }
   const absoluteQualityUnestablished = metricBasis?.qualityContract === 'uncalibrated'
   const targetCodecs = modules.codec.OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value)
-    .filter(codec => !modules.codec.isSameVideoCodec(analysis.video.codec, codec))
+    .filter(codec => (!modules.options.targetCodec || codec === modules.options.targetCodec) && !modules.codec.isSameVideoCodec(analysis.video.codec, codec))
   trace?.('preflight', { stage: 'encoder-capabilities', targetCodecs })
   const { snapshot, fingerprint } = await modules.capabilities()
   // The catalogue is a pure expansion of the verified device snapshot and the
@@ -1129,8 +1129,8 @@ export async function measureLocalVideo(policy, measurement, modules, sourcePath
   // Candidate probes are video-only. When streams are not being retained by
   // this optimization-only run, they must not trigger an O(file-size) scan.
   // Encode-to output remains responsible for exact final-container accounting.
-  const maximumOutputBytesPerSecond = Number(input.size) * 1000 / analysis.durationMs -
-    (output && retainedBytesPerSecond !== undefined ? retainedBytesPerSecond : 0)
+  const maximumOutputBytesPerSecond = Math.min(modules.options.videoRateCeiling ?? Infinity, Number(input.size) * 1000 / analysis.durationMs -
+    (output && retainedBytesPerSecond !== undefined ? retainedBytesPerSecond : 0))
   const searchBudgetMs = modules.options.timeoutSeconds === undefined
     ? capture ? policy.OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS : undefined
     : modules.options.timeoutSeconds * 1_000

@@ -598,6 +598,26 @@ test('standalone CLI separates invalid input, successful replay, and incomplete 
   assert.equal(JSON.parse(sparse.stdout).baseline.decision, 'missing-replay-evidence')
 })
 
+test('versioned OptimStream requests reject incompatible contracts before running media work', () => {
+  const version = runStandalone(['--version'])
+  assert.equal(version.status, 0)
+  assert.deepEqual(JSON.parse(version.stdout), { name: 'OptimStream', protocolVersion: 1 })
+  const request = { protocolVersion: 1, sourcePath: path.resolve('missing.mkv') }
+  for (const bad of [
+    { ...request, protocolVersion: 2 },
+    { ...request, unexpected: true },
+    { ...request, ffmpegPath: path.resolve('ffmpeg') },
+    { ...request, outputPath: path.resolve('output.mkv'), videoRateCeiling: 100 },
+    { ...request, targetCodec: 'h264' },
+    { ...request, qualityProfile: 'unknown' },
+  ]) {
+    const result = runStandalone(['--request', '-'], { input: JSON.stringify(bad) })
+    assert.equal(result.status, 1, result.stderr)
+    assert.equal(result.stdout, '')
+    assert.ok(result.stderr.trim())
+  }
+})
+
 test('standalone help does not require a switch to explore encoder controls', () => {
   const result = runStandalone(['--help'])
   assert.equal(result.status, 0, result.stderr)
