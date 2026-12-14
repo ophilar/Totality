@@ -23,6 +23,24 @@ function compactTraceCandidate(candidate) {
   return compact
 }
 
+/** Keep comparison checkpoints replayable without copying run-local media
+ * paths or recursive per-frame diagnostics into every arm. Scores, timing,
+ * provenance and the measured candidate settings remain intact. */
+export function compactComparisonReport(report) {
+  const compactMeasurements = Array.isArray(report?.measurements)
+    ? report.measurements.map(candidate => compactTraceCandidate(candidate))
+    : report?.measurements
+  const compact = { ...report, ...(compactMeasurements ? { measurements: compactMeasurements } : {}) }
+  if (compact.sampleSoftwareDecode?.byProbe) {
+    compact.sampleSoftwareDecode = { ...compact.sampleSoftwareDecode }
+    delete compact.sampleSoftwareDecode.byProbe
+  }
+  delete compact.finalistValidation
+  delete compact.observedBest
+  delete compact.validatedWinner
+  return compact
+}
+
 import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
@@ -878,7 +896,7 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
         await checkpoint({ event: 'comparison-arm-failed', ...failure, sourceVerification: 'provisional' })
         break
       }
-      const row = { ...arm, report: { ...report, comparisonCatalogueKey: session.catalogueKey,
+      const row = { ...arm, report: { ...compactComparisonReport(report), comparisonCatalogueKey: session.catalogueKey,
         comparisonCatalogue: session.catalogue, comparisonSeed: session.seed } }
       results.push(row)
       await checkpoint({ event: 'comparison-arm-completed', ...row, sourceVerification: 'provisional' })

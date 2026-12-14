@@ -1,4 +1,4 @@
-import { resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint } from './optimization-measure-synthetic.mjs'
+import { resolveBenchmarkCapturePoints, packReplayCatalogue, unpackReplayCatalogue, summarizeSolverDomains, withComparisonCheckpoint, compactComparisonReport } from './optimization-measure-synthetic.mjs'
 import { candidateDeviceKey, candidateFamilyKey, candidateEncodingKey, optimStreamMeasurementKey, optimStreamMeasurementScope, optimStreamCommandFingerprint, optimStreamObservationMatches, hashOptimStreamSourceIdentity, sameOptimStreamSourceStat } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
 import { summarizeSoftwareDecodeChecks } from './optimization-measure-synthetic.mjs'
 import { auditRankedFinalists, independentComparisonPlan, independentValidationPlan, finalistValidationReserveMs, createOptimizationTimeBudget, estimateFinalistPanelMs, evaluateFinalistMeasurement, createIndependentFinalistPanel, selectIndependentPanelFinalist } from '../src/main/services/OptimizationFinalistValidation.mjs'
@@ -104,6 +104,22 @@ test('comparison checkpoints persist completed arms before a later failure and n
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('comparison checkpoint projection keeps scores and removes run-local diagnostic payloads', () => {
+  const report = compactComparisonReport({
+    measurements: [{ quality: 42, vmafMean: 95, vmafP5: 93, outputBytes: 10,
+      samplePaths: ['D:/scratch/frame.png'], grainDiagnostics: [{ sampleIndex: 0,
+        source: { status: 'measured', sourceRemoved: false, signalledFrames: 1 },
+        structural: { noise: 0.1 }, nativeNoise: [1, 2, 3] }] }],
+    sampleSoftwareDecode: { summary: { checked: 1 }, byProbe: [{ windows: [{ path: 'D:/scratch' }] }] },
+    finalistValidation: { frames: [1, 2, 3] }, selected: { quality: 42 }, measurementCache: { saved: 1 },
+  })
+  assert.equal(report.measurements[0].vmafMean, 95)
+  assert.equal('samplePaths' in report.measurements[0], false)
+  assert.equal('finalistValidation' in report, false)
+  assert.equal('byProbe' in report.sampleSoftwareDecode, false)
+  assert.equal(report.measurementCache.saved, 1)
 })
 
 test('resume preserves the completed prefix and rejects mixed budgets, duplicate arms and terminal files', async () => {
