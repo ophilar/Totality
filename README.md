@@ -312,11 +312,4 @@ MIT License - See LICENSE file for details.
 
 ### Shared optimization dependency
 
-The optimizer uses the MIT-licensed `@fluxcommon/optimization` package from the pinned FluxCommon Git submodule. For an existing checkout, initialize or update it before installing dependencies:
-
-```sh
-git submodule update --init --recursive
-npm ci
-```
-
-The submodule commit is the dependency's immutable source identity; npm installs a packed local dependency (see `.npmrc`). Upgrade the submodule and lockfile together after the shared package passes its tests, then run this project's verification. The application owns video-specific measurement, hardware discovery, priors, constraints and publication policy. The stopping policy is shared; further numerical migration remains in progress.
+The optimizer uses the MIT-licensed `@fluxcommon/optimization` package included as a pinned source snapshot in this repository. Run `npm ci` normally; neither FluxCommon nor OptimStream needs to be installed or checked out. Totality retains its embedded optimizer. The vendored package's upstream revision and update procedure are recorded in [vendor/fluxcommon/UPSTREAM.md](vendor/fluxcommon/UPSTREAM.md).

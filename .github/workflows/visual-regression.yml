@@ -38,7 +38,6 @@ jobs:
         uses: actions/checkout@v5
         with:
           path: candidate
-          submodules: true
       - name: Install system media, display and secure-keyring tools
         run: |
           sudo apt-get update
@@ -95,7 +94,7 @@ jobs:
         run: node candidate/scripts/visual-regression.mjs report "$GITHUB_WORKSPACE/visual-report"
       - name: Sanitize artifact text
         if: always()
-        run: node candidate/vendor/fluxcommon/.github/scripts/sanitize-artifact-text.mjs
+        run: node candidate/scripts/sanitize-artifact-text.mjs
       - name: Upload inspectable HTML comparison
         if: always()
         uses: actions/upload-artifact@v4
