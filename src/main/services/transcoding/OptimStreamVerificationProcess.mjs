@@ -1,15 +1,19 @@
 import { spawn } from 'node:child_process'
 import { addAbortListener } from 'node:events'
-import { writeFile } from 'node:fs/promises'
+import { writeFile, lstat, realpath } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, candidateEncodingKey } from './OptimStreamSourceIdentity.mjs'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { SDR_VMAF_V1_MODEL, VMAF_SCORE_MAXIMUM } from '../OptimizationMetricContract.mjs'
 
 const MAX_RECEIPT_BYTES = 1024 * 1024
-const MAX_PROGRESS_LINE = 64 * 1024
+const MAX_PROGRESS_LINE = 8 * 1024 * 1024
 
 export class OptimStreamProcessUnconfirmedError extends Error {}
 let terminationFailure
+
+const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 
 function validScores(value) {
   return value && [value.vmafMean, value.vmafP5].every(score => Number.isFinite(score) && score >= 0 && score <= VMAF_SCORE_MAXIMUM) &&
@@ -29,7 +33,11 @@ function validateReceipt(value, code) {
 
 /** The caller owns a private request directory and staging; only a terminal
  * receipt from the installed optimizer permits cleanup after process exit. */
-export async function runOptimStreamVerification(executable, request, { signal, onProgress } = {}) {
+export function runOptimStreamVerification(executable, request, { signal, onProgress } = {}) {
+  return runRequest(executable, request, request.outputDirectory, { signal, onProgress, validateReceipt })
+}
+
+async function runRequest(executable, request, requestDirectory, { signal, onProgress, onEvent, validateReceipt }) {
   if (terminationFailure) throw terminationFailure
   signal?.throwIfAborted()
   if (!path.isAbsolute(executable) || /\.(?:cmd|bat)$/i.test(executable)) {
@@ -37,7 +45,7 @@ export async function runOptimStreamVerification(executable, request, { signal, 
   }
   const serialized = JSON.stringify(request)
   if (Buffer.byteLength(serialized) > MAX_RECEIPT_BYTES) throw new Error('OptimStream request exceeds 1 MiB')
-  const requestPath = path.join(request.outputDirectory, 'optimstream-request.json')
+  const requestPath = path.join(requestDirectory, 'optimstream-request-' + randomUUID() + '.json')
   await writeFile(requestPath, serialized, { flag: 'wx', mode: 0o600 })
   signal?.throwIfAborted()
   const script = /\.mjs$/i.test(executable)
@@ -61,23 +69,37 @@ export async function runOptimStreamVerification(executable, request, { signal, 
         cancel()
       } else stdout.push(chunk)
     })
-    child.stderr.on('data', chunk => {
+    const consumeEvents = (async () => {
+      for await (const chunk of child.stderr) {
       const lines = decoder.write(chunk).split('\n')
       for (const [index, line] of lines.entries()) {
         if (!discardLine && pending.length + line.length <= MAX_PROGRESS_LINE) pending += line
         else { pending = ''; discardLine = true }
         if (index === lines.length - 1) break
-        if (!discardLine && onProgress) {
+        if (discardLine && onEvent) {
+          progressFailure ??= new Error('Oversized OptimStream review event')
+          cancel()
+        }
+        if (!discardLine && !progressFailure && !signal?.aborted) {
           let event
           try { event = JSON.parse(pending) } catch { /* diagnostics are not progress events */ }
           if (event?.event === 'verification-progress' && typeof event.phase === 'string') {
-            try { onProgress(event.phase) } catch (error) { progressFailure ??= error; cancel() }
+            try { await onProgress?.(event.phase) } catch (error) { progressFailure ??= error; cancel() }
+          } else if (onEvent && typeof event?.event === 'string' && event.event.startsWith('review-')) {
+            try {
+              const blockers = await onEvent(event)
+              if (!signal?.aborted) await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({
+                sequence: event.sequence, ...(blockers === undefined ? {} : { blockers }),
+              }) + '\n', error => error ? reject(error) : resolve()))
+            } catch (error) { progressFailure ??= error; cancel() }
           }
         }
         pending = ''; discardLine = false
       }
-    })
-    child.once('close', (code, exitSignal) => {
+      }
+    })().catch(error => { progressFailure ??= error; cancel() })
+    child.once('close', async (code, exitSignal) => {
+      await consumeEvents
       abortListener?.[Symbol.dispose]()
       if (spawnError && !child.pid) { reject(spawnError); return }
       let receipt
@@ -94,4 +116,121 @@ export async function runOptimStreamVerification(executable, request, { signal, 
       resolve(receipt)
     })
   })
+}
+
+/** Admit only source-bound, acknowledged artifacts. The caller owns the
+ * existing review checkpoint store and all target-specific playback checks. */
+export async function runOptimStreamReview(executable, request, requestDirectory, callbacks) {
+  const { signal, onProgress, onSourcePrepared, onMeasuredSample, onMeasuredCandidates, validateSample } = callbacks
+  if (!isDigest(request.expectedSourceSha256) || !Number.isSafeInteger(request.measurementVersion))
+    throw new Error('Review requires an exact source and measurement version')
+  const root = await realpath(request.reviewDirectory)
+  if (!(await lstat(request.reviewDirectory)).isDirectory()) throw new Error('Review root is not an ordinary directory')
+  const candidates = new Map(), samples = new Map()
+  let directory, scope, sequence = 0, preparationSeen = false
+  const bind = value => value?.sourceIdentity?.sha256 === request.expectedSourceSha256 &&
+    value.measurementVersion === request.measurementVersion && isDigest(value.measurementScope) &&
+    (scope === undefined || value.measurementScope === scope)
+  async function checkFile(file, expectedDigest, phase = 'tuning') {
+    const parent = phase === 'audit' ? path.join(directory, 'audit') : directory
+    if (typeof file !== 'string' || !path.isAbsolute(file) || path.dirname(file) !== parent ||
+        !isDigest(expectedDigest) || await realpath(parent) !== parent || await realpath(file) !== file)
+      throw new Error('Review sample path or digest is invalid')
+    const before = await lstat(file, { bigint: true })
+    if (!before.isFile() || before.size <= 0n) throw new Error('Review sample is not a regular media file')
+    const identity = await hashOptimStreamSourceIdentity(file, before, signal)
+    if (identity.sha256 !== expectedDigest) throw new Error('Review sample digest mismatch')
+    return before
+  }
+  const onEvent = async event => {
+    signal?.throwIfAborted()
+    if (event.protocolVersion !== 1 || event.sequence !== ++sequence || !bind(event))
+      throw new Error('Review event does not match the requested source or sequence')
+    if (event.event === 'review-started') {
+      if (directory || typeof event.directory !== 'string' || path.dirname(event.directory) !== root ||
+          !path.basename(event.directory).startsWith('optimstream-review-') ||
+          await realpath(event.directory) !== event.directory || !(await lstat(event.directory)).isDirectory() ||
+          !Array.isArray(event.windows) || event.windows.length !== request.samplePositions.length)
+        throw new Error('Invalid review workspace or window plan')
+      directory = event.directory
+      scope = event.measurementScope
+      return
+    }
+    if (!directory || event.directory !== directory) throw new Error('Review event changed its workspace')
+    switch (event.event) {
+      case 'review-progress':
+        if (typeof event.stage !== 'string') throw new Error('Invalid review progress')
+        await onProgress?.(event.stage)
+        return
+      case 'review-source-prepared':
+        if (preparationSeen || !Array.isArray(event.preparation?.samples) ||
+            event.preparation.samples.length !== request.samplePositions.length)
+          throw new Error('Invalid review source preparation')
+        await onSourcePrepared(event.preparation)
+        preparationSeen = true
+        return
+      case 'review-sample-scored': {
+        const sample = event.sample
+        if (!preparationSeen || !sample || !Number.isInteger(sample.sampleIndex) || sample.sampleIndex < 0 ||
+            sample.sampleIndex >= request.samplePositions.length || samples.has(sample.samplePath))
+          throw new Error('Unexpected review sample checkpoint')
+        const before = await checkFile(sample.samplePath, event.sha256)
+        if (BigInt(sample.outputBytes) !== before.size) throw new Error('Review sample byte count mismatch')
+        const persistedHash = await onMeasuredSample(sample)
+        if (persistedHash !== event.sha256 || !sameOptimStreamSourceStat(before, await lstat(sample.samplePath, { bigint: true })))
+          throw new Error('Persisted review sample differs from its measured receipt')
+        samples.set(sample.samplePath, { sample, sha256: event.sha256 })
+        return
+      }
+      case 'review-validate-sample': {
+        if (!['tuning', 'audit'].includes(event.phase) ||
+            event.phase === 'tuning' && samples.get(event.samplePath)?.sha256 !== event.sha256)
+          throw new Error('Review playback validation lacks a scored sample receipt')
+        const before = await checkFile(event.samplePath, event.sha256, event.phase)
+        const blockers = await validateSample(event.samplePath, signal)
+        if (!Array.isArray(blockers) || blockers.some(value => typeof value !== 'string') ||
+            !sameOptimStreamSourceStat(before, await lstat(event.samplePath, { bigint: true })))
+          throw new Error('Invalid review playback findings or changed sample')
+        return blockers
+      }
+      case 'review-candidates-measured':
+        if (!preparationSeen || !Array.isArray(event.candidates)) throw new Error('Missing review candidate evidence')
+        for (const candidate of event.candidates) {
+          const key = candidateEncodingKey(candidate)
+          if (candidates.has(key) || !Array.isArray(candidate.samplePaths) || !candidate.samplePaths.length ||
+              new Set(candidate.samplePaths).size !== candidate.samplePaths.length ||
+              candidate.samplePaths.some((file, index) => {
+                const sample = samples.get(file)?.sample
+                return !sample || sample.sampleIndex !== index || candidateEncodingKey(sample) !== key
+              }) || candidate.samplePaths.reduce((sum, file) => sum + samples.get(file).sample.outputBytes, 0) !== candidate.outputBytes)
+            throw new Error('Review candidate does not match its acknowledged samples')
+          candidates.set(key, candidate)
+        }
+        await onMeasuredCandidates([...candidates.values()], false)
+        return
+      default: throw new Error('Unknown OptimStream review event')
+    }
+  }
+  const receipt = await runRequest(executable, request, requestDirectory, { signal, onEvent, validateReceipt(value, code) {
+    if (value?.protocolVersion !== 1 || value.operation !== 'review') return false
+    if (code === 1) return !value.report && ['review-failed', 'cancelled', 'termination-unconfirmed'].includes(value.error?.kind) &&
+      typeof value.error.message === 'string' && value.error.message.length > 0
+    return [0, 2].includes(code) && !value.error && value.report && typeof value.report.decision === 'string'
+  } })
+  if (receipt.error) throw new Error(receipt.error.message)
+  const report = receipt.report
+  if (!directory || !bind(report) || report.reviewArtifacts?.directory !== directory ||
+      report.reviewArtifacts.sampleCount !== samples.size ||
+      report.hardwareSnapshotFingerprint !== request.expectedCapabilityFingerprint ||
+      report.measurementFingerprint !== request.expectedMeasurementFingerprint ||
+      report.maximumOutputBytesPerSecond !== request.videoRateCeiling)
+    throw new Error('Final review report differs from acknowledged evidence')
+  const coverage = report.catalogueCoverage
+  if (!coverage || !Number.isSafeInteger(coverage.total) || coverage.total < 1 ||
+      !Number.isSafeInteger(coverage.resolved) || coverage.resolved < 0 || coverage.resolved > coverage.total)
+    throw new Error('Invalid review search coverage')
+  const complete = report.partial === false && coverage.resolved === coverage.total &&
+    coverage.unsupportedCount === 0 && report.probeFailureCount === 0
+  await onMeasuredCandidates([...candidates.values()], complete)
+  return { report, candidates: [...candidates.values()] }
 }
