@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { copyFile, lstat, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
-import { hostname, tmpdir } from 'node:os'
+import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { hashFileIdentity, sha256File, sparseFileFingerprint } from '../src/main/services/utils/FileHash.mjs'
@@ -200,30 +200,4 @@ test('historical and descriptor-bound benchmark readers agree on exact bytes in 
       assert.ok(row.historicalStream.wallMs >= 0 && row.exactWallMs >= 0)
     }
   } finally { await rm(dir, { recursive: true, force: true }) }
-})
-
-import { resolveOptimStreamSourceIdentity, optimStreamSourceKey } from '../src/main/services/transcoding/OptimStreamSourceIdentity.mjs'
-
-test('local source key follows OptimStream protocol 2 and rejects stale bindings', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'totality-local-source-'))
-  try {
-    const file = join(dir, 'source.bin'), copy = join(dir, 'copy.bin')
-    await writeFile(file, 'source')
-    const before = await lstat(file, { bigint: true })
-    const expected = Object.fromEntries(['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].map(field => [field, String(before[field])]))
-    const key = createHash('sha256').update(JSON.stringify(['optimstream-local-source-v1', process.platform, hostname(), expected])).digest('hex')
-    const local = await resolveOptimStreamSourceIdentity(file, { expectedStat: before })
-    assert.deepEqual(local, { kind: 'filesystem-v1', key, bytes: '6', filesystem: expected })
-    assert.equal(optimStreamSourceKey(local), key)
-    assert.deepEqual(await resolveOptimStreamSourceIdentity(file, { expectedSourceKey: key }), local)
-    await copyFile(file, copy)
-    assert.notEqual(optimStreamSourceKey(await resolveOptimStreamSourceIdentity(copy)), key)
-    await assert.rejects(resolveOptimStreamSourceIdentity(file, { expectedSha256: await sha256File(file) }), /restricted to research/)
-    assert.equal(optimStreamSourceKey(await resolveOptimStreamSourceIdentity(file, { identityMode: 'content' })), await sha256File(file))
-    await writeFile(file, 'changed size')
-    await assert.rejects(resolveOptimStreamSourceIdentity(file, { expectedStat: before }), /Source changed/)
-    await assert.rejects(resolveOptimStreamSourceIdentity(file, { expectedSourceKey: key }), /identity mismatch/)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
 })

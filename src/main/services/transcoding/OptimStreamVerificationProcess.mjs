@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { addAbortListener } from 'node:events'
 import { writeFile, lstat, realpath } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -15,6 +15,47 @@ export class OptimStreamProcessUnconfirmedError extends Error {}
 let terminationFailure
 
 const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+
+function optimStreamInvocation(executable) {
+  if (!path.isAbsolute(executable) || /\.(?:cmd|bat)$/i.test(executable)) {
+    throw new Error('OPTIMSTREAM_EXECUTABLE must identify an absolute executable or .mjs entry point; shell wrappers are unsupported')
+  }
+  return /\.mjs$/i.test(executable) ? { command: 'node', prefix: [executable] } : { command: executable, prefix: [] }
+}
+
+/** Obtain the engine-owned key without probing media or copying its algorithm.
+ * This bounded read-only operation does not start supervised FFmpeg work. */
+export async function runOptimStreamSourceIdentity(executable, sourcePath, { expectedSourceKey, signal } = {}) {
+  signal?.throwIfAborted()
+  const { command, prefix } = optimStreamInvocation(executable)
+  if (!path.isAbsolute(sourcePath) || (expectedSourceKey !== undefined && !isDigest(expectedSourceKey)))
+    throw new Error('Invalid OptimStream source identity request')
+  const request = { protocolVersion: 2, operation: 'identify-source', sourcePath, expectedSourceKey }
+  const serialized = JSON.stringify(request)
+  if (Buffer.byteLength(serialized) > MAX_RECEIPT_BYTES) throw new Error('OptimStream source identity request exceeds 1 MiB')
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(command, [...prefix, '--request', '-'], {
+      signal, timeout: 30000, maxBuffer: MAX_RECEIPT_BYTES, windowsHide: true, shell: false,
+    }, (error, stdout, stderr) => {
+      if (error) reject(new Error('OptimStream source identity failed: ' + (stderr.trim() || error.message), { cause: error }))
+      else resolve(stdout)
+    })
+    child.stdin.on('error', () => {})
+    child.stdin.end(serialized)
+  })
+  signal?.throwIfAborted()
+  const receipt = JSON.parse(stdout)
+  const identity = receipt?.sourceIdentity
+  const filesystem = identity?.filesystem
+  const decimal = value => typeof value === 'string' && /^-?\d+$/.test(value)
+  if (receipt?.protocolVersion !== 2 || receipt.operation !== 'identify-source' || receipt.error ||
+      identity?.kind !== 'filesystem-v1' || !isDigest(identity.key) || identity.sha256 !== undefined ||
+      (expectedSourceKey !== undefined && identity.key !== expectedSourceKey) ||
+      !filesystem || !['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(field => decimal(filesystem[field])) ||
+      BigInt(filesystem.ino) <= 0n || BigInt(filesystem.size) < 0n || identity.bytes !== filesystem.size)
+    throw new Error('Invalid or stale OptimStream filesystem identity receipt')
+  return identity
+}
 
 function validScores(value) {
   return value && [value.vmafMean, value.vmafP5].every(score => Number.isFinite(score) && score >= 0 && score <= VMAF_SCORE_MAXIMUM) &&
@@ -41,18 +82,15 @@ export function runOptimStreamVerification(executable, request, { signal, onProg
 async function runRequest(executable, request, requestDirectory, { signal, onProgress, onEvent, validateReceipt }) {
   if (terminationFailure) throw terminationFailure
   signal?.throwIfAborted()
-  if (!path.isAbsolute(executable) || /\.(?:cmd|bat)$/i.test(executable)) {
-    throw new Error('OPTIMSTREAM_EXECUTABLE must identify an absolute executable or .mjs entry point; shell wrappers are unsupported')
-  }
+  const { command, prefix } = optimStreamInvocation(executable)
   const serialized = JSON.stringify(request)
   const maximumRequestBytes = request.reviewResume ? 32 * MAX_RECEIPT_BYTES : MAX_RECEIPT_BYTES
   if (Buffer.byteLength(serialized) > maximumRequestBytes) throw new Error('OptimStream request exceeds ' + maximumRequestBytes / MAX_RECEIPT_BYTES + ' MiB')
   const requestPath = path.join(requestDirectory, 'optimstream-request-' + randomUUID() + '.json')
   await writeFile(requestPath, serialized, { flag: 'wx', mode: 0o600 })
   signal?.throwIfAborted()
-  const script = /\.mjs$/i.test(executable)
   return new Promise((resolve, reject) => {
-    const child = spawn(script ? 'node' : executable, [...(script ? [executable] : []), '--request', requestPath, '--supervised'], {
+    const child = spawn(command, [...prefix, '--request', requestPath, '--supervised'], {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
     })
     const stdout = []
