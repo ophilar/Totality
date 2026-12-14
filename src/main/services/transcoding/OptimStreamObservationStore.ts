@@ -168,6 +168,10 @@ function validateCandidate(value: unknown): value is CachedOptimStreamCandidate 
     const maximumCandidates = summary?.maximumCandidates
     if (!summary || !Number.isInteger(measuredCount) || (measuredCount as number) < 0 ||
         !Number.isInteger(maximumCandidates) || (maximumCandidates as number) < 0 || typeof summary.budgetReached !== 'boolean') return false
+    const { catalogueSize, resolvedCount } = summary
+    if (catalogueSize !== undefined && (typeof catalogueSize !== 'number' || !Number.isInteger(catalogueSize) || catalogueSize < 0)) return false
+    if (resolvedCount !== undefined && (typeof resolvedCount !== 'number' || !Number.isInteger(resolvedCount) || resolvedCount < 0 ||
+        (typeof catalogueSize === 'number' && resolvedCount > catalogueSize))) return false
   }
   return true
 }

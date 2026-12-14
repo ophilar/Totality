@@ -66,6 +66,24 @@ describe('OptimStreamObservationStore', () => {
     }
   })
 
+  it('persists valid catalogue coverage without replacing it with impossible counts', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
+    try {
+      const store = createOptimStreamObservationStore(directory)
+      const summary = { ...candidate.searchSummary, catalogueSize: 10, resolvedCount: 7 }
+      const row = { ...observation, candidate: { ...candidate, searchSummary: summary } }
+      await store.upsert(identity, row)
+      for (const counts of [{ resolvedCount: 11 }, { resolvedCount: -1 }, { resolvedCount: 1.5 },
+        { catalogueSize: -1 }, { catalogueSize: 10.5 }]) {
+        await expect(store.upsert(identity, { ...row, candidate: { ...row.candidate,
+          searchSummary: { ...summary, ...counts } } })).rejects.toThrow('Invalid or oversized')
+      }
+      expect((await store.read(identity))[0].candidate.searchSummary).toEqual(summary)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('imports valid historical evidence once without relying on the old JSON afterward', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
     const store = createOptimStreamObservationStore(directory, { maxBytes: 4096 })
