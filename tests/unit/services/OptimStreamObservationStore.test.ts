@@ -326,6 +326,35 @@ it('shares measured observation admission and removes run-local paths before per
   }
 })
 
+it('persists compact ranking evidence without raw noise vectors or recursive finalist reports', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-compact-observation-'))
+  const store = createOptimStreamObservationStore(directory)
+  const command = ['-c:v', 'hevc_nvenc']
+  const measured = {
+    ...candidate,
+    grainDiagnostics: [{
+      sampleIndex: 0,
+      source: { status: 'measured' as const, sourceRemoved: { frames: 24, bitDepth: 8 as const, normalizedRms: { y: 1, u: 2, v: 3 } }, nativeNoise: { version: 3 } as never },
+      structural: { frames: 24, vmafMean: 95, vmafP5: 90, cambiMean: 1 },
+      acceptanceEvaluated: false as const,
+    }],
+    finalistValidation: { plan: {} as never, measurement: candidate },
+  }
+  try {
+    expect(await store.upsertMeasured(identity, measured, { probeWallMs: 42 }, () => command)).toBe(true)
+    const [stored] = await store.read(identity)
+    expect(stored.candidate).not.toHaveProperty('finalistValidation')
+    expect(stored.candidate.grainDiagnostics?.[0]).toEqual({
+      sampleIndex: 0,
+      source: { status: 'measured', sourceRemoved: measured.grainDiagnostics[0].source.sourceRemoved },
+      structural: measured.grainDiagnostics[0].structural,
+      acceptanceEvaluated: false,
+    })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 it('reuses exact censored observations only with command-bound evidence and the same scope', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-exact-size-'))
   try {

@@ -73,6 +73,29 @@ const isFiniteNonnegative = (value: unknown): value is number => typeof value ==
 const isFinitePositive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
 const isString = (value: unknown): value is string => typeof value === 'string'
 
+/** Keep durable observations limited to evidence needed for future ranking.
+ * Raw native-noise vectors and recursive finalist reports belong to diagnostics
+ * and can otherwise multiply every cached coordinate. */
+function compactCandidate(measured: MeasuredCandidate): Omit<MeasuredCandidate, 'samplePaths' | 'finalistValidation'> {
+  const { samplePaths: _samplePaths, finalistValidation: _finalistValidation, grainDiagnostics, ...candidate } = measured
+  if (!grainDiagnostics) return candidate
+  const compactGrainDiagnostics = grainDiagnostics.map(window => {
+    if (window.source.status !== 'measured' || !('structural' in window)) return window
+    return {
+      sampleIndex: window.sampleIndex,
+      source: {
+        status: 'measured' as const,
+        sourceRemoved: window.source.sourceRemoved,
+        ...(window.source.signalledFrames === undefined ? {} : { signalledFrames: window.source.signalledFrames }),
+      },
+      structural: window.structural,
+      ...(window.synthesis ? { synthesis: window.synthesis } : {}),
+      acceptanceEvaluated: false as const,
+    }
+  })
+  return { ...candidate, grainDiagnostics: compactGrainDiagnostics }
+}
+
 function identityPath(directory: string, identity: string): string {
   return path.join(directory, `observations-${identity}.json`)
 }
@@ -423,7 +446,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     command: () => readonly string[]): Promise<boolean> => {
     if (measured.incompleteMeasurement !== false || measured.qualityRejectedReason ||
         measured.playbackBlockers?.length || !measured.metricBasis) return false
-    const { samplePaths: _samplePaths, ...candidate } = measured
+    const candidate = compactCandidate(measured)
     await upsert(identity, { ...evidence, candidate, commandFingerprint: optimStreamCommandFingerprint(command()) })
     return true
   }
