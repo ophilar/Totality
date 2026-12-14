@@ -1,6 +1,7 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
+import { runOptimStreamVerification, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
 export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -41,7 +42,7 @@ import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { OptimStreamSizeLowerBound } from './OptimStreamObjective'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
 import { isOptimizationSearchComplete, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
-import { CandidateMeasurementError, isSampledSavingsImpossible, planMeasuredSampleWindows, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
+import { CandidateMeasurementError, isSampledSavingsImpossible, planMeasuredSampleWindows, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, FullOutputQualityRegressionError, type MeasurementSourcePreparation, type OutputQualityVerificationRequest } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
 import { getTaskQueueService } from './TaskQueueService'
@@ -2309,7 +2310,7 @@ export class TranscodingService {
           qualityProfile: options.qualityProfile,
         })
         const outputVerificationStartedAt = performance.now()
-        outputQualityVerification = await this.measuredOptimizationService.verifyOutputQuality({
+        const verificationRequest: OutputQualityVerificationRequest = {
           sourcePath: inputPath,
           outputPath: tempPath,
           outputDirectory: verificationDirectory,
@@ -2330,7 +2331,29 @@ export class TranscodingService {
             })
             onProgress?.({ percent: 100, status: 'verifying', phase })
           },
-        })
+        }
+        // Migration seam: an explicitly installed OptimStream owns quality verification.
+        // Remove the in-process branch after matched-media cutover qualification.
+        const executable = process.env.OPTIMSTREAM_EXECUTABLE
+        if (executable) {
+          const { signal, onProgress: verificationProgress, approvedFinalist, ...request } = verificationRequest
+          if (!approvedFinalist) throw new Error('Missing independent approved finalist')
+          const analyzer = getMediaFileAnalyzer()
+          const ffprobe = analyzer.getFFprobePath()
+          if (!ffprobe) throw new Error('FFprobe is unavailable for external quality verification')
+          const receipt = await runOptimStreamVerification(executable, {
+            ...request, approvedFinalist, protocolVersion: 1, operation: 'verify-output', measurementVersion: MEASUREMENT_VERSION,
+            ffmpegPath: PathUtils.resolveExecutablePath(analyzer.getFFmpegPath()),
+            ffprobePath: PathUtils.resolveExecutablePath(ffprobe),
+          }, { signal, onProgress: verificationProgress })
+          if ('error' in receipt) {
+            if (receipt.error.kind === 'quality-regression') throw new FullOutputQualityRegressionError(receipt.error.message)
+            throw new Error(receipt.error.message)
+          }
+          outputQualityVerification = receipt.report
+        } else {
+          outputQualityVerification = await this.measuredOptimizationService.verifyOutputQuality(verificationRequest)
+        }
         getLoggingService().info('[TVOptimization]', 'Actual output quality verification completed', {
           event: 'output-verification.completed',
           batchId: queuePayload?.batchId,
@@ -2343,8 +2366,9 @@ export class TranscodingService {
           ...outputQualityVerification,
         })
         } catch (error) {
-          verificationTerminationUnconfirmed = error instanceof OptimStreamTerminationError
-          throw error
+          const failure = error instanceof OptimStreamProcessUnconfirmedError ? new OptimStreamTerminationError(error) : error
+          verificationTerminationUnconfirmed = failure instanceof OptimStreamTerminationError
+          throw failure
         } finally {
           if (!verificationTerminationUnconfirmed) await cleanOptimStreamScratch(verificationDirectory)
         }
