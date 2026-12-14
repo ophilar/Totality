@@ -877,10 +877,18 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
     }
     if (!sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true })))
       throw new Error('Source metadata changed during solver comparison; discard all arm results')
+    // The immutable catalogue and seed are comparison-level evidence. Keep one
+    // copy in the durable result instead of repeating them in every arm.
+    const resultRows = results.map(({ report, ...arm }) => {
+      const { comparisonCatalogue: _comparisonCatalogue, comparisonSeed: _comparisonSeed, ...compactReport } = report
+      return { ...arm, report: compactReport }
+    })
     const result = { evidenceKind: 'live-solver-comparison', sourceIdentity: identity, sourceHashReads: 1,
       initialHashWallMs, resumedArms, totalWallMs: performance.now() - started,
       executionMode: 'serial-independent-searches', catalogueKey: session.catalogueKey, partial: Boolean(failure) || results.some(row => row.report.partial),
-      ...(failure ? { failure } : {}), results }
+      ...(session.catalogue ? { comparisonCatalogue: session.catalogue } : {}),
+      ...(session.seed ? { comparisonSeed: session.seed } : {}),
+      ...(failure ? { failure } : {}), results: resultRows }
     await checkpoint({ event: 'comparison-end', sourceIdentity: identity, sourceVerification: 'verified-by-stat',
       completedArms: results.length, plannedArms: arms.length, partial: result.partial })
     return result
