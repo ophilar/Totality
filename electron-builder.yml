@@ -8,7 +8,8 @@ publish:
 directories:
   buildResources: resources
   output: release
-files:
+fileOptions:
+  files:
   - dist
   - dist-electron
   - data/timelines/midnight-diner-release-order.json
@@ -42,19 +43,21 @@ files:
   - "**/node_modules/sql.js/dist/sql-wasm.wasm"
 
 # Native module configuration for better-sqlite3
-asar: true
-asarUnpack:
-  - "**/*.node"
+asar:
+  unpack:
+    - "**/*.node"
 
 # Use the registry-provided Node-API SQLite binary, verified in Electron.
-npmRebuild: false
-buildDependenciesFromSource: false
+nativeModules:
+  npmRebuild: false
+  buildDependenciesFromSource: false
 
 # Keep only English locale to reduce bundle size by ~30MB
 electronLanguages:
   - en-US
 
 win:
+  electronUpdaterCompatibility: ">=6"
   target:
     - target: nsis
       arch:
@@ -74,10 +77,10 @@ mac:
     - dmg
     - zip
   icon: resources/icon.icns
-  hardenedRuntime: true
-  gatekeeperAssess: false
-  entitlements: resources/entitlements.mac.plist
-  entitlementsInherit: resources/entitlements.mac.plist
+  sign:
+    hardenedRuntime: true
+    entitlements: resources/entitlements.mac.plist
+    entitlementsInherit: resources/entitlements.mac.plist
   notarize: false
 
 linux:
