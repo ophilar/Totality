@@ -41,6 +41,15 @@ export function compactComparisonReport(report) {
   return compact
 }
 
+function compactComparisonCheckpointReport(report, catalogue) {
+  const compact = compactComparisonReport(report)
+  if (Array.isArray(catalogue)) {
+    compact.comparisonCataloguePacked = packReplayCatalogue(catalogue)
+    delete compact.comparisonCatalogue
+  }
+  return compact
+}
+
 import { adaptiveCalibrationScope, adaptiveCatalogueDigest, prepareAdaptiveCalibration } from './optimstream-adaptive-calibration.mjs'
 
 const supportedFileExtensions = new Set(['.mkv', '.mp4', '.webm'])
@@ -821,13 +830,17 @@ export async function withComparisonCheckpoint(file, work, contract) {
             optimStreamReportBinding(report, { ...contract, measurementScope: report.measurementScope }) !== 'exact' ||
             (start.searchBudgetMs !== undefined && (!report.comparisonCatalogueKey ||
               report.comparisonCatalogueKey !== firstCompleted?.report.comparisonCatalogueKey)) ||
-            !Array.isArray(report.comparisonCatalogue) ||
-            JSON.stringify(report.comparisonCatalogue) !== JSON.stringify(firstCompleted?.report.comparisonCatalogue) ||
+            (!Array.isArray(report.comparisonCatalogue) && !report.comparisonCataloguePacked) ||
+            (report.comparisonCataloguePacked && JSON.stringify(report.comparisonCataloguePacked) !== JSON.stringify(firstCompleted?.report.comparisonCataloguePacked)) ||
+            (report.comparisonCatalogue && JSON.stringify(report.comparisonCatalogue) !== JSON.stringify(firstCompleted?.report.comparisonCatalogue)) ||
             !report.comparisonSeed ||
             JSON.stringify(report.comparisonSeed) !== JSON.stringify(firstCompleted?.report.comparisonSeed) ||
             (sampling === 'native' && report.measurementScope !== firstCompleted?.report.measurementScope))
           throw new Error('Invalid or terminal comparison checkpoint receipt')
-        return { solverKind, sampling, report }
+        const hydratedReport = report.comparisonCataloguePacked && !report.comparisonCatalogue
+          ? { ...report, comparisonCatalogue: unpackReplayCatalogue(report.comparisonCataloguePacked) }
+          : report
+        return { solverKind, sampling, report: hydratedReport }
       })
     }
     let size = previous?.size ?? 0n
@@ -899,7 +912,8 @@ export async function compareLocalSolvers(policy, measurement, modules, sourcePa
       const row = { ...arm, report: { ...compactComparisonReport(report), comparisonCatalogueKey: session.catalogueKey,
         comparisonCatalogue: session.catalogue, comparisonSeed: session.seed } }
       results.push(row)
-      await checkpoint({ event: 'comparison-arm-completed', ...row, sourceVerification: 'provisional' })
+      await checkpoint({ event: 'comparison-arm-completed', ...arm,
+        report: compactComparisonCheckpointReport(report, session.catalogue), sourceVerification: 'provisional' })
     }
     if (!sameOptimStreamSourceStat(input, await lstat(sourcePath, { bigint: true })))
       throw new Error('Source metadata changed during solver comparison; discard all arm results')
