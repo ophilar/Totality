@@ -144,6 +144,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   findShowPreflight: IPC_CHANNELS.transcodingFindShowPreflight,
   setShowSampleApproval: IPC_CHANNELS.transcodingSetShowSampleApproval,
   queueShow: IPC_CHANNELS.transcodingQueueShow,
+  selectRecommendation: IPC_CHANNELS.transcodingSelectRecommendation,
   approveShow: IPC_CHANNELS.transcodingApproveShow,
   discardShow: IPC_CHANNELS.transcodingDiscardShow,
   openShowSample: IPC_CHANNELS.transcodingOpenShowSample,

@@ -295,6 +295,7 @@ export const IPC_CHANNELS = {
   tmdbTestApiKey: 'tmdb:testApiKey',
   tmdbValidationChanged: 'tmdb:validationChanged',
   tmdbValidationState: 'tmdb:validationState',
+  transcodingSelectRecommendation: 'transcoding:selectRecommendation',
   transcodingApproveShow: 'transcoding:approveShow',
   transcodingCancel: 'transcoding:cancel',
   transcodingCheckAvailability: 'transcoding:checkAvailability',

@@ -789,6 +789,7 @@ const electronAPI = {
   findShowPreflight: (seriesIdentityKey: string, sourceId: string, libraryId: string, seriesTitle: string, mediaItemId?: number, seasonNumber?: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingFindShowPreflight, seriesIdentityKey, sourceId, libraryId, seriesTitle, mediaItemId, seasonNumber),
   setShowSampleApproval: (preflightId: string, groupId: string, approved: boolean) => ipcRenderer.invoke(IPC_CHANNELS.transcodingSetShowSampleApproval, preflightId, groupId, approved),
   queueShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingQueueShow, preflightId),
+  selectRecommendation: (preflightId: string, mediaItemId: number, candidateKey: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingSelectRecommendation, preflightId, mediaItemId, candidateKey),
   approveShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingApproveShow, preflightId),
   discardShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingDiscardShow, preflightId),
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingOpenShowSample, preflightId, mediaItemId, index),
@@ -1855,6 +1856,7 @@ interface ExistingElectronAPI {
   findShowPreflight: (seriesIdentityKey: string, sourceId: string, libraryId: string, seriesTitle: string, mediaItemId?: number, seasonNumber?: number) => Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight } | undefined>
   setShowSampleApproval: (preflightId: string, groupId: string, approved: boolean) => Promise<string[]>
   queueShow: (preflightId: string) => Promise<{ batchId: string; queuedMediaItemIds: number[]; queuedTaskIds: string[] }>
+  selectRecommendation: (preflightId: string, mediaItemId: number, candidateKey: string) => Promise<ShowTranscodePreflight>
   approveShow: (preflightId: string) => Promise<ShowTranscodePreflight>
   discardShow: (preflightId: string) => Promise<void>
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => Promise<void>
