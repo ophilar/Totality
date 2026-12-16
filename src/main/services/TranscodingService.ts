@@ -1003,7 +1003,8 @@ export class TranscodingService {
           try {
             const receipt = await runOptimStreamDiscovery(process.env.OPTIMSTREAM_EXECUTABLE, {
               protocolVersion: 2, sourcePath,
-              targetCodec: options.targetCodec, encoderPolicy: options.encoderPolicy,
+              targetCodec: options.targetCodec, encoderPolicy: options.encoderPolicy, qualityProfile: options.qualityProfile,
+              ...(options.encoderPolicy === 'hardware' && options.gpuId ? { gpuId: options.gpuId } : {}),
               grainPolicy: grainPolicy(options), outputContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv',
             }, directory, { signal: operation?.signal, onProgress: phase => { publishPreflightProgress(episode, phase) } })
             if (receipt.error) throw new Error(receipt.error.message)
