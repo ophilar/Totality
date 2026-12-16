@@ -9,6 +9,8 @@ import { optimizationDecisionLabel } from './optimizationStatus'
 import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 
 export interface OptimizationReviewItemModel {
+  optimStreamDiscovery?: import('@main/services/TranscodingService').ShowTranscodePreflight['episodes'][number]['optimStreamDiscovery']
+  optimStreamSelection?: import('@main/services/TranscodingService').ShowTranscodePreflight['episodes'][number]['optimStreamSelection']
   label: string
   compatible: boolean
   decisionStatus?: string
@@ -32,11 +34,12 @@ export interface OptimizationReviewItemModel {
   sourceAnalysis?: Pick<FileAnalysisResult, 'audioTracks'>
 }
 
-export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ item, targetSelected, badges, onOpenSample, children }: {
+export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ item, targetSelected, badges, onOpenSample, onSelectRecommendation, children }: {
   item: T
   targetSelected: boolean
   badges?: ReactNode
   onOpenSample?: (index: number) => void
+  onSelectRecommendation?: (candidateKey: string) => void
   children?: ReactNode
 }) {
   const outcome = optimizationDecisionLabel(item.decisionStatus ?? (item.compatible ? undefined : 'incompatible'))
@@ -48,6 +51,19 @@ export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ 
     </div>
     {outcomeReason && <details className="text-xs"><summary className="cursor-pointer text-muted-foreground">Why it is blocked</summary><p className="pt-1 text-muted-foreground">{outcomeReason}</p></details>}
     {!targetSelected && !item.targetCompatibility && <p className="text-xs text-muted-foreground">Playback compatibility not checked</p>}
+    {item.optimStreamDiscovery && <fieldset className="space-y-2">
+      <legend className="font-medium">OptimStream recommendations</legend>
+      {item.optimStreamDiscovery.recommendations.map((row, index) => {
+        const receipt = row.selectionReceipt ?? item.optimStreamDiscovery?.selectionReceipts?.find(value => value.candidateKey === row.candidateKey)
+        return <button key={row.candidateKey} type="button" disabled={!receipt || !onSelectRecommendation}
+          aria-pressed={item.optimStreamSelection?.candidateKey === row.candidateKey}
+          className="block w-full rounded border border-border/50 p-2 text-left text-xs"
+          onClick={() => onSelectRecommendation?.(row.candidateKey)}>
+          Recommendation {index + 1} · {row.qualification}
+          {item.optimStreamSelection?.candidateKey === row.candidateKey ? ' · Selected' : ''}
+        </button>
+      })}
+    </fieldset>}
     {item.params?.summary && <p className="text-xs text-muted-foreground">{item.params.summary}</p>}
     {item.params?.measuredCandidate?.searchSummary && (() => {
       const summary = item.params.measuredCandidate.searchSummary

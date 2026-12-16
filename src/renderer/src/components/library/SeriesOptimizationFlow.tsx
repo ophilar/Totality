@@ -1249,6 +1249,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
                   <OptimizationReviewItem
                     key={ep.mediaItemId}
                     item={ep}
+                    onSelectRecommendation={candidateKey => { void window.electronAPI.selectRecommendation(preflightData.preflightId, ep.mediaItemId, candidateKey).then(async () => { const saved = await window.electronAPI.getShowPreflight(preflightData.preflightId); if (saved) replaceReview(saved.result, saved.request.options) }).catch(error => addToast({ title: 'Could not select recommendation', message: String(error), type: 'error' })) }}
                     targetSelected={Boolean(targetProfileId)}
                     badges={<>{getSourceTierBadge(ep.sourceTier)}{getAdvisoryBadges(ep.operations, ep.compatible, ep.decisionStatus)}</>}
                   >
