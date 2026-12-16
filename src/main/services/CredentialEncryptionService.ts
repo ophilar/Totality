@@ -49,9 +49,10 @@ export class CredentialEncryptionService {
 
   constructor() {
     // Check if safeStorage is available on this platform
-    this.isAvailable = safeStorage.isEncryptionAvailable()
+    this.isAvailable = safeStorage.isEncryptionAvailable() &&
+      (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
     if (!this.isAvailable) {
-      console.warn('[CredentialEncryption] safeStorage not available - credentials will be stored in plain text')
+      console.warn('[CredentialEncryption] Secure storage unavailable - new plaintext credentials will be rejected')
     } else {
       console.log('[CredentialEncryption] Encryption available using OS secure storage')
     }
@@ -69,8 +70,11 @@ export class CredentialEncryptionService {
    * Returns the encrypted value prefixed with 'ENC:' for identification
    */
   encrypt(value: string): string {
-    if (!this.isAvailable || !value) {
+    if (!value) {
       return value
+    }
+    if (!this.isAvailable) {
+      throw new Error('[CredentialEncryption] Secure storage unavailable; refusing plaintext credential storage')
     }
 
     try {
@@ -125,7 +129,7 @@ export class CredentialEncryptionService {
    * Returns a new object with sensitive fields encrypted
    */
   encryptConnectionConfig(config: Record<string, unknown>): Record<string, unknown> {
-    if (!this.isAvailable || !config) {
+    if (!config) {
       return config
     }
 
@@ -174,7 +178,7 @@ export class CredentialEncryptionService {
    * Encrypt a setting value if it's a sensitive key
    */
   encryptSetting(key: string, value: string): string {
-    if (!this.isAvailable || !this.isSensitiveSetting(key)) {
+    if (!this.isSensitiveSetting(key)) {
       return value
     }
 
