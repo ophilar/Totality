@@ -1,7 +1,7 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
-import { runOptimStreamVerification, runOptimStreamReview, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
+import { runOptimStreamVerification, runOptimStreamReview, runOptimStreamSelectedExecution, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
 export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -2113,6 +2113,7 @@ export class TranscodingService {
     }
 
     let tempPath: string | undefined
+    let selectedExecutionDirectory: string | undefined
     let activated = false
     let preserveUnconfirmedOutput = false
     let optimizationJobId: number | null = null
@@ -2155,8 +2156,8 @@ export class TranscodingService {
           this.assertSampleApprovals(review.result)
         }
       } else if (options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') throw new Error('Optimization execution requires a reviewed library preflight')
-      // Until the selected-execution consumer is wired, never silently execute a protocol-2 receipt through the legacy encoder.
-      if (queuePayload?.optimStreamSelection) throw new Error('OptimStream selected execution is not wired into publication yet')
+      const selection = queuePayload?.optimStreamSelection
+      if (selection && (!process.env.OPTIMSTREAM_EXECUTABLE || !queuePayload?.preflightId)) throw new Error('Selected execution requires the installed OptimStream and saved review')
       const params = queuePayload?.params ?? await this.getTranscodeParameters(inputPath, options)
       if (params.encoder !== 'copy' && (!queuePayload?.params?.measuredCandidate || !queuePayload.preflightId)) throw new Error('Video encoding requires an approved measured library preflight')
       const sourceAnalysis = queuePayload?.sourceAnalysis ?? await getMediaFileAnalyzer().analyzeCompleteFile(inputPath, { signal: controller.signal })
@@ -2253,10 +2254,29 @@ export class TranscodingService {
       options = { ...options, maxOutputBytes: maximumOutputBytes }
       controller.signal.throwIfAborted()
       // Assign only after exclusive reservation succeeds, so cleanup never removes a collision.
-      tempPath = await reserveTranscodeOutput(tempBaseDir, outputExt)
+      if (selection) {
+        selectedExecutionDirectory = await fs.mkdtemp(path.join(tempBaseDir, '.totality_selection_'))
+        tempPath = path.join(selectedExecutionDirectory, `output${outputExt}`)
+      } else tempPath = await reserveTranscodeOutput(tempBaseDir, outputExt)
 
       getLoggingService().info('[TranscodingService]', `Starting FFmpeg transcode: ${inputPath} -> ${tempPath}`)
-      const success = await this.fullFileEncoder.encode({ binary: getMediaFileAnalyzer().getFFmpegPath(),
+      let selectedExecutionReport: unknown
+      let success: boolean
+      if (selection) {
+        try {
+          const receipt = await runOptimStreamSelectedExecution(process.env.OPTIMSTREAM_EXECUTABLE!, {
+            protocolVersion: 2, operation: 'encode-selection', sourcePath: inputPath, outputPath: tempPath,
+            expectedSourceKey: selection.sourceKey, selection,
+          }, selectedExecutionDirectory!, { signal: controller.signal, onProgress: phase => onProgress?.({ percent: 0, status: 'encoding', phase }) })
+          if (receipt.error) throw new Error(receipt.error.message)
+          if (receipt.report?.encoding?.status !== 'verified-output') throw new Error('OptimStream did not qualify the selected output')
+          selectedExecutionReport = receipt.report
+          success = true
+        } catch (error) {
+          if (error instanceof OptimStreamProcessUnconfirmedError) throw new OptimStreamTerminationError(error)
+          throw error
+        }
+      } else success = await this.fullFileEncoder.encode({ binary: getMediaFileAnalyzer().getFFmpegPath(),
         inputPath, outputPath: tempPath, template: params.ffmpegArgs ?? [], outputMode: 'reserved',
         maxOutputBytes: options.maxOutputBytes, signal: controller.signal, durationMs: timingAnalysis.durationMs, onProgress: (p) => {
           onProgress?.({
@@ -2298,7 +2318,7 @@ export class TranscodingService {
       if (await sha256File(inputPath) !== sourceSha256) throw new Error('Source file changed during transcoding')
 
       let outputQualityVerification: Awaited<ReturnType<MeasuredOptimizationService['verifyOutputQuality']>> | undefined
-      if (params.measuredCandidate) {
+      if (params.measuredCandidate && !selection) {
         const sourceVideoDurationMs = timingAnalysis.video?.durationMs
         if (sourceVideoDurationMs === undefined) throw new Error('Complete video stream timestamps are required before activation')
         if (!options.qualityProfile) throw new Error('Measured optimization has no quality profile')
@@ -2392,7 +2412,7 @@ export class TranscodingService {
       if ((effectiveOutputMode === 'quarantine-replace' || effectiveOutputMode === 'replace') && stats.size > sourceStat.size) {
         throw new Error(`Transcoded output (${Math.round(stats.size / (1024 * 1024))} MB) is larger than original source (${Math.round(sourceStat.size / (1024 * 1024))} MB). Aborting replacement to protect storage.`)
       }
-      await db.mediaRemuxJobs.update(optimizationJobId!, { status: 'verified', actualOutputBytes: stats.size, outputDurationMs: outputAnalysis.durationMs, outputAnalysis: JSON.stringify({ ...outputAnalysis, qualityVerification: outputQualityVerification, playbackVerification }) })
+      await db.mediaRemuxJobs.update(optimizationJobId!, { status: 'verified', actualOutputBytes: stats.size, outputDurationMs: outputAnalysis.durationMs, outputAnalysis: JSON.stringify({ ...outputAnalysis, qualityVerification: outputQualityVerification, selectedExecutionReport, playbackVerification }) })
 
       const origExt = path.extname(inputPath)
       const origBase = path.basename(inputPath, origExt)
@@ -2488,6 +2508,7 @@ export class TranscodingService {
     } finally {
       try {
         if (tempPath && !activated && !preserveUnconfirmedOutput && !await db.getSetting(publicationJournalKey(mediaItemId))) await fs.rm(tempPath, { force: true })
+        if (selectedExecutionDirectory && !preserveUnconfirmedOutput && !await db.getSetting(publicationJournalKey(mediaItemId))) await fs.rm(selectedExecutionDirectory, { recursive: true, force: true })
       } finally {
         this.activeJobs.delete(mediaItemId)
       }
