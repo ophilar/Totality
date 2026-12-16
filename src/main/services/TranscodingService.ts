@@ -1,7 +1,7 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
-import { runOptimStreamVerification, runOptimStreamReview, runOptimStreamSelectedExecution, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
+import { runOptimStreamVerification, runOptimStreamReview, runOptimStreamDiscovery, runOptimStreamSelectedExecution, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
 export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -358,6 +358,7 @@ export interface ShowTranscodePreflight {
     measuredParameters?: Pick<TranscodingParams, 'encoder' | 'crf' | 'preset'> & Pick<TranscodeOptions, 'gpuId' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>
     sourceSha256?: string
     optimStreamSelection?: QueuedTranscodePayload['optimStreamSelection']
+    optimStreamDiscovery?: import('./transcoding/OptimStreamVerificationProcess.mjs').OptimStreamDiscoveryReport
     options?: TranscodeOptions
     params?: TranscodingParams
     sourceAnalysis?: FileAnalysisResult
@@ -992,6 +993,33 @@ export class TranscodingService {
           assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
           options.maxOutputBytes = stat.size
           if (targetProfile && request.options.playbackPolicy !== 'allow-transcoding' && request.options.targetProfileMode !== 'advisory') options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
+        }
+        if (shouldEncode && process.env.OPTIMSTREAM_EXECUTABLE && !operation?.calibration &&
+            !streamsChanged && !plannedAudioConversions.length && !options.targetConversion && !options.customArgs?.trim()) {
+          const sourcePath = PathUtils.sanitizeAbsolutePath(episode.file_path!)
+          const sourceSha256 = await sha256File(sourcePath)
+          const directory = await createOptimStreamScratch({ candidateRoots: [app.getPath('userData'), path.dirname(sourcePath)] })
+          let terminationUnconfirmed = false
+          try {
+            const receipt = await runOptimStreamDiscovery(process.env.OPTIMSTREAM_EXECUTABLE, {
+              protocolVersion: 2, sourcePath,
+              targetCodec: options.targetCodec, encoderPolicy: options.encoderPolicy,
+              grainPolicy: grainPolicy(options), outputContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv',
+            }, directory, { signal: operation?.signal, onProgress: phase => { publishPreflightProgress(episode, phase) } })
+            if (receipt.error) throw new Error(receipt.error.message)
+            if (!receipt.report) throw new Error('OptimStream discovery returned no report')
+            if (await sha256File(sourcePath) !== sourceSha256) throw new Error('Source changed during OptimStream discovery')
+            return { mediaItemId, label, compatible: false, reason: 'OptimStream recommendations require receipt-based approval',
+              hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs,
+              sourceSha256, sourceAnalysis: analysis, options, targetProfile, operations: [],
+              decisionStatus: 'insufficient_evidence', optimStreamDiscovery: receipt.report }
+          } catch (error) {
+            terminationUnconfirmed = error instanceof OptimStreamProcessUnconfirmedError
+            if (terminationUnconfirmed) throw new OptimStreamTerminationError(error)
+            throw error
+          } finally {
+            if (!terminationUnconfirmed) await cleanOptimStreamScratch(directory)
+          }
         }
         if (shouldEncode && reusableRepresentativePlan) {
           // The measured video transform and output container must match even
