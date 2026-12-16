@@ -3326,6 +3326,31 @@ export class TranscodingService {
     return createHash('sha256').update(JSON.stringify(result.episodes)).digest('hex')
   }
 
+  /** Select only a recommendation issued for this exact episode by OptimStream.
+   * Changing a selection invalidates any previous batch approval. */
+  async selectOptimStreamRecommendation(preflightId: string, mediaItemId: number, candidateKey: string): Promise<ShowTranscodePreflight> {
+    const saved = await this.requireSavedReview(preflightId)
+    if (saved.result.queuedAt) throw new Error('A queued review cannot be modified')
+    const episode = saved.result.episodes.find(plan => plan.mediaItemId === mediaItemId)
+    const report = episode?.optimStreamDiscovery
+    const recommendation = report?.recommendations.find(row => row.candidateKey === candidateKey)
+    const selection = recommendation?.selectionReceipt ?? report?.selectionReceipts?.find(row => row.candidateKey === candidateKey)
+    if (!episode || !report || !recommendation || !selection ||
+        selection.sourceKey !== report.sourceIdentity.key || selection.candidateKey !== candidateKey ||
+        !['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(selection.qualification))
+      throw new Error('Select a qualified recommendation from the saved source review')
+    const item = await this.assertAuthorizedItem(mediaItemId)
+    if (!matchesOptimizationScope(item, saved.request) || !episode.sourceSha256 ||
+        await sha256File(item.file_path!) !== episode.sourceSha256)
+      throw new Error('Source changed after discovery; run preflight again')
+    const result: ShowTranscodePreflight = { ...saved.result, userApproved: false, approvedAt: undefined,
+      approvalFingerprint: undefined, episodes: saved.result.episodes.map(plan => plan.mediaItemId === mediaItemId
+        ? { ...plan, optimStreamSelection: selection } : plan) }
+    getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`,
+      expected: JSON.stringify(saved), value: JSON.stringify({ ...saved, result }) })
+    return result
+  }
+
   async approveShowTranscode(preflightId: string): Promise<ShowTranscodePreflight> {
     assertOptimizationArtifactsAvailable()
     let preflight = await this.requireSavedReview(preflightId)
