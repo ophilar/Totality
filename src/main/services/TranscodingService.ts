@@ -81,6 +81,8 @@ function resolveOutputExtension(filePath: string, options: TranscodeOptions): st
 }
 
 export interface QueuedTranscodePayload {
+  /** Source-bound engine receipt; never reconstruct from local candidate parameters. */
+  optimStreamSelection?: import('./transcoding/OptimStreamVerificationProcess.mjs').OptimStreamSelectionReceipt
   batchId?: string
   preflightId?: string
   sourceSize: number
@@ -355,6 +357,7 @@ export interface ShowTranscodePreflight {
     targetCompatibility?: PlaybackTargetEvaluation
     measuredParameters?: Pick<TranscodingParams, 'encoder' | 'crf' | 'preset'> & Pick<TranscodeOptions, 'gpuId' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>
     sourceSha256?: string
+    optimStreamSelection?: QueuedTranscodePayload['optimStreamSelection']
     options?: TranscodeOptions
     params?: TranscodingParams
     sourceAnalysis?: FileAnalysisResult
@@ -1662,7 +1665,7 @@ export class TranscodingService {
 
   private reviewedExecutionOptions(result: ShowTranscodePreflight, episode: ShowTranscodePreflight['episodes'][number]): TranscodeOptions & { queuePayload: QueuedTranscodePayload } {
     assertLiveOptimizationEncoderPolicy(episode.options?.encoderPolicy)
-    return { ...episode.options, queuePayload: { batchId: result.batchId, preflightId: result.preflightId, sourceSize: episode.sourceSize, sourceMtimeMs: episode.sourceMtimeMs, sourceSha256: episode.sourceSha256, params: episode.params, sourceAnalysis: episode.sourceAnalysis, targetProfile: episode.targetProfile, samplePaths: episode.samplePaths, sampleRepresentativeMediaItemId: episode.sampleRepresentativeMediaItemId ?? episode.mediaItemId, capabilityFingerprint: result.capabilityFingerprint } }
+    return { ...episode.options, queuePayload: { batchId: result.batchId, preflightId: result.preflightId, sourceSize: episode.sourceSize, sourceMtimeMs: episode.sourceMtimeMs, sourceSha256: episode.sourceSha256, ...(episode.optimStreamSelection ? { optimStreamSelection: episode.optimStreamSelection } : {}), params: episode.params, sourceAnalysis: episode.sourceAnalysis, targetProfile: episode.targetProfile, samplePaths: episode.samplePaths, sampleRepresentativeMediaItemId: episode.sampleRepresentativeMediaItemId ?? episode.mediaItemId, capabilityFingerprint: result.capabilityFingerprint } }
   }
 
   private async requireSavedReview(preflightId: string): Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight }> {
@@ -1716,6 +1719,7 @@ export class TranscodingService {
       const fingerprintContent = [...episodes].sort((left, right) => left.mediaItemId - right.mediaItemId).map(episode => ({
         mediaItemId: episode.mediaItemId,
         sourceSha256: episode.sourceSha256,
+        ...(episode.optimStreamSelection ? { optimStreamSelection: episode.optimStreamSelection } : {}),
         params: episode.params,
         options: episode.options,
         targetProfile: episode.targetProfile,
@@ -2151,6 +2155,8 @@ export class TranscodingService {
           this.assertSampleApprovals(review.result)
         }
       } else if (options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') throw new Error('Optimization execution requires a reviewed library preflight')
+      // Until the selected-execution consumer is wired, never silently execute a protocol-2 receipt through the legacy encoder.
+      if (queuePayload?.optimStreamSelection) throw new Error('OptimStream selected execution is not wired into publication yet')
       const params = queuePayload?.params ?? await this.getTranscodeParameters(inputPath, options)
       if (params.encoder !== 'copy' && (!queuePayload?.params?.measuredCandidate || !queuePayload.preflightId)) throw new Error('Video encoding requires an approved measured library preflight')
       const sourceAnalysis = queuePayload?.sourceAnalysis ?? await getMediaFileAnalyzer().analyzeCompleteFile(inputPath, { signal: controller.signal })
