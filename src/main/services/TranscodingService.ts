@@ -2195,15 +2195,24 @@ export class TranscodingService {
         const episode = review.result.episodes.find(plan => plan.mediaItemId === mediaItemId)
         if (!matchesOptimizationScope(item, review.request) || !episode?.compatible || !['actionable', 'sample_required'].includes(episode.decisionStatus ?? '') || !episode.sourceSha256 || JSON.stringify(this.reviewedExecutionOptions(review.result, episode)) !== JSON.stringify(options)) throw new Error('Queued optimization no longer matches its saved reviewed plan')
         if (episode.decisionStatus === 'sample_required') {
-          if (review.result.measurementVersion !== MEASUREMENT_VERSION || review.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION || review.result.userApproved !== true || review.result.approvalFingerprint !== this.preflightFingerprint(review.result)) throw new Error('Measured optimization approval is stale; run preflight again')
+          if ((!episode.optimStreamSelection && (review.result.measurementVersion !== MEASUREMENT_VERSION || review.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION)) || review.result.userApproved !== true || review.result.approvalFingerprint !== this.preflightFingerprint(review.result)) throw new Error('Measured optimization approval is stale; run preflight again')
           this.assertSampleApprovals(review.result)
         }
       } else if (options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') throw new Error('Optimization execution requires a reviewed library preflight')
       const selection = queuePayload?.optimStreamSelection
       if (selection && (!process.env.OPTIMSTREAM_EXECUTABLE || !queuePayload?.preflightId)) throw new Error('Selected execution requires the installed OptimStream and saved review')
-      const params = queuePayload?.params ?? await this.getTranscodeParameters(inputPath, options)
-      if (params.encoder !== 'copy' && (!queuePayload?.params?.measuredCandidate || !queuePayload.preflightId)) throw new Error('Video encoding requires an approved measured library preflight')
       const sourceAnalysis = queuePayload?.sourceAnalysis ?? await getMediaFileAnalyzer().analyzeCompleteFile(inputPath, { signal: controller.signal })
+      // Publication metadata only: the engine receipt, not a local FFmpeg
+      // command or measured candidate, determines selected execution.
+      const params: TranscodingParams = selection ? {
+        summary: 'OptimStream selected execution', encoder: 'optimstream', preset: 'selected',
+        crf: 0, ffmpegArgs: [], expectedSizeReduction: 0, warnings: [],
+        expectedAudioCount: sourceAnalysis.audioTracks.length,
+        expectedSubtitleCount: sourceAnalysis.subtitleTracks.length,
+        audioTracks: sourceAnalysis.audioTracks, subtitleTracks: sourceAnalysis.subtitleTracks,
+        sourceHdrFormat: sourceAnalysis.video?.hdrFormat,
+      } : queuePayload?.params ?? await this.getTranscodeParameters(inputPath, options)
+      if (!selection && params.encoder !== 'copy' && (!queuePayload?.params?.measuredCandidate || !queuePayload.preflightId)) throw new Error('Video encoding requires an approved measured library preflight')
       const hasTiming = (stream: { durationMs?: number; timestampPrecisionMs?: number } | undefined): boolean => Boolean(stream && Number.isFinite(stream.durationMs) && stream.durationMs! > 0 && Number.isFinite(stream.timestampPrecisionMs) && stream.timestampPrecisionMs! > 0)
       // Re-measure legacy review evidence if it lacks stream timing; keep the
       // approved plan unchanged and verify source identity before publication.
@@ -2220,7 +2229,9 @@ export class TranscodingService {
           (sourceAnalysis.video.hdrFormat !== 'Dolby Vision' || sourceAnalysis.video.dolbyVisionProfile !== currentAnalysis.video.dolbyVisionProfile)) {
         throw new Error('Dolby Vision metadata changed since review; refresh source analysis and run preflight again')
       }
-      if (params.encoder === 'copy') {
+      if (selection) {
+        assertVideoCodecConversion(currentAnalysis.video.codec, options.targetCodec)
+      } else if (params.encoder === 'copy') {
         const copyOptions: TranscodeOptions = { ...options, encoder: 'copy', audioConversions: options.audioConversions ?? buildAudioConversions(sourceAnalysis, options) }
         const expected = TranscodeCommandFactory.buildCommandTemplate(undefined, copyOptions, sourceAnalysis, resolveOutputExtension(inputPath, copyOptions))
         if (JSON.stringify(params.ffmpegArgs) !== JSON.stringify(expected)) throw new Error('Reviewed remux command no longer matches the stream-copy policy; run preflight again')
