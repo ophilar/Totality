@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
-import { runOptimStreamVerification, runOptimStreamReview, OptimStreamProcessUnconfirmedError } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
+import { runOptimStreamVerification, runOptimStreamReview, OptimStreamProcessUnconfirmedError, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamCapabilities } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
 
 const protocolVersion = 1, operation = 'verify-output'
 const scores = { vmafMean: 99, vmafP5: 98, cambiMean: 1, sampleCount: 1, frameCount: 24 }
@@ -179,6 +179,67 @@ test('resumed partial window enters candidate evidence without a second sample c
       async onMeasuredCandidates(rows) { assert.equal(rows.length, 1); assert.deepEqual(rows[0].samplePaths, prior.samplePaths) },
     })
     assert.equal(candidates.length, 1)
+  })
+})
+
+
+const sourceIdentity2 = { kind: 'filesystem-v1', key: 'a'.repeat(64), bytes: '100' }
+const selection2 = { version: 1, sourceKey: sourceIdentity2.key, candidateKey: 'coordinate', qualification: 'audited-staging-recommendation' }
+const discovery2 = { protocolVersion: 2, report: { sourceIdentity: sourceIdentity2, sourceBytes: 100, decision: 'sample-relative-recommendation',
+  recommendations: [{ candidateKey: selection2.candidateKey, qualification: selection2.qualification, selectionReceipt: selection2 }],
+  selectionReceipts: [selection2] } }
+
+test('protocol-2 ordinary discovery preserves engine-issued selection receipts, including incomplete search', async () => {
+  const progress = []
+  const worker = "if (request.protocolVersion !== 2 || request.solverKind !== undefined || request.reviewDirectory || process.argv[4] !== '--supervised') throw Error('not ordinary discovery')\n" +
+    "console.error(JSON.stringify({event:'optimization-progress',phase:'audit'}))\n" + emit(discovery2) + 'process.exitCode=2'
+  await fixture(worker, async (executable, request) => {
+    const result = await runOptimStreamDiscovery(executable, { protocolVersion: 2, sourcePath: path.join(request.outputDirectory, 'source.mkv') }, request.outputDirectory,
+      { onProgress: phase => progress.push(phase) })
+    assert.deepEqual(result, discovery2)
+  })
+  assert.deepEqual(progress, ['audit'])
+})
+
+test('protocol-2 selected execution admits only the producer-confirmed staged bytes', async () => {
+  const worker = "import { writeFile } from 'node:fs/promises'\n" +
+    "if(request.operation!=='encode-selection'||request.selection.candidateKey!=='coordinate')throw Error('wrong selection')\n" +
+    "await writeFile(request.outputPath,'output')\n" +
+    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,bytesSaved:94}}}))\n"
+  await fixture(worker, async (executable, request) => {
+    const outputPath = path.join(request.outputDirectory, 'selected.mkv')
+    const result = await runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
+      sourcePath: path.join(request.outputDirectory, 'source.mkv'), outputPath, expectedSourceKey: sourceIdentity2.key, selection: selection2 }, request.outputDirectory)
+    assert.equal(result.report.encoding.status, 'verified-output')
+    assert.equal(result.report.encoding.output, outputPath)
+  })
+})
+
+test('protocol-2 execution rejection remains a nonpublishable terminal result', async () => {
+  const rejection = { protocolVersion: 2, operation: 'encode-selection', report: { sourceIdentity: sourceIdentity2, encoding: { status: 'no-verified-output', reason: 'quality' } } }
+  await fixture(emit(rejection) + 'process.exitCode=2', async (executable, request) => {
+    const result = await runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
+      sourcePath: path.join(request.outputDirectory, 'source.mkv'), outputPath: path.join(request.outputDirectory, 'selected.mkv'),
+      expectedSourceKey: sourceIdentity2.key, selection: selection2 }, request.outputDirectory)
+    assert.deepEqual(result, rejection)
+  })
+})
+
+test('protocol-2 capability request is not a supervised media job', async () => {
+  const capabilities = { protocolVersion: 2, operation: 'capabilities', report: { fingerprint: 'b'.repeat(64), detectedAt: '2026-01-01T00:00:00Z', deviceEncoders: {} } }
+  await fixture("if(process.argv[4]||request.operation!=='capabilities')throw Error('wrong capability request')\n" + emit(capabilities), async (executable, request) => {
+    assert.deepEqual(await runOptimStreamCapabilities(executable, { protocolVersion: 2, operation: 'capabilities' }, request.outputDirectory), capabilities)
+  })
+})
+
+test('protocol-2 discovery cancellation waits for the terminal receipt', async () => {
+  const controller = new AbortController()
+  const cancelled = { protocolVersion: 2, operation: 'discover', error: { kind: 'cancelled', message: 'cancelled' } }
+  const worker = "process.stdin.resume()\nconsole.error(JSON.stringify({event:'optimization-progress',phase:'ready'}))\nawait new Promise(resolve=>process.stdin.once('end',resolve))\n" +
+    emit(cancelled) + 'process.exitCode=1'
+  await fixture(worker, async (executable, request) => {
+    await assert.rejects(runOptimStreamDiscovery(executable, { protocolVersion: 2, sourcePath: path.join(request.outputDirectory, 'source.mkv') },
+      request.outputDirectory, { signal: controller.signal, onProgress: () => controller.abort() }), { name: 'AbortError' })
   })
 })
 
