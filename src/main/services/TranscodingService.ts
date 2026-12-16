@@ -1658,7 +1658,9 @@ export class TranscodingService {
       }
       if (await hasher.hashStable(item.file_path!, fileIdentity(stat)) !== episode.sourceSha256) throw new Error(`Source file contents changed after reviewing ${episode.label}; run preflight again`)
       if (episode.targetProfile && JSON.stringify(await getDatabase().playbackTargetProfiles.get(episode.targetProfile.id)) !== JSON.stringify(episode.targetProfile)) throw new Error('Playback profile changed after review; run preflight again')
-      if (episode.decisionStatus === 'sample_required') {
+      if (episode.optimStreamSelection) {
+        this.assertOptimStreamSelection(episode)
+      } else if (episode.decisionStatus === 'sample_required') {
         assertVideoCodecConversion(episode.sourceAnalysis?.video?.codec, episode.options?.targetCodec)
         const representative = this.getReviewedSampleGroup(preflight.result, episode)!.representative
         const hashes = await Promise.all(representative.samplePaths!.map(sample => hasher.hashStable(sample)))
@@ -1728,9 +1730,22 @@ export class TranscodingService {
     return { representative, id: JSON.stringify([representativeId, representative.sampleHashes]) }
   }
 
+  private assertOptimStreamSelection(episode: ShowTranscodePreflight['episodes'][number]): void {
+    const report = episode.optimStreamDiscovery
+    const selection = episode.optimStreamSelection
+    const recommendation = report?.recommendations.find(row => row.candidateKey === selection?.candidateKey)
+    const issued = recommendation?.selectionReceipt ?? report?.selectionReceipts?.find(row => row.candidateKey === selection?.candidateKey)
+    if (!selection || !report || !recommendation || !issued ||
+        selection.sourceKey !== report.sourceIdentity.key ||
+        JSON.stringify(selection) !== JSON.stringify(issued) ||
+        !['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(selection.qualification))
+      throw new Error('Selected recommendation does not match the saved OptimStream evidence')
+  }
+
   private assertSampleApprovals(result: ShowTranscodePreflight): void {
     for (const episode of result.episodes) {
-      if (episode.compatible && episode.decisionStatus === 'sample_required' && (!episode.params?.measuredCandidate || !this.getReviewedSampleGroup(result, episode))) throw new Error('A measured episode has no complete representative sample evidence; run preflight again')
+      if (episode.optimStreamSelection) this.assertOptimStreamSelection(episode)
+      if (episode.compatible && episode.decisionStatus === 'sample_required' && !episode.optimStreamSelection && (!episode.params?.measuredCandidate || !this.getReviewedSampleGroup(result, episode))) throw new Error('A measured episode has no complete representative sample evidence; run preflight again')
     }
     const approved = new Set(this.withCurrentSampleApprovals(result).approvedSampleGroupIds)
     if ([...this.getSampleGroupFingerprints(result).keys()].some(id => !approved.has(id))) throw new Error('Review and approve every measured sample group before proceeding')
@@ -1739,7 +1754,7 @@ export class TranscodingService {
   private getSampleGroupFingerprints(result: ShowTranscodePreflight): Map<string, string> {
     const groups = new Map<string, ShowTranscodePreflight['episodes']>()
     for (const episode of result.episodes) {
-      if (episode.decisionStatus !== 'sample_required' || !episode.params?.measuredCandidate) continue
+      if (episode.optimStreamSelection || episode.decisionStatus !== 'sample_required' || !episode.params?.measuredCandidate) continue
       const group = this.getReviewedSampleGroup(result, episode)
       if (group) groups.set(group.id, [...(groups.get(group.id) ?? []), episode])
     }
@@ -3345,7 +3360,7 @@ export class TranscodingService {
       throw new Error('Source changed after discovery; run preflight again')
     const result: ShowTranscodePreflight = { ...saved.result, userApproved: false, approvedAt: undefined,
       approvalFingerprint: undefined, episodes: saved.result.episodes.map(plan => plan.mediaItemId === mediaItemId
-        ? { ...plan, optimStreamSelection: selection } : plan) }
+        ? { ...plan, optimStreamSelection: selection, compatible: true, decisionStatus: 'sample_required', reason: undefined } : plan) }
     getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`,
       expected: JSON.stringify(saved), value: JSON.stringify({ ...saved, result }) })
     return result
