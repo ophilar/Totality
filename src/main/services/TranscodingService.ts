@@ -22,7 +22,7 @@ import { TranscodeCommandFactory } from './transcoding/TranscodeCommandFactory'
 import { assertGrainPolicySource, grainPolicy, grainReferenceFilter, supportsGrainPolicyEncoder } from './transcoding/GrainPolicy'
 import type { TranscodeOptions } from './transcoding/types'
 import { validateHdrTranscode } from './transcoding/HdrTranscodingPolicy'
-import { verifyCompletedOutputStreams, verifyPlannedVideo } from './transcoding/VerifyPlannedStreams'
+import { verifyCompletedOutputMetadata, verifyCompletedOutputStreams, verifyPlannedVideo } from './transcoding/VerifyPlannedStreams'
 import { ENCODER_PROBES, getHardwareEncoder, type TranscodingCapabilities } from './TranscodingCapabilities'
 import type { FileAnalysisResult } from './MediaFileAnalyzer'
 import type { StreamSelectionPolicy } from './transcoding/StreamSelectionPlan'
@@ -2206,7 +2206,7 @@ export class TranscodingService {
       // command or measured candidate, determines selected execution.
       const params: TranscodingParams = selection ? {
         summary: 'OptimStream selected execution', encoder: 'optimstream', preset: 'selected',
-        crf: 0, ffmpegArgs: [], expectedSizeReduction: 0, warnings: [],
+        crf: 0, ffmpegArgs: [], warnings: [],
         expectedAudioCount: sourceAnalysis.audioTracks.length,
         expectedSubtitleCount: sourceAnalysis.subtitleTracks.length,
         audioTracks: sourceAnalysis.audioTracks, subtitleTracks: sourceAnalysis.subtitleTracks,
@@ -2456,11 +2456,16 @@ export class TranscodingService {
         }
       }
 
-      await verifyCompletedOutputStreams({
-        sourceAnalysis, timingAnalysis, outputAnalysis, options, params,
-        runner: new ChildProcessMeasurementRunner(), binary: getMediaFileAnalyzer().getFFmpegPath()!,
-        outputPath: tempPath, signal: controller.signal,
-      })
+      const outputStreamPolicy = { sourceAnalysis, timingAnalysis, outputAnalysis, options, params }
+      if (selection) {
+        // The validated engine receipt already covers strict decoding of this staged output.
+        verifyCompletedOutputMetadata(outputStreamPolicy)
+      } else {
+        await verifyCompletedOutputStreams({
+          ...outputStreamPolicy, runner: new ChildProcessMeasurementRunner(),
+          binary: getMediaFileAnalyzer().getFFmpegPath()!, outputPath: tempPath, signal: controller.signal,
+        })
+      }
 
       // Guard against size inflation for replacement modes: if transcoded result is larger than source, abort replacement
       if ((effectiveOutputMode === 'quarantine-replace' || effectiveOutputMode === 'replace') && stats.size > sourceStat.size) {

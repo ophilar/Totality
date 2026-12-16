@@ -556,7 +556,7 @@ export function createOptimStreamObservationStore(directory: string, options: Op
     excluded: ReadonlySet<string> = new Set()) => {
     const byKey = new Map(catalogue.map(point => [candidateEncodingKey(point), point]))
     const seen = new Set(excluded)
-    const observations = (await read(identity)).toReversed()
+    const observations = [...await read(identity)].reverse()
     const sameMode = (row: OptimStreamObservation) => (row.timingMode ?? 'isolated') === timingMode
     const measurements: Array<{ candidate: MeasuredCandidate; compatibleTiming: boolean; dispatchWallMs?: number }> = []
     for (const row of [...observations.filter(sameMode), ...observations.filter(row => !sameMode(row))]) {

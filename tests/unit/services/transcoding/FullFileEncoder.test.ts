@@ -9,7 +9,7 @@ import { parseFFprobeOutput, type FFprobeOutput } from '@main/services/utils/ffp
 import { runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { resolveOptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
 import { applyPacketMetricsToAnalysis, scanFFprobePacketMetrics } from '@main/services/utils/ffprobePacketScanner'
-import { verifyCompletedOutputStreams } from '@main/services/transcoding/VerifyPlannedStreams'
+import { verifyCompletedOutputMetadata, verifyCompletedOutputStreams } from '@main/services/transcoding/VerifyPlannedStreams'
 
 describe('full-file staging adapter', () => {
   it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('encodes reserved and new stages, reports progress, and preserves existing files', async () => {
@@ -69,13 +69,17 @@ describe('full-file staging adapter', () => {
         applyPacketMetricsToAnalysis(analysis, await scanFFprobePacketMetrics('ffprobe', file, { signal }))
       const timingAnalysis = await complete(source, sourceAnalysis)
       const completedOutput = await complete(output, outputAnalysis)
-      const verified = await verifyCompletedOutputStreams({ sourceAnalysis, timingAnalysis, outputAnalysis: completedOutput,
-        options, params: { encoder: 'x265', expectedAudioCount: 0, expectedSubtitleCount: 0 },
+      const streamPolicy = { sourceAnalysis, timingAnalysis, outputAnalysis: completedOutput,
+        options, params: { encoder: 'x265', expectedAudioCount: 0, expectedSubtitleCount: 0 } }
+      const verified = await verifyCompletedOutputStreams({ ...streamPolicy,
         runner, binary: 'ffmpeg', outputPath: output, signal })
+      expect(verifyCompletedOutputMetadata(streamPolicy)).toEqual(verified)
       expect(verified.sourceVideoDurationMs).toBeGreaterThan(1900)
       const truncated = path.join(directory, 'truncated.mkv')
       await runner.run('ffmpeg', ['-v', 'error', '-i', output, '-t', '1', '-c', 'copy', truncated], signal)
       const truncatedAnalysis = await complete(truncated, parseFFprobeOutput(truncated, await probe(truncated)))
+      expect(() => verifyCompletedOutputMetadata({ ...streamPolicy, outputAnalysis: truncatedAnalysis }))
+        .toThrow('Output video duration does not match')
       await expect(verifyCompletedOutputStreams({ sourceAnalysis, timingAnalysis, outputAnalysis: truncatedAnalysis,
         options, params: { encoder: 'x265', expectedAudioCount: 0, expectedSubtitleCount: 0 },
         runner, binary: 'ffmpeg', outputPath: truncated, signal })).rejects.toThrow('Output video duration does not match')

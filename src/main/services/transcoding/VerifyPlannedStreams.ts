@@ -49,27 +49,20 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
     return streamPlan
   }
 
-/** The complete-stream qualification gate shared by CLI and desktop. Extra
- * reviewed playback checks, exact copy receipts and publication stay with the caller. */
-export async function verifyCompletedOutputStreams(request: {
+/** Check Totality's approved stream and timing policy without decoding again. */
+export function verifyCompletedOutputMetadata(request: {
   sourceAnalysis: FileAnalysisResult
   timingAnalysis: FileAnalysisResult
   outputAnalysis: FileAnalysisResult
   options: TranscodeOptions
   params: Pick<TranscodingParams, 'encoder' | 'expectedAudioCount' | 'expectedSubtitleCount' | 'audioTracks' | 'subtitleTracks' | 'sourceHdrFormat'>
-  runner: MeasurementProcessRunner
-  binary: string
-  outputPath: string
-  signal?: AbortSignal
-}): Promise<{ sourceVideoDurationMs: number }> {
+}): { sourceVideoDurationMs: number } {
   const { sourceAnalysis, timingAnalysis, outputAnalysis, options, params } = request
   const streamPlan = verifyPlannedStreams(sourceAnalysis, outputAnalysis, options, params)
   if (!options.targetConversion && (params.sourceHdrFormat ?? sourceAnalysis.video?.hdrFormat)?.toLowerCase() === 'hdr10' &&
       outputAnalysis.video?.hdrFormat?.toLowerCase() !== 'hdr10') {
     throw new Error('Transcoded output verification failed: HDR10 metadata was not preserved')
   }
-  await request.runner.run(request.binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
-    '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)
   const sourceVideo = timingAnalysis.video, outputVideo = outputAnalysis.video!
   if (!sourceVideo || sourceVideo.durationMs === undefined || outputVideo.durationMs === undefined || sourceVideo.timestampPrecisionMs === undefined || outputVideo.timestampPrecisionMs === undefined) throw new Error('Complete video stream timestamps are required before activation')
   const precisionMs = Math.max(sourceVideo.timestampPrecisionMs, outputVideo.timestampPrecisionMs)
@@ -83,4 +76,17 @@ export async function verifyCompletedOutputStreams(request: {
     if (Math.abs(source.durationMs - output.durationMs) > toleranceMs) throw new Error(`Audio stream ${sourceIndex} duration changed beyond its timestamp or coded sample precision`)
   }
   return { sourceVideoDurationMs: sourceVideo.durationMs }
+}
+
+/** Local transcodes and remuxes still require their own strict decode. */
+export async function verifyCompletedOutputStreams(request: Parameters<typeof verifyCompletedOutputMetadata>[0] & {
+  runner: MeasurementProcessRunner
+  binary: string
+  outputPath: string
+  signal?: AbortSignal
+}): Promise<{ sourceVideoDurationMs: number }> {
+  const metadata = verifyCompletedOutputMetadata(request)
+  await request.runner.run(request.binary, ['-v', 'error', '-xerror', '-err_detect', 'explode', '-i', request.outputPath,
+    '-map', '0:v:0', '-map', '0:a?', '-f', 'null', '-'], request.signal)
+  return metadata
 }
