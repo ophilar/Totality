@@ -243,9 +243,18 @@ test('protocol-2 discovery cancellation waits for the terminal receipt', async (
   })
 })
 
-test('unconfirmed receipt prevents further external work', async () => {
-  await fixture("console.log('not a receipt')", async (executable, request) => {
-    await assert.rejects(runOptimStreamVerification(executable, request), OptimStreamProcessUnconfirmedError)
-    await assert.rejects(runOptimStreamVerification(executable, request), OptimStreamProcessUnconfirmedError)
+test('protocol-2 exit without receipt preserves exit and last phase, and prevents further external work', async () => {
+  const worker = "console.error(JSON.stringify({event:'optimization-progress',phase:'source-probe'}))\n" +
+    "console.error(JSON.stringify({event:'optimization-progress',phase:'audit: vmaf'}))\n" +
+    "console.error('unstructured and potentially sensitive diagnostic')\nprocess.exitCode=9"
+  await fixture(worker, async (executable, request) => {
+    const run = () => runOptimStreamDiscovery(executable,
+      { protocolVersion: 2, sourcePath: path.join(request.outputDirectory, 'source.mkv') }, request.outputDirectory)
+    const captured = await run().catch(error => error)
+    assert.ok(captured instanceof OptimStreamProcessUnconfirmedError)
+    assert.match(captured.message, /exit 9; no terminal receipt; last phase: audit: vmaf/)
+    assert.doesNotMatch(captured.message, /potentially sensitive/)
+    assert.equal(captured.cause, 9)
+    await assert.rejects(run(), error => error === captured)
   })
 })

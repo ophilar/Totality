@@ -57,7 +57,7 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
     })
     const stdout = []
-    let bytes = 0, invalid, spawnError, progressFailure
+    let bytes = 0, invalid, spawnError, progressFailure, lastProgressPhase
     let pending = '', discardLine = false
     const decoder = new StringDecoder('utf8')
     const cancel = () => child.stdin.end()
@@ -88,6 +88,7 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
           let event
           try { event = JSON.parse(pending) } catch { /* diagnostics are not progress events */ }
           if ((event?.event === 'verification-progress' || event?.event === 'optimization-progress' && request.protocolVersion === 2) && typeof event.phase === 'string') {
+            lastProgressPhase = event.phase.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 160)
             try { await onProgress?.(event.phase) } catch (error) { progressFailure ??= error; cancel() }
           } else if (onEvent && typeof event?.event === 'string' && event.event.startsWith('review-')) {
             try {
@@ -107,9 +108,15 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
       abortListener?.[Symbol.dispose]()
       if (spawnError && !child.pid) { reject(spawnError); return }
       let receipt
-      try { receipt = JSON.parse(Buffer.concat(stdout).toString('utf8')) } catch (error) { invalid ??= error }
+      if (bytes && !invalid) {
+        try { receipt = JSON.parse(Buffer.concat(stdout).toString('utf8')) } catch (error) { invalid = error }
+      }
       if (invalid || spawnError || exitSignal || !validateReceipt(receipt, code) || receipt.error?.kind === 'termination-unconfirmed') {
-        terminationFailure = new OptimStreamProcessUnconfirmedError('OptimStream termination or verification receipt could not be confirmed', {
+        const processOutcome = exitSignal ? 'signal ' + exitSignal : code !== null ? 'exit ' + code : 'exit status unavailable'
+        const phase = lastProgressPhase ? '; last phase: ' + lastProgressPhase : ''
+        terminationFailure = new OptimStreamProcessUnconfirmedError(
+          'OptimStream termination or verification receipt could not be confirmed (' +
+          processOutcome + (bytes ? '' : '; no terminal receipt') + phase + ')', {
           cause: invalid ?? spawnError ?? receipt?.error?.message ?? exitSignal ?? code,
         })
         reject(terminationFailure)
