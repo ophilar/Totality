@@ -53,6 +53,7 @@ import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVide
 import { optimStreamDataDirectory } from './transcoding/OptimStreamDataDirectory.mjs'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from './transcoding/OptimStreamScratch.mjs'
 import { createCanonicalOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
+import { resolveFilesystemIdentity } from './utils/FilesystemIdentity.mjs'
 import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { sha256File } from './utils/FileHash.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
@@ -997,28 +998,22 @@ export class TranscodingService {
         if (shouldEncode && process.env.OPTIMSTREAM_EXECUTABLE && !operation?.calibration &&
             !streamsChanged && !plannedAudioConversions.length && !options.targetConversion && !options.customArgs?.trim()) {
           const sourcePath = PathUtils.sanitizeAbsolutePath(episode.file_path!)
-          const sourceStat = await fs.stat(sourcePath, { bigint: true })
+          const identity = await resolveFilesystemIdentity(sourcePath, { signal: operation?.signal })
           const directory = await createOptimStreamScratch({ candidateRoots: [app.getPath('userData'), path.dirname(sourcePath)] })
           let terminationUnconfirmed = false
           try {
             const receipt = await runOptimStreamDiscovery(process.env.OPTIMSTREAM_EXECUTABLE, {
-              protocolVersion: 2, sourcePath,
+              protocolVersion: 2, sourcePath, expectedSourceKey: identity.key,
               targetCodec: options.targetCodec, encoderPolicy: options.encoderPolicy, qualityProfile: options.qualityProfile,
               ...(options.encoderPolicy === 'hardware' && options.gpuId ? { gpuId: options.gpuId } : {}),
               grainPolicy: grainPolicy(options), outputContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv',
             }, directory, { signal: operation?.signal, onProgress: phase => { publishPreflightProgress(episode, phase) } })
             if (receipt.error) throw new Error(receipt.error.message)
             if (!receipt.report) throw new Error('OptimStream discovery returned no report')
-            if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(sourcePath, { bigint: true })))
-              throw new Error('Source changed during OptimStream discovery')
-            // Only an engine-approved selection can reach Totality's publication lifecycle.
-            // Bind that review to content without a second source read before discovery.
-            const sourceSha256 = receipt.report.selectionReceipts?.length ? await sha256File(sourcePath) : undefined
-            if (sourceSha256 && !sameOptimStreamSourceStat(sourceStat, await fs.stat(sourcePath, { bigint: true })))
-              throw new Error('Source changed while binding OptimStream recommendations')
+            await resolveFilesystemIdentity(sourcePath, { expectedSourceKey: identity.key, signal: operation?.signal })
             return { mediaItemId, label, compatible: false, reason: 'OptimStream recommendations require receipt-based approval',
               hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs,
-              sourceSha256, sourceAnalysis: analysis, options, targetProfile, operations: [],
+              sourceAnalysis: analysis, options, targetProfile, operations: [],
               decisionStatus: 'insufficient_evidence', optimStreamDiscovery: receipt.report }
           } catch (error) {
             terminationUnconfirmed = error instanceof OptimStreamProcessUnconfirmedError
@@ -1656,14 +1651,18 @@ export class TranscodingService {
     const occupied = new Set(getTaskQueueService().getTasks().filter(task => task.type === TaskType.Transcode).map(task => task.mediaItemId))
     for (const episode of queueableEpisodes) {
       if (occupied.has(episode.mediaItemId)) throw new Error(`An optimization is already queued for ${episode.label}`)
-      if (!episode.sourceSha256) throw new Error(`Reviewed plan for ${episode.label} has no source fingerprint; run preflight again`)
+      if (!episode.optimStreamSelection && !episode.sourceSha256) throw new Error(`Reviewed plan for ${episode.label} has no source fingerprint; run preflight again`)
       const item = await this.assertAuthorizedItem(episode.mediaItemId)
       if (!matchesOptimizationScope(item, preflight.request)) throw new Error('Media item no longer belongs to the reviewed optimization scope')
       const stat = await fs.stat(item.file_path!)
       if (stat.size !== episode.sourceSize || Math.abs(stat.mtimeMs - episode.sourceMtimeMs) > 1000) {
         throw new Error(`Source file changed after reviewing ${episode.label}; run preflight again`)
       }
-      if (await hasher.hashStable(item.file_path!, fileIdentity(stat)) !== episode.sourceSha256) throw new Error(`Source file contents changed after reviewing ${episode.label}; run preflight again`)
+      if (episode.optimStreamSelection) {
+        await resolveFilesystemIdentity(PathUtils.sanitizeAbsolutePath(item.file_path!), { expectedSourceKey: episode.optimStreamSelection.sourceKey })
+      } else if (await hasher.hashStable(item.file_path!, fileIdentity(stat)) !== episode.sourceSha256) {
+        throw new Error(`Source file contents changed after reviewing ${episode.label}; run preflight again`)
+      }
       if (episode.targetProfile && JSON.stringify(await getDatabase().playbackTargetProfiles.get(episode.targetProfile.id)) !== JSON.stringify(episode.targetProfile)) throw new Error('Playback profile changed after review; run preflight again')
       if (episode.optimStreamSelection) {
         this.assertOptimStreamSelection(episode)
@@ -2175,8 +2174,12 @@ export class TranscodingService {
 
       const inputPath = PathUtils.sanitizeAbsolutePath(item.file_path)
       const sourceStat = await fs.stat(inputPath)
-      const sourceSha256 = await sha256File(inputPath)
       const queuePayload = (options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload }).queuePayload
+      const selection = queuePayload?.optimStreamSelection
+      if (selection) await resolveFilesystemIdentity(inputPath, { expectedSourceKey: selection.sourceKey, signal: controller.signal })
+      // The activation journal requires a content digest for reversible file replacement.
+      const sourceSha256 = await sha256File(inputPath)
+      if (selection) await resolveFilesystemIdentity(inputPath, { expectedSourceKey: selection.sourceKey, signal: controller.signal })
       if (queuePayload) getLoggingService().info('[TVOptimization]', 'Episode execution started', {
         event: 'conversion.started',
         batchId: queuePayload.batchId,
@@ -2200,13 +2203,12 @@ export class TranscodingService {
         if (!queuePayload.preflightId) throw new Error('Optimization execution requires a saved review identity')
         const review = await this.requireSavedReview(queuePayload.preflightId)
         const episode = review.result.episodes.find(plan => plan.mediaItemId === mediaItemId)
-        if (!matchesOptimizationScope(item, review.request) || !episode?.compatible || !['actionable', 'sample_required'].includes(episode.decisionStatus ?? '') || !episode.sourceSha256 || JSON.stringify(this.reviewedExecutionOptions(review.result, episode)) !== JSON.stringify(options)) throw new Error('Queued optimization no longer matches its saved reviewed plan')
+        if (!matchesOptimizationScope(item, review.request) || !episode?.compatible || !['actionable', 'sample_required'].includes(episode.decisionStatus ?? '') || (!episode.optimStreamSelection && !episode.sourceSha256) || JSON.stringify(this.reviewedExecutionOptions(review.result, episode)) !== JSON.stringify(options)) throw new Error('Queued optimization no longer matches its saved reviewed plan')
         if (episode.decisionStatus === 'sample_required') {
           if ((!episode.optimStreamSelection && (review.result.measurementVersion !== MEASUREMENT_VERSION || review.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION)) || review.result.userApproved !== true || review.result.approvalFingerprint !== this.preflightFingerprint(review.result)) throw new Error('Measured optimization approval is stale; run preflight again')
           this.assertSampleApprovals(review.result)
         }
       } else if (options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') throw new Error('Optimization execution requires a reviewed library preflight')
-      const selection = queuePayload?.optimStreamSelection
       if (selection && (!process.env.OPTIMSTREAM_EXECUTABLE || !queuePayload?.preflightId)) throw new Error('Selected execution requires the installed OptimStream and saved review')
       const sourceAnalysis = queuePayload?.sourceAnalysis ?? await getMediaFileAnalyzer().analyzeCompleteFile(inputPath, { signal: controller.signal })
       // Publication metadata only: the engine receipt, not a local FFmpeg
@@ -3378,9 +3380,9 @@ export class TranscodingService {
         !['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(selection.qualification))
       throw new Error('Select a qualified recommendation from the saved source review')
     const item = await this.assertAuthorizedItem(mediaItemId)
-    if (!matchesOptimizationScope(item, saved.request) || !episode.sourceSha256 ||
-        await sha256File(item.file_path!) !== episode.sourceSha256)
-      throw new Error('Source changed after discovery; run preflight again')
+    if (!matchesOptimizationScope(item, saved.request))
+      throw new Error('Media item no longer belongs to the reviewed optimization scope')
+    await resolveFilesystemIdentity(PathUtils.sanitizeAbsolutePath(item.file_path!), { expectedSourceKey: selection.sourceKey })
     const result: ShowTranscodePreflight = { ...saved.result, userApproved: false, approvedAt: undefined,
       approvalFingerprint: undefined, episodes: saved.result.episodes.map(plan => plan.mediaItemId === mediaItemId
         ? { ...plan, optimStreamSelection: selection, compatible: true, decisionStatus: 'sample_required', reason: undefined } : plan) }
