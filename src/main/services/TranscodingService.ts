@@ -978,7 +978,14 @@ export class TranscodingService {
           : undefined
         const playbackCompatible = isCompatibleWithPlaybackPolicy(request.options.playbackPolicy ?? 'allow-transcoding', sourceCompatibility)
         const preserveDynamicHdr = ['Dolby Vision', 'HDR10+'].includes(analysis.video.hdrFormat ?? '')
-        const preserveSameCodec = isSameVideoCodec(analysis.video.codec, request.options.targetCodec)
+        const externalOptimizer = process.env.OPTIMSTREAM_EXECUTABLE
+        const needsTargetConversion = Boolean(targetProfile && request.options.playbackPolicy !== 'allow-transcoding' && request.options.targetProfileMode !== 'advisory')
+        const useProtocol2 = Boolean(externalOptimizer && request.options.targetCodec && normalizeVideoCodec(analysis.video.codec) && !operation?.calibration && !streamsChanged &&
+          !plannedAudioConversions.length && !needsTargetConversion && !request.options.customArgs?.trim())
+        // An explicit HEVC optimization can be assessed by the installed engine;
+        // do not change smart/remux advice or local conversion eligibility.
+        const preserveSameCodec = isSameVideoCodec(analysis.video.codec, request.options.targetCodec) &&
+          !(useProtocol2 && request.options.optimizationMode === 'transcode' && request.options.targetCodec === 'hevc')
         const removeGrain = grainPolicy(request.options) === 'remove'
         if (removeGrain) {
           assertGrainPolicySource(request.options, analysis.video)
@@ -991,18 +998,17 @@ export class TranscodingService {
           return { mediaItemId, label, compatible, audioPlan, reason: compatible ? undefined : preserveSameCodec ? 'Same-codec video recompression is prohibited; select another codec or compatible playback target' : 'Retained streams do not satisfy the selected playback profile', hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, operations: [], decisionStatus: compatible ? 'already_optimized' : 'incompatible', targetCompatibility: sourceCompatibility, sourceTier: advice.sourceTier, adviceReason: preserveSameCodec ? 'Existing video is preserved; same-codec recompression is prohibited.' : advice.reason }
         }
         if (shouldEncode) {
-          assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
+          if (!useProtocol2) assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
           options.maxOutputBytes = stat.size
-          if (targetProfile && request.options.playbackPolicy !== 'allow-transcoding' && request.options.targetProfileMode !== 'advisory') options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
+          if (targetProfile && needsTargetConversion) options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
         }
-        if (shouldEncode && process.env.OPTIMSTREAM_EXECUTABLE && !operation?.calibration &&
-            !streamsChanged && !plannedAudioConversions.length && !options.targetConversion && !options.customArgs?.trim()) {
+        if (shouldEncode && useProtocol2 && externalOptimizer) {
           const sourcePath = PathUtils.sanitizeAbsolutePath(episode.file_path!)
           const identity = await resolveFilesystemIdentity(sourcePath, { signal: operation?.signal })
           const directory = await createOptimStreamScratch({ candidateRoots: [app.getPath('userData'), path.dirname(sourcePath)] })
           let terminationUnconfirmed = false
           try {
-            const receipt = await runOptimStreamDiscovery(process.env.OPTIMSTREAM_EXECUTABLE, {
+            const receipt = await runOptimStreamDiscovery(externalOptimizer, {
               protocolVersion: 2, sourcePath, expectedSourceKey: identity.key,
               targetCodec: options.targetCodec, encoderPolicy: options.encoderPolicy, qualityProfile: options.qualityProfile,
               ...(options.encoderPolicy === 'hardware' && options.gpuId ? { gpuId: options.gpuId } : {}),
@@ -2238,13 +2244,11 @@ export class TranscodingService {
           (sourceAnalysis.video.hdrFormat !== 'Dolby Vision' || sourceAnalysis.video.dolbyVisionProfile !== currentAnalysis.video.dolbyVisionProfile)) {
         throw new Error('Dolby Vision metadata changed since review; refresh source analysis and run preflight again')
       }
-      if (selection) {
-        assertVideoCodecConversion(currentAnalysis.video.codec, options.targetCodec)
-      } else if (params.encoder === 'copy') {
+      if (!selection && params.encoder === 'copy') {
         const copyOptions: TranscodeOptions = { ...options, encoder: 'copy', audioConversions: options.audioConversions ?? buildAudioConversions(sourceAnalysis, options) }
         const expected = TranscodeCommandFactory.buildCommandTemplate(undefined, copyOptions, sourceAnalysis, resolveOutputExtension(inputPath, copyOptions))
         if (JSON.stringify(params.ffmpegArgs) !== JSON.stringify(expected)) throw new Error('Reviewed remux command no longer matches the stream-copy policy; run preflight again')
-      } else {
+      } else if (!selection) {
         validateHdrTranscode(currentAnalysis, { ...options, encoder: params.encoder, optimizationMode: 'transcode' })
         assertVideoCodecConversion(currentAnalysis.video.codec, options.targetCodec)
         TranscodeCommandFactory.assertEncodingCommand(params.ffmpegArgs, params.encoder, options.targetCodec)
@@ -2370,6 +2374,8 @@ export class TranscodingService {
         throw new Error(`Transcoded output exceeded the configured output ceiling (${stats.size} > ${options.maxOutputBytes} bytes).`)
       }
 
+      if (selection && stats.size >= sourceStat.size) throw new Error('Verified selection must produce an output smaller than the source')
+
       const outputAnalysis = await getMediaFileAnalyzer().analyzeCompleteFile(tempPath, { scanBitrate: true, detectVolume: false, signal: controller.signal })
       if (!outputAnalysis.success || !outputAnalysis.video) {
         throw new Error(`Transcoded output verification failed: ${outputAnalysis.error || 'video stream not detected'}`)
@@ -2468,7 +2474,7 @@ export class TranscodingService {
       const outputStreamPolicy = { sourceAnalysis, timingAnalysis, outputAnalysis, options, params }
       if (selection) {
         // The validated engine receipt already covers strict decoding of this staged output.
-        verifyCompletedOutputMetadata(outputStreamPolicy)
+        verifyCompletedOutputMetadata({ ...outputStreamPolicy, codecDecision: 'optimstream-receipt' })
       } else {
         await verifyCompletedOutputStreams({
           ...outputStreamPolicy, runner: new ChildProcessMeasurementRunner(),

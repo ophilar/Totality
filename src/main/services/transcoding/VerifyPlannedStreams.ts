@@ -16,7 +16,7 @@ export function verifyPlannedVideo(outputAnalysis: FileAnalysisResult, options: 
     if (!conversion && options.optimizationMode === 'transcode' && options.targetCodec && normalizeVideoCodec(outputAnalysis.video.codec) !== normalizeVideoCodec(options.targetCodec)) throw new Error('Verified output codec does not match the approved video codec')
   }
 
-export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputAnalysis: FileAnalysisResult, options: TranscodeOptions, params: Pick<TranscodingParams, 'encoder' | 'expectedAudioCount' | 'expectedSubtitleCount' | 'audioTracks' | 'subtitleTracks'>): StreamSelectionPlan {
+export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputAnalysis: FileAnalysisResult, options: TranscodeOptions, params: Pick<TranscodingParams, 'encoder' | 'expectedAudioCount' | 'expectedSubtitleCount' | 'audioTracks' | 'subtitleTracks'>, codecDecision?: 'optimstream-receipt'): StreamSelectionPlan {
     if (!outputAnalysis.success || !outputAnalysis.video) throw new Error(outputAnalysis.error || 'Verified output has no video stream')
     const expectedAudioCount = params.expectedAudioCount !== undefined ? params.expectedAudioCount : params.audioTracks?.length
     const expectedSubtitleCount = params.expectedSubtitleCount !== undefined ? params.expectedSubtitleCount : params.subtitleTracks?.length
@@ -28,7 +28,7 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
     }
     verifyPlannedVideo(outputAnalysis, options)
     if (params.encoder === 'copy' && !isSameVideoCodec(sourceAnalysis.video?.codec, outputAnalysis.video.codec)) throw new Error('Stream-copy output changed the video codec')
-    if (params.encoder !== 'copy' && isSameVideoCodec(sourceAnalysis.video?.codec, outputAnalysis.video.codec)) throw new Error('Same-codec video recompression is prohibited')
+    if (!(codecDecision === 'optimstream-receipt' && params.encoder === 'optimstream') && params.encoder !== 'copy' && isSameVideoCodec(sourceAnalysis.video?.codec, outputAnalysis.video.codec)) throw new Error('Same-codec video recompression is prohibited')
     const streamPlan = buildStreamSelectionPlan(sourceAnalysis, options)
     for (const [index, sourceIndex] of streamPlan.audioStreamIndexes.entries()) {
       const source = sourceAnalysis.audioTracks.find(track => track.index === sourceIndex)!
@@ -55,10 +55,11 @@ export function verifyCompletedOutputMetadata(request: {
   timingAnalysis: FileAnalysisResult
   outputAnalysis: FileAnalysisResult
   options: TranscodeOptions
+  codecDecision?: 'optimstream-receipt'
   params: Pick<TranscodingParams, 'encoder' | 'expectedAudioCount' | 'expectedSubtitleCount' | 'audioTracks' | 'subtitleTracks' | 'sourceHdrFormat'>
 }): { sourceVideoDurationMs: number } {
   const { sourceAnalysis, timingAnalysis, outputAnalysis, options, params } = request
-  const streamPlan = verifyPlannedStreams(sourceAnalysis, outputAnalysis, options, params)
+  const streamPlan = verifyPlannedStreams(sourceAnalysis, outputAnalysis, options, params, request.codecDecision)
   if (!options.targetConversion && (params.sourceHdrFormat ?? sourceAnalysis.video?.hdrFormat)?.toLowerCase() === 'hdr10' &&
       outputAnalysis.video?.hdrFormat?.toLowerCase() !== 'hdr10') {
     throw new Error('Transcoded output verification failed: HDR10 metadata was not preserved')
@@ -79,7 +80,7 @@ export function verifyCompletedOutputMetadata(request: {
 }
 
 /** Local transcodes and remuxes still require their own strict decode. */
-export async function verifyCompletedOutputStreams(request: Parameters<typeof verifyCompletedOutputMetadata>[0] & {
+export async function verifyCompletedOutputStreams(request: Omit<Parameters<typeof verifyCompletedOutputMetadata>[0], 'codecDecision'> & {
   runner: MeasurementProcessRunner
   binary: string
   outputPath: string
