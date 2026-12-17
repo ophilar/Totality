@@ -997,7 +997,7 @@ export class TranscodingService {
         if (shouldEncode && process.env.OPTIMSTREAM_EXECUTABLE && !operation?.calibration &&
             !streamsChanged && !plannedAudioConversions.length && !options.targetConversion && !options.customArgs?.trim()) {
           const sourcePath = PathUtils.sanitizeAbsolutePath(episode.file_path!)
-          const sourceSha256 = await sha256File(sourcePath)
+          const sourceStat = await fs.stat(sourcePath, { bigint: true })
           const directory = await createOptimStreamScratch({ candidateRoots: [app.getPath('userData'), path.dirname(sourcePath)] })
           let terminationUnconfirmed = false
           try {
@@ -1009,7 +1009,13 @@ export class TranscodingService {
             }, directory, { signal: operation?.signal, onProgress: phase => { publishPreflightProgress(episode, phase) } })
             if (receipt.error) throw new Error(receipt.error.message)
             if (!receipt.report) throw new Error('OptimStream discovery returned no report')
-            if (await sha256File(sourcePath) !== sourceSha256) throw new Error('Source changed during OptimStream discovery')
+            if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(sourcePath, { bigint: true })))
+              throw new Error('Source changed during OptimStream discovery')
+            // Only an engine-approved selection can reach Totality's publication lifecycle.
+            // Bind that review to content without a second source read before discovery.
+            const sourceSha256 = receipt.report.selectionReceipts?.length ? await sha256File(sourcePath) : undefined
+            if (sourceSha256 && !sameOptimStreamSourceStat(sourceStat, await fs.stat(sourcePath, { bigint: true })))
+              throw new Error('Source changed while binding OptimStream recommendations')
             return { mediaItemId, label, compatible: false, reason: 'OptimStream recommendations require receipt-based approval',
               hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs,
               sourceSha256, sourceAnalysis: analysis, options, targetProfile, operations: [],
