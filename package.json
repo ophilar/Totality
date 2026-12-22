@@ -71,7 +71,7 @@
     "@vitest/coverage-istanbul": "^4.1.12",
     "@vitest/coverage-v8": "^4.1.12",
     "@vitest/ui": "^4.1.12",
-    "cssnano": "^7.1.2",
+    "cssnano": "^10.2.0",
     "electron": "^45.5.0",
     "electron-builder": "^26.8.1",
     "eslint": "^9.28.0",
