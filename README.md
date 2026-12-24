@@ -291,6 +291,8 @@ npm run verify         # Typecheck, lint, portable, native and benchmark-helper 
 npm run test:coverage  # Run tests with coverage
 ```
 
+The default Windows package is a local/manual-update build: it ships no update-feed manifest, excludes prior `release/` artifacts from the application archive, and does not schedule, download or install managed updates without the packaged updater configuration. Install a separately verified package to update. A managed release must explicitly configure its own signed publisher and update manifest; signature verification remains enabled.
+
 ### Tech Stack
 
 - **Electron**, **React**, **TypeScript**, **Vite** and **Tailwind CSS** — versions in the manifest and lockfile.

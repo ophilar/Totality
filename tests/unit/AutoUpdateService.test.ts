@@ -4,6 +4,13 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { EventEmitter } from 'events'
+import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { getDatabaseServiceSync } from '../../src/main/database/DatabaseFactory'
+
+const mockApp = vi.hoisted(() => ({ isPackaged: true }))
+vi.mock('electron', () => ({ app: mockApp }))
 
 // Mock electron-updater
 const mockAutoUpdater = {
@@ -34,10 +41,16 @@ vi.mock('../../src/main/ipc/utils/notificationEmitter', () => ({
 }))
 
 describe('AutoUpdateService', () => {
+  let resources: string
+  const originalResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath')
   let service: import('../../src/main/services/AutoUpdateService').AutoUpdateService
 
   beforeEach(async () => {
     vi.clearAllMocks()
+    mockApp.isPackaged = true
+    resources = mkdtempSync(path.join(tmpdir(), 'totality-update-test-'))
+    Object.defineProperty(process, 'resourcesPath', { configurable: true, value: resources })
+    writeFileSync(path.join(resources, 'app-update.yml'), 'provider: github\npublisherName: [CN=Test fixture]\n')
     // Reset mock properties
     mockAutoUpdater.autoDownload = true
     mockAutoUpdater.autoInstallOnAppQuit = true
@@ -50,7 +63,13 @@ describe('AutoUpdateService', () => {
   })
 
   afterEach(() => {
+    service.cleanup()
     vi.useRealTimers()
+    if (originalResourcesPath) Object.defineProperty(process, 'resourcesPath', originalResourcesPath)
+    else Reflect.deleteProperty(process, 'resourcesPath')
+    rmSync(path.join(resources, 'app-update.yml'), { force: true })
+    // The fixture owns this unique temp directory, which is empty after its single file is removed.
+    rmdirSync(resources)
   })
 
   describe('initialize()', () => {
@@ -97,4 +116,38 @@ describe('AutoUpdateService', () => {
       expect(state1).not.toBe(state2)
     })
   })
+
+  it('manual package has no updater schedules or externally callable update operations', async () => {
+    rmSync(path.join(resources, 'app-update.yml'))
+    service.initialize()
+    expect(service.getState()).toEqual({ status: 'manual' })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(mockAutoUpdater.on).not.toHaveBeenCalled()
+    expect(await service.checkForUpdates()).toBe(false)
+    expect(await service.downloadUpdate()).toBe(false)
+    expect(await service.installUpdate()).toBe(false)
+    expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled()
+    expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled()
+    expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled()
+    expect(getDatabaseServiceSync).not.toHaveBeenCalled()
+  })
+
+  it('packaged updater config retains managed operations but development and removed config fail closed', async () => {
+    service.initialize()
+    expect(vi.getTimerCount()).toBe(2)
+    expect(await service.checkForUpdates()).toBe(true)
+    expect(await service.downloadUpdate()).toBe(true)
+    expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledOnce()
+    expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalledOnce()
+    rmSync(path.join(resources, 'app-update.yml'))
+    expect(await service.installUpdate()).toBe(false)
+    expect(service.getState()).toEqual({ status: 'manual' })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled()
+    writeFileSync(path.join(resources, 'app-update.yml'), 'provider: github\n')
+    expect(await service.checkForUpdates()).toBe(false)
+    mockApp.isPackaged = false
+    expect(service.getState()).toEqual({ status: 'manual' })
+  })
+
 })

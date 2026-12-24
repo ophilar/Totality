@@ -8,33 +8,13 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels'
  */
 
 import { app, BrowserWindow } from 'electron'
+import { lstatSync } from 'node:fs'
+import path from 'node:path'
+import type { UpdateState } from '../../shared/autoUpdateState'
 import { autoUpdater, type UpdateInfo, type ProgressInfo } from 'electron-updater'
 import { safeSend } from '../ipc/utils/safeSend'
 import { emitNotificationCreated } from '../ipc/utils/notificationEmitter'
 import { getDatabaseServiceSync } from '../database/DatabaseFactory'
-
-export type UpdateStatus =
-  | 'idle'
-  | 'checking'
-  | 'available'
-  | 'not-available'
-  | 'downloading'
-  | 'downloaded'
-  | 'error'
-
-export interface UpdateState {
-  status: UpdateStatus
-  version?: string
-  releaseNotes?: string
-  downloadProgress?: {
-    percent: number
-    bytesPerSecond: number
-    transferred: number
-    total: number
-  }
-  error?: string
-  lastChecked?: string
-}
 
 const CHECK_DELAY_MS = 30_000       // 30 seconds after startup
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000 // 4 hours
@@ -43,6 +23,7 @@ export class AutoUpdateService {
   private mainWindow: BrowserWindow | null = null
   private state: UpdateState = { status: 'idle' }
   private checkTimer: NodeJS.Timeout | null = null
+  private initialCheckTimer: NodeJS.Timeout | null = null
   private initialized = false
 
   initialize(): void {
@@ -50,15 +31,13 @@ export class AutoUpdateService {
 
     this.initialized = true
 
-    if (!app.isPackaged) {
-      console.log('[AutoUpdate] Dev mode — checking works, download/install disabled')
-    }
-
     // Configure autoUpdater
     autoUpdater.autoDownload = false
     autoUpdater.autoInstallOnAppQuit = false
     autoUpdater.allowDowngrade = false
     autoUpdater.logger = null // We handle logging ourselves
+
+    if (!this.requireManagedUpdates()) return
 
     // Wire up events
     autoUpdater.on('checking-for-update', () => {
@@ -121,7 +100,8 @@ export class AutoUpdateService {
     })
 
     // Schedule first check
-    setTimeout(() => {
+    this.initialCheckTimer = setTimeout(() => {
+      this.initialCheckTimer = null
       this.autoCheckIfEnabled()
     }, CHECK_DELAY_MS)
 
@@ -138,42 +118,70 @@ export class AutoUpdateService {
   }
 
   getState(): UpdateState {
+    if (!this.hasManagedUpdateConfiguration()) return { status: 'manual' }
     return { ...this.state }
+  }
+
+  /** Managed updates use only the packaged updater config, not runtime flags
+   * or a development feed. The updater itself still verifies signed updates. */
+  private hasManagedUpdateConfiguration(): boolean {
+    if (!app.isPackaged) return false
+    try {
+      const config = lstatSync(path.join(process.resourcesPath, 'app-update.yml'))
+      return config.isFile() && config.size > 0
+    } catch {
+      return false
+    }
+  }
+
+  private requireManagedUpdates(): boolean {
+    if (this.state.status !== 'manual' && this.hasManagedUpdateConfiguration()) return true
+    this.cleanup()
+    if (this.state.status !== 'manual') {
+      this.state = { status: 'manual' }
+      this.emitState()
+    }
+    return false
   }
 
   /**
    * Check for updates (manual trigger from UI)
    */
-  async checkForUpdates(): Promise<void> {
+  async checkForUpdates(): Promise<boolean> {
+    if (!this.requireManagedUpdates()) return false
     try {
       await autoUpdater.checkForUpdates()
+      return true
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unknown error'
       console.error('[AutoUpdate] Check failed:', msg)
       this.setState({ status: 'error', error: msg })
+      return false
     }
   }
 
   /**
    * Download the available update
    */
-  async downloadUpdate(): Promise<void> {
-    if (!app.isPackaged) return
+  async downloadUpdate(): Promise<boolean> {
+    if (!this.requireManagedUpdates()) return false
 
     try {
       await autoUpdater.downloadUpdate()
+      return true
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unknown error'
       console.error('[AutoUpdate] Download failed:', msg)
       this.setState({ status: 'error', error: msg })
+      return false
     }
   }
 
   /**
    * Quit and install the downloaded update
    */
-  async installUpdate(): Promise<void> {
-    if (!app.isPackaged) return
+  async installUpdate(): Promise<boolean> {
+    if (!this.requireManagedUpdates()) return false
 
     // Flush and close database before quitting
     try {
@@ -188,9 +196,14 @@ export class AutoUpdateService {
 
     // isSilent=false shows install progress, isForceRunAfter=true relaunches app
     autoUpdater.quitAndInstall(false, true)
+    return true
   }
 
   cleanup(): void {
+    if (this.initialCheckTimer) {
+      clearTimeout(this.initialCheckTimer)
+      this.initialCheckTimer = null
+    }
     if (this.checkTimer) {
       clearInterval(this.checkTimer)
       this.checkTimer = null
@@ -198,6 +211,7 @@ export class AutoUpdateService {
   }
 
   private async autoCheckIfEnabled(): Promise<void> {
+    if (!this.requireManagedUpdates()) return
     // Read setting from database
     try {
       const db = getDatabaseServiceSync()

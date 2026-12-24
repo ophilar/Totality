@@ -1,10 +1,9 @@
 appId: com.totality.app
 productName: Totality
 
-publish:
-  provider: github
-  owner: bbidwell85
-  repo: Totality
+# Local/manual-update distribution: no unsigned or upstream update feed metadata.
+# A managed release must explicitly provide its own signed publisher and manifest config.
+publish: null
 directories:
   buildResources: resources
   output: release
@@ -14,6 +13,7 @@ fileOptions:
   - dist-electron
   - data/timelines/midnight-diner-release-order.json
   - package.json
+  - "!release/**"
   - "!**/*.map"
   - "!**/*.d.ts"
   - "!**/node_modules/**/{test,tests,__tests__,__mocks__}/**/*"

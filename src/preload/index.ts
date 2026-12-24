@@ -1,4 +1,5 @@
 import { IPC_CHANNELS } from '../shared/ipcChannels'
+import type { UpdateState } from '../shared/autoUpdateState'
 import { RPC_ARGUMENTS } from '../shared/ipcArguments'
 import { contextBridge, ipcRenderer } from 'electron'
 // Import shared types from main process (type-only, no runtime code)
@@ -681,22 +682,8 @@ const electronAPI = {
   autoUpdateCheckForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.autoUpdateCheckForUpdates),
   autoUpdateDownloadUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.autoUpdateDownloadUpdate),
   autoUpdateInstallUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.autoUpdateInstallUpdate),
-  onAutoUpdateStateChanged: (callback: (state: {
-    status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-    version?: string
-    releaseNotes?: string
-    downloadProgress?: { percent: number; bytesPerSecond: number; transferred: number; total: number }
-    error?: string
-    lastChecked?: string
-  }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, state: {
-      status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-      version?: string
-      releaseNotes?: string
-      downloadProgress?: { percent: number; bytesPerSecond: number; transferred: number; total: number }
-      error?: string
-      lastChecked?: string
-    }) => callback(state)
+  onAutoUpdateStateChanged: (callback: (state: UpdateState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: UpdateState) => callback(state)
     ipcRenderer.on(IPC_CHANNELS.autoUpdateStateChanged, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.autoUpdateStateChanged, handler)
   },
@@ -1763,25 +1750,11 @@ interface ExistingElectronAPI {
   // ============================================================================
   // AUTO UPDATE
   // ============================================================================
-  autoUpdateGetState: () => Promise<{
-    status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-    version?: string
-    releaseNotes?: string
-    downloadProgress?: { percent: number; bytesPerSecond: number; transferred: number; total: number }
-    error?: string
-    lastChecked?: string
-  }>
+  autoUpdateGetState: () => Promise<UpdateState>
   autoUpdateCheckForUpdates: () => Promise<{ success: boolean }>
   autoUpdateDownloadUpdate: () => Promise<{ success: boolean }>
   autoUpdateInstallUpdate: () => Promise<{ success: boolean }>
-  onAutoUpdateStateChanged: (callback: (state: {
-    status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-    version?: string
-    releaseNotes?: string
-    downloadProgress?: { percent: number; bytesPerSecond: number; transferred: number; total: number }
-    error?: string
-    lastChecked?: string
-  }) => void) => () => void
+  onAutoUpdateStateChanged: (callback: (state: UpdateState) => void) => () => void
 
   // ============================================================================
   // LOGGING
