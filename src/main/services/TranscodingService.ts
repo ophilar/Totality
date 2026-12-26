@@ -1,7 +1,7 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
-import { runOptimStreamReview, runOptimStreamDiscovery, runOptimStreamSelectedExecution, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
+import { runOptimStreamDiscovery, runOptimStreamSelectedExecution, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
 export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -54,7 +54,7 @@ import { optimStreamDataDirectory } from './transcoding/OptimStreamDataDirectory
 import { createOptimStreamScratch, cleanOptimStreamScratch } from './transcoding/OptimStreamScratch.mjs'
 import { createCanonicalOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
 import { resolveFilesystemIdentity } from './utils/FilesystemIdentity.mjs'
-import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope, optimStreamCommandFingerprint } from './transcoding/OptimStreamSourceIdentity.mjs'
+import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { sha256File } from './utils/FileHash.mjs'
 import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
@@ -715,7 +715,6 @@ export class TranscodingService {
     loadEpisodeCheckpoint?: (mediaItemId: number) => Promise<ShowTranscodeEpisodeCheckpoint | undefined>
     saveEpisodeCheckpoint?: (mediaItemId: number, checkpoint: ShowTranscodeEpisodeCheckpoint) => Promise<void>
     calibration?: boolean
-    parameterPreview?: boolean
     onMeasuredCandidates?: (candidates: MeasuredCandidate[], complete: boolean, calibrationScopeKey?: string, maximumRate?: number, rateLimits?: EncoderRateLimits,
       deviceFingerprints?: Readonly<Record<string, string>>) => Promise<void>
   }): Promise<ShowTranscodePreflight> {
@@ -731,7 +730,7 @@ export class TranscodingService {
     operation?.signal.throwIfAborted()
     // A crash after review publication but before queue completion must not
     // remeasure or replace an already published and potentially approved plan.
-    if (operation?.preflightId && !operation.calibration && !operation.parameterPreview) {
+    if (operation?.preflightId && !operation.calibration) {
       const saved = await this.getShowPreflight(operation.preflightId)
       operation.signal.throwIfAborted()
       if (saved) {
@@ -813,7 +812,7 @@ export class TranscodingService {
         if (queuedMediaIds.has(episode.id)) throw new Error(`Episode "${formatMediaDisplayName(episode, request.seriesTitle)}" already has a queued or running transcode`)
         await this.assertAuthorizedItem(episode.id)
         const stat = await fs.stat(episode.file_path)
-        const { analysis } = await getQualityAnalyzer().analyzeMediaItemFileEvidence(episode, operation?.signal, operation?.calibration || operation?.parameterPreview ? { persist: false } : {})
+        const { analysis } = await getQualityAnalyzer().analyzeMediaItemFileEvidence(episode, operation?.signal, operation?.calibration ? { persist: false } : {})
         const video = analysis.video
         operation?.signal.throwIfAborted()
         if (await validatePersistedFileAnalysis(analysis, episode.file_path, stat) !== null || analysis.fileSizeBytes !== stat.size || !video ||
@@ -1139,7 +1138,7 @@ export class TranscodingService {
           : measurementCacheKey
           ? path.join(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', 'cache', measurementCacheKey)
           : path.join(this.transientSampleDirectory(preflightId), String(episode.id))
-        if (measurementCacheKey && !operation?.calibration && !operation?.parameterPreview) {
+        if (measurementCacheKey && !operation?.calibration) {
           analysis.optimizationMeasurement = {
             preflightId,
             cacheKey: reusableRepresentativePlan ? reusableRepresentativePlan.sourceAnalysis!.optimizationMeasurement!.cacheKey : measurementCacheKey,
@@ -1196,7 +1195,6 @@ export class TranscodingService {
                   { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration },
                   sourceSha256,
                   analysis,
-                  cachedMeasurement,
                 ))
               } else {
                 publishPreflightProgress(episode, 'Measuring encode samples for this episode')
@@ -1271,7 +1269,6 @@ export class TranscodingService {
                   { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration, calibration: operation?.calibration, onCalibrationApplicability: evidence => { calibrationApplicability = evidence } },
                   sourceSha256,
                   analysis,
-                  cachedMeasurement,
                 )
                 Object.assign(options, measuredParameters)
               }
@@ -1556,7 +1553,7 @@ export class TranscodingService {
           : 'planned_operations',
     }
     if (capabilityFingerprint && capabilityFingerprint !== await this.getCurrentCapabilityFingerprint({ verifyEnvironment: true })) throw new Error('Transcoding capabilities changed during preflight; review it again')
-    if (operation?.calibration || operation?.parameterPreview) return result
+    if (operation?.calibration) return result
     const priorReview = await this.findLatestShowPreflight({ sourceId: request.sourceId, libraryId: request.libraryId, seriesIdentityKey: request.seriesIdentityKey, seriesTitle: request.seriesTitle, mediaItemId: request.mediaItemId, seasonNumber: request.seasonNumber })
     if (priorReview) {
       const priorApprovals = priorReview.result.sampleGroupApprovalFingerprints ?? {}
@@ -1968,17 +1965,10 @@ export class TranscodingService {
 
   async getTranscodeParameters(filePath: string, options: TranscodeOptions = {}, reviewedAnalysis?: FileAnalysisResult, reviewedCandidate?: MeasuredCandidate): Promise<TranscodingParams> {
     assertLiveOptimizationEncoderPolicy(options.encoderPolicy)
-    if ((options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') && !options.encoder && options.qualityProfile && options.targetCodec && options.encoderPolicy) {
-      const item = await getDatabase().media.getItemByPath(filePath)
-      if (!item?.id || !item.source_id || !item.library_id) throw new Error('Measured optimization requires an authorized library item')
-      const signal = new AbortController().signal
-      const result = await this.preflightShowTranscode({ mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id, options }, {
-        signal, parameterPreview: true, beginCommit: () => undefined, waitUntilRunning: async () => signal.throwIfAborted(), update: () => undefined,
-      })
-      const plan = result.episodes[0]
-      if (!plan?.compatible || !plan.params || !['sample_required', 'actionable'].includes(plan.decisionStatus ?? '')) throw new Error(plan?.reason ?? 'No validated optimization parameters are available')
-      return plan.params
-    }
+    const explicitCopy = options.optimizationMode === 'remux_only' || (options.optimizationMode === undefined && (options.encoder === 'copy' || options.encoder === 'remux'))
+    // The public parameter preview has no reviewed source/coordinate. Video
+    // work belongs in the existing source-bound OptimStream review instead.
+    if (!reviewedAnalysis && !explicitCopy) throw new Error('Video optimization parameters require an OptimStream recommendation; prepare an optimization review')
     const analysis = await this.getPlanningAnalysis(filePath, reviewedAnalysis)
     if (!analysis.success) throw new Error(`Failed to analyze file: ${analysis.error}`)
     const effectiveOptions: TranscodeOptions = { ...options }
@@ -2038,11 +2028,10 @@ export class TranscodingService {
     assertVideoCodecConversion(analysis.video?.codec, targetCodec)
     if (!effectiveOptions.qualityProfile) throw new Error('Quality profile must be explicitly selected.')
     if (!effectiveOptions.encoderPolicy) throw new Error('Encoder policy must be explicitly selected.')
-    const hasManualOverrides = effectiveOptions.encoder && effectiveOptions.crf !== undefined && effectiveOptions.preset
-    const measuredParameters = hasManualOverrides
-      ? { encoder: effectiveOptions.encoder!, crf: effectiveOptions.crf!, preset: effectiveOptions.preset! }
-      : await this.selectMeasuredParameters(filePath, effectiveOptions)
-    if (!hasManualOverrides) Object.assign(effectiveOptions, measuredParameters)
+    if (!effectiveOptions.encoder || effectiveOptions.crf === undefined || !effectiveOptions.preset) {
+      throw new Error('Local video command construction requires explicit selected coordinates; prepare an OptimStream review')
+    }
+    const measuredParameters = { encoder: effectiveOptions.encoder, crf: effectiveOptions.crf, preset: effectiveOptions.preset }
 
     let selectedVendor: 'NVIDIA' | 'Intel' | 'AMD' | 'Apple' | 'Unknown' = 'Unknown'
     let selectedGpuIdForOptions: string | undefined
@@ -2092,7 +2081,7 @@ export class TranscodingService {
     if (crf === undefined) throw new Error('Video quality value must be explicitly selected.')
     if (!preset) throw new Error('Encoder preset must be explicitly selected.')
 
-    const measuredEvidence = reviewedCandidate ?? ('measuredCandidate' in measuredParameters ? measuredParameters.measuredCandidate : undefined)
+    const measuredEvidence = reviewedCandidate
     if (measuredEvidence) {
       const point = { encoder: videoCodec, gpuId: selectedGpuIdForOptions, preset, quality: crf,
         measuredRateControlMode: effectiveOptions.measuredRateControlMode, measuredBitDepth: effectiveOptions.measuredBitDepth,
@@ -2545,7 +2534,6 @@ export class TranscodingService {
     searchContext?: { preflightId: string; batchId: string; mediaItemId: number; groupKey?: string; sourceId?: string; libraryId?: string; mediaType?: MediaItem['type']; activeCalibration?: OptimizationCalibrationEntry[]; calibration?: boolean; onCalibrationApplicability?: (evidence: CalibrationPriorApplicability) => void },
     sourceSha256?: string,
     reviewedAnalysis?: FileAnalysisResult,
-    reviewCheckpoint?: CachedMeasurement,
   ): Promise<Pick<TranscodingParams, 'encoder' | 'crf' | 'preset' | 'measuredCandidate'> & Pick<TranscodeOptions, 'gpuId' | 'useGpu' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>> {
     if (!options.targetCodec) throw new Error('Measurement requires a target codec')
     if (!options.qualityProfile) throw new Error('Measurement requires a quality profile')
@@ -2789,87 +2777,6 @@ export class TranscodingService {
         }
         return blockers
       }
-      // The installed optimizer accepts fresh reviews and fully scored
-      // candidate and partial-window checkpoints. Conversion contracts remain
-      // on the existing route during migration.
-      const externalOptimizer = process.env.OPTIMSTREAM_EXECUTABLE
-      const freshReview = !measurementComplete && !previouslyMeasured.length && !previouslyMeasuredSamples.length &&
-        !sourcePreparation.samples.length && onMeasuredSample && onSourcePrepared
-      const completedReviewKeys = new Set(previouslyMeasured.map(candidateEncodingKey))
-      const resumablePartialSamples = previouslyMeasuredSamples.every(sample =>
-        sample.grainDiagnostic && !completedReviewKeys.has(candidateEncodingKey(sample)))
-      const resumedReview = reviewCheckpoint && observationScope && resumablePartialSamples &&
-        reviewCheckpoint.partialSamples.length === previouslyMeasuredSamples.length &&
-        reviewCheckpoint.partialSampleHashes.length === previouslyMeasuredSamples.length &&
-        (!measurementComplete || !previouslyMeasuredSamples.length) &&
-        (reviewCheckpoint.candidates.length > 0 || reviewCheckpoint.partialSamples.length > 0) &&
-        reviewCheckpoint.candidates.length === previouslyMeasured.length &&
-        reviewCheckpoint.sourcePreparation?.identity === sourcePreparation.identity &&
-        reviewCheckpoint.sourceSha256 === sourceSha256 && (measurementComplete || (onMeasuredSample && onSourcePrepared))
-        ? {
-          checkpoint: reviewCheckpoint,
-          scope: observationScope,
-          commands: [...new Map([...previouslyMeasured, ...previouslyMeasuredSamples].map(point => [candidateEncodingKey(point), point])).values()]
-            .map((point): [string, string] => [candidateEncodingKey(point),
-              optimStreamCommandFingerprint(TranscodeCommandFactory.buildMeasuredCandidateTemplate(optionsForCandidate(point), analysis, outputExtension))]),
-        } : undefined
-      const externalReviewEligible = externalOptimizer && sampleDirectory && onMeasuredCandidates &&
-        sourceSha256 && (freshReview || resumedReview) && !searchContext?.calibration &&
-        !calibration.length && !options.targetConversion && !options.customArgs?.length && !options.targetHdrFormat &&
-        !options.measurementCandidateBudget && maximumOutputBytesPerSecond > 0 &&
-        (outputExtension === '.mkv' || outputExtension === '.mp4') && observationScope &&
-        metricEligibility.status === 'supported' && analysis.video.bitDepth === measurementDepth
-      if (externalReviewEligible && externalOptimizer && sampleDirectory && onMeasuredCandidates && sourceSha256) {
-        const analyzer = getMediaFileAnalyzer()
-        const ffprobe = analyzer.getFFprobePath()
-        if (!ffprobe) throw new Error('FFprobe is unavailable for external review')
-        getLoggingService().info('[TVOptimization]', 'Review delegated to installed OptimStream', { event: 'candidate-search.external', preflightId: searchContext?.preflightId })
-        const { report, candidates } = await this.optimizationDeviceScheduler.run(undefined, signal, async () => {
-          try {
-            return await runOptimStreamReview(externalOptimizer, {
-              protocolVersion: 1, sourcePath: filePath, expectedSourceSha256: sourceSha256,
-              reviewDirectory: await fs.realpath(sampleDirectory), ...(resumedReview ? { reviewResume: resumedReview } : {}),
-              measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION,
-              expectedCapabilityFingerprint: legacyCapabilityFingerprint, expectedMeasurementFingerprint: measurementFingerprint,
-              samplePositions: [...samplePositions], sampleDurationSeconds, targetCodec: options.targetCodec!,
-              encoderPolicy: options.encoderPolicy!, ...(options.encoderPolicy === 'hardware' ? { gpuId: selectedHardware!.gpuId } : {}),
-              qualityProfile: options.qualityProfile!, grainPolicy: grainPolicy(options),
-              outputContainer: outputExtension === '.mp4' ? 'mp4' : 'mkv', videoRateCeiling: maximumOutputBytesPerSecond,
-              ffmpegPath: PathUtils.resolveExecutablePath(analyzer.getFFmpegPath()),
-              ffprobePath: PathUtils.resolveExecutablePath(ffprobe),
-            }, referenceDirectory, {
-              signal, onProgress, validateSample,
-              onSourcePrepared: onSourcePrepared ?? (async () => undefined),
-              onMeasuredSample: onMeasuredSample ?? (async () => { throw new Error('Completed review unexpectedly generated a new tuning sample') }),
-              onMeasuredCandidates: (rows, complete) => onMeasuredCandidates(rows, complete, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints),
-            })
-          } catch (error) {
-            if (error instanceof OptimStreamProcessUnconfirmedError) throw new OptimStreamTerminationError(error)
-            throw error
-          }
-        })
-        signal?.throwIfAborted()
-        if (report.searchVersion !== OPTIMIZATION_SEARCH_VERSION) throw new Error('External OptimStream search version differs from the review')
-        const audit = report.finalistValidation, winner = report.validatedWinner
-        if (audit?.status !== 'validated' || !audit.plan.independent || !winner || winner.incompleteMeasurement ||
-            winner.qualityRejectedReason || winner.playbackBlockers?.length) {
-          throw new MeasuredQualityError('Independent external finalist validation did not qualify a candidate: ' + report.decision, 'incompatible')
-        }
-        const tuning = candidates.find(candidate => candidateEncodingKey(candidate) === candidateEncodingKey(winner))
-        if (!tuning || tuning.incompleteMeasurement || tuning.qualityRejectedReason || tuning.playbackBlockers?.length)
-          throw new Error('External finalist has no qualified tuning evidence')
-        if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true })))
-          throw new Error('Source changed during external optimization review')
-        const selected: MeasuredCandidate = { ...tuning, finalistValidation: { plan: audit.plan, measurement: winner },
-          searchSummary: { measuredCount: candidates.length, maximumCandidates: report.catalogueCoverage.total,
-            catalogueSize: report.catalogueCoverage.total, resolvedCount: report.catalogueCoverage.resolved,
-            budgetReached: report.partial, stopping: report.catalogueCoverage.stopping, grainRankingBasis: report.grainRankingBasis } }
-        return { encoder: selected.encoder, crf: selected.quality, preset: selected.preset, gpuId: selected.gpuId,
-          useGpu: selected.gpuId !== undefined, measuredRateControlMode: selected.measuredRateControlMode,
-          measuredBitDepth: selected.measuredBitDepth, measuredEncoderControl: selected.measuredEncoderControl, measuredCandidate: selected }
-      }
-      if (externalOptimizer && sampleDirectory)
-        getLoggingService().info('[TVOptimization]', 'Review requires the existing in-process contract during migration', { event: 'candidate-search.external-not-eligible', preflightId: searchContext?.preflightId })
       for (const candidate of previouslyMeasured) {
         if (candidate.qualityRejectedReason || candidate.incompleteMeasurement) continue
         const blockers = new Set<string>()

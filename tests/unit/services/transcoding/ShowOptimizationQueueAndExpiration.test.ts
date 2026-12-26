@@ -135,6 +135,39 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     expect(mockAddTask).not.toHaveBeenCalled()
   })
 
+  it('allows only explicit stream-copy command preview over the public parameters IPC', async () => {
+    const service = getTranscodingService() as any
+    const source = path.resolve('src/main/services/TranscodingService.ts')
+    mockDb.getMediaItem.mockReturnValue({ id: 101, source_id: 'src1', library_id: 'lib1', file_path: source })
+    mockDb.getMediaSource.mockReturnValue({ connection_config: JSON.stringify({ folderPath: path.dirname(source) }) })
+    registerTranscodingHandlers()
+    const handler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === IPC_CHANNELS.transcodingGetParameters)![1]
+    const event = { senderFrame: { url: 'file:///test' } } as any
+    const analysis = vi.spyOn(service, 'getPlanningAnalysis').mockResolvedValue({
+      success: true, filePath: source, container: 'matroska', durationMs: 120000,
+      video: { index: 0, codec: 'hevc', width: 1920, height: 1080, bitDepth: 8, frameRate: 24, hdrFormat: 'SDR' },
+      audioTracks: [], subtitleTracks: [],
+    })
+    const select = vi.spyOn(service, 'selectMeasuredParameters').mockRejectedValue(new Error('Local video measurement must not run from parameters IPC'))
+    try {
+      const video = { optimizationMode: 'transcode', targetCodec: 'hevc', qualityProfile: 'balanced', encoderPolicy: 'software' }
+      for (const options of [video, { ...video, encoder: 'x265', crf: 22, preset: 'medium' }, { ...video, optimizationMode: 'smart' }, { ...video, encoder: 'copy' }]) {
+        await expect(handler(event, 101, options)).rejects.toThrow('Video optimization parameters require an OptimStream recommendation; prepare an optimization review')
+      }
+      expect(analysis).not.toHaveBeenCalled()
+      const copy = await handler(event, 101, { optimizationMode: 'remux_only', targetContainer: 'mkv' })
+      expect(copy.encoder).toBe('copy')
+      expect(copy.ffmpegArgs.slice(copy.ffmpegArgs.indexOf('-c:v'), copy.ffmpegArgs.indexOf('-c:v') + 2)).toEqual(['-c:v', 'copy'])
+      expect(copy.ffmpegArgs).toContain('<input>')
+      expect(copy.ffmpegArgs.at(-1)).toBe('<output>')
+      expect(analysis).toHaveBeenCalledOnce()
+      expect(select).not.toHaveBeenCalled()
+    } finally {
+      analysis.mockRestore()
+      select.mockRestore()
+    }
+  })
+
   it('recovers an already published review without replacing approval or queued state', async () => {
     const request = { sourceId: 'src1', mediaItemId: 101, options: {} }
     const result = { preflightId: 'preflight_existing', batchId: 'batch_existing', userApproved: true, queuedAt: 'saved', episodes: [] }

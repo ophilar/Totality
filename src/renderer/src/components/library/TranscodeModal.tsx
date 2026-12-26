@@ -480,16 +480,15 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
   }
 
   const loadEncodingSettings = async () => {
-    if (!media?.file_path) return
+    if (!media?.file_path || optimizationMode !== 'remux_only') return
     setStatus('generating')
     try {
-      const nextParams = await window.electronAPI.getParameters(media.id!, { ...options, ...optimizationConfigurationToOptions(configuration) })
+      const nextParams = await window.electronAPI.getParameters(media.id!, getEffectivePreflightOptions())
       setParams(nextParams)
-      setOptions(previous => ({ ...previous, encoder: nextParams.encoder || previous.encoder, crf: nextParams.crf ?? previous.crf, preset: nextParams.preset || previous.preset }))
       setStatus('idle')
     } catch (error) {
       setStatus('idle')
-      addToast({ title: 'Could not prepare encoding settings', message: error instanceof Error ? error.message : String(error), type: 'error' })
+      addToast({ title: 'Could not preview the remux command', message: error instanceof Error ? error.message : String(error), type: 'error' })
     }
   }
 
@@ -677,13 +676,13 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
             /> : undefined}
             advancedOptions={activeTab === 'presets' ? <div className="space-y-3">
               <EncoderPolicySelector value={configuration.encoderPolicy} hardwareAvailable={hardwareAvailable} softwareAvailable={softwareAvailable} hardwareGpus={hardwareGpus} gpuId={options.gpuId ?? ''} onChange={selectEncoderPolicy} onGpuChange={gpuId => setOptions(previous => ({ ...previous, useGpu: true, gpuId }))} disabled={settingsDisabled} />
-              <button type="button" onClick={() => void loadEncodingSettings()} disabled={status === 'generating'} className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50">{status === 'generating' ? 'Preparing…' : 'Prepare encoding settings'}</button>
-              <AdvancedTab options={optionsForControls} setOptions={updateTranscodeOptions} params={params} availability={availability} />
+              {optimizationMode === 'remux_only' && <button type="button" onClick={() => void loadEncodingSettings()} disabled={status === 'generating'} className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50">{status === 'generating' ? 'Preparing…' : 'Preview remux command'}</button>}
+              <AdvancedTab options={optionsForControls} setOptions={updateTranscodeOptions} params={optimizationMode === 'remux_only' ? params : null} availability={availability} />
             </div> : undefined}
           />}
 
           {activeTab === 'monitor' && <OptimizationResultsStage summary={batchSummary} queuePaused={queueState.isPaused} waitingCount={queueState.queue.filter(task => task.batchId === submittedBatchId).length} queueControlState={queueControlState} tasks={completedOptimizationTasks} onTogglePause={() => void toggleQueuePause()} onRetry={() => void retryFailedTasks()} onOpenQueue={() => window.dispatchEvent(new Event('taskQueue:open'))}>
-            {status !== 'queued' && (progress || cancellationRequested || status === 'complete' || status === 'failed') && !((status === 'complete' || status === 'failed') && completedOptimizationTasks.length > 0) && <LiveEncodingTab status={status} progress={progress} params={params} mediaTitle={media.title} cancelling={cancellationRequested} onCancel={cancelTranscode} onStart={startTranscode} onClose={onClose} />}
+            {status !== 'queued' && (progress || cancellationRequested || status === 'complete' || status === 'failed') && !((status === 'complete' || status === 'failed') && completedOptimizationTasks.length > 0) && <LiveEncodingTab status={status} progress={progress} params={optimizationMode === 'remux_only' ? params : null} mediaTitle={media.title} cancelling={cancellationRequested} onCancel={cancelTranscode} onStart={startTranscode} onClose={onClose} />}
           </OptimizationResultsStage>}
 
           {activeTab === 'review' && preflight && (

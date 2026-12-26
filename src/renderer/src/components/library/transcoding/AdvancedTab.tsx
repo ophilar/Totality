@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react'
 import {
-  Sliders,
   Settings2,
   Bookmark,
   Save,
@@ -119,21 +118,7 @@ export function AdvancedTab({
     addToast({ title: 'Command copied to clipboard!', type: 'success' })
   }
 
-  // CQ Quality Visual Label Helper
-  const getCqVisualLabel = (crf: number | undefined) => {
-    if (crf === undefined) return { text: 'Measured quality required', color: 'text-muted-foreground', badgeBg: 'bg-muted/30 border-border/30' }
-    if (crf <= 16) {
-      return { text: 'Near Lossless / Archival (CQ 10-16)', color: 'text-emerald-400', badgeBg: 'bg-emerald-500/15 border-emerald-500/30' }
-    } else if (crf <= 22) {
-      return { text: 'High Quality / Transparent (CQ 17-22)', color: 'text-primary', badgeBg: 'bg-primary/15 border-primary/30' }
-    } else if (crf <= 27) {
-      return { text: 'Balanced / Medium Bitrate (CQ 23-27)', color: 'text-amber-400', badgeBg: 'bg-amber-500/15 border-amber-500/30' }
-    } else {
-      return { text: 'High Compression / Small File (CQ 28-35)', color: 'text-orange-400', badgeBg: 'bg-orange-500/15 border-orange-500/30' }
-    }
-  }
-
-  const qualityInfo = getCqVisualLabel(options.crf)
+  const remux = options.optimizationMode === 'remux_only'
 
   return (
     <div className="space-y-6 custom-scrollbar">
@@ -236,78 +221,21 @@ export function AdvancedTab({
         </div>
       </div>
 
-      {/* Quality CQ Slider with Visual Feedback */}
-      <div className="space-y-3 p-4 bg-muted/20 border border-border/40 rounded-2xl">
-        <div className="flex items-center justify-between">
-          <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-            <Sliders className="w-3.5 h-3.5 text-primary" />
-            Constant Quality Target (CQ / CRF{options.crf === undefined ? '' : `: ${options.crf}`})
-          </label>
-          <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${qualityInfo.badgeBg} ${qualityInfo.color}`}>
-            {qualityInfo.text}
-          </span>
-        </div>
+      {!remux && <p className="text-xs text-muted-foreground" role="note">Encoder, CQ/CRF and preset are selected by OptimStream in the optimization review, not by saved manual coordinates.</p>}
 
-        {options.crf === undefined
-          ? <p role="status" className="text-xs text-muted-foreground">No CQ/CRF value is available yet. Prepare encoding settings to load measured encoder settings.</p>
-          : <input
-            type="range"
-            min={10}
-            max={35}
-            step={1}
-            value={options.crf}
-            onChange={(e) => setOptions(prev => ({ ...prev, crf: parseInt(e.target.value) }))}
-            className="w-full h-2 bg-muted rounded-lg appearance-none cursor-pointer accent-primary"
-          />}
-
-        <div className="flex justify-between text-[10px] text-muted-foreground/70 font-mono">
-          <span>CQ 10 (Archival / Large)</span>
-          <span>CQ 20 (Balanced HQ)</span>
-          <span>CQ 35 (Max Compression)</span>
-        </div>
-      </div>
-
-      {/* Preset Speed / Optimization Level */}
-      <div className="space-y-2">
+      {/* Keep existing unsupported template arguments visible so their owner
+          can clear them explicitly before a video review. */}
+      {(remux || options.customArgs?.trim()) && <div className="space-y-2">
         <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground/70">
-          Hardware Encoding Preset
-        </label>
-        <select
-          value={options.preset}
-          onChange={(e) => setOptions(prev => ({ ...prev, preset: e.target.value }))}
-          className="w-full bg-muted border border-border/50 rounded-xl p-2.5 text-sm font-medium outline-hidden focus:border-primary"
-        >
-          <optgroup label="NVIDIA NVENC Presets">
-            <option value="p7">P7 (Slowest / Highest Quality)</option>
-            <option value="p6">P6 (High quality)</option>
-            <option value="p5">P5 (Medium / Balanced)</option>
-            <option value="p4">P4 (Fast)</option>
-            <option value="p3">P3 (Faster)</option>
-            <option value="p2">P2 (Very Fast)</option>
-            <option value="p1">P1 (Fastest / Lowest Quality)</option>
-          </optgroup>
-          <optgroup label="CPU Software Presets">
-            <option value="slow">Slow</option>
-            <option value="medium">Medium</option>
-            <option value="fast">Fast</option>
-            <option value="veryfast">Very Fast</option>
-          </optgroup>
-        </select>
-      </div>
-
-      {/* Custom FFmpeg Arguments */}
-      <div className="space-y-2">
-        <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground/70">
-          Custom Additional FFmpeg Arguments
+          {remux ? 'Custom additional FFmpeg arguments' : 'Unsupported custom arguments – clear before OptimStream review'}
         </label>
         <input
           type="text"
-          placeholder="e.g. -tune hq -spatial-aq 1"
           value={options.customArgs}
           onChange={(e) => setOptions(prev => ({ ...prev, customArgs: e.target.value }))}
           className="w-full bg-muted border border-border/50 rounded-xl p-2.5 text-xs font-mono outline-hidden focus:border-primary"
         />
-      </div>
+      </div>}
 
       {/* CLI Command Live Preview */}
       {params && params.ffmpegArgs && (
