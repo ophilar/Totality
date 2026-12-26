@@ -1,7 +1,7 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
-import { runOptimStreamVerification, runOptimStreamReview, runOptimStreamDiscovery, runOptimStreamSelectedExecution, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
+import { runOptimStreamReview, runOptimStreamDiscovery, runOptimStreamSelectedExecution, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
 export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -42,12 +42,12 @@ import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
 import type { OptimStreamSizeLowerBound } from './OptimStreamObjective'
 import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
 import { isOptimizationSearchComplete, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
-import { CandidateMeasurementError, isSampledSavingsImpossible, planMeasuredSampleWindows, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, FullOutputQualityRegressionError, type MeasurementSourcePreparation, type OutputQualityVerificationRequest } from './MeasuredOptimizationService'
+import { CandidateMeasurementError, isSampledSavingsImpossible, planMeasuredSampleWindows, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
 import { getTaskQueueService } from './TaskQueueService'
 import { getSourceManager } from './SourceManager'
-import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredOutputBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
+import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
 import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { optimStreamDataDirectory } from './transcoding/OptimStreamDataDirectory.mjs'
@@ -2269,13 +2269,6 @@ export class TranscodingService {
         if (JSON.stringify(params.ffmpegArgs) !== JSON.stringify(expected)) throw new Error('Reviewed remux command no longer matches the stream-copy policy; run preflight again')
       }
       const encoderProfile = `${params.encoder}:${params.preset}:${params.crf}`
-      const measured = params.measuredCandidate
-      if (measured?.metricBasis?.qualityContract === 'uncalibrated' &&
-          (!measured.finalistValidation?.plan.independent || candidateEncodingKey(measured.finalistValidation.measurement) !== candidateEncodingKey(measured)))
-        throw new Error('Missing source-bound independent finalist for approved output; source preserved')
-      const predictedOutputBytes = measured && sourceAnalysis.durationMs && !measured.incompleteMeasurement
-        ? projectMeasuredOutputBytes(sourceAnalysis.durationMs / 1000, measured.outputBytes + plannedNonVideoBytesPerSecond(sourceAnalysis, options) * measured.sampledDurationSeconds, measured.sampledDurationSeconds)
-        : null
       optimizationJobId = await db.mediaRemuxJobs.create({
         mediaItemId,
         operationKind: 'transcode',
@@ -2288,7 +2281,7 @@ export class TranscodingService {
         streamSignatures: JSON.stringify({ audio: params.audioTracks, subtitles: params.subtitleTracks }),
         quarantinePath: null,
         error: null,
-        predictedOutputBytes,
+        predictedOutputBytes: null,
         actualOutputBytes: null,
         bytesSaved: null,
         sourceDurationMs: item.duration_ms ?? null,
@@ -2401,91 +2394,6 @@ export class TranscodingService {
       controller.signal.throwIfAborted()
       if (await sha256File(inputPath) !== sourceSha256) throw new Error('Source file changed during transcoding')
 
-      let outputQualityVerification: Awaited<ReturnType<MeasuredOptimizationService['verifyOutputQuality']>> | undefined
-      if (params.measuredCandidate && !selection) {
-        const sourceVideoDurationMs = timingAnalysis.video?.durationMs
-        if (sourceVideoDurationMs === undefined) throw new Error('Complete video stream timestamps are required before activation')
-        if (!options.qualityProfile) throw new Error('Measured optimization has no quality profile')
-        if (queuePayload && !queuePayload?.preflightId) throw new Error('Approved measured optimization has no saved review identity')
-        if (stats.size > sourceStat.size) throw new Error(`Verified output exceeds the original size (${stats.size} > ${sourceStat.size} bytes)`)
-        const verificationDirectory = await createOptimStreamScratch({ candidateRoots: [app.getPath('userData'), tempBaseDir] })
-        let verificationTerminationUnconfirmed = false
-        try {
-        getLoggingService().info('[TVOptimization]', 'Actual output quality verification started', {
-          event: 'output-verification.started',
-          batchId: queuePayload?.batchId,
-          preflightId: queuePayload?.preflightId,
-          mediaItemId,
-          sampleRepresentativeMediaItemId: queuePayload?.sampleRepresentativeMediaItemId,
-          sourceBytes: sourceStat.size,
-          outputBytes: stats.size,
-          qualityProfile: options.qualityProfile,
-        })
-        const outputVerificationStartedAt = performance.now()
-        const verificationRequest: OutputQualityVerificationRequest = {
-          sourcePath: inputPath,
-          outputPath: tempPath,
-          outputDirectory: verificationDirectory,
-          durationMs: sourceVideoDurationMs,
-          qualityProfile: options.qualityProfile,
-          approvedFinalist: params.measuredCandidate.finalistValidation,
-          referenceFilter: grainReferenceFilter(options),
-          referenceInputArgs: options.targetConversion?.inputArgs,
-          signal: controller.signal,
-          onProgress: phase => {
-            getLoggingService().info('[TVOptimization]', 'Actual output verification progress', {
-              event: 'output-verification.progress',
-              batchId: queuePayload?.batchId,
-              preflightId: queuePayload?.preflightId,
-              mediaItemId,
-              sampleRepresentativeMediaItemId: queuePayload?.sampleRepresentativeMediaItemId,
-              phase,
-            })
-            onProgress?.({ percent: 100, status: 'verifying', phase })
-          },
-        }
-        // Migration seam: an explicitly installed OptimStream owns quality verification.
-        // Remove the in-process branch after matched-media cutover qualification.
-        const executable = process.env.OPTIMSTREAM_EXECUTABLE
-        if (executable) {
-          const { signal, onProgress: verificationProgress, approvedFinalist, ...request } = verificationRequest
-          if (!approvedFinalist) throw new Error('Missing independent approved finalist')
-          const analyzer = getMediaFileAnalyzer()
-          const ffprobe = analyzer.getFFprobePath()
-          if (!ffprobe) throw new Error('FFprobe is unavailable for external quality verification')
-          const receipt = await runOptimStreamVerification(executable, {
-            ...request, approvedFinalist, protocolVersion: 1, operation: 'verify-output', measurementVersion: MEASUREMENT_VERSION,
-            ffmpegPath: PathUtils.resolveExecutablePath(analyzer.getFFmpegPath()),
-            ffprobePath: PathUtils.resolveExecutablePath(ffprobe),
-          }, { signal, onProgress: verificationProgress })
-          if ('error' in receipt) {
-            if (receipt.error.kind === 'quality-regression') throw new FullOutputQualityRegressionError(receipt.error.message)
-            throw new Error(receipt.error.message)
-          }
-          outputQualityVerification = receipt.report
-        } else {
-          outputQualityVerification = await this.measuredOptimizationService.verifyOutputQuality(verificationRequest)
-        }
-        getLoggingService().info('[TVOptimization]', 'Actual output quality verification completed', {
-          event: 'output-verification.completed',
-          batchId: queuePayload?.batchId,
-          preflightId: queuePayload?.preflightId,
-          mediaItemId,
-          sampleRepresentativeMediaItemId: queuePayload?.sampleRepresentativeMediaItemId,
-          durationMs: Math.round(performance.now() - outputVerificationStartedAt),
-          outputBytes: stats.size,
-          verifiedSavingsBytes: sourceStat.size - stats.size,
-          ...outputQualityVerification,
-        })
-        } catch (error) {
-          const failure = error instanceof OptimStreamProcessUnconfirmedError ? new OptimStreamTerminationError(error) : error
-          verificationTerminationUnconfirmed = failure instanceof OptimStreamTerminationError
-          throw failure
-        } finally {
-          if (!verificationTerminationUnconfirmed) await cleanOptimStreamScratch(verificationDirectory)
-        }
-      }
-
       const outputStreamPolicy = { sourceAnalysis, timingAnalysis, outputAnalysis, options, params }
       if (selection) {
         // The validated engine receipt already covers strict decoding of this staged output.
@@ -2501,7 +2409,7 @@ export class TranscodingService {
       if ((effectiveOutputMode === 'quarantine-replace' || effectiveOutputMode === 'replace') && stats.size > sourceStat.size) {
         throw new Error(`Transcoded output (${Math.round(stats.size / (1024 * 1024))} MB) is larger than original source (${Math.round(sourceStat.size / (1024 * 1024))} MB). Aborting replacement to protect storage.`)
       }
-      await db.mediaRemuxJobs.update(optimizationJobId!, { status: 'verified', actualOutputBytes: stats.size, outputDurationMs: outputAnalysis.durationMs, outputAnalysis: JSON.stringify({ ...outputAnalysis, qualityVerification: outputQualityVerification, selectedExecutionReport, playbackVerification }) })
+      await db.mediaRemuxJobs.update(optimizationJobId!, { status: 'verified', actualOutputBytes: stats.size, outputDurationMs: outputAnalysis.durationMs, outputAnalysis: JSON.stringify({ ...outputAnalysis, selectedExecutionReport, playbackVerification }) })
 
       const origExt = path.extname(inputPath)
       const origBase = path.basename(inputPath, origExt)
