@@ -295,7 +295,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     await expect(service.getShowPreflight('sample-review')).resolves.toMatchObject({ result: { approvedSampleGroupIds: [groupId] } })
   })
 
-  it('rejects plan approval until every measured sample group has persisted approval', async () => {
+  it('retains old sample approvals without permitting ordinary embedded video queue or execution', async () => {
     const service = getTranscodingService()
     const groupId = JSON.stringify([101, ['sample-hash']])
     const preflight = {
@@ -303,7 +303,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
       result: {
         preflightId: 'sample-review', batchId: 'batch-sample', measurementVersion: MEASUREMENT_VERSION,
         searchVersion: OPTIMIZATION_SEARCH_VERSION,
-        episodes: [{ mediaItemId: 101, decisionStatus: 'sample_required', compatible: true, samplingRole: 'measured', sampleRepresentativeMediaItemId: 101, samplePaths: ['sample.mkv'], sampleHashes: ['sample-hash'], sourceSha256: 'source-hash', params: { measuredCandidate: { encoder: 'qsv_h265', quality: 14, preset: 'medium', outputBytes: 100, sampledDurationSeconds: 30, vmafMean: 96, vmafP5: 93, cambiMean: 1 } } }],
+        episodes: [{ mediaItemId: 101, decisionStatus: 'sample_required', compatible: true, samplingRole: 'measured', sampleRepresentativeMediaItemId: 101, samplePaths: ['sample.mkv'], sampleHashes: ['sample-hash'], sourceSha256: 'source-hash', options: { optimizationMode: 'transcode', targetCodec: 'hevc', encoderPolicy: 'hardware', transcodingEngine: 'ffmpeg' }, operations: ['video_transcode'], params: { encoder: 'qsv_h265', crf: 14, preset: 'medium', measuredCandidate: { encoder: 'qsv_h265', quality: 14, preset: 'medium', outputBytes: 100, sampledDurationSeconds: 30, vmafMean: 96, vmafP5: 93, cambiMean: 1 } } }],
       },
     }
     mockDb.getSetting.mockResolvedValue(JSON.stringify(preflight))
@@ -313,7 +313,20 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     mockDb.getSetting.mockResolvedValue(JSON.stringify(preflight))
     await service.setShowSampleApproval('sample-review', groupId, true)
     mockDb.getSetting.mockResolvedValue(JSON.stringify(JSON.parse(mockDb.compareAndSetOptimizationReview.mock.calls.at(-1)![0].value)))
-    await expect(service.approveShowTranscode('sample-review')).resolves.toMatchObject({ userApproved: true, approvedSampleGroupIds: [groupId] })
+    const approved = await service.approveShowTranscode('sample-review')
+    expect(approved).toMatchObject({ userApproved: true, approvedSampleGroupIds: [groupId] })
+    const saved = JSON.parse(mockDb.compareAndSetOptimizationReview.mock.calls.at(-1)![0].value)
+    mockDb.getSetting.mockResolvedValue(JSON.stringify(saved))
+    const queuedOptions = (service as any).reviewedExecutionOptions(saved.result, saved.result.episodes[0])
+    const availability = vi.spyOn(service, 'checkAvailability')
+    try {
+      await expect(service.queueShowTranscode('sample-review')).rejects.toThrow('Video optimization requires a selected OptimStream recommendation; run a new optimization review')
+      await expect(service.transcode(101, queuedOptions)).rejects.toThrow('Video optimization requires a selected OptimStream recommendation; run a new optimization review')
+      expect(mockAddTasks).not.toHaveBeenCalled()
+      expect(availability).not.toHaveBeenCalled()
+    } finally {
+      availability.mockRestore()
+    }
   })
 
   it('projects quality choices using the member duration, size and retained-stream rate', () => {
@@ -411,21 +424,20 @@ describe('ShowOptimizationQueueAndPersistence', () => {
   })
 
   it.each([
-    ['hardware', true, true],
-    ['automatic', true, true],
-    ['automatic', false, false],
-  ] as const)('bounds cohort continuation after a quality miss (%s, verified GPU: %s)', async (encoderPolicy, verifiedGpu, continueProbing) => {
+    { sourceCodec: 'h265', targetCodec: 'hevc', optimizationMode: 'transcode', engineConfigured: false, decisionStatus: 'measurement_failed', reason: 'OptimStream is required' },
+    { sourceCodec: 'av01', targetCodec: 'av1', optimizationMode: 'transcode', engineConfigured: false, decisionStatus: 'measurement_failed', reason: 'OptimStream is required' },
+    { sourceCodec: 'h264', targetCodec: 'hevc', optimizationMode: 'transcode', engineConfigured: false, decisionStatus: 'measurement_failed', reason: 'OptimStream is required' },
+    { sourceCodec: 'h264', targetCodec: 'hevc', optimizationMode: 'transcode', engineConfigured: true, customArgs: '-preset fast', decisionStatus: 'measurement_failed', reason: 'OptimStream protocol 2 does not support' },
+    { sourceCodec: 'h265', targetCodec: 'hevc', optimizationMode: 'smart', engineConfigured: false, decisionStatus: 'already_optimized', reason: undefined },
+    { sourceCodec: 'av01', targetCodec: 'av1', optimizationMode: 'remux_only', engineConfigured: false, decisionStatus: 'already_optimized', reason: undefined },
+  ] as const)('keeps ordinary video work on the required OptimStream route: $sourceCodec/$targetCodec $optimizationMode', async (scenario) => {
     const service = getTranscodingService() as any
     const sourcePath = path.resolve('src/main/services/TranscodingService.ts')
     const stat = await fs.stat(sourcePath)
     const { fileIdentity } = await import('@main/services/utils/FileIdentity')
-    const { MeasuredQualityError } = await import('@main/services/MeasuredOptimizationPolicy')
     const { getQualityAnalyzer } = await import('@main/services/QualityAnalyzer')
-    const episodes = [101, 102, 103].map((id, index) => ({
-      id, type: 'episode', title: String(id), season_number: 1, episode_number: index + 1,
-      source_id: 'src1', library_id: 'lib1', series_identity_key: 'show', file_path: sourcePath,
-    }))
-    mockDb.getMediaItems = vi.fn().mockReturnValue(episodes)
+    const episode = { id: 101, type: 'movie', title: 'Movie', source_id: 'src1', library_id: 'lib1', file_path: sourcePath }
+    mockDb.getMediaItem.mockReturnValue(episode)
     mockDb.media.updateDeepAnalysisByPath = vi.fn()
     mockDb.media.upsertQualityScore = vi.fn()
     const analyzer = getQualityAnalyzer()
@@ -434,34 +446,40 @@ describe('ShowOptimizationQueueAndPersistence', () => {
       vi.spyOn(service, 'pruneMeasuredSamples').mockResolvedValue(undefined),
       vi.spyOn(analyzer, 'analyzeMediaItem').mockResolvedValue({} as any),
       vi.spyOn(service, 'loadOptimizationCalibration').mockResolvedValue([]),
-      vi.spyOn(service, 'getCapabilities').mockResolvedValue({ gpus: verifiedGpu ? [{ id: 'gpu', vendor: 'NVIDIA' }] : [], deviceEncoders: verifiedGpu ? { gpu: ['nvenc_h265'] } : {} }),
+      vi.spyOn(service, 'getCapabilities').mockResolvedValue({ gpus: [], deviceEncoders: {} }),
       vi.spyOn(service, 'getCurrentCapabilityFingerprint').mockResolvedValue('gpu'),
       vi.spyOn(service.capabilityService, 'getCapabilitySnapshotFingerprint').mockReturnValue('gpu'),
       vi.spyOn(service.measuredOptimizationService, 'getMeasurementFingerprint').mockResolvedValue('mock'),
       vi.spyOn(service, 'getCachedMeasurement').mockResolvedValue(undefined),
       vi.spyOn(analyzer, 'getOptimizationAdvice').mockResolvedValue({ action: 'video_transcode' } as any),
-      vi.spyOn(analyzer, 'analyzeMediaItemFileEvidence').mockImplementation(async item => ({ analysis: {
-        success: true, filePath: item.file_path, fileSizeBytes: stat.size,
+      vi.spyOn(analyzer, 'analyzeMediaItemFileEvidence').mockResolvedValue({ analysis: {
+        success: true, filePath: sourcePath, fileSizeBytes: stat.size,
         fileAnalysisFingerprint: fileIdentity(stat), container: 'matroska', durationMs: 120000,
-        video: { codec: 'h264', width: 1920, height: 1080, bitDepth: 8, frameRate: 24, hdrFormat: 'SDR', bitrateKbps: 4000 },
+        video: { codec: scenario.sourceCodec, width: 1920, height: 1080, bitDepth: 8, frameRate: 24, hdrFormat: 'SDR', bitrateKbps: 4000 },
         audioTracks: [], subtitleTracks: [],
-      } } as any)),
+      } } as any),
     ]
-    const select = vi.spyOn(service, 'selectMeasuredParameters')
-      .mockRejectedValueOnce(new MeasuredQualityError('below quality', 'quality_threshold_unmet'))
-      .mockRejectedValueOnce(new MeasuredQualityError('no savings', 'no_positive_savings'))
+    // Negative tripwire: this route test must never start embedded measurement,
+    // launch a fixture executable, or manufacture a successful native receipt.
+    const select = vi.spyOn(service, 'selectMeasuredParameters').mockRejectedValue(new Error('Embedded ordinary video search must not run'))
+    const previousExecutable = process.env.OPTIMSTREAM_EXECUTABLE
+    if (scenario.engineConfigured) process.env.OPTIMSTREAM_EXECUTABLE = sourcePath
+    else delete process.env.OPTIMSTREAM_EXECUTABLE
     try {
       const result = await service.preflightShowTranscode({
-        sourceId: 'src1', libraryId: 'lib1', seriesTitle: 'Show', seriesIdentityKey: 'show',
-        representativeMediaItemId: 101,
-        options: { targetProfileId: null, optimizationMode: 'transcode', targetCodec: 'hevc', qualityProfile: 'balanced', encoderPolicy },
+        sourceId: 'src1', libraryId: 'lib1', mediaItemId: 101,
+        options: { targetProfileId: null, optimizationMode: scenario.optimizationMode, targetCodec: scenario.targetCodec,
+          qualityProfile: 'balanced', encoderPolicy: 'software', ...('customArgs' in scenario ? { customArgs: scenario.customArgs } : {}) },
       })
-      expect(result.episodes.map((plan: any) => [plan.mediaItemId, plan.decisionStatus])).toEqual([
-        [101, 'quality_threshold_unmet'], [102, continueProbing ? 'no_positive_savings' : 'insufficient_evidence'], [103, 'insufficient_evidence'],
-      ])
-      expect(select).toHaveBeenCalledTimes(continueProbing ? 2 : 1)
+      expect(result.episodes).toHaveLength(1)
+      expect(result.episodes[0]).toMatchObject({ mediaItemId: 101, decisionStatus: scenario.decisionStatus, operations: [], compatible: scenario.decisionStatus === 'already_optimized' })
+      if (scenario.reason) expect(result.episodes[0].reason).toContain(scenario.reason)
+      else expect(result.episodes[0].reason).toBeUndefined()
+      expect(select).not.toHaveBeenCalled()
       expect(mockAddTasks).not.toHaveBeenCalled()
     } finally {
+      if (previousExecutable === undefined) delete process.env.OPTIMSTREAM_EXECUTABLE
+      else process.env.OPTIMSTREAM_EXECUTABLE = previousExecutable
       select.mockRestore()
       for (const spy of spies) spy.mockRestore()
     }

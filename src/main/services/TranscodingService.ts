@@ -980,12 +980,15 @@ export class TranscodingService {
         const preserveDynamicHdr = ['Dolby Vision', 'HDR10+'].includes(analysis.video.hdrFormat ?? '')
         const externalOptimizer = process.env.OPTIMSTREAM_EXECUTABLE
         const needsTargetConversion = Boolean(targetProfile && request.options.playbackPolicy !== 'allow-transcoding' && request.options.targetProfileMode !== 'advisory')
-        const useProtocol2 = Boolean(externalOptimizer && request.options.targetCodec && normalizeVideoCodec(analysis.video.codec) && !operation?.calibration && !streamsChanged &&
+        const protocol2Eligible = Boolean(request.options.targetCodec && normalizeVideoCodec(analysis.video.codec) && !operation?.calibration && !streamsChanged &&
           !plannedAudioConversions.length && !needsTargetConversion && !request.options.customArgs?.trim())
-        // An explicit HEVC optimization can be assessed by the installed engine;
-        // do not change smart/remux advice or local conversion eligibility.
-        const preserveSameCodec = isSameVideoCodec(analysis.video.codec, request.options.targetCodec) &&
-          !(useProtocol2 && request.options.optimizationMode === 'transcode' && request.options.targetCodec === 'hevc')
+        const useProtocol2 = Boolean(externalOptimizer && protocol2Eligible)
+        // Explicit registered same-codec optimization is video work even
+        // when the required standalone engine is not configured. Smart and
+        // remux requests retain their existing preservation advice.
+        const explicitSameCodecOptimization = request.options.optimizationMode === 'transcode' && request.options.targetCodec !== undefined &&
+          normalizeVideoCodec(analysis.video.codec) === getOptimizationVideoCodec(request.options.targetCodec).normalizedCodec
+        const preserveSameCodec = isSameVideoCodec(analysis.video.codec, request.options.targetCodec) && !explicitSameCodecOptimization
         const removeGrain = grainPolicy(request.options) === 'remove'
         if (removeGrain) {
           assertGrainPolicySource(request.options, analysis.video)
@@ -998,9 +1001,14 @@ export class TranscodingService {
           return { mediaItemId, label, compatible, audioPlan, reason: compatible ? undefined : preserveSameCodec ? 'Same-codec video recompression is prohibited; select another codec or compatible playback target' : 'Retained streams do not satisfy the selected playback profile', hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, operations: [], decisionStatus: compatible ? 'already_optimized' : 'incompatible', targetCompatibility: sourceCompatibility, sourceTier: advice.sourceTier, adviceReason: preserveSameCodec ? 'Existing video is preserved; same-codec recompression is prohibited.' : advice.reason }
         }
         if (shouldEncode) {
-          if (!useProtocol2) assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
+          if (!operation?.calibration) {
+            if (!protocol2Eligible) throw new Error('OptimStream protocol 2 does not support this requested video transformation; combined stream, audio, target-profile or custom video transformations require explicit OptimStream support')
+            if (!externalOptimizer) throw new Error('OptimStream is required for ordinary eligible video encoding')
+          } else {
+            assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
+            if (targetProfile && needsTargetConversion) options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
+          }
           options.maxOutputBytes = stat.size
-          if (targetProfile && needsTargetConversion) options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
         }
         if (shouldEncode && useProtocol2 && externalOptimizer) {
           const sourcePath = PathUtils.sanitizeAbsolutePath(episode.file_path!)
@@ -1644,11 +1652,12 @@ export class TranscodingService {
       const currentFingerprint = await this.getCurrentCapabilityFingerprint({ verifyEnvironment: true })
       if (currentFingerprint !== preflight.result.capabilityFingerprint) throw new Error('Hardware capabilities changed after review; run preflight again')
     }
-    this.assertSampleApprovals(preflight.result)
     const queueableEpisodes = preflight.result.episodes.filter(episode =>
       isOptimizationReviewQueueable(episode) && (episode.decisionStatus !== 'sample_required' || preflight.result.userApproved === true) &&
       (retryableMediaItemIds === undefined || retryableMediaItemIds.has(episode.mediaItemId))
     )
+    for (const episode of queueableEpisodes) this.assertOptimStreamVideoExecution(episode)
+    this.assertSampleApprovals(preflight.result)
     if (queueableEpisodes.length === 0) {
       throw new Error('No episodes have sufficient evidence for a safe optimization action.')
     }
@@ -1672,11 +1681,6 @@ export class TranscodingService {
       if (episode.targetProfile && JSON.stringify(await getDatabase().playbackTargetProfiles.get(episode.targetProfile.id)) !== JSON.stringify(episode.targetProfile)) throw new Error('Playback profile changed after review; run preflight again')
       if (episode.optimStreamSelection) {
         this.assertOptimStreamSelection(episode)
-      } else if (episode.decisionStatus === 'sample_required') {
-        assertVideoCodecConversion(episode.sourceAnalysis?.video?.codec, episode.options?.targetCodec)
-        const representative = this.getReviewedSampleGroup(preflight.result, episode)!.representative
-        const hashes = await Promise.all(representative.samplePaths!.map(sample => hasher.hashStable(sample)))
-        if (hashes.some((hash, index) => hash !== representative.sampleHashes![index])) throw new Error('Reviewed samples changed; run preflight again')
       }
     }
     const tasks = queueableEpisodes.map(episode => ({
@@ -1740,6 +1744,19 @@ export class TranscodingService {
     if (episode.mediaItemId !== representativeId && (episode.samplingRole !== 'projected' || !episode.samplingGroupKey || episode.samplingGroupKey !== representative.samplingGroupKey ||
         JSON.stringify({ ...episode.params.measuredCandidate, samplePaths: undefined }) !== JSON.stringify({ ...representative.params.measuredCandidate, samplePaths: undefined }))) return undefined
     return { representative, id: JSON.stringify([representativeId, representative.sampleHashes]) }
+  }
+
+  /** Only standalone receipt-based video work may be published. Calibration
+   * measures samples; its saved reviews do not authorize local full encoding. */
+  private assertOptimStreamVideoExecution(episode: Partial<Pick<ShowTranscodePreflight['episodes'][number],
+    'decisionStatus' | 'operations' | 'options' | 'params' | 'optimStreamSelection'>>): void {
+    if (episode.optimStreamSelection) return
+    if (episode.decisionStatus === 'sample_required' || episode.operations?.includes('video_transcode') ||
+        episode.options?.optimizationMode === 'transcode' ||
+        (episode.options?.encoder && !['copy', 'remux'].includes(episode.options.encoder)) ||
+        (episode.params && episode.params.encoder !== 'copy') || episode.params?.measuredCandidate) {
+      throw new Error('Video optimization requires a selected OptimStream recommendation; run a new optimization review')
+    }
   }
 
   private assertOptimStreamSelection(episode: ShowTranscodePreflight['episodes'][number]): void {
@@ -2143,6 +2160,9 @@ export class TranscodingService {
     beginCommit?: () => void
   ): Promise<boolean> {
     assertLiveOptimizationEncoderPolicy(options.encoderPolicy)
+    const queuePayload = (options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload }).queuePayload
+    const selection = queuePayload?.optimStreamSelection
+    this.assertOptimStreamVideoExecution({ options, params: queuePayload?.params, optimStreamSelection: selection })
     const db = getDatabase()
     const item = await this.assertAuthorizedItem(mediaItemId)
 
@@ -2180,8 +2200,6 @@ export class TranscodingService {
 
       const inputPath = PathUtils.sanitizeAbsolutePath(item.file_path)
       const sourceStat = await fs.stat(inputPath)
-      const queuePayload = (options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload }).queuePayload
-      const selection = queuePayload?.optimStreamSelection
       if (selection) await resolveFilesystemIdentity(inputPath, { expectedSourceKey: selection.sourceKey, signal: controller.signal })
       // The activation journal requires a content digest for reversible file replacement.
       const sourceSha256 = await sha256File(inputPath)
@@ -2210,8 +2228,9 @@ export class TranscodingService {
         const review = await this.requireSavedReview(queuePayload.preflightId)
         const episode = review.result.episodes.find(plan => plan.mediaItemId === mediaItemId)
         if (!matchesOptimizationScope(item, review.request) || !episode?.compatible || !['actionable', 'sample_required'].includes(episode.decisionStatus ?? '') || (!episode.optimStreamSelection && !episode.sourceSha256) || JSON.stringify(this.reviewedExecutionOptions(review.result, episode)) !== JSON.stringify(options)) throw new Error('Queued optimization no longer matches its saved reviewed plan')
+        this.assertOptimStreamVideoExecution(episode)
         if (episode.decisionStatus === 'sample_required') {
-          if ((!episode.optimStreamSelection && (review.result.measurementVersion !== MEASUREMENT_VERSION || review.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION)) || review.result.userApproved !== true || review.result.approvalFingerprint !== this.preflightFingerprint(review.result)) throw new Error('Measured optimization approval is stale; run preflight again')
+          if (review.result.userApproved !== true || review.result.approvalFingerprint !== this.preflightFingerprint(review.result)) throw new Error('Measured optimization approval is stale; run preflight again')
           this.assertSampleApprovals(review.result)
         }
       } else if (options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') throw new Error('Optimization execution requires a reviewed library preflight')
@@ -2227,7 +2246,7 @@ export class TranscodingService {
         audioTracks: sourceAnalysis.audioTracks, subtitleTracks: sourceAnalysis.subtitleTracks,
         sourceHdrFormat: sourceAnalysis.video?.hdrFormat,
       } : queuePayload?.params ?? await this.getTranscodeParameters(inputPath, options)
-      if (!selection && params.encoder !== 'copy' && (!queuePayload?.params?.measuredCandidate || !queuePayload.preflightId)) throw new Error('Video encoding requires an approved measured library preflight')
+      this.assertOptimStreamVideoExecution({ params, optimStreamSelection: selection })
       const hasTiming = (stream: { durationMs?: number; timestampPrecisionMs?: number } | undefined): boolean => Boolean(stream && Number.isFinite(stream.durationMs) && stream.durationMs! > 0 && Number.isFinite(stream.timestampPrecisionMs) && stream.timestampPrecisionMs! > 0)
       // Re-measure legacy review evidence if it lacks stream timing; keep the
       // approved plan unchanged and verify source identity before publication.
@@ -2248,10 +2267,6 @@ export class TranscodingService {
         const copyOptions: TranscodeOptions = { ...options, encoder: 'copy', audioConversions: options.audioConversions ?? buildAudioConversions(sourceAnalysis, options) }
         const expected = TranscodeCommandFactory.buildCommandTemplate(undefined, copyOptions, sourceAnalysis, resolveOutputExtension(inputPath, copyOptions))
         if (JSON.stringify(params.ffmpegArgs) !== JSON.stringify(expected)) throw new Error('Reviewed remux command no longer matches the stream-copy policy; run preflight again')
-      } else if (!selection) {
-        validateHdrTranscode(currentAnalysis, { ...options, encoder: params.encoder, optimizationMode: 'transcode' })
-        assertVideoCodecConversion(currentAnalysis.video.codec, options.targetCodec)
-        TranscodeCommandFactory.assertEncodingCommand(params.ffmpegArgs, params.encoder, options.targetCodec)
       }
       const encoderProfile = `${params.encoder}:${params.preset}:${params.crf}`
       const measured = params.measuredCandidate
