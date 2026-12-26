@@ -1,4 +1,4 @@
-import { extractVersionNames } from '../../src/main/providers/utils/VersionNaming'
+import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../../src/main/providers/utils/VersionNaming'
 
 function makeVersion(file_path: string, resolution = '1080p', overrides: Record<string, unknown> = {}) {
   return {
@@ -203,5 +203,21 @@ describe('extractVersionNames', () => {
       expect(versions[0].edition).toBe('Extended')
       expect(versions[1].edition).toBe('Theatrical')
     })
+  })
+})
+
+describe('canonical version labels', () => {
+  it('classifies source tokens consistently', () => {
+    expect(classifyVersionSource('BluRay REMUX')).toBe('REMUX')
+    expect(classifyVersionSource('webdl')).toBe('WEB-DL')
+    expect(classifyVersionSource('WEB-DL')).toBe('WEB-DL')
+    expect(classifyVersionSource('BluRay')).toBeUndefined()
+    expect(classifyVersionSource(undefined)).toBeUndefined()
+  })
+
+  it('combines resolution, HDR, source and edition in the established order', () => {
+    expect(buildVersionLabel({ resolution: '4K', hdr_format: 'Dolby Vision', source_type: 'REMUX', edition: 'Extended' })).toBe('4K Dolby Vision REMUX Extended')
+    expect(buildVersionLabel({ resolution: '1080p', hdr_format: 'None', source_type: 'WEB-DL' })).toBe('1080p WEB-DL')
+    expect(buildVersionLabel({ resolution: 'SD' })).toBe('SD')
   })
 })

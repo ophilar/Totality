@@ -1,8 +1,8 @@
 /**
  * BetterSQLiteService SQL Tests
  *
- * Tests database operations using sql.js (WASM) as a stand-in for better-sqlite3.
- * Verifies SQL correctness, constraint enforcement, and data integrity.
+ * Tests the schema and data invariants with sql.js (WASM).
+ * Service operations are tested through the actual facade in BetterSQLiteServiceMethods.test.ts.
  *
  * These tests run the SAME SQL queries that BetterSQLiteService uses,
  * against a real in-memory SQLite database with the full schema.
@@ -28,44 +28,6 @@ afterEach(() => {
 // =============================================================================
 
 describe('Settings', () => {
-  it('setSetting and getSetting round-trip', () => {
-    db.prepare(
-      "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)"
-    ).run('test_key', 'test_value')
-
-    const result = db.prepare(
-      'SELECT value FROM settings WHERE key = ?'
-    ).get('test_key') as { value: string } | undefined
-
-    expect(result?.value).toBe('test_value')
-  })
-
-  it('setSetting overwrites existing value', () => {
-    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").run('key1', 'value1')
-    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").run('key1', 'value2')
-
-    const result = db.prepare('SELECT value FROM settings WHERE key = ?').get('key1') as { value: string }
-    expect(result.value).toBe('value2')
-  })
-
-  it('deleteSetting removes the row', () => {
-    db.prepare("INSERT INTO settings (key, value) VALUES (?, ?)").run('to_delete', 'val')
-    db.prepare('DELETE FROM settings WHERE key = ?').run('to_delete')
-
-    const result = db.prepare('SELECT value FROM settings WHERE key = ?').get('to_delete')
-    expect(result).toBeUndefined()
-  })
-
-  it('getAllSettings returns all entries', () => {
-    db.prepare("INSERT INTO settings (key, value) VALUES (?, ?)").run('k1', 'v1')
-    db.prepare("INSERT INTO settings (key, value) VALUES (?, ?)").run('k2', 'v2')
-
-    const rows = db.prepare('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>
-    // Schema inserts default settings, so just check ours are present
-    expect(rows.some(r => r.key === 'k1' && r.value === 'v1')).toBe(true)
-    expect(rows.some(r => r.key === 'k2' && r.value === 'v2')).toBe(true)
-  })
-
   it('settings value NOT NULL constraint prevents null', () => {
     expect(() => {
       db.prepare("INSERT INTO settings (key, value) VALUES (?, ?)").run('bad', null)
@@ -164,15 +126,6 @@ describe('Media Items', () => {
     // Quality score should be cascaded
     const qs = db.prepare('SELECT * FROM quality_scores WHERE media_item_id = ?').get(itemId)
     expect(qs).toBeUndefined()
-  })
-
-  it('getMediaItems filters by type', () => {
-    insertMediaItem('p1', 'Movie 1', 'movie')
-    insertMediaItem('p2', 'Episode 1', 'episode')
-
-    const movies = db.prepare("SELECT * FROM media_items WHERE type = ?").all('movie')
-    expect(movies.length).toBe(1)
-    expect((movies[0] as Record<string, unknown>).title).toBe('Movie 1')
   })
 
   it('getMediaItems filters by sourceId', () => {
@@ -314,96 +267,10 @@ describe('Exclusions', () => {
 })
 
 // =============================================================================
-// RESET
-// =============================================================================
-
-describe('Reset Operations', () => {
-  it('resetLibraryData clears media but preserves settings and exclusions', () => {
-    // Insert settings
-    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").run('api_key', 'secret123')
-
-    // Insert exclusion
-    db.prepare(`
-      INSERT INTO exclusions (exclusion_type, reference_key, title)
-      VALUES (?, ?, ?)
-    `).run('media_upgrade', 'test', 'Excluded Movie')
-
-    // Insert source
-    db.prepare(`
-      INSERT INTO media_sources (source_id, source_type, display_name, connection_config)
-      VALUES (?, ?, ?, ?)
-    `).run('src1', 'plex', 'My Plex', '{}')
-
-    // Insert media item
-    db.prepare(`
-      INSERT INTO media_items (source_id, source_type, plex_id, title, type, file_path, file_size_bytes, duration_ms,
-        resolution, width, height, video_codec, video_bitrate_kbps, audio_codec, audio_channels, audio_bitrate_kbps)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('src1', 'plex', 'p1', 'Movie', 'movie', '/f.mkv', 1000, 7200, '1080p', 1920, 1080, 'HEVC', 5000, 'AAC', 2, 320)
-
-    // Simulate resetLibraryData — clear library tables but keep settings/exclusions/sources
-    const libraryTables = [
-      'quality_scores', 'media_item_versions', 'media_item_collections',
-      'media_items', 'series_completeness', 'movie_collections',
-      'music_tracks', 'music_albums', 'music_artists',
-      'music_quality_scores', 'artist_completeness', 'album_completeness',
-      'person_completeness', 'notifications', 'library_scans',
-    ]
-    for (const table of libraryTables) {
-      try { db.prepare(`DELETE FROM ${table}`).run() } catch { /* table may not exist */ }
-    }
-
-    // Verify: settings preserved
-    const setting = db.prepare('SELECT value FROM settings WHERE key = ?').get('api_key') as { value: string }
-    expect(setting.value).toBe('secret123')
-
-    // Verify: exclusions preserved
-    const exclusions = db.prepare('SELECT * FROM exclusions').all()
-    expect(exclusions.length).toBe(1)
-
-    // Verify: sources preserved
-    const sources = db.prepare('SELECT * FROM media_sources').all()
-    expect(sources.length).toBe(1)
-
-    // Verify: media items cleared
-    const items = db.prepare('SELECT * FROM media_items').all()
-    expect(items.length).toBe(0)
-  })
-})
-
-// =============================================================================
 // CLEANUP
 // =============================================================================
 
 describe('Cleanup Operations', () => {
-  it('orphaned quality_scores deleted when media_item removed', () => {
-    // Insert source + media item
-    db.prepare(`
-      INSERT INTO media_sources (source_id, source_type, display_name, connection_config)
-      VALUES (?, ?, ?, ?)
-    `).run('src1', 'plex', 'Plex', '{}')
-
-    const { lastInsertRowid: itemId } = db.prepare(`
-      INSERT INTO media_items (source_id, source_type, plex_id, title, type, file_path, file_size_bytes, duration_ms,
-        resolution, width, height, video_codec, video_bitrate_kbps, audio_codec, audio_channels, audio_bitrate_kbps)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('src1', 'plex', 'p1', 'Movie', 'movie', '/f.mkv', 1000, 7200, '1080p', 1920, 1080, 'HEVC', 5000, 'AAC', 2, 320)
-
-    db.prepare(`
-      INSERT INTO quality_scores (media_item_id, quality_tier, tier_quality, tier_score, overall_score, needs_upgrade,
-        bitrate_tier_score, audio_tier_score, resolution_score, bitrate_score, audio_score)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(itemId, '1080p', 'HIGH', 85, 85, 0, 85, 80, 100, 85, 80)
-
-    // Delete the item — FK cascade should remove quality_scores
-    db.prepare('DELETE FROM media_items WHERE id = ?').run(itemId)
-
-    const orphans = db.prepare(
-      'DELETE FROM quality_scores WHERE media_item_id NOT IN (SELECT id FROM media_items)'
-    ).run()
-    expect(orphans.changes).toBe(0) // No orphans — cascade handled it
-  })
-
   it('series cleanup only removes truly orphaned records', () => {
     // Insert series completeness for two different sources
     db.prepare(`
@@ -592,18 +459,6 @@ describe('Wishlist Operations', () => {
 // =============================================================================
 
 describe('Notification Operations', () => {
-  it('create and retrieve notification', () => {
-    db.prepare(`
-      INSERT INTO notifications (type, title, message)
-      VALUES (?, ?, ?)
-    `).run('info', 'Test Title', 'Test message')
-
-    const notifs = db.prepare('SELECT * FROM notifications').all()
-    expect(notifs.length).toBe(1)
-    expect((notifs[0] as Record<string, unknown>).title).toBe('Test Title')
-    expect((notifs[0] as Record<string, unknown>).is_read).toBe(0)
-  })
-
   it('defaults is_read to 0', () => {
     db.prepare(`
       INSERT INTO notifications (type, title, message)

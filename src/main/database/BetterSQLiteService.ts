@@ -8,7 +8,7 @@
  * - WAL mode for concurrent reads during writes
  * - Direct object results (no rowsToObjects conversion)
  *
- * Feature flag: Set 'use_better_sqlite3' to 'true' in settings to enable.
+ * This is the application database backend, not an optional feature flag.
  */
 
 import Database from 'better-sqlite3'
@@ -16,6 +16,11 @@ import * as fs from 'fs'
 import * as path from 'node:path'
 import { app } from 'electron'
 import { DATABASE_SCHEMA, PROVIDER_TYPES_SQL } from './schema'
+import type { QueueReviewUpdate } from './DatabaseInterface'
+import type { ShowTranscodePreflight } from '../services/TranscodingService'
+import type { FileAnalysisResult } from '../services/MediaFileAnalyzer'
+import { buildPublishedMediaMetadata } from '../services/transcoding/PublicationEvidence'
+import { SHOW_PREFLIGHT_SETTING_PREFIX } from '../services/MeasuredOptimizationPolicy'
 import { getCredentialEncryptionService } from '../services/CredentialEncryptionService'
 import { getErrorMessage } from '../services/utils/errorUtils'
 import { getVideoResolutionRank, getVideoResolutionTier } from '../services/VideoResolutionTier'
@@ -55,6 +60,7 @@ import { MediaRemuxJobRepository } from './repositories/MediaRemuxJobRepository'
 import { backfillSeriesIdentityKeys } from './SeriesIdentityMigration'
 import { deriveSeriesIdentityKey } from '../services/SeriesIdentityService'
 import { QUALITY_MODEL_VERSION } from '../constants/qualityModelVersion'
+import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
 
 // Singleton instance
 let serviceInstance: BetterSQLiteService | null = null
@@ -103,9 +109,9 @@ export class BetterSQLiteService {
   get media() {
     return {
       getItemById: (id: number) => this.getMediaItemById(id),
-      getItemByPath: (filePath: string) => this.getMediaItemByPath(filePath),
+      getItemByPath: (filePath: string, scope?: { sourceId: string; libraryId: string }) => this.getMediaItemByPath(filePath, scope),
       setSeriesOriginalLanguage: (tmdbId: string, language: string) => this.setSeriesOriginalLanguage(tmdbId, language),
-      updatePathAndStats: (id: number, filePath: string, analysis: unknown) => this.updatePathAndStats(id, filePath, analysis as Record<string, any>),
+      updatePathAndStats: (id: number, sourcePath: string, targetPath: string, analysis: FileAnalysisResult, score: QualityScore) => this.updatePathAndStats(id, sourcePath, targetPath, analysis, score),
       getQualityScoreByMediaId: (id: number) => this.getQualityScore(id),
       upsertQualityScore: (score: QualityScore) => this.upsertQualityScore(score),
       upsertQualityScores: (scores: QualityScore[]) => this.upsertQualityScores(scores),
@@ -118,36 +124,39 @@ export class BetterSQLiteService {
     }
   }
 
-  updatePathAndStats(mediaItemId: number, newPath: string, analysis: Record<string, any>): void {
+  /** Apply a journal-verified replacement to the canonical record and exact edition atomically. */
+  updatePathAndStats(mediaItemId: number, sourcePath: string, newPath: string, analysis: FileAnalysisResult, score: QualityScore): void {
     if (!this.db) throw new Error('Database not initialized')
-    const video = analysis.video ?? {}
-    const audio = analysis.audioTracks?.[0] ?? {}
-    const deepAnalysis = analysis.success ? JSON.stringify({ ...analysis, filePath: newPath }) : null
-    this.db.prepare(`
-      UPDATE media_items SET
-        file_path = ?, file_size_bytes = ?, duration_ms = ?, resolution = ?, width = ?, height = ?,
-        video_codec = ?, video_bitrate_kbps = ?, audio_codec = ?, audio_channels = ?, audio_bitrate_kbps = ?,
-        deep_analysis = COALESCE(?, deep_analysis),
-        deep_analysis_at = CASE WHEN ? IS NOT NULL THEN datetime('now') ELSE deep_analysis_at END,
-        audio_tracks = COALESCE(?, audio_tracks), updated_at = datetime('now')
-      WHERE id = ?
-    `).run(
-      newPath,
-      analysis.fileSize ?? 0,
-      analysis.durationMs ?? 0,
-      video.width && video.height ? `${video.width}x${video.height}` : video.resolution ?? 'unknown',
-      video.width ?? 0,
-      video.height ?? 0,
-      video.codec ?? 'unknown',
-      video.bitrateKbps ?? video.bitrate ?? 0,
-      audio.codec ?? 'unknown',
-      audio.channels ?? 0,
-      audio.bitrateKbps ?? audio.bitrate ?? 0,
-      deepAnalysis,
-      deepAnalysis,
-      analysis.audioTracks ? JSON.stringify(analysis.audioTracks) : null,
-      mediaItemId,
-    )
+    const metadata = buildPublishedMediaMetadata(newPath, analysis)
+    if (!path.isAbsolute(sourcePath) || !path.isAbsolute(newPath)) {
+      throw new Error('Media publication requires absolute source and target paths')
+    }
+    if (score.media_item_id !== mediaItemId) throw new Error('Media publication quality score belongs to another item')
+    const deepAnalysis = JSON.stringify({ ...analysis, filePath: newPath, fileSizeBytes: metadata.file_size_bytes })
+    const assignments = Object.keys(metadata).map(column => `${column} = ?`).join(', ')
+    const values = Object.values(metadata).map(value => typeof value === 'boolean' ? Number(value) : value ?? null)
+    const samePath = (left: string, right: string) => path.relative(left, right) === ''
+    const db = this.db
+    db.transaction(() => {
+      const parent = this.getMediaItem(mediaItemId)
+      if (!parent || (!samePath(parent.file_path, sourcePath) && !samePath(parent.file_path, newPath))) {
+        throw new Error('Media publication source no longer owns the canonical media record')
+      }
+      const versions = this.getMediaItemVersions(mediaItemId)
+      const matching = versions.filter(version => samePath(version.file_path, sourcePath) || samePath(version.file_path, newPath))
+      if (matching.length > 1 || (versions.length > 0 && matching.length !== 1)) {
+        throw new Error('Media publication has conflicting or missing edition ownership')
+      }
+      if (matching.length === 1) {
+        db.prepare(`UPDATE media_item_versions SET ${assignments}, updated_at = datetime('now') WHERE id = ? AND media_item_id = ?`)
+          .run(...values, matching[0].id, mediaItemId)
+        this.updateMediaItemVersionQuality(matching[0].id!, score)
+      }
+      db.prepare(`UPDATE media_items SET ${assignments}, deep_analysis = ?,
+        deep_analysis_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`)
+        .run(...values, deepAnalysis, mediaItemId)
+      this.upsertQualityScore(score)
+    })()
   }
 
   updateDeepAnalysisByPath(filePath: string, analysis: unknown, timestamp?: string): void {
@@ -224,7 +233,7 @@ export class BetterSQLiteService {
     if (c <= BetterSQLiteService.MAX_TASK_HISTORY) return
     this.db.prepare(`
       DELETE FROM task_history
-      WHERE id NOT IN (SELECT id FROM task_history ORDER BY recorded_at DESC LIMIT ?)
+      WHERE id NOT IN (SELECT id FROM task_history ORDER BY recorded_at DESC, id DESC LIMIT ?)
     `).run(BetterSQLiteService.MAX_TASK_HISTORY)
   }
 
@@ -234,7 +243,7 @@ export class BetterSQLiteService {
     if (c <= BetterSQLiteService.MAX_ACTIVITY_LOG) return
     this.db.prepare(`
       DELETE FROM activity_log
-      WHERE id NOT IN (SELECT id FROM activity_log ORDER BY created_at DESC LIMIT ?)
+      WHERE id NOT IN (SELECT id FROM activity_log ORDER BY created_at DESC, id DESC LIMIT ?)
     `).run(BetterSQLiteService.MAX_ACTIVITY_LOG)
   }
 
@@ -470,6 +479,8 @@ export class BetterSQLiteService {
       'ALTER TABLE media_items ADD COLUMN deep_analysis TEXT',
       'ALTER TABLE media_items ADD COLUMN deep_analysis_at TEXT',
       'ALTER TABLE pending_tasks ADD COLUMN payload_json TEXT',
+      'ALTER TABLE task_history ADD COLUMN media_item_id INTEGER',
+      'ALTER TABLE task_history ADD COLUMN batch_id TEXT',
     ]
 
     for (const statement of alterStatements) {
@@ -485,6 +496,38 @@ export class BetterSQLiteService {
     }
 
     const db = this.db
+    const libraryColumns = db.pragma('table_info(library_scans)') as Array<{ name: string }>
+    if (!libraryColumns.some(column => column.name === 'scan_checkpoint_confirmed')) {
+      // Legacy configuration wrote a timestamp without scanning. Positive scan
+      // counts establish historical scan evidence; zero counts are ambiguous.
+      // Preserve the original timestamps, counts and settings in either case.
+      db.transaction(() => {
+        db.exec('ALTER TABLE library_scans ADD COLUMN scan_checkpoint_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(scan_checkpoint_confirmed IN (0, 1))')
+        db.exec("UPDATE library_scans SET scan_checkpoint_confirmed = 1 WHERE items_scanned > 0 AND last_scan_at <> ''")
+      })()
+    }
+    const versionColumns = db.pragma('table_info(media_item_versions)') as Array<{ name: string }>
+    if (!versionColumns.some(column => column.name === 'dolby_vision_profile')) {
+      // A historical multi-edition parent may carry a sibling's profile.
+      // Only single-edition, matching-file records can inherit that evidence.
+      db.transaction(() => {
+        db.exec('ALTER TABLE media_item_versions ADD COLUMN dolby_vision_profile INTEGER')
+        db.exec(`
+          UPDATE media_item_versions AS v
+          SET dolby_vision_profile = (
+            SELECT m.dolby_vision_profile FROM media_items m WHERE m.id = v.media_item_id
+          )
+          WHERE EXISTS (
+            SELECT 1 FROM media_items m
+            WHERE m.id = v.media_item_id AND m.file_path = v.file_path
+              AND m.file_size_bytes = v.file_size_bytes
+              AND m.dolby_vision_profile IS NOT NULL
+              AND (m.file_mtime IS NULL OR v.file_mtime IS NULL OR m.file_mtime = v.file_mtime)
+              AND (SELECT COUNT(*) FROM media_item_versions sibling WHERE sibling.media_item_id = m.id) = 1
+          )
+        `)
+      })()
+    }
     const qualityScoreColumns = db.pragma('table_info(quality_scores)') as Array<{ name: string; notnull: number }>
     const nullableQualityScoreColumns = ['tier_score', 'bitrate_tier_score', 'audio_tier_score', 'overall_score', 'resolution_score', 'bitrate_score', 'audio_score']
     if (qualityScoreColumns.some(column => nullableQualityScoreColumns.includes(column.name) && column.notnull === 1)) {
@@ -539,7 +582,7 @@ export class BetterSQLiteService {
           ON CONFLICT(key) DO UPDATE SET value = excluded.value
         `).run()
         db.prepare(`
-          INSERT INTO settings (key, value) VALUES ('optimization.savings_reanalysis_pending', 'true')
+          INSERT INTO settings (key, value) VALUES ('${SETTING_KEYS.optimization_savings_reanalysis_pending}', 'true')
           ON CONFLICT(key) DO UPDATE SET value = excluded.value
         `).run()
       })()
@@ -561,7 +604,7 @@ export class BetterSQLiteService {
           WHERE q.media_item_id IS NULL LIMIT 1`).get()
       db.transaction(() => {
         if (clearedQualityScores) {
-          db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.quality_reanalysis_pending', 'true')
+          db.prepare(`INSERT INTO settings (key, value) VALUES ('${SETTING_KEYS.optimization_quality_reanalysis_pending}', 'true')
             ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run()
         }
         db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.quality_recovery_version', '1')
@@ -573,7 +616,7 @@ export class BetterSQLiteService {
       "SELECT value FROM settings WHERE key = 'optimization.quality_model_version'"
     ).get() as { value: string } | undefined
     if (qualityModelVersion && qualityModelVersion.value !== String(QUALITY_MODEL_VERSION)) {
-      db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.quality_reanalysis_pending', 'true')
+      db.prepare(`INSERT INTO settings (key, value) VALUES ('${SETTING_KEYS.optimization_quality_reanalysis_pending}', 'true')
         ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run()
       console.info(`[BetterSQLite] Quality model changed from ${qualityModelVersion.value} to ${QUALITY_MODEL_VERSION}; scheduled score refresh`)
     }
@@ -588,7 +631,7 @@ export class BetterSQLiteService {
           savings_coverage = NULL, evidence_status = NULL, confidence = NULL, savings_basis = NULL`).run()
         db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.savings_semantics_version', '7')
           ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run()
-        db.prepare(`INSERT INTO settings (key, value) VALUES ('optimization.savings_reanalysis_pending', 'true')
+        db.prepare(`INSERT INTO settings (key, value) VALUES ('${SETTING_KEYS.optimization_savings_reanalysis_pending}', 'true')
           ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run()
       })()
       console.info('[BetterSQLite] Scheduled savings recalculation with codec-aware modeled estimates and measured overrides; quality ratings retained')
@@ -928,7 +971,7 @@ export class BetterSQLiteService {
           resolution, width, height, video_codec, video_bitrate_kbps,
           audio_codec, audio_channels, audio_bitrate_kbps,
           video_frame_rate, color_bit_depth, hdr_format, color_space,
-          video_profile, video_level, audio_profile, audio_sample_rate,
+          video_profile, video_level, dolby_vision_profile, audio_profile, audio_sample_rate,
           has_object_audio, audio_tracks, subtitle_tracks, container, file_mtime,
           is_best, created_at, updated_at
         )
@@ -937,7 +980,7 @@ export class BetterSQLiteService {
           resolution, width, height, video_codec, video_bitrate_kbps,
           audio_codec, audio_channels, audio_bitrate_kbps,
           video_frame_rate, color_bit_depth, hdr_format, color_space,
-          video_profile, video_level, audio_profile, audio_sample_rate,
+          video_profile, video_level, dolby_vision_profile, audio_profile, audio_sample_rate,
           has_object_audio, audio_tracks, subtitle_tracks, container, file_mtime,
           1, created_at, updated_at
         FROM media_items
@@ -1019,7 +1062,7 @@ export class BetterSQLiteService {
   /**
    * Get a setting value
    */
-  getSetting(key: string): string | null {
+  async getSetting(key: string): Promise<string | null> {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare('SELECT value FROM settings WHERE key = ?')
@@ -1028,28 +1071,17 @@ export class BetterSQLiteService {
     if (!row) return null
 
     // Decrypt sensitive settings
-    const sensitiveKeys = ['plex_token', 'tmdb_api_key', 'musicbrainz_api_token']
-    if (sensitiveKeys.includes(key)) {
-      const encryption = getCredentialEncryptionService()
-      return encryption.decryptSetting(key, row.value)
-    }
-
-    return row.value
+    return await getCredentialEncryptionService().decryptSetting(key, row.value)
   }
 
   /**
    * Set a setting value
    */
-  setSetting(key: string, value: string): void {
+  async setSetting(key: string, value: string): Promise<void> {
     if (!this.db) throw new Error('Database not initialized')
 
     // Encrypt sensitive settings
-    const sensitiveKeys = ['plex_token', 'tmdb_api_key', 'musicbrainz_api_token']
-    let storedValue = value
-    if (sensitiveKeys.includes(key)) {
-      const encryption = getCredentialEncryptionService()
-      storedValue = encryption.encryptSetting(key, value)
-    }
+    const storedValue = await getCredentialEncryptionService().encryptSetting(key, value)
 
     const stmt = this.db.prepare(`
       INSERT INTO settings (key, value, updated_at)
@@ -1072,7 +1104,7 @@ export class BetterSQLiteService {
   /**
    * Get all settings
    */
-  getAllSettings(): Record<string, string> {
+  async getAllSettings(): Promise<Record<string, string>> {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare('SELECT key, value FROM settings')
@@ -1082,26 +1114,38 @@ export class BetterSQLiteService {
     const settings: Record<string, string> = {}
 
     for (const row of rows) {
-      settings[row.key] = encryption.decryptSetting(row.key, row.value)
+      settings[row.key] = await encryption.decryptSetting(row.key, row.value)
     }
 
     return settings
   }
 
+  getRawSettings(): Record<string, string> {
+    if (!this.db) throw new Error('Database not initialized')
+    const rows = this.db.prepare('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>
+    return Object.fromEntries(rows.map(row => [row.key, row.value]))
+  }
+
+  getRawSetting(key: string): string | null {
+    if (!this.db) throw new Error('Database not initialized')
+    const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
+    return row?.value ?? null
+  }
+
   /**
    * Get settings by prefix
    */
-  getSettingsByPrefix(prefix: string): Record<string, string> {
+  async getSettingsByPrefix(prefix: string): Promise<Record<string, string>> {
     if (!this.db) throw new Error('Database not initialized')
 
-    const stmt = this.db.prepare('SELECT key, value FROM settings WHERE key LIKE ?')
-    const rows = stmt.all(prefix + '%') as Array<{ key: string; value: string }>
+    const stmt = this.db.prepare('SELECT key, value FROM settings WHERE substr(key, 1, length(?)) = ?')
+    const rows = stmt.all(prefix, prefix) as Array<{ key: string; value: string }>
 
     const encryption = getCredentialEncryptionService()
     const settings: Record<string, string> = {}
 
     for (const row of rows) {
-      settings[row.key] = encryption.decryptSetting(row.key, row.value)
+      settings[row.key] = await encryption.decryptSetting(row.key, row.value)
     }
 
     return settings
@@ -1824,8 +1868,20 @@ export class BetterSQLiteService {
   /**
    * Get media item by file path
    */
-  getMediaItemByPath(filePath: string): MediaItem | null {
+  getMediaItemByPath(filePath: string, scope?: { sourceId: string; libraryId: string }): MediaItem | null {
     if (!this.db) throw new Error('Database not initialized')
+
+    if (scope) {
+      const parents = this.db.prepare(`
+        SELECT m.* FROM media_items m JOIN (
+          SELECT id FROM media_items WHERE file_path = ?
+          UNION SELECT media_item_id AS id FROM media_item_versions WHERE file_path = ?
+        ) owned ON owned.id = m.id
+        WHERE m.source_id = ? AND m.library_id = ? LIMIT 2
+      `).all(filePath, filePath, scope.sourceId, scope.libraryId) as Record<string, unknown>[]
+      if (parents.length > 1) throw new Error(`Multiple media parents own version path ${filePath} in the requested library`)
+      return parents.length ? this.mapMediaItem(parents[0]) : null
+    }
 
     const direct = this.db.prepare('SELECT * FROM media_items WHERE file_path = ?')
       .get(filePath) as MediaItem | undefined
@@ -2113,8 +2169,7 @@ export class BetterSQLiteService {
     const db = this.db
     const invalidatedSeriesScopes = new Map<string, { sourceId: string; libraryId: string }>()
     const txn = db.transaction(() => {
-    // Before deleting, update affected collections and series completeness
-    try {
+    // Before deleting, update affected collections and series completeness.
       const item = db.prepare(
         'SELECT tmdb_id, series_tmdb_id, series_identity_key, file_path, source_id, library_id, type, series_title, season_number, episode_number, title FROM media_items WHERE id = ?'
       ).get(id) as {
@@ -2133,7 +2188,7 @@ export class BetterSQLiteService {
 
       if (item) {
         if (item.tmdb_id && item.type === 'movie') {
-          this.updateCollectionsAfterDeletion([String(item.tmdb_id)], item.source_id)
+          this.reconcileCollectionOwnership({ sourceId: item.source_id, removedIds: new Set([String(item.tmdb_id)]), excludedItemId: id })
         }
         if (item.type === 'episode') {
           const libraryId = item.library_id || ''
@@ -2175,7 +2230,6 @@ export class BetterSQLiteService {
           return
         }
       }
-    } catch (e) { console.warn(`[BetterSQLite] Error updating completeness on delete (item ${id}):`, e) }
 
     // Delete associated data
     db.prepare('DELETE FROM media_item_versions WHERE media_item_id = ?').run(id)
@@ -2215,47 +2269,7 @@ export class BetterSQLiteService {
         'DELETE FROM media_item_collections WHERE media_item_id NOT IN (SELECT id FROM media_items)'
       ).run().changes
 
-      // Validate collection ownership — batch-query all owned TMDB IDs at once
-      try {
-        const collections = db.prepare(
-          'SELECT id, owned_movie_ids, owned_movies, total_movies, source_id FROM movie_collections'
-        ).all() as Array<{ id: number; owned_movie_ids: string; owned_movies: number; total_movies: number; source_id: string }>
-
-        // Collect all TMDB IDs across all collections, batch-check existence
-        const allTmdbIds = new Set<string>()
-        for (const coll of collections) {
-          const ownedIds: string[] = JSON.parse(coll.owned_movie_ids || '[]')
-          for (const id of ownedIds) allTmdbIds.add(id)
-        }
-
-        const existingTmdbIds = new Set<string>()
-        if (allTmdbIds.size > 0) {
-          const ids = Array.from(allTmdbIds)
-          const placeholders = ids.map(() => '?').join(',')
-          const rows = db.prepare(
-            `SELECT DISTINCT tmdb_id FROM media_items WHERE tmdb_id IN (${placeholders})`
-          ).all(...ids) as Array<{ tmdb_id: string }>
-          for (const row of rows) existingTmdbIds.add(row.tmdb_id)
-        }
-
-        for (const coll of collections) {
-          const ownedIds: string[] = JSON.parse(coll.owned_movie_ids || '[]')
-          const validIds = ownedIds.filter(tmdbId => existingTmdbIds.has(tmdbId))
-
-          if (validIds.length !== ownedIds.length) {
-            if (validIds.length === 0) {
-              db.prepare('DELETE FROM movie_collections WHERE id = ?').run(coll.id)
-              cleaned++
-            } else {
-              const newPct = coll.total_movies > 0 ? Math.round((validIds.length / coll.total_movies) * 100) : 0
-              db.prepare(
-                'UPDATE movie_collections SET owned_movies = ?, owned_movie_ids = ?, completeness_percentage = ?, updated_at = datetime(\'now\') WHERE id = ?'
-              ).run(validIds.length, JSON.stringify(validIds), newPct, coll.id)
-            }
-            cleaned++
-          }
-        }
-      } catch (e) { console.warn('[BetterSQLite] Cleanup warning:', e) }
+      cleaned += this.reconcileCollectionOwnership()
 
       // Remove truly orphaned series — no matching episodes in source and library
       try {
@@ -2275,24 +2289,7 @@ export class BetterSQLiteService {
         `).run().changes
       } catch (e) { console.warn('[BetterSQLite] Cleanup warning:', e) }
 
-      // Clean up orphaned music data
-      try {
-        cleaned += db.prepare(
-          'DELETE FROM music_albums WHERE id NOT IN (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL)'
-        ).run().changes
-        cleaned += db.prepare(
-          'DELETE FROM music_artists WHERE id NOT IN (SELECT DISTINCT artist_id FROM music_tracks WHERE artist_id IS NOT NULL)'
-        ).run().changes
-        cleaned += db.prepare(
-          'DELETE FROM music_quality_scores WHERE album_id NOT IN (SELECT id FROM music_albums)'
-        ).run().changes
-        cleaned += db.prepare(
-          'DELETE FROM album_completeness WHERE album_id NOT IN (SELECT id FROM music_albums)'
-        ).run().changes
-        cleaned += db.prepare(
-          'DELETE FROM artist_completeness WHERE artist_name NOT IN (SELECT name FROM music_artists)'
-        ).run().changes
-      } catch (e) { console.warn('[BetterSQLite] Cleanup warning:', e) }
+      cleaned += this.cleanupOrphanedMusicData()
 
       if (cleaned > 0) {
         console.log(`[BetterSQLite] Cleaned up ${cleaned} orphaned rows`)
@@ -2313,67 +2310,77 @@ export class BetterSQLiteService {
    */
   updateCollectionsAfterDeletion(deletedTmdbIds: string[], sourceId: string): void {
     if (!this.db) throw new Error('Database not initialized')
+    // This legacy bulk notification supplies IDs slated for removal, not row IDs.
+    // Preserve that contract; exact row deletion uses the shared scope-aware reconciliation.
+    this.reconcileCollectionOwnership({ sourceId, removedIds: new Set(deletedTmdbIds) })
+  }
 
-    const deletedSet = new Set(deletedTmdbIds)
-    const collections = this.db.prepare(
-      'SELECT id, owned_movie_ids, owned_movies, total_movies, missing_movies FROM movie_collections WHERE source_id = ?'
-    ).all(sourceId) as Array<{ id: number; owned_movie_ids: string; owned_movies: number; total_movies: number; missing_movies: string }>
-
+  private reconcileCollectionOwnership(deletion?: {
+    sourceId: string
+    removedIds: Set<string>
+    excludedItemId?: number
+  }): number {
+    if (!this.db) throw new Error('Database not initialized')
+    const db = this.db
+    const collections = db.prepare(
+      'SELECT id, source_id, library_id, owned_movie_ids, total_movies, missing_movies FROM movie_collections'
+    ).all() as Array<{ id: number; source_id: string; library_id: string; owned_movie_ids: string; total_movies: number; missing_movies: string }>
+    const ownedStmt = db.prepare(`
+      SELECT DISTINCT CAST(tmdb_id AS TEXT) AS tmdb_id FROM media_items
+      WHERE type = 'movie'
+        AND (? = '' OR source_id = ?) AND (? = '' OR library_id = ?)
+        AND (? IS NULL OR id != ?)
+        AND CAST(tmdb_id AS TEXT) IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+    `)
+    const detailsStmt = db.prepare(
+      'SELECT title, year, poster_url FROM media_items WHERE type = ? AND tmdb_id = ? AND source_id = ? LIMIT 1'
+    )
+    const deleteStmt = db.prepare('DELETE FROM movie_collections WHERE id = ?')
+    const updateStmt = db.prepare(`
+      UPDATE movie_collections SET owned_movies = ?, owned_movie_ids = ?, missing_movies = ?,
+        completeness_percentage = ?, updated_at = datetime('now') WHERE id = ?
+    `)
     let updated = 0
     for (const coll of collections) {
+      if (deletion && coll.source_id && coll.source_id !== deletion.sourceId) continue
+      let ownedIds: string[]
+      let missingMovies: Array<{ tmdb_id: string; title: string; year?: number; poster_path?: string }>
       try {
-        const ownedIds: string[] = JSON.parse(coll.owned_movie_ids || '[]')
-        const filteredIds = ownedIds.filter(id => !deletedSet.has(id))
-
-        if (filteredIds.length !== ownedIds.length) {
-          const newOwned = filteredIds.length
-          const newPct = coll.total_movies > 0
-            ? Math.round((newOwned / coll.total_movies) * 100)
-            : 0
-
-          if (newOwned === 0) {
-            // Remove collection entirely if no owned movies remain
-            this.db!.prepare('DELETE FROM movie_collections WHERE id = ?').run(coll.id)
-          } else {
-            // Add deleted movies to missing_movies JSON
-            const missingMovies: Array<{ tmdb_id: string; title: string; year?: number; poster_path?: string }> =
-              JSON.parse(coll.missing_movies || '[]')
-            const removedIds = ownedIds.filter(tmdbId => deletedSet.has(tmdbId))
-            for (const tmdbId of removedIds) {
-              if (!missingMovies.some(m => String(m.tmdb_id) === tmdbId)) {
-                // Look up movie details (still in media_items at this point)
-                const movie = this.db!.prepare(
-                  'SELECT title, year, poster_url FROM media_items WHERE tmdb_id = ? AND source_id = ? LIMIT 1'
-                ).get(tmdbId, sourceId) as { title: string; year?: number; poster_url?: string } | undefined
-                if (movie) {
-                  missingMovies.push({
-                    tmdb_id: tmdbId,
-                    title: movie.title,
-                    year: movie.year,
-                    poster_path: movie.poster_url,
-                  })
-                }
-              }
-            }
-
-            this.db!.prepare(`
-              UPDATE movie_collections SET
-                owned_movies = ?,
-                owned_movie_ids = ?,
-                missing_movies = ?,
-                completeness_percentage = ?,
-                updated_at = datetime('now')
-              WHERE id = ?
-            `).run(newOwned, JSON.stringify(filteredIds), JSON.stringify(missingMovies), newPct, coll.id)
+        ownedIds = (JSON.parse(coll.owned_movie_ids || '[]') as Array<string | number>).map(String)
+        missingMovies = JSON.parse(coll.missing_movies || '[]')
+        if (!Array.isArray(missingMovies)) throw new Error('Expected missing movies array')
+      } catch (error) {
+        console.warn(`[BetterSQLite] Malformed collection data (id ${coll.id}):`, error)
+        continue
+      }
+      if (deletion && !ownedIds.some(id => deletion.removedIds.has(id))) continue
+      const scopedSource = coll.source_id || ''
+      const scopedLibrary = coll.library_id || ''
+      const excludedId = deletion?.excludedItemId ?? null
+      const rows = ownedStmt.all(scopedSource, scopedSource, scopedLibrary, scopedLibrary, excludedId, excludedId, JSON.stringify(ownedIds)) as Array<{ tmdb_id: string }>
+      const surviving = new Set(rows.map(row => row.tmdb_id))
+      const validIds = ownedIds.filter(id => {
+        if (deletion && !deletion.removedIds.has(id)) return true
+        if (deletion && excludedId === null && coll.source_id === deletion.sourceId) return false
+        return surviving.has(id)
+      })
+      if (validIds.length === ownedIds.length) continue
+      if (validIds.length === 0) {
+        deleteStmt.run(coll.id)
+      } else {
+        if (deletion) {
+          for (const id of ownedIds.filter(id => !validIds.includes(id))) {
+            if (missingMovies.some(movie => String(movie.tmdb_id) === id)) continue
+            const movie = detailsStmt.get('movie', id, deletion.sourceId) as { title: string; year?: number; poster_url?: string } | undefined
+            if (movie) missingMovies.push({ tmdb_id: id, title: movie.title, year: movie.year, poster_path: movie.poster_url })
           }
-          updated++
         }
-      } catch (e) { console.warn(`[BetterSQLite] Malformed collection data (id ${coll.id}):`, e) }
+        const percentage = coll.total_movies > 0 ? Math.round(validIds.length / coll.total_movies * 100) : 0
+        updateStmt.run(validIds.length, JSON.stringify(validIds), JSON.stringify(missingMovies), percentage, coll.id)
+      }
+      updated++
     }
-
-    if (updated > 0) {
-      console.log(`[BetterSQLite] Updated ${updated} collections after movie deletion`)
-    }
+    return updated
   }
 
   /**
@@ -2451,49 +2458,34 @@ export class BetterSQLiteService {
   cleanupOrphanedMusicData(sourceId?: string): number {
     if (!this.db) throw new Error('Database not initialized')
 
-    let cleaned = 0
-
-    // Delete music quality scores for albums that no longer exist
-    cleaned += this.db.prepare(
-      'DELETE FROM music_quality_scores WHERE album_id NOT IN (SELECT id FROM music_albums)'
-    ).run().changes
-
-    // Delete album completeness for albums that no longer exist
-    cleaned += this.db.prepare(
-      'DELETE FROM album_completeness WHERE album_id NOT IN (SELECT id FROM music_albums)'
-    ).run().changes
-
-    // Delete artist completeness for artists that no longer exist
-    cleaned += this.db.prepare(
-      'DELETE FROM artist_completeness WHERE artist_name NOT IN (SELECT name FROM music_artists)'
-    ).run().changes
-
-    // Delete albums with 0 tracks (parameterized, no string interpolation)
-    if (sourceId) {
-      cleaned += this.db.prepare(
-        'DELETE FROM music_albums WHERE source_id = ? AND id NOT IN (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL)'
-      ).run(sourceId).changes
-    } else {
-      cleaned += this.db.prepare(
-        'DELETE FROM music_albums WHERE id NOT IN (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL)'
+    const db = this.db
+    const cleanup = () => {
+      let count = 0
+      // Remove empty parents first so the same transaction also clears their derived rows.
+      const sourcePredicate = sourceId ? 'source_id = ? AND ' : ''
+      const params = sourceId ? [sourceId] : []
+      count += db.prepare(
+        `DELETE FROM music_albums WHERE ${sourcePredicate}id NOT IN (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL)`
+      ).run(...params).changes
+      count += db.prepare(
+        `DELETE FROM music_artists WHERE ${sourcePredicate}id NOT IN (SELECT DISTINCT artist_id FROM music_tracks WHERE artist_id IS NOT NULL)`
+      ).run(...params).changes
+      count += db.prepare(
+        'DELETE FROM music_quality_scores WHERE album_id NOT IN (SELECT id FROM music_albums)'
       ).run().changes
-    }
-
-    // Delete artists with 0 tracks (parameterized)
-    if (sourceId) {
-      cleaned += this.db.prepare(
-        'DELETE FROM music_artists WHERE source_id = ? AND id NOT IN (SELECT DISTINCT artist_id FROM music_tracks WHERE artist_id IS NOT NULL)'
-      ).run(sourceId).changes
-    } else {
-      cleaned += this.db.prepare(
-        'DELETE FROM music_artists WHERE id NOT IN (SELECT DISTINCT artist_id FROM music_tracks WHERE artist_id IS NOT NULL)'
+      count += db.prepare(
+        'DELETE FROM album_completeness WHERE album_id NOT IN (SELECT id FROM music_albums)'
       ).run().changes
+      count += db.prepare(
+        'DELETE FROM artist_completeness WHERE artist_name NOT IN (SELECT name FROM music_artists)'
+      ).run().changes
+      return count
     }
+    const cleaned = db.inTransaction ? cleanup() : db.transaction(cleanup)()
 
     if (cleaned > 0) {
       console.log(`[BetterSQLite] Cleaned up ${cleaned} orphaned music rows`)
     }
-
     return cleaned
   }
 
@@ -2503,19 +2495,15 @@ export class BetterSQLiteService {
   deleteMediaItemsForSource(sourceId: string): void {
     if (!this.db) throw new Error('Database not initialized')
 
-    // Delete versions and quality scores first
-    this.db.prepare(`
-      DELETE FROM media_item_versions WHERE media_item_id IN (
-        SELECT id FROM media_items WHERE source_id = ?
-      )
-    `).run(sourceId)
-    this.db.prepare(`
-      DELETE FROM quality_scores WHERE media_item_id IN (
-        SELECT id FROM media_items WHERE source_id = ?
-      )
-    `).run(sourceId)
-
-    this.db.prepare('DELETE FROM media_items WHERE source_id = ?').run(sourceId)
+    const db = this.db
+    const remove = () => {
+      for (const table of ['media_item_versions', 'quality_scores', 'media_item_collections']) {
+        db.prepare(`DELETE FROM ${table} WHERE media_item_id IN (SELECT id FROM media_items WHERE source_id = ?)`).run(sourceId)
+      }
+      db.prepare('DELETE FROM media_items WHERE source_id = ?').run(sourceId)
+    }
+    if (db.inTransaction) remove()
+    else db.transaction(remove)()
   }
 
   // ============================================================================
@@ -2535,11 +2523,11 @@ export class BetterSQLiteService {
         resolution, width, height, video_codec, video_bitrate_kbps,
         audio_codec, audio_channels, audio_bitrate_kbps,
         video_frame_rate, color_bit_depth, hdr_format, color_space,
-        video_profile, video_level, audio_profile, audio_sample_rate,
+        video_profile, video_level, dolby_vision_profile, audio_profile, audio_sample_rate,
         has_object_audio, audio_tracks, subtitle_tracks, container, file_mtime,
-        quality_tier, tier_quality, tier_score, is_best
+        quality_tier, tier_quality, tier_score, bitrate_tier_score, audio_tier_score, is_best
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
       ON CONFLICT(media_item_id, file_path) DO UPDATE SET
         version_source = excluded.version_source,
@@ -2561,6 +2549,11 @@ export class BetterSQLiteService {
         color_space = excluded.color_space,
         video_profile = excluded.video_profile,
         video_level = excluded.video_level,
+        dolby_vision_profile = CASE
+          WHEN excluded.dolby_vision_profile IS NOT NULL THEN excluded.dolby_vision_profile
+          WHEN excluded.file_size_bytes = media_item_versions.file_size_bytes
+            AND excluded.file_mtime IS NOT NULL AND excluded.file_mtime = media_item_versions.file_mtime
+          THEN media_item_versions.dolby_vision_profile ELSE NULL END,
         audio_profile = excluded.audio_profile,
         audio_sample_rate = excluded.audio_sample_rate,
         has_object_audio = excluded.has_object_audio,
@@ -2571,6 +2564,8 @@ export class BetterSQLiteService {
         quality_tier = excluded.quality_tier,
         tier_quality = excluded.tier_quality,
         tier_score = excluded.tier_score,
+        bitrate_tier_score = excluded.bitrate_tier_score,
+        audio_tier_score = excluded.audio_tier_score,
         is_best = excluded.is_best,
         updated_at = datetime('now')
     `)
@@ -2597,6 +2592,7 @@ export class BetterSQLiteService {
       version.color_space || null,
       version.video_profile || null,
       version.video_level || null,
+      version.dolby_vision_profile ?? null,
       version.audio_profile || null,
       version.audio_sample_rate || null,
       version.has_object_audio ? 1 : 0,
@@ -2607,6 +2603,8 @@ export class BetterSQLiteService {
       version.quality_tier || null,
       version.tier_quality || null,
       version.tier_score ?? null,
+      version.bitrate_tier_score ?? null,
+      version.audio_tier_score ?? null,
       version.is_best ? 1 : 0
     )
 
@@ -2627,43 +2625,16 @@ export class BetterSQLiteService {
       'SELECT * FROM media_item_versions WHERE media_item_id = ? ORDER BY is_best DESC, id ASC'
     ).all(mediaItemId) as Record<string, unknown>[]
 
-    return rows.map(row => ({
-      id: row.id as number,
-      media_item_id: row.media_item_id as number,
-      version_source: row.version_source as string,
-      edition: row.edition as string | undefined,
-      label: row.label as string | undefined,
-      file_path: row.file_path as string,
-      file_size_bytes: row.file_size_bytes as number,
-      duration_ms: row.duration_ms as number,
-      resolution: row.resolution as string,
-      width: row.width as number,
-      height: row.height as number,
-      video_codec: row.video_codec as string,
-      video_bitrate_kbps: row.video_bitrate_kbps as number,
-      audio_codec: row.audio_codec as string,
-      audio_channels: row.audio_channels as number,
-      audio_bitrate_kbps: row.audio_bitrate_kbps as number,
-      video_frame_rate: row.video_frame_rate as number | undefined,
-      color_bit_depth: row.color_bit_depth as number | undefined,
-      hdr_format: row.hdr_format as string | undefined,
-      color_space: row.color_space as string | undefined,
-      video_profile: row.video_profile as string | undefined,
-      video_level: row.video_level as number | undefined,
-      audio_profile: row.audio_profile as string | undefined,
-      audio_sample_rate: row.audio_sample_rate as number | undefined,
-      has_object_audio: !!(row.has_object_audio as number),
-      audio_tracks: row.audio_tracks as string | undefined,
-      subtitle_tracks: row.subtitle_tracks as string | undefined,
-      container: row.container as string | undefined,
-      file_mtime: row.file_mtime as number | undefined,
-      quality_tier: row.quality_tier as string | undefined,
-      tier_quality: row.tier_quality as MediaItemVersion['tier_quality'],
-      tier_score: row.tier_score as number | undefined,
-      is_best: !!(row.is_best as number),
-      created_at: row.created_at as string,
-      updated_at: row.updated_at as string,
-    }))
+    return rows.map(row => this.mapMediaItemVersion(row))
+  }
+
+  /** Decode persisted version rows identically for single-parent and bulk reads. */
+  private mapMediaItemVersion(row: Record<string, unknown>): MediaItemVersion {
+    return {
+      ...row,
+      has_object_audio: Boolean(row.has_object_audio),
+      is_best: Boolean(row.is_best),
+    } as MediaItemVersion
   }
 
   /**
@@ -2691,30 +2662,36 @@ export class BetterSQLiteService {
   syncMediaItemVersions(mediaItemId: number, versions: MediaItemVersion[], mode: 'replace' | 'merge' = 'replace'): void {
     if (!this.db) throw new Error('Database not initialized')
 
-    const selectedFilePath = (this.db.prepare(
-      'SELECT file_path FROM media_item_versions WHERE media_item_id = ? AND is_best = 1 ORDER BY id LIMIT 1'
-    ).get(mediaItemId) as { file_path: string } | undefined)?.file_path
-    const currentFilePaths = versions.map(v => v.file_path).filter(Boolean)
+    if (versions.some(version => version.media_item_id !== mediaItemId || !version.file_path)) {
+      throw new Error('Version synchronization requires valid paths owned by the target media item')
+    }
+    const db = this.db
+    db.transaction(() => {
+      const selectedFilePath = (db.prepare(
+        'SELECT file_path FROM media_item_versions WHERE media_item_id = ? AND is_best = 1 ORDER BY id LIMIT 1'
+      ).get(mediaItemId) as { file_path: string } | undefined)?.file_path
+      const currentFilePaths = versions.map(v => v.file_path).filter(Boolean)
 
-    if (mode === 'replace') {
-      if (currentFilePaths.length > 0) {
-        const placeholders = currentFilePaths.map(() => '?').join(',')
-        this.db.prepare(
-          `DELETE FROM media_item_versions WHERE media_item_id = ? AND file_path NOT IN (${placeholders})`
-        ).run(mediaItemId, ...currentFilePaths)
-      } else {
-        this.db.prepare('DELETE FROM media_item_versions WHERE media_item_id = ?').run(mediaItemId)
+      if (mode === 'replace') {
+        if (currentFilePaths.length > 0) {
+          const placeholders = currentFilePaths.map(() => '?').join(',')
+          db.prepare(
+            `DELETE FROM media_item_versions WHERE media_item_id = ? AND file_path NOT IN (${placeholders})`
+          ).run(mediaItemId, ...currentFilePaths)
+        } else {
+          db.prepare('DELETE FROM media_item_versions WHERE media_item_id = ?').run(mediaItemId)
+        }
       }
-    }
 
-    for (const version of versions) {
-      this.upsertMediaItemVersion({
-        ...version,
-        is_best: version.is_best || version.file_path === selectedFilePath,
-      })
-    }
+      for (const version of versions) {
+        this.upsertMediaItemVersion({
+          ...version,
+          is_best: version.is_best || version.file_path === selectedFilePath,
+        })
+      }
 
-    this.updateBestVersion(mediaItemId)
+      this.refreshBestVersion(mediaItemId)
+    })()
   }
 
   /**
@@ -2724,8 +2701,18 @@ export class BetterSQLiteService {
   updateBestVersion(mediaItemId: number): void {
     if (!this.db) throw new Error('Database not initialized')
 
+    this.db.transaction(() => this.refreshBestVersion(mediaItemId))()
+  }
+
+  /** Internal canonical selection; caller owns the surrounding write transaction. */
+  private refreshBestVersion(mediaItemId: number): void {
+    if (!this.db) throw new Error('Database not initialized')
+    const db = this.db
     const versions = this.getMediaItemVersions(mediaItemId)
-    if (versions.length === 0) return
+    if (versions.length === 0) {
+      db.prepare("UPDATE media_items SET version_count = 0, updated_at = datetime('now') WHERE id = ?").run(mediaItemId)
+      return
+    }
 
     // Resolution is the only available objective source-quality ranking.
     const rankedVersions = versions.map(version => ({
@@ -2741,46 +2728,42 @@ export class BetterSQLiteService {
       ? topVersions[0]
       : topVersions.find(version => version.is_best)
 
-    // Wrap in transaction to ensure consistency across the 3 related updates
-    const updateBest = this.db.transaction(() => {
-      // Clear all is_best flags, then set the best one
-      this.db!.prepare('UPDATE media_item_versions SET is_best = 0 WHERE media_item_id = ?').run(mediaItemId)
-      if (best?.id) {
-        this.db!.prepare('UPDATE media_item_versions SET is_best = 1 WHERE id = ?').run(best.id)
-      }
+    // Clear all is_best flags, then set the best one
+    db.prepare('UPDATE media_item_versions SET is_best = 0 WHERE media_item_id = ?').run(mediaItemId)
+    if (best?.id) {
+      db.prepare('UPDATE media_item_versions SET is_best = 1 WHERE id = ?').run(best.id)
+    }
 
-      // Sync best version's file/quality fields to parent media_item
-      if (best) this.db!.prepare(`
-        UPDATE media_items SET
-          file_path = ?, file_size_bytes = ?, duration_ms = ?,
-          resolution = ?, width = ?, height = ?,
-          video_codec = ?, video_bitrate_kbps = ?,
-          audio_codec = ?, audio_channels = ?, audio_bitrate_kbps = ?,
-          video_frame_rate = ?, color_bit_depth = ?, hdr_format = ?, color_space = ?,
-          video_profile = ?, video_level = ?,
-          audio_profile = ?, audio_sample_rate = ?, has_object_audio = ?,
-          audio_tracks = ?, subtitle_tracks = ?, container = ?, file_mtime = ?,
-          version_count = ?,
-          updated_at = datetime('now')
-        WHERE id = ?
-      `).run(
-        best.file_path, best.file_size_bytes, best.duration_ms,
-        best.resolution, best.width, best.height,
-        best.video_codec, best.video_bitrate_kbps,
-        best.audio_codec, best.audio_channels, best.audio_bitrate_kbps,
-        best.video_frame_rate || null, best.color_bit_depth || null,
-        best.hdr_format || null, best.color_space || null,
-        best.video_profile || null, best.video_level || null,
-        best.audio_profile || null, best.audio_sample_rate || null,
-        best.has_object_audio ? 1 : 0,
-        best.audio_tracks || null, best.subtitle_tracks || null,
-        best.container || null, best.file_mtime || null,
-        versions.length,
-        mediaItemId
-      )
-      else this.db!.prepare("UPDATE media_items SET version_count = ?, updated_at = datetime('now') WHERE id = ?").run(versions.length, mediaItemId)
-    })
-    updateBest()
+    // Sync best version's file/quality fields to parent media_item
+    if (best) db.prepare(`
+      UPDATE media_items SET
+        file_path = ?, file_size_bytes = ?, duration_ms = ?,
+        resolution = ?, width = ?, height = ?,
+        video_codec = ?, video_bitrate_kbps = ?,
+        audio_codec = ?, audio_channels = ?, audio_bitrate_kbps = ?,
+        video_frame_rate = ?, color_bit_depth = ?, hdr_format = ?, color_space = ?,
+        video_profile = ?, video_level = ?, dolby_vision_profile = ?,
+        audio_profile = ?, audio_sample_rate = ?, has_object_audio = ?,
+        audio_tracks = ?, subtitle_tracks = ?, container = ?, file_mtime = ?,
+        version_count = ?,
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      best.file_path, best.file_size_bytes, best.duration_ms,
+      best.resolution, best.width, best.height,
+      best.video_codec, best.video_bitrate_kbps,
+      best.audio_codec, best.audio_channels, best.audio_bitrate_kbps,
+      best.video_frame_rate || null, best.color_bit_depth || null,
+      best.hdr_format || null, best.color_space || null,
+      best.video_profile || null, best.video_level || null, best.dolby_vision_profile ?? null,
+      best.audio_profile || null, best.audio_sample_rate || null,
+      best.has_object_audio ? 1 : 0,
+      best.audio_tracks || null, best.subtitle_tracks || null,
+      best.container || null, best.file_mtime || null,
+      versions.length,
+      mediaItemId
+    )
+    else db.prepare("UPDATE media_items SET version_count = ?, updated_at = datetime('now') WHERE id = ?").run(versions.length, mediaItemId)
   }
 
   // ============================================================================
@@ -2947,9 +2930,9 @@ export class BetterSQLiteService {
     for (let i = 0; i < mediaItemIds.length; i += chunkSize) {
       const chunk = mediaItemIds.slice(i, i + chunkSize)
       const placeholders = chunk.map(() => '?').join(',')
-      const rows = this.db.prepare(`SELECT * FROM media_item_versions WHERE media_item_id IN (${placeholders}) ORDER BY media_item_id, id`).all(...chunk) as Array<Omit<MediaItemVersion, 'has_object_audio' | 'is_best'> & { has_object_audio: number | null; is_best: number }>
+      const rows = this.db.prepare(`SELECT * FROM media_item_versions WHERE media_item_id IN (${placeholders}) ORDER BY media_item_id, id`).all(...chunk) as Record<string, unknown>[]
       for (const row of rows) {
-        const version: MediaItemVersion = { ...row, has_object_audio: Boolean(row.has_object_audio), is_best: Boolean(row.is_best) }
+        const version = this.mapMediaItemVersion(row)
         if (!result.has(version.media_item_id)) {
           result.set(version.media_item_id, [])
         }
@@ -2976,7 +2959,7 @@ export class BetterSQLiteService {
   /**
    * Get all media sources
    */
-  getMediaSources(type?: string): MediaSource[] {
+  async getMediaSources(type?: string): Promise<MediaSource[]> {
     if (!this.db) throw new Error('Database not initialized')
 
     let sql = 'SELECT * FROM media_sources'
@@ -2991,50 +2974,55 @@ export class BetterSQLiteService {
 
     const stmt = this.db.prepare(sql)
     const sources = (params.length ? stmt.all(...params) : stmt.all()) as MediaSource[]
-    return sources.map(source => ({ ...source, connection_config: this.decryptMediaSourceConfig(source.connection_config) }))
+    return await Promise.all(sources.map(async source => ({ ...source, connection_config: await this.decryptMediaSourceConfig(source.connection_config) })))
+  }
+
+  getRawMediaSources(): MediaSource[] {
+    if (!this.db) throw new Error('Database not initialized')
+    return this.db.prepare('SELECT * FROM media_sources ORDER BY display_name').all() as MediaSource[]
   }
 
   /**
    * Get enabled media sources
    */
-  getEnabledMediaSources(): MediaSource[] {
+  async getEnabledMediaSources(): Promise<MediaSource[]> {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare('SELECT * FROM media_sources WHERE is_enabled = 1 ORDER BY display_name')
     const sources = stmt.all() as MediaSource[]
-    return sources.map(source => ({ ...source, connection_config: this.decryptMediaSourceConfig(source.connection_config) }))
+    return await Promise.all(sources.map(async source => ({ ...source, connection_config: await this.decryptMediaSourceConfig(source.connection_config) })))
   }
 
   /**
    * Get media source by ID
    */
-  getMediaSource(sourceId: string): MediaSource | null {
+  async getMediaSource(sourceId: string): Promise<MediaSource | null> {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare('SELECT * FROM media_sources WHERE source_id = ?')
     const source = stmt.get(sourceId) as MediaSource | undefined
     if (!source) return null
 
-    return { ...source, connection_config: this.decryptMediaSourceConfig(source.connection_config) }
+    return { ...source, connection_config: await this.decryptMediaSourceConfig(source.connection_config) }
   }
 
   /**
    * Get media source by ID (alias for getMediaSource for compatibility)
    */
-  getMediaSourceById(sourceId: string): MediaSource | null {
+  async getMediaSourceById(sourceId: string): Promise<MediaSource | null> {
     return this.getMediaSource(sourceId)
   }
 
   /**
    * Add or update media source
    */
-  upsertMediaSource(source: Omit<MediaSource, 'id' | 'created_at' | 'updated_at'>): void {
+  async upsertMediaSource(source: Omit<MediaSource, 'id' | 'created_at' | 'updated_at'>): Promise<void> {
     if (!this.db) throw new Error('Database not initialized')
 
     // Encrypt connection config
     const encryption = getCredentialEncryptionService()
     const config = JSON.parse(source.connection_config) as Record<string, unknown>
-    const encryptedConfig = JSON.stringify(encryption.encryptConnectionConfig(config))
+    const encryptedConfig = JSON.stringify(await encryption.encryptConnectionConfig(config))
 
     const stmt = this.db.prepare(`
       INSERT INTO media_sources (
@@ -3062,9 +3050,9 @@ export class BetterSQLiteService {
     )
   }
 
-  private decryptMediaSourceConfig(connectionConfig: string): string {
+  private async decryptMediaSourceConfig(connectionConfig: string): Promise<string> {
     const config = JSON.parse(connectionConfig) as Record<string, unknown>
-    return JSON.stringify(getCredentialEncryptionService().decryptConnectionConfig(config))
+    return JSON.stringify(await getCredentialEncryptionService().decryptConnectionConfig(config))
   }
 
   /**
@@ -3079,8 +3067,8 @@ export class BetterSQLiteService {
     db.transaction(() => {
       // Delete exclusions BEFORE media items (subquery needs media_items to exist)
       db.prepare(`
-        DELETE FROM exclusions WHERE reference_id IN (
-          SELECT CAST(id AS TEXT) FROM media_items WHERE source_id = ?
+        DELETE FROM exclusions WHERE exclusion_type = 'media_upgrade' AND reference_id IN (
+          SELECT id FROM media_items WHERE source_id = ?
         )
       `).run(sourceId)
 
@@ -3126,6 +3114,7 @@ export class BetterSQLiteService {
       // Delete completeness and scan data
       db.prepare('DELETE FROM series_completeness WHERE source_id = ?').run(sourceId)
       db.prepare('DELETE FROM movie_collections WHERE source_id = ?').run(sourceId)
+      this.reconcileCollectionOwnership()
       db.prepare('DELETE FROM library_scans WHERE source_id = ?').run(sourceId)
 
       // Clear person completeness (global, re-analyzed on demand)
@@ -3198,13 +3187,14 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(`
-      INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned)
-      VALUES (?, ?, ?, ?, datetime('now'), ?)
+      INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, scan_checkpoint_confirmed)
+      VALUES (?, ?, ?, ?, datetime('now'), ?, 1)
       ON CONFLICT(source_id, library_id) DO UPDATE SET
         library_name = excluded.library_name,
         library_type = excluded.library_type,
         last_scan_at = datetime('now'),
-        items_scanned = excluded.items_scanned
+        items_scanned = excluded.items_scanned,
+        scan_checkpoint_confirmed = 1
     `)
     stmt.run(sourceId, libraryId, libraryName, libraryType, itemsScanned)
   }
@@ -3216,7 +3206,7 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(
-      'SELECT last_scan_at FROM library_scans WHERE source_id = ? AND library_id = ?'
+      'SELECT last_scan_at FROM library_scans WHERE source_id = ? AND library_id = ? AND scan_checkpoint_confirmed = 1'
     )
     const row = stmt.get(sourceId, libraryId) as { last_scan_at: string } | undefined
     return row?.last_scan_at || null
@@ -3229,7 +3219,7 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(
-      'SELECT library_id, last_scan_at, items_scanned FROM library_scans WHERE source_id = ?'
+      "SELECT library_id, last_scan_at, items_scanned FROM library_scans WHERE source_id = ? AND scan_checkpoint_confirmed = 1 AND last_scan_at <> ''"
     )
     const rows = stmt.all(sourceId) as Array<{
       library_id: string
@@ -3288,7 +3278,9 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(`
-      SELECT library_id, library_name, library_type, is_enabled, last_scan_at, items_scanned, upgrade_min_tier
+      SELECT library_id, library_name, library_type, is_enabled,
+        CASE WHEN scan_checkpoint_confirmed = 1 THEN NULLIF(last_scan_at, '') ELSE NULL END AS last_scan_at,
+        items_scanned, upgrade_min_tier
       FROM library_scans WHERE source_id = ?
     `)
     const rows = stmt.all(sourceId) as Array<{
@@ -3321,7 +3313,7 @@ export class BetterSQLiteService {
     if (!this.db) throw new Error('Database not initialized')
     this.db.prepare(
       `INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, is_enabled, upgrade_min_tier)
-       VALUES (?, ?, '', 'unknown', datetime('now'), 0, 1, ?)
+       VALUES (?, ?, '', 'unknown', '', 0, 1, ?)
        ON CONFLICT(source_id, library_id) DO UPDATE SET upgrade_min_tier = excluded.upgrade_min_tier`
     ).run(sourceId, libraryId, minTier)
   }
@@ -3339,33 +3331,12 @@ export class BetterSQLiteService {
     return rows.map(row => row.library_id)
   }
 
-  /**
-   * Toggle a library's enabled status
-   */
+  /** Change enabled state without overwriting existing library metadata. */
   toggleLibrary(sourceId: string, libraryId: string, enabled: boolean): void {
-    if (!this.db) throw new Error('Database not initialized')
-
-    // Check if record exists
-    const existingStmt = this.db.prepare(
-      'SELECT id FROM library_scans WHERE source_id = ? AND library_id = ?'
-    )
-    const existing = existingStmt.get(sourceId, libraryId) as { id: number } | undefined
-
-    if (existing) {
-      this.db.prepare(
-        'UPDATE library_scans SET is_enabled = ? WHERE source_id = ? AND library_id = ?'
-      ).run(enabled ? 1 : 0, sourceId, libraryId)
-    } else {
-      this.db.prepare(`
-        INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, is_enabled)
-        VALUES (?, ?, '', 'unknown', datetime('now'), 0, ?)
-      `).run(sourceId, libraryId, enabled ? 1 : 0)
-    }
+    this.writeLibraryEnabledStates(sourceId, [{ id: libraryId, enabled }])
   }
 
-  /**
-   * Set library enabled status with metadata
-   */
+  /** Set enabled state and explicit metadata. */
   setLibraryEnabled(
     sourceId: string,
     libraryId: string,
@@ -3373,43 +3344,39 @@ export class BetterSQLiteService {
     libraryType: string,
     enabled: boolean
   ): void {
-    if (!this.db) throw new Error('Database not initialized')
-
-    const stmt = this.db.prepare(`
-      INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, is_enabled)
-      VALUES (?, ?, ?, ?, datetime('now'), 0, ?)
-      ON CONFLICT(source_id, library_id) DO UPDATE SET
-        library_name = excluded.library_name,
-        library_type = excluded.library_type,
-        is_enabled = excluded.is_enabled
-    `)
-    stmt.run(sourceId, libraryId, libraryName, libraryType, enabled ? 1 : 0)
+    this.writeLibraryEnabledStates(sourceId, [{ id: libraryId, name: libraryName, type: libraryType, enabled }])
   }
 
-  /**
-   * Set multiple libraries' enabled status at once
-   */
+  /** Set multiple libraries' enabled status atomically. */
   setLibrariesEnabled(
     sourceId: string,
     libraries: Array<{ id: string; name: string; type: string; enabled: boolean }>
+  ): void {
+    this.writeLibraryEnabledStates(sourceId, libraries)
+  }
+
+  private writeLibraryEnabledStates(
+    sourceId: string,
+    libraries: ReadonlyArray<{ id: string; enabled: boolean; name?: string; type?: string }>
   ): void {
     if (!this.db) throw new Error('Database not initialized')
 
     const stmt = this.db.prepare(`
       INSERT INTO library_scans (source_id, library_id, library_name, library_type, last_scan_at, items_scanned, is_enabled)
-      VALUES (?, ?, ?, ?, datetime('now'), 0, ?)
+      VALUES (?, ?, COALESCE(?, ''), COALESCE(?, 'unknown'), '', 0, ?)
       ON CONFLICT(source_id, library_id) DO UPDATE SET
-        library_name = excluded.library_name,
-        library_type = excluded.library_type,
+        library_name = COALESCE(?, library_scans.library_name),
+        library_type = COALESCE(?, library_scans.library_type),
         is_enabled = excluded.is_enabled
     `)
 
-    const transaction = this.db.transaction(() => {
+    this.db.transaction(() => {
       for (const lib of libraries) {
-        stmt.run(sourceId, lib.id, lib.name, lib.type, lib.enabled ? 1 : 0)
+        const name = lib.name ?? null
+        const type = lib.type ?? null
+        stmt.run(sourceId, lib.id, name, type, lib.enabled ? 1 : 0, name, type)
       }
-    })
-    transaction()
+    })()
   }
 
   // ============================================================================
@@ -3667,32 +3634,74 @@ export class BetterSQLiteService {
   /**
    * Get music artists with filters
    */
-  getMusicArtists(filters?: MusicFilters): MusicArtist[] {
-    if (!this.db) throw new Error('Database not initialized')
-
-    let sql = 'SELECT * FROM music_artists WHERE 1=1'
+  /** Shared selection predicates for music list and count queries. */
+  private buildMusicWhere(kind: 'artist' | 'album' | 'track', filters?: MusicFilters): { where: string; params: unknown[] } {
+    let where = ' WHERE 1=1'
     const params: unknown[] = []
-
+    if (kind === 'album') {
+      if (filters?.artistId && filters.artistName) {
+        where += ' AND (artist_id = ? OR artist_name = ?)'
+        params.push(filters.artistId, filters.artistName)
+      } else if (filters?.artistId) {
+        where += ' AND artist_id = ?'
+        params.push(filters.artistId)
+      } else if (filters?.artistName) {
+        where += ' AND artist_name = ?'
+        params.push(filters.artistName)
+      }
+    } else if (kind === 'track') {
+      if (filters?.albumId) {
+        where += ' AND album_id = ?'
+        params.push(filters.albumId)
+      }
+      if (filters?.artistId) {
+        where += ' AND artist_id = ?'
+        params.push(filters.artistId)
+      }
+    }
     if (filters?.sourceId) {
-      sql += ' AND source_id = ?'
+      where += ' AND source_id = ?'
       params.push(filters.sourceId)
     }
+    if (filters?.sourceType) {
+      where += ' AND source_type = ?'
+      params.push(filters.sourceType)
+    }
     if (filters?.libraryId) {
-      sql += ' AND library_id = ?'
+      where += ' AND library_id = ?'
       params.push(filters.libraryId)
     }
     if (filters?.searchQuery) {
-      sql += ' AND id IN (SELECT rowid FROM music_artist_fts WHERE music_artist_fts MATCH ?)'
+      const fts = `music_${kind}_fts`
+      where += ` AND id IN (SELECT rowid FROM ${fts} WHERE ${fts} MATCH ?)`
       params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery))
     }
     if (filters?.alphabetFilter) {
+      const column = kind === 'artist' ? 'name' : 'title'
       if (filters.alphabetFilter === '#') {
-        sql += " AND name NOT GLOB '[A-Za-z]*'"
+        where += ` AND ${column} NOT GLOB '[A-Za-z]*'`
       } else {
-        sql += ' AND UPPER(SUBSTR(name, 1, 1)) = ?'
+        where += ` AND UPPER(SUBSTR(${column}, 1, 1)) = ?`
         params.push(filters.alphabetFilter.toUpperCase())
       }
     }
+    if (kind === 'album' && filters?.excludeAlbumTypes?.length) {
+      const placeholders = filters.excludeAlbumTypes.map(() => '?').join(',')
+      where += ` AND (album_type IS NULL OR album_type NOT IN (${placeholders}))`
+      params.push(...filters.excludeAlbumTypes)
+    }
+    if (kind === 'track' && filters?.hasTagField) {
+      const column = filters.hasTagField === 'genre' ? 'genres' : 'mood'
+      where += ` AND ${column} IS NOT NULL AND ${column} != '' AND ${column} != '[]'`
+    }
+    return { where, params }
+  }
+
+  getMusicArtists(filters?: MusicFilters): MusicArtist[] {
+    if (!this.db) throw new Error('Database not initialized')
+
+    const { where, params } = this.buildMusicWhere('artist', filters)
+    let sql = 'SELECT * FROM music_artists' + where
 
     const artistSortMap: Record<string, string> = { 'name': 'sort_name', 'title': 'sort_name', 'added_at': 'created_at' }
     const sortCol = artistSortMap[filters?.sortBy || ''] || 'sort_name'
@@ -3714,15 +3723,8 @@ export class BetterSQLiteService {
 
   countMusicArtists(filters?: MusicFilters): number {
     if (!this.db) throw new Error('Database not initialized')
-    let sql = 'SELECT COUNT(*) as count FROM music_artists WHERE 1=1'
-    const params: unknown[] = []
-    if (filters?.sourceId) { sql += ' AND source_id = ?'; params.push(filters.sourceId) }
-    if (filters?.libraryId) { sql += ' AND library_id = ?'; params.push(filters.libraryId) }
-    if (filters?.searchQuery) { sql += ' AND id IN (SELECT rowid FROM music_artist_fts WHERE music_artist_fts MATCH ?)'; params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery)) }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND name NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(name, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
+    const { where, params } = this.buildMusicWhere('artist', filters)
+    const sql = 'SELECT COUNT(*) as count FROM music_artists' + where
     const stmt = this.db.prepare(sql)
     const row = stmt.get(...params) as { count: number } | undefined
     return row?.count || 0
@@ -3752,40 +3754,8 @@ export class BetterSQLiteService {
   getMusicAlbums(filters?: MusicFilters): MusicAlbum[] {
     if (!this.db) throw new Error('Database not initialized')
 
-    let sql = 'SELECT * FROM music_albums WHERE 1=1'
-    const params: unknown[] = []
-
-    if (filters?.artistId && filters?.artistName) {
-      sql += ' AND (artist_id = ? OR artist_name = ?)'
-      params.push(filters.artistId, filters.artistName)
-    } else if (filters?.artistId) {
-      sql += ' AND artist_id = ?'
-      params.push(filters.artistId)
-    } else if (filters?.artistName) {
-      sql += ' AND artist_name = ?'
-      params.push(filters.artistName)
-    }
-    if (filters?.sourceId) {
-      sql += ' AND source_id = ?'
-      params.push(filters.sourceId)
-    }
-    if (filters?.libraryId) {
-      sql += ' AND library_id = ?'
-      params.push(filters.libraryId)
-    }
-    if (filters?.searchQuery) {
-      sql += ' AND id IN (SELECT rowid FROM music_album_fts WHERE music_album_fts MATCH ?)'
-      params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery))
-    }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND title NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(title, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
-    if (filters?.excludeAlbumTypes?.length) {
-      const placeholders = filters.excludeAlbumTypes.map(() => '?').join(',')
-      sql += ` AND (album_type IS NULL OR album_type NOT IN (${placeholders}))`
-      params.push(...filters.excludeAlbumTypes)
-    }
+    const { where, params } = this.buildMusicWhere('album', filters)
+    let sql = 'SELECT * FROM music_albums' + where
 
     const albumSortMap: Record<string, string> = { 'title': 'COALESCE(sort_title, title)', 'artist': 'artist_name', 'year': 'year', 'added_at': 'created_at' }
     const sortCol = albumSortMap[filters?.sortBy || ''] || 'artist_name'
@@ -3811,24 +3781,8 @@ export class BetterSQLiteService {
 
   countMusicAlbums(filters?: MusicFilters): number {
     if (!this.db) throw new Error('Database not initialized')
-    let sql = 'SELECT COUNT(*) as count FROM music_albums WHERE 1=1'
-    const params: unknown[] = []
-    if (filters?.artistId && filters?.artistName) {
-      sql += ' AND (artist_id = ? OR artist_name = ?)'; params.push(filters.artistId, filters.artistName)
-    } else if (filters?.artistId) { sql += ' AND artist_id = ?'; params.push(filters.artistId) }
-    else if (filters?.artistName) { sql += ' AND artist_name = ?'; params.push(filters.artistName) }
-    if (filters?.sourceId) { sql += ' AND source_id = ?'; params.push(filters.sourceId) }
-    if (filters?.libraryId) { sql += ' AND library_id = ?'; params.push(filters.libraryId) }
-    if (filters?.searchQuery) { sql += ' AND id IN (SELECT rowid FROM music_album_fts WHERE music_album_fts MATCH ?)'; params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery)) }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND title NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(title, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
-    if (filters?.excludeAlbumTypes?.length) {
-      const placeholders = filters.excludeAlbumTypes.map(() => '?').join(',')
-      sql += ` AND (album_type IS NULL OR album_type NOT IN (${placeholders}))`
-      params.push(...filters.excludeAlbumTypes)
-    }
+    const { where, params } = this.buildMusicWhere('album', filters)
+    const sql = 'SELECT COUNT(*) as count FROM music_albums' + where
     const stmt = this.db.prepare(sql)
     const row = stmt.get(...params) as { count: number } | undefined
     return row?.count || 0
@@ -3867,33 +3821,8 @@ export class BetterSQLiteService {
   getMusicTracks(filters?: MusicFilters): MusicTrack[] {
     if (!this.db) throw new Error('Database not initialized')
 
-    let sql = 'SELECT * FROM music_tracks WHERE 1=1'
-    const params: unknown[] = []
-
-    if (filters?.albumId) {
-      sql += ' AND album_id = ?'
-      params.push(filters.albumId)
-    }
-    if (filters?.artistId) {
-      sql += ' AND artist_id = ?'
-      params.push(filters.artistId)
-    }
-    if (filters?.sourceId) {
-      sql += ' AND source_id = ?'
-      params.push(filters.sourceId)
-    }
-    if (filters?.searchQuery) {
-      sql += ' AND id IN (SELECT rowid FROM music_track_fts WHERE music_track_fts MATCH ?)'
-      params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery))
-    }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND title NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(title, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
-        if (filters?.hasTagField) {
-      const col = filters.hasTagField === 'genre' ? 'genres' : 'mood'
-      sql += ` AND ${col} IS NOT NULL AND ${col} != '' AND ${col} != '[]'`
-    }
+    const { where, params } = this.buildMusicWhere('track', filters)
+    let sql = 'SELECT * FROM music_tracks' + where
 
     const trackSortMap: Record<string, string> = { 'title': 'title', 'artist': 'artist_name', 'album': 'album_name', 'codec': 'audio_codec', 'duration': 'duration', 'added_at': 'created_at' }
     if (filters?.sortBy && trackSortMap[filters.sortBy]) {
@@ -3946,20 +3875,8 @@ export class BetterSQLiteService {
 
   countMusicTracks(filters?: MusicFilters): number {
     if (!this.db) throw new Error('Database not initialized')
-    let sql = 'SELECT COUNT(*) as count FROM music_tracks WHERE 1=1'
-    const params: unknown[] = []
-    if (filters?.albumId) { sql += ' AND album_id = ?'; params.push(filters.albumId) }
-    if (filters?.artistId) { sql += ' AND artist_id = ?'; params.push(filters.artistId) }
-    if (filters?.sourceId) { sql += ' AND source_id = ?'; params.push(filters.sourceId) }
-    if (filters?.searchQuery) { sql += ' AND id IN (SELECT rowid FROM music_track_fts WHERE music_track_fts MATCH ?)'; params.push(BetterSQLiteService.buildFtsQuery(filters.searchQuery)) }
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') { sql += " AND title NOT GLOB '[A-Za-z]*'" }
-      else { sql += ' AND UPPER(SUBSTR(title, 1, 1)) = ?'; params.push(filters.alphabetFilter.toUpperCase()) }
-    }
-        if (filters?.hasTagField) {
-      const col = filters.hasTagField === 'genre' ? 'genres' : 'mood'
-      sql += ` AND ${col} IS NOT NULL AND ${col} != '' AND ${col} != '[]'`
-    }
+    const { where, params } = this.buildMusicWhere('track', filters)
+    const sql = 'SELECT COUNT(*) as count FROM music_tracks' + where
     const stmt = this.db.prepare(sql)
     const row = stmt.get(...params) as { count: number } | undefined
     return row?.count || 0
@@ -4268,29 +4185,38 @@ export class BetterSQLiteService {
    * Get series completeness (deduplicated by series_identity_key)
    */
   getSeriesCompleteness(sourceId?: string): SeriesCompleteness[] {
+    return this.listBestSeriesCompleteness(sourceId, false, false)
+  }
+
+  /** Rank enabled libraries within the canonical series identity, not display title. */
+  private bestSeriesCompletenessScope(sourceId?: string, matchedOnly = false) {
+    return {
+      sql: `WITH ranked_series AS (
+        SELECT sc.id, ROW_NUMBER() OVER (
+          PARTITION BY COALESCE(sc.series_identity_key, sc.series_title)
+          ORDER BY sc.completeness_percentage DESC, sc.id ASC
+        ) AS position
+        FROM series_completeness sc
+        LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
+        WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
+          ${sourceId ? 'AND sc.source_id = ?' : ''}
+          ${matchedOnly ? 'AND sc.tmdb_id IS NOT NULL' : ''}
+      )`,
+      params: sourceId ? [sourceId] : [],
+    }
+  }
+
+  private listBestSeriesCompleteness(sourceId: string | undefined, matchedOnly: boolean, incompleteOnly: boolean): SeriesCompleteness[] {
     if (!this.db) throw new Error('Database not initialized')
-
-    const sourceFilter = sourceId ? ' AND sc2.source_id = ?' : ''
-    const outerSourceFilter = sourceId ? ' AND sc.source_id = ?' : ''
-    const params: unknown[] = sourceId ? [sourceId] : []
-
-    const stmt = this.db.prepare(`
-      SELECT sc.*
-      FROM series_completeness sc
-      LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
-      INNER JOIN (
-        SELECT COALESCE(sc2.series_identity_key, sc2.series_title) as identity_key, MAX(sc2.completeness_percentage) as max_pct
-        FROM series_completeness sc2
-        LEFT JOIN library_scans ls2 ON sc2.source_id = ls2.source_id AND sc2.library_id = ls2.library_id
-        WHERE (ls2.is_enabled = 1 OR ls2.is_enabled IS NULL)${sourceFilter}
-        GROUP BY COALESCE(sc2.series_identity_key, sc2.series_title)
-      ) best ON COALESCE(sc.series_identity_key, sc.series_title) = best.identity_key AND sc.completeness_percentage = best.max_pct
-      WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)${outerSourceFilter}
-      GROUP BY COALESCE(sc.series_identity_key, sc.series_title)
-      ORDER BY sc.series_title ASC
-    `)
-    const allParams = sourceId ? [...params, ...params] : []
-    return (stmt.all(...allParams) as SeriesCompleteness[]).map(BetterSQLiteService.parseSeriesRow)
+    const { sql, params } = this.bestSeriesCompletenessScope(sourceId, matchedOnly)
+    const rows = this.db.prepare(`
+      ${sql}
+      SELECT sc.* FROM ranked_series r
+      JOIN series_completeness sc ON sc.id = r.id
+      WHERE r.position = 1 ${incompleteOnly ? 'AND sc.completeness_percentage < 100' : ''}
+      ORDER BY ${incompleteOnly ? 'sc.completeness_percentage ASC, sc.series_title ASC' : 'sc.series_title ASC'}, sc.id ASC
+    `).all(...params) as SeriesCompleteness[]
+    return rows.map(BetterSQLiteService.parseSeriesRow)
   }
 
   /**
@@ -4347,30 +4273,7 @@ export class BetterSQLiteService {
    * @param sourceId Optional source ID to filter by
    */
   getIncompleteSeries(sourceId?: string): SeriesCompleteness[] {
-    if (!this.db) throw new Error('Database not initialized')
-
-    const subqueryFilter = sourceId ? ' AND sc2.source_id = ?' : ''
-    const outerFilter = sourceId ? ' AND sc.source_id = ?' : ''
-    const params: unknown[] = sourceId ? [sourceId] : []
-
-    const stmt = this.db.prepare(`
-      SELECT sc.*
-      FROM series_completeness sc
-      LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
-      INNER JOIN (
-        SELECT sc2.series_title, MAX(sc2.completeness_percentage) as max_pct
-        FROM series_completeness sc2
-        WHERE sc2.tmdb_id IS NOT NULL${subqueryFilter}
-        GROUP BY sc2.series_title
-        HAVING max_pct < 100
-      ) best ON sc.series_title = best.series_title AND sc.completeness_percentage = best.max_pct
-      WHERE sc.tmdb_id IS NOT NULL${outerFilter}
-        AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-      GROUP BY sc.series_title
-      ORDER BY sc.completeness_percentage ASC
-    `)
-    const allParams = sourceId ? [...params, ...params] : []
-    return (stmt.all(...allParams) as SeriesCompleteness[]).map(BetterSQLiteService.parseSeriesRow)
+    return this.listBestSeriesCompleteness(sourceId, true, true)
   }
 
   /**
@@ -4385,6 +4288,39 @@ export class BetterSQLiteService {
   /**
    * Get TV shows grouped by series_title with pagination support
    */
+  private static readonly TV_SHOW_GROUP_BY = ' GROUP BY m.series_identity_key, m.source_id, m.library_id'
+
+  private buildTVShowWhere(filters?: TVShowFilters): { where: string; params: unknown[] } {
+    let where = " WHERE m.type = 'episode'"
+    const params: unknown[] = []
+
+    if (filters?.sourceId) {
+      where += ' AND m.source_id = ?'
+      params.push(filters.sourceId)
+    }
+
+    if (filters?.libraryId) {
+      where += ' AND m.library_id = ?'
+      params.push(filters.libraryId)
+    }
+
+    if (filters?.alphabetFilter) {
+      if (filters.alphabetFilter === '#') {
+        where += " AND COALESCE(m.series_title, 'Unknown Series') NOT GLOB '[A-Za-z]*'"
+      } else {
+        where += " AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) = ?"
+        params.push(filters.alphabetFilter.toUpperCase())
+      }
+    }
+
+    if (filters?.searchQuery) {
+      where += ' AND m.id IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)'
+      params.push(`series_title : ${BetterSQLiteService.buildFtsQuery(filters.searchQuery)}`)
+    }
+
+    return { where, params }
+  }
+
   getTVShows(filters?: TVShowFilters): TVShowSummary[] {
     if (!this.db) throw new Error('Database not initialized')
 
@@ -4411,35 +4347,9 @@ export class BetterSQLiteService {
         END as savings_coverage
       FROM media_items m
       LEFT JOIN quality_scores q ON q.media_item_id = m.id
-      WHERE m.type = 'episode'
     `
-    const params: unknown[] = []
-
-    if (filters?.sourceId) {
-      sql += ' AND m.source_id = ?'
-      params.push(filters.sourceId)
-    }
-
-    if (filters?.libraryId) {
-      sql += ' AND m.library_id = ?'
-      params.push(filters.libraryId)
-    }
-
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') {
-        sql += " AND COALESCE(m.series_title, 'Unknown Series') NOT GLOB '[A-Za-z]*'"
-      } else {
-        sql += " AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) = ?"
-        params.push(filters.alphabetFilter.toUpperCase())
-      }
-    }
-
-    if (filters?.searchQuery) {
-      sql += ' AND m.id IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)'
-      params.push(`series_title : ${BetterSQLiteService.buildFtsQuery(filters.searchQuery)}`)
-    }
-
-    sql += ' GROUP BY m.series_identity_key, m.source_id, m.library_id'
+    const { where, params } = this.buildTVShowWhere(filters)
+    sql += where + BetterSQLiteService.TV_SHOW_GROUP_BY
 
     // Sorting
     const sortOrder = filters?.sortOrder === 'desc' ? 'DESC' : 'ASC'
@@ -4466,6 +4376,8 @@ export class BetterSQLiteService {
         sql += ` ORDER BY COALESCE(sort_title, series_title) ${sortOrder}`
     }
 
+    sql += ', m.series_identity_key ASC, m.source_id ASC, m.library_id ASC'
+
     // Pagination
     if (filters?.limit) {
       sql += ' LIMIT ?'
@@ -4486,36 +4398,8 @@ export class BetterSQLiteService {
   countTVShows(filters?: TVShowFilters): number {
     if (!this.db) throw new Error('Database not initialized')
 
-    let sql = `
-      SELECT COUNT(DISTINCT COALESCE(m.series_identity_key, m.series_title) || ':' || COALESCE(m.source_id, '') || ':' || COALESCE(m.library_id, '')) as count
-      FROM media_items m
-      WHERE m.type = 'episode'
-    `
-    const params: unknown[] = []
-
-    if (filters?.sourceId) {
-      sql += ' AND m.source_id = ?'
-      params.push(filters.sourceId)
-    }
-
-    if (filters?.libraryId) {
-      sql += ' AND m.library_id = ?'
-      params.push(filters.libraryId)
-    }
-
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') {
-        sql += " AND COALESCE(m.series_title, 'Unknown Series') NOT GLOB '[A-Za-z]*'"
-      } else {
-        sql += " AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) = ?"
-        params.push(filters.alphabetFilter.toUpperCase())
-      }
-    }
-
-    if (filters?.searchQuery) {
-      sql += ' AND m.id IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)'
-      params.push(`series_title : ${BetterSQLiteService.buildFtsQuery(filters.searchQuery)}`)
-    }
+    const { where, params } = this.buildTVShowWhere(filters)
+    const sql = 'SELECT COUNT(*) as count FROM (SELECT 1 FROM media_items m' + where + BetterSQLiteService.TV_SHOW_GROUP_BY + ')'
 
     const stmt = this.db.prepare(sql)
     const result = stmt.get(...params) as { count: number }
@@ -4528,36 +4412,8 @@ export class BetterSQLiteService {
   countTVEpisodes(filters?: TVShowFilters): number {
     if (!this.db) throw new Error('Database not initialized')
 
-    let sql = `
-      SELECT COUNT(*) as count
-      FROM media_items m
-      WHERE m.type = 'episode'
-    `
-    const params: unknown[] = []
-
-    if (filters?.sourceId) {
-      sql += ' AND m.source_id = ?'
-      params.push(filters.sourceId)
-    }
-
-    if (filters?.libraryId) {
-      sql += ' AND m.library_id = ?'
-      params.push(filters.libraryId)
-    }
-
-    if (filters?.alphabetFilter) {
-      if (filters.alphabetFilter === '#') {
-        sql += " AND COALESCE(m.series_title, 'Unknown Series') NOT GLOB '[A-Za-z]*'"
-      } else {
-        sql += " AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) = ?"
-        params.push(filters.alphabetFilter.toUpperCase())
-      }
-    }
-
-    if (filters?.searchQuery) {
-      sql += ' AND m.id IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)'
-      params.push(`series_title : ${BetterSQLiteService.buildFtsQuery(filters.searchQuery)}`)
-    }
+    const { where, params } = this.buildTVShowWhere(filters)
+    const sql = 'SELECT COUNT(*) as count FROM media_items m' + where
 
     const stmt = this.db.prepare(sql)
     const result = stmt.get(...params) as { count: number }
@@ -4593,14 +4449,11 @@ export class BetterSQLiteService {
       if (filters?.sourceId) { sql += ' AND m.source_id = ?'; params.push(filters.sourceId) }
       if (filters?.libraryId) { sql += ' AND m.library_id = ?'; params.push(filters.libraryId) }
     } else if (table === 'tvshows') {
-      sql = `
-        SELECT COUNT(DISTINCT COALESCE(m.series_title, 'Unknown Series')) as count FROM media_items m
-        WHERE m.type = 'episode'
-          AND UPPER(SUBSTR(COALESCE(m.series_title, 'Unknown Series'), 1, 1)) < ?
-      `
-      params.push(upperLetter)
-      if (filters?.sourceId) { sql += ' AND m.source_id = ?'; params.push(filters.sourceId) }
-      if (filters?.libraryId) { sql += ' AND m.library_id = ?'; params.push(filters.libraryId) }
+      const scope = this.buildTVShowWhere(filters)
+      sql = 'SELECT COUNT(*) as count FROM (SELECT 1 FROM media_items m' + scope.where +
+        BetterSQLiteService.TV_SHOW_GROUP_BY +
+        " HAVING UPPER(SUBSTR(COALESCE(MIN(m.sort_title), m.series_title, 'Unknown Series'), 1, 1)) < ?)"
+      params.push(...scope.params, upperLetter)
     } else if (table === 'artists') {
       sql = `
         SELECT COUNT(*) as count FROM music_artists
@@ -4637,71 +4490,20 @@ export class BetterSQLiteService {
     averageCompleteness: number
   } {
     if (!this.db) throw new Error('Database not initialized')
-
-    const sourceFilter = sourceId ? ' AND sc.source_id = ?' : ''
-    const sourceFilter2 = sourceId ? ' AND sc2.source_id = ?' : ''
-    const params = sourceId ? [sourceId] : []
-
-    // Get unique series with their best completeness
-    const stmt = this.db.prepare(`
-      SELECT sc.series_title, MAX(sc.completeness_percentage) as best_completeness, sc.tmdb_id
-      FROM series_completeness sc
-      LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
-      WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)${sourceFilter}
-      GROUP BY sc.series_title
-    `)
-    const rows = stmt.all(...params) as Array<{
-      series_title: string
-      best_completeness: number
-      tmdb_id: string | null
-    }>
-
-    const seriesWithTmdb = rows.filter(r => r.tmdb_id !== null)
-    const totalSeries = seriesWithTmdb.length
-    const completeSeries = seriesWithTmdb.filter(r => r.best_completeness === 100).length
-    const incompleteSeries = seriesWithTmdb.filter(r => r.best_completeness < 100).length
-
-    let averageCompleteness = 0
-    if (seriesWithTmdb.length > 0) {
-      const total = seriesWithTmdb.reduce((sum, r) => sum + r.best_completeness, 0)
-      averageCompleteness = Math.round(total / seriesWithTmdb.length)
-    }
-
-    // Count missing episodes
-    const missingParams = sourceId ? [sourceId, sourceId] : []
-    const missingStmt = this.db.prepare(`
-      SELECT sc.missing_episodes
-      FROM series_completeness sc
-      LEFT JOIN library_scans ls ON sc.source_id = ls.source_id AND sc.library_id = ls.library_id
-      INNER JOIN (
-        SELECT sc2.series_title, MAX(sc2.completeness_percentage) as max_pct
-        FROM series_completeness sc2
-        LEFT JOIN library_scans ls2 ON sc2.source_id = ls2.source_id AND sc2.library_id = ls2.library_id
-        WHERE sc2.tmdb_id IS NOT NULL AND (ls2.is_enabled = 1 OR ls2.is_enabled IS NULL)${sourceFilter2}
-        GROUP BY sc2.series_title
-      ) best ON sc.series_title = best.series_title AND sc.completeness_percentage = best.max_pct
-      WHERE sc.tmdb_id IS NOT NULL AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)${sourceFilter}
-      GROUP BY sc.series_title
-    `)
-    const missingRows = missingStmt.all(...missingParams) as Array<{ missing_episodes: string }>
-
-    let totalMissingEpisodes = 0
-    for (const row of missingRows) {
-      try {
-        const missing = JSON.parse(row.missing_episodes || '[]')
-        totalMissingEpisodes += Array.isArray(missing) ? missing.length : 0
-      } catch {
-        // Ignore parse errors
-      }
-    }
-
-    return {
-      totalSeries,
-      completeSeries,
-      incompleteSeries,
-      totalMissingEpisodes,
-      averageCompleteness,
-    }
+    const { sql, params } = this.bestSeriesCompletenessScope(sourceId, true)
+    const row = this.db.prepare(`
+      ${sql}
+      SELECT COUNT(*) AS totalSeries,
+        COUNT(CASE WHEN sc.completeness_percentage = 100 THEN 1 END) AS completeSeries,
+        COUNT(CASE WHEN sc.completeness_percentage < 100 THEN 1 END) AS incompleteSeries,
+        COALESCE(SUM(CASE WHEN json_valid(sc.missing_episodes) THEN
+          CASE WHEN json_type(sc.missing_episodes) = 'array' THEN json_array_length(sc.missing_episodes) ELSE 0 END
+          ELSE 0 END), 0) AS totalMissingEpisodes,
+        COALESCE(AVG(sc.completeness_percentage), 0) AS averageCompleteness
+      FROM ranked_series r JOIN series_completeness sc ON sc.id = r.id
+      WHERE r.position = 1
+    `).get(...params) as { totalSeries: number; completeSeries: number; incompleteSeries: number; totalMissingEpisodes: number; averageCompleteness: number }
+    return { ...row, averageCompleteness: Math.round(row.averageCompleteness) }
   }
 
   // ============================================================================
@@ -4767,23 +4569,27 @@ export class BetterSQLiteService {
    * Get all movie collections
    */
   getMovieCollections(sourceId?: string): MovieCollection[] {
-    if (!this.db) throw new Error('Database not initialized')
-    if (sourceId) {
-      const stmt = this.db.prepare(`
-        SELECT mc.* FROM movie_collections mc
+    return this.listMovieCollections(sourceId, false)
+  }
+
+  private movieCollectionScope(sourceId?: string) {
+    return {
+      sql: `FROM movie_collections mc
         LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-        WHERE mc.source_id = ? AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-        ORDER BY mc.collection_name ASC
-      `)
-      return (stmt.all(sourceId) as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
+        WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
+        ${sourceId ? 'AND mc.source_id = ?' : ''}`,
+      params: sourceId ? [sourceId] : [],
     }
-    const stmt = this.db.prepare(`
-      SELECT mc.* FROM movie_collections mc
-      LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-      WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-      ORDER BY mc.collection_name ASC
-    `)
-    return (stmt.all() as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
+  }
+
+  private listMovieCollections(sourceId: string | undefined, incompleteOnly: boolean): MovieCollection[] {
+    if (!this.db) throw new Error('Database not initialized')
+    const { sql, params } = this.movieCollectionScope(sourceId)
+    return (this.db.prepare(`
+      SELECT mc.* ${sql}
+      ${incompleteOnly ? 'AND mc.completeness_percentage < 100' : ''}
+      ORDER BY ${incompleteOnly ? 'mc.completeness_percentage ASC' : 'mc.collection_name ASC'}, mc.id ASC
+    `).all(...params) as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
   }
 
   /**
@@ -4801,27 +4607,7 @@ export class BetterSQLiteService {
    * @param sourceId Optional source ID to filter by
    */
   getIncompleteMovieCollections(sourceId?: string): MovieCollection[] {
-    if (!this.db) throw new Error('Database not initialized')
-
-    if (sourceId) {
-      const stmt = this.db.prepare(`
-        SELECT mc.* FROM movie_collections mc
-        LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-        WHERE mc.completeness_percentage < 100 AND mc.source_id = ?
-          AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-        ORDER BY mc.completeness_percentage ASC
-      `)
-      return (stmt.all(sourceId) as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
-    }
-
-    const stmt = this.db.prepare(`
-      SELECT mc.* FROM movie_collections mc
-      LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-      WHERE mc.completeness_percentage < 100
-        AND (ls.is_enabled = 1 OR ls.is_enabled IS NULL)
-      ORDER BY mc.completeness_percentage ASC
-    `)
-    return (stmt.all() as MovieCollection[]).map(BetterSQLiteService.parseCollectionRow)
+    return this.listMovieCollections(sourceId, true)
   }
 
   /**
@@ -4875,38 +4661,16 @@ export class BetterSQLiteService {
     avgCompleteness: number
   } {
     if (!this.db) throw new Error('Database not initialized')
-
-    const sourceFilter = sourceId ? ' AND mc.source_id = ?' : ''
-    const params = sourceId ? [sourceId] : []
-
-    const enabledFilter = `
-      FROM movie_collections mc
-      LEFT JOIN library_scans ls ON mc.source_id = ls.source_id AND mc.library_id = ls.library_id
-      WHERE (ls.is_enabled = 1 OR ls.is_enabled IS NULL)${sourceFilter}
-    `
-
-    const totalStmt = this.db.prepare(`SELECT COUNT(*) as count ${enabledFilter}`)
-    const total = (totalStmt.get(...params) as { count: number }).count
-
-    const completeStmt = this.db.prepare(
-      `SELECT COUNT(*) as count ${enabledFilter} AND mc.completeness_percentage = 100`
-    )
-    const complete = (completeStmt.get(...params) as { count: number }).count
-
-    const incompleteStmt = this.db.prepare(
-      `SELECT COUNT(*) as count ${enabledFilter} AND mc.completeness_percentage < 100`
-    )
-    const incomplete = (incompleteStmt.get(...params) as { count: number }).count
-
-    const missingStmt = this.db.prepare(
-      `SELECT SUM(json_array_length(mc.missing_movies)) as count ${enabledFilter} AND mc.missing_movies IS NOT NULL`
-    )
-    const totalMissing = (missingStmt.get(...params) as { count: number | null }).count || 0
-
-    const avgStmt = this.db.prepare(`SELECT AVG(mc.completeness_percentage) as avg ${enabledFilter}`)
-    const avgCompleteness = Math.round((avgStmt.get(...params) as { avg: number | null }).avg || 0)
-
-    return { total, complete, incomplete, totalMissing, avgCompleteness }
+    const { sql, params } = this.movieCollectionScope(sourceId)
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS total,
+        COUNT(CASE WHEN mc.completeness_percentage = 100 THEN 1 END) AS complete,
+        COUNT(CASE WHEN mc.completeness_percentage < 100 THEN 1 END) AS incomplete,
+        COALESCE(SUM(json_array_length(mc.missing_movies)), 0) AS totalMissing,
+        COALESCE(AVG(mc.completeness_percentage), 0) AS avgCompleteness
+      ${sql}
+    `).get(...params) as { total: number; complete: number; incomplete: number; totalMissing: number; avgCompleteness: number }
+    return { ...row, avgCompleteness: Math.round(row.avgCompleteness) }
   }
 
   // ============================================================================
@@ -5320,15 +5084,8 @@ export class BetterSQLiteService {
   /**
    * Add wishlist item
    */
-  addWishlistItem(item: Partial<WishlistItem>): number {
-    if (!this.db) throw new Error('Database not initialized')
-
-    // Skip if already exists (same logic as addWishlistItemsBulk)
-    if (item.tmdb_id && this.wishlistItemExists(item.tmdb_id)) return -1
-    if (item.musicbrainz_id && this.wishlistItemExists(undefined, item.musicbrainz_id)) return -1
-    if (item.media_item_id && this.wishlistItemExists(undefined, undefined, item.media_item_id)) return -1
-
-    const stmt = this.db.prepare(`
+  private prepareWishlistInsert() {
+    return this.db!.prepare(`
       INSERT INTO wishlist_items (
         media_type, title, subtitle, year, reason,
         tmdb_id, imdb_id, musicbrainz_id, series_title,
@@ -5339,6 +5096,12 @@ export class BetterSQLiteService {
         media_item_id, added_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
     `)
+  }
+
+  private insertWishlistItem(stmt: Database.Statement, item: Partial<WishlistItem>): number {
+    if (item.tmdb_id && this.wishlistItemExists(item.tmdb_id)) return -1
+    if (item.musicbrainz_id && this.wishlistItemExists(undefined, item.musicbrainz_id)) return -1
+    if (item.media_item_id && this.wishlistItemExists(undefined, undefined, item.media_item_id)) return -1
 
     const result = stmt.run(
       item.media_type || 'movie',
@@ -5370,72 +5133,34 @@ export class BetterSQLiteService {
     return Number(result.lastInsertRowid)
   }
 
+  addWishlistItem(item: Partial<WishlistItem>): number {
+    if (!this.db) throw new Error('Database not initialized')
+    return this.db.transaction(() => this.insertWishlistItem(this.prepareWishlistInsert(), item))()
+  }
+
   /**
-   * Add multiple wishlist items in bulk
+   * Add multiple wishlist items in bulk, preserving missing-poster backfill.
    */
   addWishlistItemsBulk(items: Partial<WishlistItem>[]): number {
     if (!this.db) throw new Error('Database not initialized')
     if (items.length === 0) return 0
 
-    let added = 0
-
-    const insertStmt = this.db.prepare(`
-      INSERT INTO wishlist_items (
-        media_type, title, subtitle, year, reason,
-        tmdb_id, imdb_id, musicbrainz_id, series_title,
-        season_number, episode_number, collection_name,
-        artist_name, album_title, poster_url, priority, notes,
-        status, current_quality_tier, current_quality_level,
-        current_resolution, current_video_codec, current_audio_codec,
-        media_item_id, added_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-    `)
-
+    const insertStmt = this.prepareWishlistInsert()
     const updatePosterStmt = this.db.prepare(
-      'UPDATE wishlist_items SET poster_url = ?, updated_at = datetime(\'now\') WHERE tmdb_id = ? AND (poster_url IS NULL OR poster_url = \'\')'
+      "UPDATE wishlist_items SET poster_url = ?, updated_at = datetime('now') WHERE tmdb_id = ? AND (poster_url IS NULL OR poster_url = '')"
     )
 
-    const insertMany = this.db.transaction((items: Partial<WishlistItem>[]) => {
+    return this.db.transaction(() => {
+      let added = 0
       for (const item of items) {
-        // If already exists, update poster if missing then skip insert
-        if (item.tmdb_id && this.wishlistItemExists(item.tmdb_id)) {
-          if (item.poster_url) updatePosterStmt.run(item.poster_url, item.tmdb_id)
+        if (item.tmdb_id && item.poster_url && this.wishlistItemExists(item.tmdb_id)) {
+          updatePosterStmt.run(item.poster_url, item.tmdb_id)
           continue
         }
-        if (item.musicbrainz_id && this.wishlistItemExists(undefined, item.musicbrainz_id)) continue
-
-        insertStmt.run(
-          item.media_type || 'movie',
-          item.title || '',
-          item.subtitle || null,
-          item.year || null,
-          item.reason || 'missing',
-          item.tmdb_id || null,
-          item.imdb_id || null,
-          item.musicbrainz_id || null,
-          item.series_title || null,
-          item.season_number || null,
-          item.episode_number || null,
-          item.collection_name || null,
-          item.artist_name || null,
-          item.album_title || null,
-          item.poster_url || null,
-          item.priority || 3,
-          item.notes || null,
-          item.status || 'active',
-          item.current_quality_tier || null,
-          item.current_quality_level || null,
-          item.current_resolution || null,
-          item.current_video_codec || null,
-          item.current_audio_codec || null,
-          item.media_item_id || null
-        )
-        added++
+        if (this.insertWishlistItem(insertStmt, item) !== -1) added++
       }
-    })
-
-    insertMany(items)
-    return added
+      return added
+    })()
   }
 
   /**
@@ -6333,7 +6058,7 @@ export class BetterSQLiteService {
       sql += ' AND is_read = 0'
     }
 
-    sql += ' ORDER BY created_at DESC LIMIT ? OFFSET ?'
+    sql += ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?'
     params.push(limit, offset)
 
     const stmt = this.db.prepare(sql)
@@ -6779,6 +6504,8 @@ export class BetterSQLiteService {
     label: string
     sourceId?: string
     libraryId?: string
+    mediaItemId?: number
+    batchId?: string
     status: string
     error?: string
     result?: Record<string, unknown>
@@ -6793,11 +6520,11 @@ export class BetterSQLiteService {
       : null
 
     this.db.prepare(`
-      INSERT INTO task_history (task_id, type, label, source_id, library_id, status, error, result, created_at, started_at, completed_at, duration_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO task_history (task_id, type, label, source_id, library_id, media_item_id, batch_id, status, error, result, created_at, started_at, completed_at, duration_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       task.taskId, task.type, task.label,
-      task.sourceId || null, task.libraryId || null,
+      task.sourceId || null, task.libraryId || null, task.mediaItemId ?? null, task.batchId ?? null,
       task.status, task.error || null,
       task.result ? JSON.stringify(task.result) : null,
       task.createdAt, task.startedAt || null,
@@ -6809,22 +6536,22 @@ export class BetterSQLiteService {
 
   getTaskHistory(limit = 50, offset = 0): Array<{
     taskId: string; type: string; label: string; sourceId: string | null
-    libraryId: string | null; status: string; error: string | null
+    libraryId: string | null; mediaItemId: number | null; batchId: string | null; status: string; error: string | null
     result: string | null; createdAt: string; startedAt: string | null
     completedAt: string | null; durationMs: number | null
   }> {
     if (!this.db) throw new Error('Database not initialized')
     const rows = this.db.prepare(
-      'SELECT task_id, type, label, source_id, library_id, status, error, result, created_at, started_at, completed_at, duration_ms FROM task_history ORDER BY recorded_at DESC LIMIT ? OFFSET ?'
+      'SELECT task_id, type, label, source_id, library_id, media_item_id, batch_id, status, error, result, created_at, started_at, completed_at, duration_ms FROM task_history ORDER BY recorded_at DESC, id DESC LIMIT ? OFFSET ?'
     ).all(limit, offset) as Array<{
       task_id: string; type: string; label: string; source_id: string | null
-      library_id: string | null; status: string; error: string | null
+      library_id: string | null; media_item_id: number | null; batch_id: string | null; status: string; error: string | null
       result: string | null; created_at: string; started_at: string | null
       completed_at: string | null; duration_ms: number | null
     }>
     return rows.map(r => ({
       taskId: r.task_id, type: r.type, label: r.label,
-      sourceId: r.source_id, libraryId: r.library_id,
+      sourceId: r.source_id, libraryId: r.library_id, mediaItemId: r.media_item_id, batchId: r.batch_id,
       status: r.status, error: r.error, result: r.result,
       createdAt: r.created_at, startedAt: r.started_at,
       completedAt: r.completed_at, durationMs: r.duration_ms,
@@ -6869,9 +6596,12 @@ export class BetterSQLiteService {
   }
 
   clearTaskHistory(): void {
-    if (!this.db) throw new Error('Database not initialized')
-    this.db.prepare('DELETE FROM task_history').run()
-    this.db.prepare("DELETE FROM activity_log WHERE entry_type LIKE 'task-%'").run()
+    const db = this.db
+    if (!db) throw new Error('Database not initialized')
+    db.transaction(() => {
+      db.prepare('DELETE FROM task_history').run()
+      db.prepare("DELETE FROM activity_log WHERE entry_type LIKE 'task-%'").run()
+    })()
   }
 
   clearActivityLog(entryType?: string): void {
@@ -6887,13 +6617,53 @@ export class BetterSQLiteService {
   // Pending task queue persistence
   // ============================================================================
 
+  compareAndSetOptimizationReview(update: QueueReviewUpdate): void {
+    if (!this.db) throw new Error('Database not initialized')
+    if (!update.key.startsWith(SHOW_PREFLIGHT_SETTING_PREFIX)) throw new Error('Invalid optimization review key')
+    const changed = update.value === null
+      ? this.db.prepare('DELETE FROM settings WHERE key = ? AND value = ?').run(update.key, update.expected)
+      : this.db.prepare("UPDATE settings SET value = ?, updated_at = datetime('now') WHERE key = ? AND value = ?").run(update.value, update.key, update.expected)
+    if (changed.changes !== 1) throw new Error('Saved optimization review changed; reopen the review')
+  }
+
+  private recordOptimizationAttempt(task: Parameters<BetterSQLiteService['saveTaskHistory']>[0] & { preflightId?: string }): void {
+    if (task.type !== 'transcode' || !task.preflightId || task.mediaItemId === undefined || !task.batchId || task.status === 'interrupted') return
+    const key = `${SHOW_PREFLIGHT_SETTING_PREFIX}${task.preflightId}`
+    const row = this.db!.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
+    if (!row) return
+    const review = JSON.parse(row.value) as { result: ShowTranscodePreflight }
+    if (review.result.preflightId !== task.preflightId || review.result.batchId !== task.batchId) throw new Error('Optimization terminal result does not match its saved review')
+    const attempt = review.result.queuedAttempts?.[task.mediaItemId]
+    if (attempt && attempt.taskId !== task.taskId) return
+    if (!attempt && !review.result.queuedTaskIds?.includes(task.taskId)) return
+    review.result.queuedAttempts = { ...review.result.queuedAttempts, [task.mediaItemId]: { taskId: task.taskId, status: task.status } }
+    this.compareAndSetOptimizationReview({ key, expected: row.value, value: JSON.stringify(review) })
+  }
+
+  clearPreflightRequestArtifacts(requestId: string): void {
+    if (!this.db) throw new Error('Database not initialized')
+    const prefix = `${PREFLIGHT_CHECKPOINT_SETTING_PREFIX}${requestId}.`
+    this.db.prepare('DELETE FROM settings WHERE key = ? OR substr(key, 1, ?) = ?')
+      .run(`${BACKGROUND_PREFLIGHT_SETTING_PREFIX}${requestId}`, prefix.length, prefix)
+  }
+
   savePendingTasks(tasks: Array<{
     taskId: string; type: string; label: string
     sourceId?: string; libraryId?: string; artistId?: number; createdAt: string; payload?: unknown
-  }>): void {
+  }>, paused: boolean, terminalHistory: (Parameters<BetterSQLiteService['saveTaskHistory']>[0] & { preflightId?: string; preflightRequestId?: string })[] = [], review?: QueueReviewUpdate): void {
     if (!this.db) throw new Error('Database not initialized')
     const save = this.db.transaction(() => {
+      for (const task of terminalHistory) {
+        this.saveTaskHistory(task)
+        this.recordOptimizationAttempt(task)
+        if (task.type === 'optimization-preflight' && task.preflightRequestId && ['completed', 'cancelled'].includes(task.status)) {
+          this.clearPreflightRequestArtifacts(task.preflightRequestId)
+        }
+      }
+      if (review) this.compareAndSetOptimizationReview(review)
       this.db!.prepare('DELETE FROM pending_tasks').run()
+      // The paused flag is non-sensitive queue metadata, not a credential.
+      this.db!.prepare(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(SETTING_KEYS.task_queue_paused_on_shutdown, String(paused))
       const insert = this.db!.prepare(
         `INSERT INTO pending_tasks(position, task_id, type, label, source_id, library_id, artist_id, created_at, payload_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -6901,6 +6671,17 @@ export class BetterSQLiteService {
       tasks.forEach((t, i) => {
         insert.run(i, t.taskId, t.type, t.label, t.sourceId ?? null, t.libraryId ?? null, t.artistId ?? null, t.createdAt, t.payload === undefined ? null : JSON.stringify(t.payload))
       })
+      // Calibration always restarts from fresh evidence. Reconcile checkpoint
+      // ownership with the durable queue, including older orphaned settings.
+      const liveTaskIds = new Set(tasks.map(task => task.taskId))
+      const retiredCalibrationTaskIds = new Set(terminalHistory.filter(task => task.type === 'optimization-calibration' && ['completed', 'partial', 'failed', 'cancelled'].includes(task.status)).map(task => task.taskId))
+      for (const task of terminalHistory) if (task.status === 'interrupted') liveTaskIds.add(task.taskId)
+      const checkpoints = this.db!.prepare('SELECT key FROM settings WHERE key GLOB ?').all(CALIBRATION_CHECKPOINT_SETTING_PREFIX + '*') as Array<{ key: string }>
+      const removeCheckpoint = this.db!.prepare('DELETE FROM settings WHERE key = ?')
+      for (const { key } of checkpoints) {
+        const taskId = key.slice(CALIBRATION_CHECKPOINT_SETTING_PREFIX.length)
+        if (!liveTaskIds.has(taskId) && (retiredCalibrationTaskIds.has(taskId) || /^task_\d+_[a-z0-9]+$/.test(taskId))) removeCheckpoint.run(key)
+      }
     })
     save()
   }

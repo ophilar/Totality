@@ -10,6 +10,7 @@ vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: (...args
 
 const mockDb = {
   updateSeriesMatch: vi.fn(() => 5),
+  getEpisodes: vi.fn(() => []),
 }
 
 const mockTMDB = {
@@ -50,13 +51,29 @@ vi.mock('../../../src/main/services/TaskQueueService', () => ({
   })),
 }))
 
+vi.mock('../../../src/main/ipc/utils/libraryEvents', () => ({ emitLibraryUpdated: vi.fn() }))
+
 import { registerSeriesHandlers } from '../../../src/main/ipc/series'
+import { emitLibraryUpdated } from '../../../src/main/ipc/utils/libraryEvents'
 
 describe('series:fixMatch IPC Handler', () => {
   beforeEach(() => {
     handlers.clear()
     vi.clearAllMocks()
     registerSeriesHandlers()
+  })
+
+  it('shares episode queries without broadening a fully scoped request', async () => {
+    const get = handlers.get('series:getEpisodes')!
+    const event = { senderFrame: { url: 'file:///test' } }
+    await get(event, 'tmdb:42', undefined, undefined, 'library')
+    expect(mockDb.getEpisodes).toHaveBeenLastCalledWith('', '', 'tmdb:42', 'library')
+    await get(event, 'Show', 'source', 'tmdb:42', 'library')
+    expect(mockDb.getEpisodes).toHaveBeenLastCalledWith('Show', 'source', 'tmdb:42', 'library')
+    await expect(get(event, 'Show', undefined, 'tmdb:42', 'library')).rejects.toThrow('Validation failed')
+    await expect(get(event, 'Show', 'source', 'tmdb:42', undefined)).rejects.toThrow('Validation failed')
+    await expect(get(event, 'Show', 'source', null, 'library')).rejects.toThrow('Validation failed')
+    expect(mockDb.getEpisodes).toHaveBeenCalledTimes(2)
   })
 
   it('successfully fixes series match when given canonical identity, source, library, and positive tmdbId', async () => {
@@ -88,6 +105,7 @@ describe('series:fixMatch IPC Handler', () => {
       '1396'
     )
 
+    expect(emitLibraryUpdated).toHaveBeenCalledExactlyOnceWith({ type: 'media', sourceId: 'plex-src-1', libraryId: 'lib-tv-1' })
     expect(result).toEqual({
       success: true,
       updatedEpisodes: 5,
@@ -97,6 +115,14 @@ describe('series:fixMatch IPC Handler', () => {
       newTitle: 'Breaking Bad',
       newIdentityKey: 'tmdb:1396',
     })
+  })
+
+  it('publishes the committed match when follow-up analysis fails', async () => {
+    mockCompletenessService.analyzeSeries.mockRejectedValueOnce(new Error('analysis failed'))
+    const handler = handlers.get('series:fixMatch')!
+    await expect(handler({ senderFrame: { url: 'file:///test' } }, 'tmdb:42', 'source', 'library', 1396))
+      .rejects.toThrow('analysis failed')
+    expect(emitLibraryUpdated).toHaveBeenCalledExactlyOnceWith({ type: 'media', sourceId: 'source', libraryId: 'library' })
   })
 
   it('rejects raw title without canonical prefix', async () => {

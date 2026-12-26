@@ -11,8 +11,10 @@
  * - Artists derived from Songs.AlbumArtist (no separate artist table in MM4)
  */
 
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 import type { Database } from 'sql.js'
+import { loadSqlJs, querySqlJs, SqlJsReadSnapshot } from '../utils/SqlJsDatabase'
 import * as fs from 'fs'
 import * as path from 'node:path'
 import { app } from 'electron'
@@ -65,7 +67,8 @@ export class MediaMonkeyProvider implements MediaProvider {
   readonly providerType: ProviderType = 'mediamonkey'
   readonly sourceId: string
 
-  private db: Database | null = null
+  private readonly snapshot = new SqlJsReadSnapshot()
+  private get db(): Database | null { return this.snapshot.current }
   private databasePath: string = ''
   private mmVersion: 4 | 5 = 4
 
@@ -73,7 +76,7 @@ export class MediaMonkeyProvider implements MediaProvider {
   private musicScanCancelled = false
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || `mediamonkey_${Date.now()}`
+    this.sourceId = resolveSourceId('mediamonkey', config.sourceId)
     if (config.connectionConfig?.mediamonkeyDatabasePath) {
       this.databasePath = config.connectionConfig.mediamonkeyDatabasePath
     }
@@ -118,14 +121,15 @@ export class MediaMonkeyProvider implements MediaProvider {
   }
 
   async disconnect(): Promise<void> {
-    this.closeDatabase()
+    this.cancelScan()
   }
 
   async testConnection(): Promise<ConnectionTestResult> {
+    let acquired = false
     try {
       await this.openDatabase()
+      acquired = true
       const count = this.query<{ count: number }>(QUERY_MM_SONG_COUNT)
-      this.closeDatabase()
 
       return {
         success: true,
@@ -136,6 +140,8 @@ export class MediaMonkeyProvider implements MediaProvider {
         success: false,
         error: `Failed to connect: ${getErrorMessage(error)}`,
       }
+    } finally {
+      if (acquired) this.closeDatabase()
     }
   }
 
@@ -176,48 +182,35 @@ export class MediaMonkeyProvider implements MediaProvider {
   // ============================================================================
 
   private async openDatabase(): Promise<void> {
-    if (this.db) return
+    const SQL = await loadSqlJs()
+    this.snapshot.acquire(() => {
+      const buffer = fs.readFileSync(this.databasePath)
+      const snapshot = new SQL.Database(buffer)
 
-    const initSqlJs = (await import('sql.js')).default
-    const SQL = await initSqlJs()
-
-    const buffer = fs.readFileSync(this.databasePath)
-    this.db = new SQL.Database(buffer)
-
-    // MediaMonkey columns are defined with COLLATE IUNICODE which sql.js doesn't support.
-    // Replace all IUNICODE references with NOCASE, then export and reimport to force
-    // sql.js to reparse the modified schema (in-memory modification alone isn't enough).
-    this.db.run('PRAGMA writable_schema = ON')
-    this.db.run(
-      "UPDATE sqlite_master SET sql = replace(sql, 'IUNICODE', 'NOCASE') WHERE sql LIKE '%IUNICODE%'"
-    )
-    this.db.run('PRAGMA writable_schema = OFF')
-    const fixedBuffer = this.db.export()
-    this.db.close()
-    this.db = new SQL.Database(fixedBuffer)
+      // MediaMonkey columns are defined with COLLATE IUNICODE which sql.js doesn't support.
+      // Replace all IUNICODE references with NOCASE, then export and reimport to force
+      // sql.js to reparse the modified schema (in-memory modification alone isn't enough).
+      try {
+        snapshot.run('PRAGMA writable_schema = ON')
+        snapshot.run(
+          "UPDATE sqlite_master SET sql = replace(sql, 'IUNICODE', 'NOCASE') WHERE sql LIKE '%IUNICODE%'"
+        )
+        snapshot.run('PRAGMA writable_schema = OFF')
+        return new SQL.Database(snapshot.export())
+      } finally {
+        snapshot.close()
+      }
+    })
   }
 
   private closeDatabase(): void {
-    if (this.db) {
-      this.db.close()
-      this.db = null
-    }
+    this.snapshot.release()
   }
 
   private query<T>(sql: string, params?: (string | number | null)[]): T[] {
     if (!this.db) throw new Error('Database not open')
 
-    const stmt = this.db.prepare(sql)
-    if (params) {
-      stmt.bind(params)
-    }
-
-    const results: T[] = []
-    while (stmt.step()) {
-      results.push(stmt.getAsObject() as T)
-    }
-    stmt.free()
-    return results
+    return querySqlJs<T>(this.db, sql, params)
   }
 
   // ============================================================================
@@ -239,8 +232,11 @@ export class MediaMonkeyProvider implements MediaProvider {
       durationMs: 0,
     }
 
+    let acquired = false
+    let batchDb: ReturnType<typeof getDatabase> | undefined
     try {
       await this.openDatabase()
+      acquired = true
       const db = getDatabase()
 
       // Get total count for progress
@@ -264,6 +260,7 @@ export class MediaMonkeyProvider implements MediaProvider {
       let processedTracks = 0
 
       db.startBatch()
+      batchDb = db
 
       for (const artistRow of artists) {
         if (this.musicScanCancelled) {
@@ -357,6 +354,8 @@ export class MediaMonkeyProvider implements MediaProvider {
       }
 
       await db.endBatch()
+      batchDb = undefined
+      acquired = false
       this.closeDatabase()
 
       if (this.musicScanCancelled) {
@@ -378,7 +377,12 @@ export class MediaMonkeyProvider implements MediaProvider {
     } catch (error) {
       result.success = false
       result.errors.push(getErrorMessage(error))
-      this.closeDatabase()
+    } finally {
+      try {
+        if (batchDb) await batchDb.endBatch()
+      } finally {
+        if (acquired) this.closeDatabase()
+      }
     }
 
     result.durationMs = Date.now() - startTime
@@ -664,8 +668,7 @@ export class MediaMonkeyProvider implements MediaProvider {
     try {
       // Open database for writing via sql.js
       console.log('[MediaMonkeyProvider] Opening database for write...')
-      const initSqlJs = (await import('sql.js')).default
-      const SQL = await initSqlJs()
+      const SQL = await loadSqlJs()
       const buffer = fs.readFileSync(this.databasePath)
       const writeDb = new SQL.Database(buffer)
       console.log('[MediaMonkeyProvider] Applying IUNICODE fix...')

@@ -11,6 +11,7 @@ describe('optimization configuration', () => {
       targetContainerSelection: 'automatic',
       outputMode: 'quarantine-replace',
       qualityProfile: 'balanced',
+      grainPolicy: 'preserve',
       encoderPolicy: 'automatic',
       targetCodec: 'hevc',
       targetAudioCodec: '',
@@ -32,6 +33,7 @@ describe('optimization configuration', () => {
     const options: TranscodeOptions = {
       optimizationMode: 'transcode',
       qualityProfile: 'balanced',
+      grainPolicy: 'preserve',
       encoderPolicy: 'software',
       targetProfileId: 'living-room-tv',
       targetContainer: 'mp4',
@@ -47,6 +49,7 @@ describe('optimization configuration', () => {
       targetContainer: 'mp4',
       outputMode: 'copy',
       qualityProfile: 'balanced',
+      grainPolicy: 'preserve',
       encoderPolicy: 'software',
       targetCodec: 'hevc',
       targetAudioCodec: 'eac3',
@@ -119,4 +122,13 @@ describe('optimization configuration', () => {
     expect(unavailablePlaybackTargetMessage('removed-tv', ['living-room-tv'])).toBe('Saved playback target is unavailable. Choose another target or no target.')
   })
 
+})
+
+it('preserves grain by default and restores an explicit reduction choice without affecting remux', () => {
+  const configuration = createInitialOptimizationConfiguration()
+  expect(optimizationConfigurationToOptions(configuration).grainPolicy).toBeUndefined()
+  const remove = mergeSavedOptimizationConfiguration(configuration, { optimizationMode: 'transcode', grainPolicy: 'remove' })
+  expect(optimizationConfigurationToOptions(remove).grainPolicy).toBe('remove')
+  expect(optimizationConfigurationToOptions({ ...remove, optimizationMode: 'remux_only' }).grainPolicy).toBeUndefined()
+  expect(mergeSavedOptimizationConfiguration(remove, { optimizationMode: 'transcode' }).grainPolicy).toBe('preserve')
 })

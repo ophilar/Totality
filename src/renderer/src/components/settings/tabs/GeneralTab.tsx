@@ -13,19 +13,7 @@ import { Toggle } from '../../ui/Toggle'
 import { SETTING_KEYS } from '../../../../../shared/settingKeys'
 import { isSameLanguage, LANGUAGE_OPTIONS, parseLanguageWhitelist } from '../../library/mediaUtils'
 
-interface UpdateState {
-  status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-  version?: string
-  releaseNotes?: string
-  downloadProgress?: {
-    percent: number
-    bytesPerSecond: number
-    transferred: number
-    total: number
-  }
-  error?: string
-  lastChecked?: string
-}
+import type { UpdateState } from '../../../../../shared/autoUpdateState'
 
 export function GeneralTab() {
   const [isLoading, setIsLoading] = useState(true)
@@ -81,11 +69,11 @@ export function GeneralTab() {
     const load = async () => {
       try {
         const [trayVal, startVal, version, uState, uSetting, weVal, wpVal, wpinVal, wtVal, subtitleLanguages, ipAllowlist] = await Promise.all([
-          window.electronAPI.getSetting('minimize_to_tray'),
-          window.electronAPI.getSetting('start_minimized_to_tray'),
+          window.electronAPI.getSetting(SETTING_KEYS.minimize_to_tray),
+          window.electronAPI.getSetting(SETTING_KEYS.start_minimized_to_tray),
           window.electronAPI.getAppVersion(),
           window.electronAPI.autoUpdateGetState(),
-          window.electronAPI.getSetting('auto_update_enabled'),
+          window.electronAPI.getSetting(SETTING_KEYS.auto_update_enabled),
           window.electronAPI.getSetting(SETTING_KEYS.web_access_enabled),
           window.electronAPI.getSetting(SETTING_KEYS.web_access_port),
           window.electronAPI.getSetting(SETTING_KEYS.web_access_pin),
@@ -160,10 +148,10 @@ export function GeneralTab() {
               checked={minimizeToTray}
               onChange={async (checked) => {
                 setMinimizeToTray(checked)
-                await window.electronAPI.setSetting('minimize_to_tray', String(checked))
+                await window.electronAPI.setSetting(SETTING_KEYS.minimize_to_tray, String(checked))
                 if (!checked) {
                   setStartMinimized(false)
-                  await window.electronAPI.setSetting('start_minimized_to_tray', 'false')
+                  await window.electronAPI.setSetting(SETTING_KEYS.start_minimized_to_tray, 'false')
                 }
               }}
             />
@@ -178,7 +166,7 @@ export function GeneralTab() {
                 checked={startMinimized}
                 onChange={async (checked) => {
                   setStartMinimized(checked)
-                  await window.electronAPI.setSetting('start_minimized_to_tray', String(checked))
+                  await window.electronAPI.setSetting(SETTING_KEYS.start_minimized_to_tray, String(checked))
                 }}
               />
             </div>
@@ -272,6 +260,7 @@ export function GeneralTab() {
               {(status === 'idle' || status === 'not-available') && !lastChecked && (
                 <p className="text-xs text-muted-foreground">Up to date</p>
               )}
+              {status === 'manual' && <p className="text-xs text-muted-foreground">Manual updates only. Install a verified package to update.</p>}
               {status === 'checking' && <p className="text-xs text-muted-foreground">Checking for updates...</p>}
               {status === 'available' && <p className="text-xs text-primary">Version {newVersion} available</p>}
               {status === 'downloading' && downloadProgress && (
@@ -282,7 +271,7 @@ export function GeneralTab() {
             </div>
             <button
               onClick={status === 'downloaded' ? () => window.electronAPI.autoUpdateInstallUpdate() : status === 'available' ? () => window.electronAPI.autoUpdateDownloadUpdate() : handleCheckForUpdates}
-              disabled={isChecking || status === 'checking' || status === 'downloading'}
+              disabled={status === 'manual' || isChecking || status === 'checking' || status === 'downloading'}
               className="flex items-center gap-2 px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors disabled:opacity-50"
             >
               {(isChecking || status === 'checking') ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> :
@@ -292,7 +281,7 @@ export function GeneralTab() {
               {(isChecking || status === 'checking') ? 'Checking...' :
                status === 'downloaded' ? 'Install' :
                status === 'available' ? 'Download' :
-               'Check for Updates'}
+               status === 'manual' ? 'Manual updates' : 'Check for Updates'}
             </button>
           </div>
           {status === 'downloading' && downloadProgress && (
@@ -327,13 +316,14 @@ export function GeneralTab() {
           <div className="flex items-center justify-between px-4 py-3">
             <div>
               <p className="text-sm text-foreground">Check for updates automatically</p>
-              <p className="text-xs text-muted-foreground">Periodically checks GitHub for new releases</p>
+              <p className="text-xs text-muted-foreground">{status === 'manual' ? 'Unavailable in this manual-update package' : 'Periodically checks for new releases'}</p>
             </div>
             <Toggle
-              checked={autoUpdateEnabled}
+              checked={status !== 'manual' && autoUpdateEnabled}
+              disabled={status === 'manual'}
               onChange={async (checked) => {
                 setAutoUpdateEnabled(checked)
-                await window.electronAPI.setSetting('auto_update_enabled', checked ? 'true' : 'false')
+                await window.electronAPI.setSetting(SETTING_KEYS.auto_update_enabled, checked ? 'true' : 'false')
               }}
             />
           </div>
@@ -363,8 +353,7 @@ export function GeneralTab() {
                     setWebAccessError('Set a PIN before the web server can start.')
                     return
                   }
-                  if (checked) await window.electronAPI.webAccessStart()
-                  else await window.electronAPI.webAccessStop()
+                  await window.electronAPI.webAccessSetRunning(checked)
                   await loadWebStatus()
                 } catch (error) {
                   setWebAccessError(error instanceof Error ? error.message : String(error))
@@ -447,7 +436,7 @@ export function GeneralTab() {
                       try {
                         await window.electronAPI.setSetting(SETTING_KEYS.web_access_pin, webPin)
                         if (webEnabled && !webRunning) {
-                          await window.electronAPI.webAccessStart()
+                          await window.electronAPI.webAccessSetRunning(true)
                           await loadWebStatus()
                         }
                       } catch (error) {

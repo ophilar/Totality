@@ -132,8 +132,7 @@ export function useOptimizationWorkflow(onQueueError: (error: unknown) => void) 
     const resuming = queueState.isPaused
     setQueueControlState(resuming ? 'resuming' : 'pausing')
     try {
-      if (resuming) await window.electronAPI.taskQueueResume()
-      else await window.electronAPI.taskQueuePause()
+      await window.electronAPI.taskQueueSetPaused(!resuming)
     } catch (error) {
       onError(error, resuming)
     } finally {

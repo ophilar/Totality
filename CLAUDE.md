@@ -4,18 +4,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Totality is an Electron desktop application that analyzes media library quality from multiple sources (Plex, Jellyfin, Emby, Kodi, MediaMonkey) and recommends higher-quality versions. Includes tag sync (mood/genre) across sources with bidirectional write support. Built with Electron 44, React 18, TypeScript, Vite, and Tailwind CSS. Confirm current versions in `package.json` before changing dependencies.
+Totality is an Electron desktop application that analyzes media library quality from multiple sources (Plex, Jellyfin, Emby, Kodi, MediaMonkey) and recommends higher-quality versions. Includes tag sync (mood/genre) across sources with bidirectional write support. Built with Electron, React, TypeScript, Vite, and Tailwind CSS. The manifest and lockfile are the authoritative dependency versions; verify both before changing dependencies.
 
 ## Development Commands
 
 ```bash
 npm run electron:dev     # Start Vite + Electron together (recommended for development)
-npm run build            # Generate icon, run tests/typecheck, build renderer, package via scripts/package-electron.cjs
+npm run build            # Generate icon, run verify (portable/native tests, types, lint), build and package
 npm run lint             # Run oxlint with React plugin; deny warnings
 npm run typecheck        # Run TypeScript compiler in no-emit mode
 npm run preview          # Preview Vite production build
 npm run test             # Run Vitest in watch mode
-npm run test:run         # Run all tests once
+npm run test:run        # Portable Vitest suite
+npm run test:native     # Production SQLite tests with Electron ABI
+npm run test:benchmark  # Node benchmark-helper tests
+npm run verify          # Typecheck, lint, portable, native and benchmark-helper tests
 npm run test:coverage    # Run tests with coverage report
 npm run test:ui          # Open Vitest interactive UI in browser
 npm run generate-icons   # Generate app icons from source
@@ -30,11 +33,11 @@ DevTools open automatically in development mode (docked to bottom).
 
 **Note:** `npm run dev` and `npm run electron:dev` are equivalent—both run Vite, which automatically starts Electron via `vite-plugin-electron`.
 
-**Build Output:** `dist/` (renderer), `dist-electron/` (main + preload), and packaging artifacts managed by `scripts/package-electron.cjs`.
+**Build Output:** `dist/` (renderer), `dist-electron/` (main, preload, independent FFprobe workers), and packaging artifacts managed by `scripts/package-electron.cjs`.
 
 ## Versioning & Releases
 
-Uses [standard-version](https://github.com/conventional-changelog/standard-version) for automatic semantic versioning based on conventional commits.
+Uses [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for automatic semantic versioning based on conventional commits.
 
 ### Release Commands
 
@@ -87,7 +90,7 @@ Reset database: `del "%APPDATA%\totality\totality-v2.db"`
 - Entry: `src/preload/index.ts` → builds to `dist-electron/preload/index.cjs`
 
 **3. Renderer Process** (`src/renderer/`)
-- React 18 + TypeScript web application
+- React + TypeScript web application
 - Chromium environment, no Node.js access (security)
 - Entry: `src/renderer/src/main.tsx` → builds to `dist/`
 
@@ -98,7 +101,7 @@ Reset database: `del "%APPDATA%\totality\totality-v2.db"`
 
 Services use singleton pattern via `getXxxService()` getter functions (see Singleton Services pattern below). Key services with non-obvious behavior:
 
-- **BetterSQLiteService** (`getDatabase()`): SQLite via better-sqlite3 with typed `DatabaseServiceInterface`. Sole database backend — sql.js was removed.
+- **BetterSQLiteService** (`getDatabase()`): SQLite via better-sqlite3 with typed `DatabaseServiceInterface`. Sole application database backend; SQL.js remains for external Kodi Local and MediaMonkey database reads.
 - **SourceManager** (`getSourceManager()`): Orchestrates all provider lifecycles, scanning, connection testing
 - **QualityAnalyzer** (`getQualityAnalyzer()`): Tier-based scoring with codec efficiency multipliers
 - **LoggingService** (`getLoggingService()`): Intercepts console globally, sanitizes sensitive data, verbose mode via `verbose()` method
@@ -243,7 +246,27 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 - Canonical defaults and bounds: `src/main/config/defaults.json` exposed through `APP_CONFIG`; FFprobe scan batching and measured-sample retention are owned there. The persisted `ffprobe_batch_size` setting may override the default only within the validated range.
 - Codec and encoder policy: `src/main/services/transcoding/OptimizationCodecPolicy.ts`, `OptimizationEncoderPolicy.ts`, and `TranscodingCapabilities.ts`. Do not hard-code codec/encoder identities in call sites.
 - File evidence: `ValidatedFileAnalysisCache.ts` is bounded transient reuse; `QualityAnalyzer.ts` owns persisted evidence. Both validate the same `FileIdentity.ts` semantics.
-- Measured samples: `TranscodingService.ts` verifies reuse by content hashes; `MeasuredSampleCacheRetention.ts` evicts only eligible unreferenced cache entries. internal workflow requires SSOT, no duplicate caches, and behavioral/performance evidence rather than speculative memoization.
+- Measured samples: `TranscodingService.ts` verifies reuse by content hashes; `MeasuredSampleCacheRetention.ts` evicts only eligible unreferenced cache entries. engineering governance requires SSOT, no duplicate caches, and behavioral/performance evidence rather than speculative memoization.
+- File content SHA-256: `src/main/services/utils/FileHash.mjs` is the single bounded-memory digest implementation for FFprobe installation audit and OptimStream; source-stat checks and persisted measurement keys retain their separate contracts. The installation hash is an audit log, not upstream authenticity verification. The portable benchmark suite exercises exact bytes and cancellation.
+- Persisted media-analysis identity validation is owned by `utils/PersistedFileAnalysis.ts`; quality analysis, episode optimization preflight and remux preflight delegate to it. Preflight additionally checks size and required streams; episode inspection rechecks the live stat after analysis. Persisted identities and cache versions are unchanged.
+- Measurement cache scope (versions, cache key, source digest and record header) is checked by `matchesCurrentMeasurementCacheScope` for quality scoring and transcoding. Scoring still requires a completed nonempty catalogue; the transcoding reader separately validates current model receipts, paths and actual sample bytes. No change to cache keys or stored data.
+- `MeasuredCacheEvidence.ts` owns desktop measurement receipt structure, source-window timing, path containment and model semantics. The cache reader delegates once, then verifies on-disk byte totals and SHA-256. Repeated numeric score checks were removed; current model bounds and source-window frame counts remain mandatory.
+- `hasValidMeasuredCandidateMetrics` in `OptimizationMetricBasis.ts` is the common aggregate numeric contract for the observation store, search comparability and desktop cache receipts. Acceptance gates, strict completion, source-window evidence and optional provenance checks remain specific to their boundaries.
+- Cached finalist qualification reuses `isComparableOptimStreamObservation` for both tuning and held-out measurements. Partial-search reuse still requires explicit complete independent audit evidence, matching coordinates and fingerprints; invalid aggregate metrics cannot qualify a cached candidate.
+- `OptimizationMetricContract.mjs` is the shared metric identity and comparison authority for desktop, standalone and finalist panels. Both operands must carry valid color/range provenance; different valid provenance routes do not change scoring-contract equality. Cache identities, metric models and approval floors remain unchanged.
+- The existing `OptimizationEngine` owns assembly of stopping evidence for desktop, live CLI and seeded engine replay. Callers retain their deadline and evidence-coverage policies; chronological trace-only replay uses the same stopping decision function directly. Search order and cache formats remain unchanged.
+- `createIndependentFinalistPanel.qualify` owns the common panel-first selection and ranked-audit fallback. Incomplete diagnostic panels remain authoritative; the shared per-coordinate measurement cache is reused. Desktop and CLI retain their existing no-audit reporting, publication checks and deadline contracts.
+- `finalizeVideoTranscodeArgs` in `TargetTranscodePlan.ts` owns container finalization for NVIDIA, Intel, AMD and software video builders. Encoder-specific settings, stream mapping, HDR metadata and remux-specific restrictions retain their existing authorities. Argument ordering is preserved.
+- Windows encoder discovery enumerates FFmpeg DirectX adapters once; each returned device retains its observed adapter index and vendor/device identity. Linux PCI/DRM/NVENC mapping and per-encoder live verification remain independent checks. Snapshot fingerprints and device IDs retain their existing schema.
+- NVIDIA and Intel production builders and capability probes share `encoderDeviceInitializationArgs`; the Intel grain-upload route retains its explicit DirectX initialization. NVIDIA, Intel and AMD resolve FFmpeg encoder names through the canonical registry. AMD's distinct production AMF derivation remains pending hardware qualification. Existing command arguments and snapshot schemas are preserved.
+- Synthetic software and hardware capability probes share one command builder in `EncoderCapabilityProbe.ts`. The one-frame input, argument order and timeout contracts are unchanged. Real-input admission and encoding remain governed by the measured sample adapter.
+- `hasMediaInfrastructureFailure` in `OptimStreamMediaProcess.ts` owns infrastructure-diagnostic precedence across decode checks, live encoder admission and sample encoding. Candidate-local error classifications and fatal cancellation/termination behavior retain their existing contracts.
+- Censored size receipts share a single source-identity and numerical validation contract on insertion and transfer reuse in `OptimStreamObservationStore.ts`. Nonintegral byte counts, invalid durations and nonfinite or non-proving rate ratios cannot enter transfer evidence. Stored schemas and retention are unchanged; invalid records are preserved for diagnosis.
+- Profile import and transfer reads validate the same censored receipt contract, including timing mode and agreement of SQL index fields with the serialized evidence. Malformed imports fail transactionally; historical source databases are left intact.
+- Desktop and standalone measured candidate configuration share `TranscodeCommandFactory.resolveMeasuredCandidateOptions`. Registered codec, supported coordinate domain and device assignment are resolved together; caller-owned playback, stream, container, output and experimental policies remain separate. Inconsistent codec or physical-device assignments fail before command construction.
+- Measured command preparation and video-only admission now share `TranscodeCommandFactory.buildMeasuredCandidateTemplate` and `buildMeasuredAdmissionTemplate` across desktop and standalone execution. Registry-derived vendor selection and exact encoder assertion replace caller-side GPU vendor lookups; stream and publication policy remain caller-owned.
+- All six optimization strategies inherit the same measured final-selection contract. Lexicographic, hierarchical, Pareto and size-bracket strategies share pending-coordinate membership filtering while retaining their individual proposal, timing and evidence rules.
+- Desktop and standalone writes use `upsertMeasured` for path-free current observations, sharing complete-measurement admission and actual command fingerprinting. Legacy direct upserts and import schemas remain intact; new observations require a metric basis and explicit completeness. Source stability and timing-mode selection remain caller-owned.
 - Current product acceptance remains open for real local-library/NAS disconnects and representative hardware transcodes. Passing unit tests does not establish runtime acceptance.
 
 ### Quality Analysis System
@@ -258,7 +281,7 @@ Two additional client-side completeness filters applied in `loadCompletenessData
 7. Quality label (LOW/MEDIUM/HIGH) derived from weighted overall score (≥75=HIGH, ≥50=MEDIUM, <50=LOW)
 8. Corrupt audio track detection: tracks with bitrate < channels × 32 kbps are skipped in best-track selection
 
-**Estimated storage savings** (`QualityAnalyzer` and `OptimizationSavingsService`): one total combines modeled video savings with saved bytes from configured audio/subtitle selection policies. Lossy audio conversion contributes only when a plan explicitly selects it. Library estimates prefer H.265 when the configured default playback target supports it, otherwise AV1 when supported. Cross-codec estimates use configured codec-efficiency ratios and measured video stream bytes, or bitrate × duration when stream byte accounting is unavailable. Same-codec estimates use the configured high bitrate threshold for the resolution as the modeled output bitrate. These estimates do not establish perceptual quality. A completed encoded sample replaces the entire modeled plan total with a whole-output sample projection. Copy/quarantine retain the source; encoding and stream-copy pruning write a temporary/replacement output and require temporary free space before replacement.
+**Estimated storage savings** (`QualityAnalyzer` and `OptimizationSavingsService`): one total combines modeled video savings with saved bytes from configured audio/subtitle selection policies. Lossy audio conversion contributes only when a plan explicitly selects it. Library estimates prefer H.265 when the configured default playback target supports it, otherwise AV1 when supported. Cross-codec estimates use configured codec-efficiency ratios and measured video stream bytes, or bitrate × duration when stream byte accounting is unavailable. Already matching or newer video codecs are preserved; same-codec video recompression is prohibited and contributes zero estimated video savings. Independent stream savings remain available. These estimates do not establish perceptual quality. A completed encoded sample replaces the entire modeled plan total with a whole-output sample projection. Copy/quarantine retain the source; encoding and stream-copy pruning write a temporary/replacement output and require temporary free space before replacement.
 
 **Music Quality Tiers**:
 - **Ultra**: Lossless (FLAC/ALAC/WAV) with 24-bit+ OR >48kHz sample rate

@@ -13,8 +13,10 @@ interface MockMediaSource {
   source_type: string
   display_name: string
   is_enabled: boolean
-  connection_config: Record<string, unknown>
+  connection_config: string
   created_at?: string
+  last_scan_at?: string
+  last_connected_at?: string
 }
 
 interface MockProviderConfig {
@@ -38,6 +40,8 @@ vi.mock('fs/promises', () => ({
 }))
 
 const mockMediaSources: MockMediaSource[] = []
+const mockGetLibraryScanTime = vi.fn<() => string | undefined>(() => undefined)
+const mockUpdateLibraryScanTime = vi.fn()
 const mockProviders = new Map<string, ReturnType<typeof createMockProvider>>()
 
 vi.mock('../../src/main/database/getDatabase', () => ({
@@ -57,6 +61,9 @@ vi.mock('../../src/main/database/getDatabase', () => ({
     deleteMediaItem: vi.fn(),
     isLibraryEnabled: vi.fn(() => true),
     getEnabledLibraryIds: vi.fn(() => ['library-1']),
+    getSourceLibraries: vi.fn(() => [{ libraryId: 'library-1', libraryName: 'Movies', libraryType: 'movie', isEnabled: false, lastScanAt: '2026-11-30T00:00:00Z', itemsScanned: 0, upgradeMinTier: '4K' }]),
+    getLibraryScanTime: mockGetLibraryScanTime,
+    updateLibraryScanTime: mockUpdateLibraryScanTime,
     deleteLibraryScanTimes: vi.fn(),
     updateSourceConnectionTime: vi.fn(),
     toggleMediaSource: vi.fn(),
@@ -74,6 +81,8 @@ vi.mock('../../src/main/services/LiveMonitoringService', () => ({
 vi.mock('../../src/main/services/TaskQueueService', () => ({
   getTaskQueueService: vi.fn(() => ({
     removeTasksForSource: vi.fn(),
+    getQueueState: vi.fn(() => ({ currentTask: null })),
+    notifySourceMutationComplete: vi.fn(),
   })),
 }))
 
@@ -81,12 +90,15 @@ vi.mock('../../src/main/services/TaskQueueService', () => ({
 const createMockProvider = (type: string, config: MockProviderConfig) => ({
   sourceId: config.sourceId,
   sourceType: type,
+  providerType: type,
+  hasSelectedServer: vi.fn(() => true),
   displayName: config.displayName,
   isAuthenticated: vi.fn(() => Promise.resolve(true)),
   testConnection: vi.fn(() => Promise.resolve({ success: true })),
-  getLibraries: vi.fn(() => Promise.resolve([])),
-  scanLibrary: vi.fn(() => Promise.resolve({ items: [], totalItems: 0 })),
+  getLibraries: vi.fn<() => Promise<MediaLibrary[]>>(async () => []),
+  scanLibrary: vi.fn<() => Promise<ScanResult>>(async () => ({ success: true, itemsScanned: 0, itemsAdded: 0, itemsUpdated: 0, itemsRemoved: 0, errors: [], durationMs: 0 })),
   cleanup: vi.fn(),
+  disconnect: vi.fn(async () => undefined),
 })
 
 vi.mock('../../src/main/providers/ProviderFactory', () => ({
@@ -99,6 +111,8 @@ vi.mock('../../src/main/providers/ProviderFactory', () => ({
 }))
 
 import { SourceManager } from '../../src/main/services/SourceManager'
+import { createProvider } from '../../src/main/providers/ProviderFactory'
+import type { MediaLibrary, ScanResult } from '../../src/main/providers/base/MediaProvider'
 
 describe('SourceManager', () => {
   let manager: SourceManager
@@ -154,6 +168,49 @@ describe('SourceManager', () => {
   describe('source CRUD', () => {
     beforeEach(async () => {
       await manager.initialize()
+    })
+
+    it('blocks source replacement and deletion during an active operation, then releases the guard', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Source', connectionConfig: { folderPath: '/media' } })
+      let release!: () => void
+      const operation = manager.withSourceOperation(source.source_id, async () => {
+        await new Promise<void>(resolve => { release = resolve })
+      })
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+      await expect(manager.updateSource(source.source_id, { displayName: 'Changed' })).rejects.toThrow('Media source is busy')
+      await expect(manager.removeSource(source.source_id)).rejects.toThrow('Media source is busy')
+      release()
+      await operation
+      await manager.updateSource(source.source_id, { displayName: 'Changed' })
+      expect(await manager.getSource(source.source_id)).toMatchObject({ display_name: 'Changed' })
+    })
+
+    it('preserves scan and connection timestamps during source edits', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Original', connectionConfig: { folderPath: '/media' } })
+      const record = mockMediaSources.find(item => item.source_id === source.source_id)!
+      record.last_scan_at = '2026-01-01T00:00:00Z'
+      record.last_connected_at = '2026-01-02T00:00:00Z'
+      await manager.updateSource(source.source_id, { displayName: 'Renamed' })
+      const updated = await manager.getSource(source.source_id)
+      expect(updated).toMatchObject({ display_name: 'Renamed', last_scan_at: record.last_scan_at, last_connected_at: record.last_connected_at })
+    })
+
+    it('protects in-flight library reads and retires a replaced provider', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Original', connectionConfig: { folderPath: '/old' } })
+      const old = mockProviders.get(source.source_id)!
+      let resolveOld!: (value: MediaLibrary[]) => void
+      old.getLibraries.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+      const pending = manager.getLibraries(source.source_id)
+      await vi.waitFor(() => expect(old.getLibraries).toHaveBeenCalled())
+      await expect(manager.updateSource(source.source_id, { connectionConfig: { folderPath: '/new' } })).rejects.toThrow('Media source is busy')
+      expect(old.disconnect).not.toHaveBeenCalled()
+      resolveOld([])
+      await pending
+      await manager.updateSource(source.source_id, { connectionConfig: { folderPath: '/new' } })
+      expect(old.disconnect).toHaveBeenCalledOnce()
+      const replacement = mockProviders.get(source.source_id)!
+      replacement.getLibraries.mockResolvedValueOnce([{ id: 'library-1', name: 'New library', type: 'movie', itemCount: 5 }] as never[])
+      expect(await manager.getLibraries(source.source_id)).toMatchObject([{ name: 'New library', itemCount: 0 }])
     })
 
     it('should add a new source', async () => {
@@ -247,6 +304,42 @@ describe('SourceManager', () => {
     })
   })
 
+  describe('canonical library status', () => {
+    it('projects one inventory/status snapshot and preserves provider metadata for untracked libraries', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Source', connectionConfig: { folderPath: '/media' } })
+      const provider = mockProviders.get(source.source_id)!
+      provider.getLibraries.mockResolvedValue([
+        { id: 'library-1', name: 'Movies', type: 'movie', itemCount: 5 },
+        { id: 'library-2', name: 'New music', type: 'music', itemCount: 12 },
+      ])
+      expect(await manager.getLibraries(source.source_id)).toEqual([
+        { id: 'library-1', name: 'Movies', type: 'movie', itemCount: 0, scannedAt: '2026-11-30T00:00:00Z', isEnabled: false, lastScanAt: '2026-11-30T00:00:00Z', itemsScanned: 0, upgradeMinTier: '4K' },
+        { id: 'library-2', name: 'New music', type: 'music', itemCount: 12, scannedAt: undefined, isEnabled: true, lastScanAt: null, itemsScanned: 0, upgradeMinTier: null },
+      ])
+    })
+  })
+
+  describe('inventory scan checkpoints', () => {
+    it('shares incremental timestamp and successful checkpoint policy without recording cancelled or targeted scans', async () => {
+      const source = await manager.addSource({ sourceType: 'local', displayName: 'Source', connectionConfig: { folderPath: '/media' } })
+      const provider = mockProviders.get(source.source_id)!
+      const library: MediaLibrary = { id: 'library-1', name: 'Movies', type: 'movie' }
+      provider.getLibraries.mockResolvedValue([library])
+      const success: ScanResult = { success: true, itemsScanned: 2, itemsAdded: 2, itemsUpdated: 0, itemsRemoved: 0, errors: [], durationMs: 20 }
+      provider.scanLibrary.mockResolvedValue(success)
+      mockGetLibraryScanTime.mockReturnValueOnce('2026-11-30T00:00:00Z')
+      await manager.scanLibraryIncremental(source.source_id, library.id)
+      expect(provider.scanLibrary).toHaveBeenLastCalledWith(library.id, expect.objectContaining({ sinceTimestamp: new Date('2026-11-30T00:00:00Z') }))
+      expect(mockUpdateLibraryScanTime).toHaveBeenLastCalledWith(source.source_id, library.id, library.name, library.type, 2)
+      mockUpdateLibraryScanTime.mockClear()
+      provider.scanLibrary.mockResolvedValueOnce({ ...success, cancelled: true })
+      await manager.scanLibraryIncremental(source.source_id, library.id)
+      expect(mockUpdateLibraryScanTime).not.toHaveBeenCalled()
+      await manager.scanTargetedFiles(source.source_id, library.id, ['/media/film.mkv'])
+      expect(mockUpdateLibraryScanTime).not.toHaveBeenCalled()
+    })
+  })
+
   // ============================================================================
   // SCAN CONTROL
   // ============================================================================
@@ -254,6 +347,19 @@ describe('SourceManager', () => {
   describe('scan control', () => {
     beforeEach(async () => {
       await manager.initialize()
+    })
+
+    it('rejects overlapping scans on one source while permitting independent sources', async () => {
+      const first = await manager.addSource({ sourceType: 'local', displayName: 'First', connectionConfig: { folderPath: '/first' } })
+      const second = await manager.addSource({ sourceType: 'local', displayName: 'Second', connectionConfig: { folderPath: '/second' } })
+      let release!: () => void
+      const running = manager.withSourceScan(first.source_id, () => new Promise<void>(resolve => { release = resolve }))
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+      await expect(manager.withSourceScan(first.source_id, async () => 'overlap')).rejects.toThrow('A scan is already in progress')
+      await expect(manager.withSourceScan(second.source_id, async () => 'independent')).resolves.toBe('independent')
+      release()
+      await running
+      await expect(manager.withSourceScan(first.source_id, async () => 'next')).resolves.toBe('next')
     })
 
     it('should report no scan in progress initially', () => {
@@ -338,12 +444,13 @@ describe('SourceManager', () => {
         source_id: 'plex-source',
         source_type: 'plex',
         display_name: 'Plex Server',
-        connection_config: JSON.stringify({ token: 'plex-token' }) as unknown as Record<string, unknown>,
+        connection_config: JSON.stringify({ token: 'plex-token' })  ,
         is_enabled: true,
       })
       await manager.initialize()
 
-      const provider = Object.assign(manager.getProvider('plex-source')!, {
+      const original = manager.getProvider('plex-source')!
+      const provider = Object.assign(createMockProvider('plex', { sourceId: 'plex-source', displayName: 'Plex Server' }), {
         providerType: 'plex',
         selectServer: vi.fn(() => Promise.resolve(true)),
         getSelectedServer: vi.fn(() => ({ machineIdentifier: 'server-id', uri: 'http://plex:32400', name: 'Plex Server' })),
@@ -354,12 +461,29 @@ describe('SourceManager', () => {
         })),
       })
 
+      vi.mocked(createProvider).mockReturnValueOnce(provider as unknown as ReturnType<typeof createProvider>)
       await manager.plexSelectServer('plex-source', 'server-id')
+      expect(manager.getProvider('plex-source')).toBe(provider)
+      expect(original.disconnect).toHaveBeenCalledOnce()
 
       const savedSource = mockMediaSources.find(source => source.source_id === 'plex-source')!
       const savedConfig = JSON.parse(String(savedSource.connection_config)) as Record<string, unknown>
       expect(savedConfig.plexLibraryPaths).toEqual(['D:/Media/Shows'])
       expect(provider.getLibrariesWithPaths).toHaveBeenCalledOnce()
+    })
+
+    it('preserves the active provider and persisted source when selection fails', async () => {
+      const source = await manager.addSource({ sourceType: 'plex', displayName: 'Original', connectionConfig: { token: 'token' } })
+      const original = manager.getProvider(source.source_id)
+      const candidate = Object.assign(createMockProvider('plex', { sourceId: source.source_id, displayName: 'Candidate' }), {
+        selectServer: vi.fn(async () => false),
+      })
+      vi.mocked(createProvider).mockReturnValueOnce(candidate as unknown as ReturnType<typeof createProvider>)
+      expect(await manager.plexSelectServer(source.source_id, 'unreachable')).toEqual({ success: false })
+      expect(manager.getProvider(source.source_id)).toBe(original)
+      expect(await manager.getSource(source.source_id)).toMatchObject({ display_name: 'Original', connection_config: source.connection_config })
+      expect(candidate.disconnect).toHaveBeenCalledOnce()
+      expect(original?.disconnect).not.toHaveBeenCalled()
     })
   })
 

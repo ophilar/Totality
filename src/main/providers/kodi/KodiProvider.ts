@@ -1,3 +1,6 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
+import { calculateKodiFileBitrate, summarizeKodiAudio } from './KodiStreamMetadata'
+import { persistKodiVideoInventory, reconcileKodiVideoInventory } from './KodiVideoInventory'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
  * KodiProvider
@@ -26,27 +29,19 @@ import type {
   SourceConfig,
   AudioStreamInfo,
 } from '../base/MediaProvider'
-import type { MediaItemVersion, MusicArtist, MusicAlbum, MusicTrack } from '../../types/database'
-import { extractVersionNames } from '../utils/VersionNaming'
+import type { MusicArtist, MusicAlbum, MusicTrack } from '../../types/database'
 import {
   isLosslessCodec,
   isHiRes,
-  calculateAlbumStats,
+  persistScannedMusicAlbum,
   parseKodiMoodString,
 } from '../base/MusicScannerUtils'
 import {
   normalizeResolution,
   normalizeHdrFormat,
-  hasObjectAudio,
 } from '../../services/MediaNormalizer'
-import { MediaConverter } from '../../services/MediaConverter'
 import {
-  estimateAudioBitrate,
-  calculateAudioBitrateFromFile,
   isEstimatedBitrate,
-  groupByMediaIdentity,
-  selectBestAudioTrack,
-  scoreVersion,
 } from '../utils/ProviderUtils'
 
 // Kodi JSON-RPC types
@@ -185,7 +180,7 @@ export class KodiProvider implements MediaProvider {
   private musicScanCancelled = false
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId('kodi', config.sourceId)
 
     // Load from connection config if provided
     if (config.connectionConfig) {
@@ -197,9 +192,6 @@ export class KodiProvider implements MediaProvider {
 
   }
 
-  private generateSourceId(): string {
-    return `kodi_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   private getBaseUrl(): string {
     return `http://${this.host}:${this.port}`
@@ -537,6 +529,7 @@ export class KodiProvider implements MediaProvider {
       await analyzer.loadThresholdsFromDatabase()
 
       const scannedProviderIds = new Set<string>()
+      const scanContext = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi', label: 'KodiProvider', isIncremental: isIncremental }
       let items: MediaMetadata[]
 
       // Log incremental scan info
@@ -566,14 +559,14 @@ export class KodiProvider implements MediaProvider {
       // Start batch mode
       db.startBatch()
 
-      // Check if ffprobe is available for metadata enhancement
-      const fileAnalyzer = getMediaFileAnalyzer()
-      const ffprobeAvailable = await fileAnalyzer.isAvailable()
-      if (ffprobeAvailable) {
-        console.log(`[KodiProvider ${this.sourceId}] FFprobe available - will enhance metadata for accessible files`)
-      }
-
       try {
+        // Check if ffprobe is available for metadata enhancement
+        const fileAnalyzer = getMediaFileAnalyzer()
+        const ffprobeAvailable = await fileAnalyzer.isAvailable()
+        if (ffprobeAvailable) {
+          console.log(`[KodiProvider ${this.sourceId}] FFprobe available - will enhance metadata for accessible files`)
+        }
+
         // Phase 1: Enhance items with FFprobe
         for (let i = 0; i < items.length; i++) {
           try {
@@ -589,65 +582,7 @@ export class KodiProvider implements MediaProvider {
         }
 
         // Phase 2: Group movies by TMDB/IMDB ID, process groups with versions
-        type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
-        const isMovieLib = libraryId === 'movies'
-
-        const groups = isMovieLib
-          ? groupByMediaIdentity(items, item => item)
-          : items.map(item => [item])
-
-        const multiVersionGroups = groups.filter(g => g.length > 1).length
-        if (multiVersionGroups > 0) {
-          console.log(`[KodiProvider ${this.sourceId}] Grouped ${items.length} items into ${groups.length} entries (${multiVersionGroups} with multiple versions)`)
-        }
-
-        let itemIndex = 0
-        for (const group of groups) {
-          try {
-            const versions: VersionData[] = group.map(m => MediaConverter.toMediaItemVersion(m, 'kodi'))
-
-            if (versions.length > 1) {
-              extractVersionNames(versions)
-            }
-
-            const bestIdx = versions.reduce((bi, v, i) => scoreVersion(v) > scoreVersion(versions[bi]) ? i : bi, 0)
-            const bestMetadata = group[bestIdx]
-
-            const mediaItem = MediaConverter.toMediaItem(bestMetadata, { sourceId: this.sourceId, sourceType: this.providerType, libraryId })
-
-            mediaItem.version_count = versions.length
-            mediaItem.plex_id = group[0].itemId
-
-            const id = await db.upsertMediaItem(mediaItem)
-            scannedProviderIds.add(mediaItem.plex_id)
-
-            const scoredVersions = versions.map(version => {
-              const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
-              return { ...version, media_item_id: id, ...vScore } as MediaItemVersion
-            })
-            db.syncMediaItemVersions(id, scoredVersions)
-
-            mediaItem.id = id
-            const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-            await db.upsertQualityScore(qualityScore)
-
-            result.itemsScanned++
-          } catch (error: unknown) {
-            const names = group.map(g => g.title).join(', ')
-            result.errors.push(`Failed to process ${names}: ${getErrorMessage(error)}`)
-          }
-
-          for (const item of group) {
-            itemIndex++
-            if (onProgress) {
-              onProgress({ current: itemIndex, total: totalItems, phase: 'processing', currentItem: item.title, percentage: (itemIndex / totalItems) * 100 })
-            }
-          }
-
-          if (result.itemsScanned % 50 === 0 && result.itemsScanned > 0) {
-            await db.forceSave()
-          }
-        }
+        await persistKodiVideoInventory(db, analyzer, items, scanContext, result, scannedProviderIds, onProgress)
       } finally {
         await db.endBatch()
       }
@@ -658,25 +593,7 @@ export class KodiProvider implements MediaProvider {
         return result
       }
 
-      // Remove stale items (only for full scans, not incremental)
-      if (!isIncremental) {
-        const itemType = libraryId === 'movies' ? 'movie' : 'episode'
-        const existingItems = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
-
-        // Safety guard: refuse deletion when API returned 0 IDs but DB has items
-        if (scannedProviderIds.size === 0 && existingItems.length > 0) {
-          throw new Error(`Incomplete KodiProvider inventory: server returned no items while ${existingItems.length} are stored`)
-        } else if (scannedProviderIds.size > 0) {
-          for (const item of existingItems) {
-            if (!scannedProviderIds.has(item.plex_id)) {
-              if (item.id) {
-                await db.deleteMediaItem(item.id)
-                result.itemsRemoved++
-              }
-            }
-          }
-        }
-      }
+      await reconcileKodiVideoInventory(db, scanContext, scannedProviderIds, result, isIncremental)
 
       // Update scan time
       await db.updateSourceScanTime(this.sourceId)
@@ -718,20 +635,6 @@ export class KodiProvider implements MediaProvider {
   }
 
   /**
-   * Calculate bitrate from file size and duration
-   * @param fileSizeBytes File size in bytes
-   * @param durationSeconds Duration in seconds
-   * @returns Bitrate in kbps
-   */
-  private calculateBitrate(fileSizeBytes: number, durationSeconds: number): number {
-    if (!fileSizeBytes || !durationSeconds || durationSeconds <= 0) {
-      return 0
-    }
-    // bitrate (kbps) = (file_size_bytes * 8) / duration_seconds / 1000
-    return Math.round((fileSizeBytes * 8) / durationSeconds / 1000)
-  }
-
-  /**
    * Estimate video bitrate based on resolution (fallback when file size unavailable)
    */
   private estimateVideoBitrate(height: number): number {
@@ -762,7 +665,7 @@ export class KodiProvider implements MediaProvider {
     let totalBitrate = 0
     let videoBitrate = 0
     if (fileSize > 0 && durationSeconds > 0) {
-      totalBitrate = this.calculateBitrate(fileSize, durationSeconds)
+      totalBitrate = calculateKodiFileBitrate(fileSize, durationSeconds)
       // Estimate video portion (~85-95% of total for movies with lossless audio)
       // We'll refine this after calculating audio
       videoBitrate = Math.round(totalBitrate * 0.90)
@@ -772,35 +675,7 @@ export class KodiProvider implements MediaProvider {
       console.log(`[KodiProvider] Movie "${movie.title}": No file size, estimated bitrate=${videoBitrate}kbps from ${video?.height || 0}p`)
     }
 
-    // Convert all audio streams to AudioStreamInfo array with object audio detection
-    // Calculate audio bitrate from file if possible, otherwise estimate
-    const numAudioTracks = audioStreams.length || 1
-    const calculatedAudioBitrate = totalBitrate > 0
-      ? calculateAudioBitrateFromFile(totalBitrate, videoBitrate, numAudioTracks)
-      : 0
-
-    const audioTracks: AudioStreamInfo[] = audioStreams.map((audio, index) => {
-      const hasObjAudio = hasObjectAudio(audio.codec, null, movie.title, null)
-      // Use calculated bitrate if available and reasonable, otherwise estimate
-      let bitrate = calculatedAudioBitrate
-      if (bitrate <= 0 || bitrate > 20000) {
-        // Fallback to estimation if calculated value is unreasonable
-        bitrate = estimateAudioBitrate(audio.codec, audio.channels)
-      }
-
-      return {
-        codec: audio.codec || 'Unknown',
-        channels: audio.channels || 2,
-        language: audio.language || undefined,
-        isDefault: index === 0,
-        bitrate,
-        hasObjectAudio: hasObjAudio,
-      }
-    })
-
-    // Find the best audio track (highest quality, prefer object audio)
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
+    const { audioTracks, bestAudio, hasAnyObjectAudio } = summarizeKodiAudio(audioStreams, movie.title, totalBitrate, videoBitrate, 'rpc')
 
     return {
       providerId: this.sourceId,
@@ -851,38 +726,13 @@ export class KodiProvider implements MediaProvider {
     let totalBitrate = 0
     let videoBitrate = 0
     if (fileSize > 0 && durationSeconds > 0) {
-      totalBitrate = this.calculateBitrate(fileSize, durationSeconds)
+      totalBitrate = calculateKodiFileBitrate(fileSize, durationSeconds)
       videoBitrate = Math.round(totalBitrate * 0.90)
     } else {
       videoBitrate = this.estimateVideoBitrate(video?.height || 0)
     }
 
-    // Convert all audio streams with object audio detection and calculated bitrate
-    const numAudioTracks = audioStreams.length || 1
-    const calculatedAudioBitrate = totalBitrate > 0
-      ? calculateAudioBitrateFromFile(totalBitrate, videoBitrate, numAudioTracks)
-      : 0
-
-    const audioTracks: AudioStreamInfo[] = audioStreams.map((audio, index) => {
-      const hasObjAudio = hasObjectAudio(audio.codec, null, episode.title, null)
-      let bitrate = calculatedAudioBitrate
-      if (bitrate <= 0 || bitrate > 20000) {
-        bitrate = estimateAudioBitrate(audio.codec, audio.channels)
-      }
-
-      return {
-        codec: audio.codec || 'Unknown',
-        channels: audio.channels || 2,
-        language: audio.language || undefined,
-        isDefault: index === 0,
-        bitrate,
-        hasObjectAudio: hasObjAudio,
-      }
-    })
-
-    // Find the best audio track
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
+    const { audioTracks, bestAudio, hasAnyObjectAudio } = summarizeKodiAudio(audioStreams, episode.title, totalBitrate, videoBitrate, 'rpc')
 
     const seasonPosterUrl = episode.art?.['season.poster']
     const showPosterUrl = episode.art?.['tvshow.poster']
@@ -926,7 +776,6 @@ export class KodiProvider implements MediaProvider {
 
 
 
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   // NOTE: normalizeResolution and detectHdrFormat are now imported from MediaNormalizer.
   // The duplicate private methods were removed.
@@ -1327,9 +1176,7 @@ export class KodiProvider implements MediaProvider {
       const db = getDatabase()
 
       // Track scanned IDs for cleanup
-      const scannedArtistIds = new Set<string>()
       const scannedAlbumIds = new Set<string>()
-      const scannedTrackIds = new Set<string>()
 
       // Helper to process an album
       const processAlbum = async (
@@ -1355,27 +1202,7 @@ export class KodiProvider implements MediaProvider {
         }
 
         // Calculate album stats from tracks
-        const stats = calculateAlbumStats(trackDataList)
-        albumData.track_count = stats.trackCount
-        albumData.total_duration = stats.totalDuration
-        albumData.total_size = stats.totalSize
-        albumData.best_audio_codec = stats.bestCodec
-        albumData.best_audio_bitrate = stats.bestBitrate
-        albumData.best_sample_rate = stats.bestSampleRate
-        albumData.best_bit_depth = stats.bestBitDepth
-        albumData.avg_audio_bitrate = stats.avgBitrate
-
-        // Upsert album
-        const albumId = await db.upsertMusicAlbum(albumData)
-        scannedAlbumIds.add(String(kodiAlbum.albumid))
-
-        // Upsert tracks
-        for (const trackData of trackDataList) {
-          trackData.album_id = albumId
-          await db.upsertMusicTrack(trackData)
-          scannedTrackIds.add(trackData.provider_id)
-          result.itemsScanned++
-        }
+        await persistScannedMusicAlbum(db, albumData, trackDataList, scannedAlbumIds, result)
 
         return { trackCount: trackDataList.length }
       }
@@ -1402,7 +1229,6 @@ export class KodiProvider implements MediaProvider {
 
           // Upsert artist
           const artistId = await db.upsertMusicArtist(artistData)
-          scannedArtistIds.add(String(kodiArtist.artistid))
 
           // Get all albums for this artist
           const albums = await this.getMusicAlbums(kodiArtist.artistid)

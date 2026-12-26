@@ -23,12 +23,15 @@ import { availableOptimizationEncoders, supportedOptimizationCodecs, unsupported
 import { describeMissingOptimizationSettings, getMissingOptimizationSettings } from './transcoding/readiness'
 import { SeriesOptimizationFlow, type SeriesOptimizationFlowProps } from './SeriesOptimizationFlow'
 import { OptimizationReviewSummary } from './transcoding/OptimizationReviewSummary'
+import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 import { OptimizationResultsStage } from './transcoding/OptimizationResultsStage'
 import { describeOptimizationScope, optimizationScopeForSeries } from './transcoding/OptimizationScope'
 import { useOptimizationWorkflow } from './transcoding/useOptimizationWorkflow'
 import { createInitialOptimizationConfiguration, optimizationAudioLanguageIsKnown, optimizationConfigurationToOptions, optimizationStreamSelection, optimizationTrackSummary, useOptimizationConfiguration } from './transcoding/optimizationConfiguration'
 import { OptimizationSettingsLayout } from './transcoding/OptimizationSettingsLayout'
 import { OptimizationReviewItem } from './transcoding/OptimizationReviewItem'
+import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
+import { optimizationDecisionLabel } from './transcoding/optimizationStatus'
 import { SubtitleLanguageSelection } from './transcoding/SubtitleLanguageSelection'
 import { AudioTrackPolicySelection, type AudioLanguageOption, type AudioTrackPolicy } from './transcoding/AudioTrackPolicySelection'
 import { OptimizationDialogFooter } from './transcoding/OptimizationDialogFooter'
@@ -145,6 +148,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       targetContainerSelection: nextContainerSelection,
       outputMode: nextOutputMode,
       qualityProfile: nextQualityProfile,
+      grainPolicy: nextGrainPolicy,
       encoderPolicy: nextEncoderPolicy,
       targetCodec: nextTargetCodec,
       targetAudioCodec: nextTargetAudioCodec,
@@ -159,6 +163,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       targetContainerSelection: nextContainerSelection ?? '',
       outputMode: nextOutputMode ?? '',
       qualityProfile: nextQualityProfile ?? '',
+      grainPolicy: nextGrainPolicy ?? 'preserve',
       encoderPolicy: nextEncoderPolicy ?? '',
       targetCodec: nextTargetCodec ?? '',
       targetAudioCodec: nextTargetAudioCodec ?? '',
@@ -170,6 +175,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
   const [status, setStatus] = useState<'idle' | 'generating' | 'queued' | 'encoding' | 'complete' | 'failed'>('idle')
   const settingsDisabled = status === 'generating' || status === 'encoding' || status === 'queued'
   const [progress, setProgress] = useState<TranscodeProgress | null>(null)
+  const [cancellationRequested, setCancellationRequested] = useState(false)
 
   const failureReportedRef = useRef(false)
   const selectedGpu = capabilities?.gpus.find(gpu => gpu.id === options.gpuId)
@@ -255,7 +261,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       setTargetProfileError(!initialPreflightId ? preferences.targetProfileError : null)
 
       if (item) {
-        const loadedMedia = item as MediaItem
+        const loadedMedia = item
         setMedia(loadedMedia)
         const loadedOriginalAudioLanguage = toIso639_2(loadedMedia.original_language) || loadedMedia.original_language || ''
         if (!initialPreflightId) updateConfiguration({ originalAudioLanguage: loadedOriginalAudioLanguage })
@@ -267,7 +273,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       setAvailability(avail)
       setCapabilities(capabilities)
       try {
-        const decision = await window.electronAPI.optimizationGetDecision(mediaId) as OptimizationDecision
+        const decision = await window.electronAPI.optimizationGetDecision(mediaId)
         const originalLanguage = decision.trackRemoval.originalLanguage
         if (originalLanguage) {
           updateConfiguration({ originalAudioLanguage: toIso639_2(originalLanguage) || originalLanguage })
@@ -367,6 +373,8 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
         }
         if (p.status === 'cancelled') {
           setProgress(null)
+          setCancellationRequested(false)
+          setStatus('idle')
         }
         if (p.status === 'failed') {
           setStatus('failed')
@@ -430,6 +438,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
   useEffect(() => {
     if (!batchSummary) return
     if (batchSummary.outcome === 'completed') {
+      setCancellationRequested(false)
       setStatus('complete')
       setActiveTab('monitor')
       if (!completionReportedRef.current) {
@@ -437,6 +446,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
         onOptimizationCompleted?.()
       }
     } else if (['partly-completed', 'failed', 'cancelled'].includes(batchSummary.outcome)) {
+      setCancellationRequested(false)
       setStatus('failed')
       setActiveTab('monitor')
     }
@@ -470,22 +480,22 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
   }
 
   const loadEncodingSettings = async () => {
-    if (!media?.file_path) return
+    if (!media?.file_path || optimizationMode !== 'remux_only') return
     setStatus('generating')
     try {
-      const nextParams = await window.electronAPI.getParameters(media.id!, { ...options, ...optimizationConfigurationToOptions(configuration) })
+      const nextParams = await window.electronAPI.getParameters(media.id!, getEffectivePreflightOptions())
       setParams(nextParams)
-      setOptions(previous => ({ ...previous, encoder: nextParams.encoder || previous.encoder, crf: nextParams.crf ?? previous.crf, preset: nextParams.preset || previous.preset }))
       setStatus('idle')
     } catch (error) {
       setStatus('idle')
-      addToast({ title: 'Could not prepare encoding settings', message: error instanceof Error ? error.message : String(error), type: 'error' })
+      addToast({ title: 'Could not preview the remux command', message: error instanceof Error ? error.message : String(error), type: 'error' })
     }
   }
 
   const startTranscode = async () => {
     if (!media?.source_id || media.id === undefined) return
     failureReportedRef.current = false
+    setCancellationRequested(false)
     setStatus('generating')
     try {
       if (missingSettings.length) throw new Error(`Select ${missingSettings.join(', ')} to continue.`)
@@ -507,7 +517,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
         return
       }
       const item = preflight.episodes.find(entry => entry.mediaItemId === media.id)
-      if (!item?.compatible) throw new Error(item?.reason || 'This file has no safe optimization plan')
+      if (!item || !isOptimizationReviewQueueable(item)) throw new Error(item?.reason || 'This file has no safe optimization plan')
       if (item.decisionStatus === 'sample_required' && !samplesReviewed) throw new Error('Review the measured samples before queuing this transcode')
       if (item.decisionStatus === 'sample_required') await window.electronAPI.approveShow(preflight.preflightId)
       const queued = await window.electronAPI.queueShow(preflight.preflightId)
@@ -542,9 +552,12 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
   }
 
   const cancelTranscode = async () => {
+    setCancellationRequested(true)
     try {
-      await window.electronAPI.cancel(mediaId)
+      const accepted = await window.electronAPI.cancel(mediaId)
+      if (!accepted) setCancellationRequested(false)
     } catch (err: unknown) {
+      setCancellationRequested(false)
       addToast({ title: `Cancellation failed: ${err instanceof Error ? err.message : String(err)}`, type: 'error' })
     }
   }
@@ -574,6 +587,12 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
 
   if (!media) return null
 
+  const reviewedItem = preflight?.episodes.find(item => item.mediaItemId === media.id)
+  const reviewBlocksQueue = preflightMatchesCurrentSettings && !isOptimizationReviewQueueable(reviewedItem)
+  const reviewBlockMessage = reviewBlocksQueue
+    ? reviewedItem?.decisionStatus ? optimizationDecisionLabel(reviewedItem.decisionStatus) : 'No actionable optimization plan'
+    : undefined
+
   return <OptimizationDialogShell
     key={scopeKey}
     scope={scope}
@@ -585,7 +604,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       else if (next === 'Results' && (batchSummary || progress || status !== 'idle')) setActiveTab('monitor')
     }}
     title={media.type === 'movie' ? 'Optimize movie' : 'Optimize episode'}
-    subtitle={media.type === 'episode' ? `${media.series_title ?? media.title} · S${String(media.season_number ?? '?').padStart(2, '0')}E${String(media.episode_number ?? '?').padStart(2, '0')}` : media.title}
+    subtitle={media.type === 'episode' ? formatMediaDisplayName(media) : media.title}
     leading={<Zap className="h-5 w-5" />}
     onClose={onClose}
     wide
@@ -594,11 +613,11 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       secondaryAction={missingSettings.includes('original audio language')
         ? { label: 'Edit audio', onClick: () => setTrackSettingsOpen(true), variant: 'outline' }
         : analysisRequired ? { label: analyzingItem ? 'Analyzing…' : 'Analyze item', onClick: () => void analyzeRequiredEvidence(), disabled: analyzingItem, variant: 'outline' } : undefined}
-      status={missingSettings.length > 0 ? describeMissingOptimizationSettings(missingSettings) : activeTab === 'review' && preflight?.episodes.some(item => !item.compatible) ? 'Review is blocked because one or more items have no compatible plan.' : undefined}
+      status={missingSettings.length > 0 ? describeMissingOptimizationSettings(missingSettings) : reviewBlockMessage}
       primaryAction={{
         label: <><Play className="h-4 w-4 fill-current" />{status === 'generating' ? 'Preparing…' : preflightMatchesCurrentSettings ? 'Start optimization' : 'Prepare review'}</>,
         onClick: startTranscode,
-        disabled: !availability?.ffmpeg || status === 'generating' || missingSettings.length > 0 || (activeTab === 'review' && preflight?.episodes.some(item => !item.compatible)),
+        disabled: !availability?.ffmpeg || status === 'generating' || missingSettings.length > 0 || reviewBlocksQueue,
       }}
     /> : undefined}
   >
@@ -629,7 +648,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
               : <ul className="list-disc space-y-1 pl-5 text-xs">{candidateDiscovery.groups.flatMap(group => group.mediaItemIds.map(id => <li key={`video:${id}`}>{group.mediaItemLabels[id]} · {(group.candidateReasonsByMediaItemId[id] ?? []).map(optimizationCandidateReasonLabel).join(' · ')} · {group.estimatedSavingsByMediaItemId[id] == null ? 'Not measured' : `${formatOptimizationBytes(group.estimatedSavingsByMediaItemId[id]!)} estimated savings`}</li>))}{candidateDiscovery.otherOperationCandidates.map(candidate => <li key={`other:${candidate.mediaItemId}`}>{candidate.label} · {candidate.candidateReasons.map(optimizationCandidateReasonLabel).join(' · ')} · {candidate.estimatedSavingsBytes == null ? 'Not measured' : `${formatOptimizationBytes(candidate.estimatedSavingsBytes)} estimated savings`}</li>)}</ul>)}
           </section>}
           {outputModeSettingError && <p role="alert" className="text-sm text-destructive">{outputModeSettingError}</p>}
-          {activeTab !== 'review' && activeTab !== 'monitor' && <OptimizationSettingsLayout profiles={targetProfiles} targetProfileId={targetProfileId} targetError={targetProfileError} qualityProfile={configuration.qualityProfile} targetCodec={targetCodec} supportedTargetCodecs={supportedTargetCodecs} unsupportedTargetCodecReasons={unsupportedTargetCodecReasons} videoRequired={optimizationMode !== 'remux_only'} playbackPolicy={playbackPolicy} onPlaybackPolicyChange={value => updateConfiguration({ playbackPolicy: value })} trackSummary={optimizationTrackSummary(configuration)} trackSettingsOpen={trackSettingsOpen} onTrackSettingsOpenChange={setTrackSettingsOpen} encodingSummary={`${configuration.encoderPolicy === 'software' ? 'Software' : selectedGpu?.name ?? 'Automatic encoder'} · ${targetCodec === 'hevc' ? 'H.265' : targetCodec.toUpperCase()} · ${targetContainer?.toUpperCase() || 'Automatic container'}`} advancedSettingsOpen={advancedSettingsOpen} onAdvancedSettingsOpenChange={setAdvancedSettingsOpen} disabled={settingsDisabled} onQualityProfileChange={qualityProfile => updateConfiguration({ qualityProfile })} onTargetCodecChange={targetCodec => updateConfiguration({ targetCodec })} audioConversion={{ enabled: audioTranscodeEnabled, codec: targetAudioCodec, sourceCodec: media.audio_codec, options: optimizationAudioCodecOptions(targetProfile?.definition.audio.codecs), onEnabledChange: enabled => updateConfiguration({ audioTranscodeEnabled: enabled, ...(!enabled ? { targetAudioCodec: '' } : {}) }), onCodecChange: codec => updateConfiguration({ targetAudioCodec: codec }) }} onTargetProfileChange={profileId => {
+          {activeTab !== 'review' && activeTab !== 'monitor' && <OptimizationSettingsLayout profiles={targetProfiles} targetProfileId={targetProfileId} targetError={targetProfileError} qualityProfile={configuration.qualityProfile} grainPolicy={configuration.grainPolicy} onGrainPolicyChange={grainPolicy => updateConfiguration({ grainPolicy })} targetCodec={targetCodec} supportedTargetCodecs={supportedTargetCodecs} unsupportedTargetCodecReasons={unsupportedTargetCodecReasons} videoRequired={optimizationMode !== 'remux_only'} playbackPolicy={playbackPolicy} onPlaybackPolicyChange={value => updateConfiguration({ playbackPolicy: value })} trackSummary={optimizationTrackSummary(configuration)} trackSettingsOpen={trackSettingsOpen} onTrackSettingsOpenChange={setTrackSettingsOpen} encodingSummary={`${configuration.encoderPolicy === 'software' ? 'Software' : selectedGpu?.name ?? 'Automatic encoder'} · ${targetCodec === 'hevc' ? 'H.265' : targetCodec.toUpperCase()} · ${targetContainer?.toUpperCase() || 'Automatic container'}`} advancedSettingsOpen={advancedSettingsOpen} onAdvancedSettingsOpenChange={setAdvancedSettingsOpen} disabled={settingsDisabled} onQualityProfileChange={qualityProfile => updateConfiguration({ qualityProfile })} onTargetCodecChange={targetCodec => updateConfiguration({ targetCodec })} audioConversion={{ enabled: audioTranscodeEnabled, codec: targetAudioCodec, sourceCodec: media.audio_codec, options: optimizationAudioCodecOptions(targetProfile?.definition.audio.codecs), onEnabledChange: enabled => updateConfiguration({ audioTranscodeEnabled: enabled, ...(!enabled ? { targetAudioCodec: '' } : {}) }), onCodecChange: codec => updateConfiguration({ targetAudioCodec: codec }) }} onTargetProfileChange={profileId => {
                 updateConfiguration({ targetProfileId: profileId })
                 const profile = targetProfiles.find(candidate => candidate.id === profileId)
                 const sourceContainer = getOptimizationContainer(media?.container)
@@ -657,18 +676,18 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
             /> : undefined}
             advancedOptions={activeTab === 'presets' ? <div className="space-y-3">
               <EncoderPolicySelector value={configuration.encoderPolicy} hardwareAvailable={hardwareAvailable} softwareAvailable={softwareAvailable} hardwareGpus={hardwareGpus} gpuId={options.gpuId ?? ''} onChange={selectEncoderPolicy} onGpuChange={gpuId => setOptions(previous => ({ ...previous, useGpu: true, gpuId }))} disabled={settingsDisabled} />
-              <button type="button" onClick={() => void loadEncodingSettings()} disabled={status === 'generating'} className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50">{status === 'generating' ? 'Preparing…' : 'Prepare encoding settings'}</button>
-              <AdvancedTab options={optionsForControls} setOptions={updateTranscodeOptions} params={params} availability={availability} />
+              {optimizationMode === 'remux_only' && <button type="button" onClick={() => void loadEncodingSettings()} disabled={status === 'generating'} className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50">{status === 'generating' ? 'Preparing…' : 'Preview remux command'}</button>}
+              <AdvancedTab options={optionsForControls} setOptions={updateTranscodeOptions} params={optimizationMode === 'remux_only' ? params : null} availability={availability} />
             </div> : undefined}
           />}
 
           {activeTab === 'monitor' && <OptimizationResultsStage summary={batchSummary} queuePaused={queueState.isPaused} waitingCount={queueState.queue.filter(task => task.batchId === submittedBatchId).length} queueControlState={queueControlState} tasks={completedOptimizationTasks} onTogglePause={() => void toggleQueuePause()} onRetry={() => void retryFailedTasks()} onOpenQueue={() => window.dispatchEvent(new Event('taskQueue:open'))}>
-            {status !== 'queued' && (progress || status === 'complete' || status === 'failed') && !((status === 'complete' || status === 'failed') && completedOptimizationTasks.length > 0) && <LiveEncodingTab status={status} progress={progress} params={params} mediaTitle={media.title} onCancel={cancelTranscode} onStart={startTranscode} onClose={onClose} />}
+            {status !== 'queued' && (progress || cancellationRequested || status === 'complete' || status === 'failed') && !((status === 'complete' || status === 'failed') && completedOptimizationTasks.length > 0) && <LiveEncodingTab status={status} progress={progress} params={optimizationMode === 'remux_only' ? params : null} mediaTitle={media.title} cancelling={cancellationRequested} onCancel={cancelTranscode} onStart={startTranscode} onClose={onClose} />}
           </OptimizationResultsStage>}
 
           {activeTab === 'review' && preflight && (
             <OptimizationReviewSummary estimatedSavingsBytes={preflight.estimatedSavingsBytes} coverage={preflight.savingsCoverage ?? 'insufficient'}>
-              {preflight.episodes.map(item => <OptimizationReviewItem key={item.mediaItemId} item={item} targetSelected={Boolean(targetProfileId)} onOpenSample={index => { void window.electronAPI.openShowSample(preflight.preflightId, item.mediaItemId, index).catch(error => addToast({ title: 'Could not open measured sample', message: error instanceof Error ? error.message : String(error), type: 'error' })) }} />)}
+              {preflight.episodes.map(item => <OptimizationReviewItem key={item.mediaItemId} item={item} targetSelected={Boolean(targetProfileId)} onSelectRecommendation={candidateKey => { void window.electronAPI.selectRecommendation(preflight.preflightId, item.mediaItemId, candidateKey).then(async () => { const saved = await window.electronAPI.getShowPreflight(preflight.preflightId); if (saved) replaceReview(saved.result, saved.request.options) }).catch(error => addToast({ title: 'Could not select recommendation', message: String(error), type: 'error' })) }} onOpenSample={index => { void window.electronAPI.openShowSample(preflight.preflightId, item.mediaItemId, index).catch(error => addToast({ title: 'Could not open measured sample', message: error instanceof Error ? error.message : String(error), type: 'error' })) }} />)}
               {audioTranscodeEnabled && targetAudioCodec && <p className="text-muted-foreground">Eligible retained audio tracks will be converted to {targetAudioCodec.toUpperCase()}.</p>}
               {preflight.episodes.some(item => item.decisionStatus === 'sample_required') && <label className="flex gap-2 text-sm"><input type="checkbox" checked={samplesReviewed} onChange={event => setSamplesReviewed(event.target.checked)} /> I reviewed and approve the measured sample</label>}
             </OptimizationReviewSummary>

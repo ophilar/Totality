@@ -1,3 +1,4 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 import { parseDolbyVisionProfile } from '../../services/utils/dolbyVision'
 /**
@@ -22,10 +23,11 @@ import {
   normalizeContainer,
   hasObjectAudio,
 } from '../../services/MediaNormalizer'
-import { selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
+import { selectBestAudioTrack, selectPrimaryVersionIndex } from '../utils/ProviderUtils'
 import { getFileNameParser } from '../../services/FileNameParser'
-import { extractVersionNames } from '../utils/VersionNaming'
-import { calculateAlbumStats } from '../base/MusicScannerUtils'
+import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
+import { projectVersionMetadata } from '../utils/VersionMetadata'
+import { persistScannedMusicAlbum } from '../base/MusicScannerUtils'
 import type {
   MediaProvider,
   ProviderCredentials,
@@ -44,6 +46,7 @@ import type {
   PlexUser,
   PlexServer,
   PlexLibrary,
+  PlexCollection,
   PlexMediaItem,
   PlexMusicArtist,
   PlexMusicAlbum,
@@ -107,7 +110,7 @@ export class PlexProvider implements MediaProvider {
   private warnedSkippedItems = new Set<string>()
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId('plex', config.sourceId)
 
     // Load token from connection config if provided
     if (config.connectionConfig?.token) {
@@ -115,9 +118,6 @@ export class PlexProvider implements MediaProvider {
     }
   }
 
-  private generateSourceId(): string {
-    return `plex_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   // ============================================================================
   // AUTHENTICATION
@@ -247,7 +247,7 @@ export class PlexProvider implements MediaProvider {
     }
   }
 
-  async selectServer(serverId: string): Promise<boolean> {
+  async selectServer(serverId: string, signal?: AbortSignal): Promise<boolean> {
     if (!this.authToken) {
       throw new Error('Not authenticated')
     }
@@ -255,7 +255,7 @@ export class PlexProvider implements MediaProvider {
     try {
       const resourceList2 = await fetchJSON<PlexResource[]>(
         buildUrl(`${PLEX_API_URL}/resources`, { includeHttps: 1, includeRelay: 1 }),
-        { headers: { ...this.defaultHeaders, 'X-Plex-Token': this.authToken }, timeoutMs: 30_000 }
+        { headers: { ...this.defaultHeaders, 'X-Plex-Token': this.authToken }, timeoutMs: 30_000, signal }
       )
 
       const resources: PlexResource[] = Array.isArray(resourceList2) ? resourceList2 : []
@@ -276,18 +276,22 @@ export class PlexProvider implements MediaProvider {
       ]
 
       // Find a reachable connection by testing each with a short timeout
-      let workingConnection = sorted[0]
+      let workingConnection: (typeof sorted)[number] | undefined
       for (const conn of sorted) {
         try {
-          await fetchWithTimeout(
+          signal?.throwIfAborted()
+          const response = await fetchWithTimeout(
             `${conn.uri}/identity`,
-            { headers: { ...this.defaultHeaders, 'X-Plex-Token': server.accessToken || '' } },
+            { headers: { ...this.defaultHeaders, 'X-Plex-Token': server.accessToken || '' }, signal },
             5000
           )
+          if (!response.ok) throw new Error(`Identity request failed: HTTP ${response.status}`)
+          signal?.throwIfAborted()
           workingConnection = conn
           console.log(`[PlexProvider] Connected via ${conn.local ? 'local' : conn.relay ? 'relay' : 'remote'} (${conn.protocol})`)
           break
         } catch {
+          signal?.throwIfAborted()
           console.debug(`[PlexProvider] Connection failed: ${conn.local ? 'local' : conn.relay ? 'relay' : 'remote'} (${conn.protocol}), trying next...`)
         }
       }
@@ -296,6 +300,7 @@ export class PlexProvider implements MediaProvider {
         throw new Error('No reachable connection found for server')
       }
 
+      signal?.throwIfAborted()
       this.selectedServer = {
         name: server.name,
         host: server.publicAddress || '',
@@ -494,8 +499,6 @@ export class PlexProvider implements MediaProvider {
 
       // Cache for season metadata and show TMDB IDs
       const seasonCache = new Map<string, PlexMediaItem | null>()
-      const showTmdbIdCache = new Map<string, string | undefined>()
-      const showTitleSortCache = new Map<string, string | undefined>()
 
       // First pass: count total items (including episodes for TV shows)
       const itemsToProcess: Array<PlexMediaItem & { _showTmdbId?: string; _showTitleSort?: string }> = []
@@ -524,9 +527,7 @@ export class PlexProvider implements MediaProvider {
               break
             }
           }
-          if (showTmdbId) showTmdbIdCache.set(item.ratingKey, showTmdbId)
           const showTitleSort = showMetadata.titleSort || item.titleSort
-          if (showTitleSort) showTitleSortCache.set(item.ratingKey, showTitleSort)
           return episodes.map(ep => ({
             ...ep,
             _showTmdbId: showTmdbId,
@@ -587,6 +588,10 @@ export class PlexProvider implements MediaProvider {
           seasonKeys.forEach((key, index) => seasonCache.set(key, seasonMetadata[index]))
 
           for (let j = 0; j < batch.length; j++) {
+            if (this.scanCancelled) {
+              result.cancelled = true
+              break
+            }
             const item = batch[j]
             const metaResult = metadataResults[j]
 
@@ -622,26 +627,8 @@ export class PlexProvider implements MediaProvider {
               const converted = this.convertToMediaItem(detailed, showTmdbId, showTitleSort)
 
               if (converted) {
-                const { mediaItem, versions } = converted
-                // Set source tracking fields
-                mediaItem.source_id = this.sourceId
-                mediaItem.source_type = 'plex'
-                mediaItem.library_id = libraryId
-
-                const id = await db.upsertMediaItem(mediaItem)
+                const mediaItem = await this.persistVideoItem(db, analyzer, libraryId, converted)
                 scannedProviderIds.add(mediaItem.plex_id)
-
-                // Sync versions: delete stale, upsert current, update best version
-                const scoredVersions = versions.map(version => {
-                  const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
-                  return { ...version, media_item_id: id, ...vScore } as MediaItemVersion
-                })
-                db.syncMediaItemVersions(id, scoredVersions)
-
-                // Analyze quality (parent item)
-                mediaItem.id = id
-                const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-                await db.upsertQualityScore(qualityScore)
 
                 scanned++
                 result.itemsScanned++
@@ -678,6 +665,7 @@ export class PlexProvider implements MediaProvider {
       }
 
       // Never reconcile deletion from a cancelled or incomplete inventory.
+      result.cancelled = result.cancelled || this.scanCancelled
       if (result.cancelled || result.errors.length > 0) {
         result.durationMs = Date.now() - startTime
         return result
@@ -720,13 +708,19 @@ export class PlexProvider implements MediaProvider {
         const dbIds = new Set(dbItems.map(item => item.plex_id).filter(Boolean))
         const missingIds = [...currentPlexIds].filter(id => !dbIds.has(id))
 
-        if (missingIds.length > 0) {
+        if (!this.scanCancelled && missingIds.length > 0) {
           const addedCount = await this.fetchAndProcessMissingItems(missingIds, libraryId, libType, analyzer, onProgress)
           result.itemsAdded += addedCount
         }
 
         // An addition failure throws before any stale record is deleted.
-        result.itemsRemoved = await this.removeStaleItems(currentPlexIds, itemType, libraryId)
+        if (!this.scanCancelled) result.itemsRemoved = await this.removeStaleItems(currentPlexIds, itemType, libraryId)
+      }
+
+      if (this.scanCancelled) {
+        result.cancelled = true
+        result.durationMs = Date.now() - startTime
+        return result
       }
 
       // Clean up any orphaned data (collections, series, music validated inside)
@@ -752,6 +746,28 @@ export class PlexProvider implements MediaProvider {
     }
   }
 
+  /** One persistence and canonical-quality contract for both scan paths. */
+  private async persistVideoItem(
+    db: ReturnType<typeof getDatabase>,
+    analyzer: ReturnType<typeof getQualityAnalyzer>,
+    libraryId: string,
+    converted: { mediaItem: MediaItem; versions: Omit<MediaItemVersion, 'id' | 'media_item_id'>[] },
+  ): Promise<MediaItem> {
+    const { mediaItem, versions } = converted
+    mediaItem.source_id = this.sourceId
+    mediaItem.source_type = 'plex'
+    mediaItem.library_id = libraryId
+    const id = await db.upsertMediaItem(mediaItem)
+    const scoredVersions = versions.map(version => ({
+      ...version, media_item_id: id, ...analyzer.analyzeVersion(version as MediaItemVersion),
+    } as MediaItemVersion))
+    db.syncMediaItemVersions(id, scoredVersions)
+    const canonical = db.getMediaItem(id)
+    if (!canonical) throw new Error('Updated Plex media parent is missing')
+    await db.upsertQualityScore(await analyzer.analyzeMediaItem(canonical))
+    return canonical
+  }
+
   private async removeStaleItems(validIds: Set<string>, type: 'movie' | 'episode', libraryId: string): Promise<number> {
     const db = getDatabase()
     const items = db.getMediaItems({ type, sourceId: this.sourceId, libraryId })
@@ -766,6 +782,7 @@ export class PlexProvider implements MediaProvider {
 
     let removedCount = 0
     for (const item of items) {
+      if (this.scanCancelled) break
       if (!validIds.has(item.plex_id)) {
         if (item.id) {
           console.log(`[PlexProvider ${this.sourceId}] Removing deleted ${type}: "${item.title}" (ID: ${item.plex_id})`)
@@ -847,41 +864,18 @@ export class PlexProvider implements MediaProvider {
     let addedCount = 0
 
     for (const ratingKey of missingIds) {
+      if (this.scanCancelled) break
       try {
         // Fetch the item metadata
         const metadata = await this.getPlexItemMetadata(ratingKey)
+        if (this.scanCancelled) break
         if (!metadata) throw new Error(`Metadata unavailable for ${ratingKey}`)
 
         // Convert and add the item
         const itemType = libraryType === 'show' ? 'episode' : 'movie'
         const converted = this.convertToMediaItem(metadata)
         if (converted) {
-          const { mediaItem, versions } = converted
-          // Set source tracking fields (required for proper DB storage)
-          mediaItem.source_id = this.sourceId
-          mediaItem.source_type = 'plex'
-          mediaItem.library_id = libraryId
-
-          // Upsert will handle duplicates via unique constraint
-          const itemId = await db.upsertMediaItem(mediaItem)
-
-          // Sync versions: delete stale, upsert current, update best version
-          const scoredVersions = versions.map(version => {
-            const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
-            return { ...version, media_item_id: itemId, ...vScore } as MediaItemVersion
-          })
-          db.syncMediaItemVersions(itemId, scoredVersions)
-
-          // Analyze quality
-          try {
-            mediaItem.id = itemId
-            const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-            if (qualityScore) {
-              await db.upsertQualityScore(qualityScore)
-            }
-          } catch (qualityError) {
-            throw new Error(`Failed to analyze quality for ${mediaItem.title}: ${getErrorMessage(qualityError)}`)
-          }
+          const mediaItem = await this.persistVideoItem(db, analyzer, libraryId, converted)
 
           addedCount++
           console.log(`[PlexProvider ${this.sourceId}] Added missing ${itemType}: "${mediaItem.title}"`)
@@ -904,7 +898,7 @@ export class PlexProvider implements MediaProvider {
    * Paginated fetch for Plex API endpoints that return MediaContainer with Metadata arrays.
    * Uses X-Plex-Container-Start/Size headers to avoid locking the PMS database for large libraries.
    */
-  private async paginatedPlexFetch<T>(
+  private async paginatedPlexFetch<T extends { ratingKey: string }>(
     url: string,
     params?: Record<string, unknown>,
     batchSize = 100
@@ -914,6 +908,8 @@ export class PlexProvider implements MediaProvider {
     }
 
     const allItems: T[] = []
+    const ids = new Set<string>()
+    let expectedCount: number | undefined
     let offset = 0
     let hasMore = true
 
@@ -935,13 +931,22 @@ export class PlexProvider implements MediaProvider {
       if (!container) throw new Error('Plex response missing MediaContainer')
 
       const items = container.Metadata || []
-      allItems.push(...items)
-
       const totalSize = container.totalSize
-      if (totalSize != null && items.length === 0 && allItems.length < totalSize) {
-        throw new Error(`Incomplete Plex inventory: received ${allItems.length} of ${totalSize} items`)
+      if (totalSize != null) {
+        if (!Number.isSafeInteger(totalSize) || totalSize < 0) throw new Error('Incomplete Plex inventory: invalid count')
+        if (expectedCount !== undefined && expectedCount !== totalSize) throw new Error('Incomplete Plex inventory: count changed')
+        expectedCount = totalSize
       }
-      if (items.length === 0 || (totalSize != null && allItems.length >= totalSize)) {
+      if (container.size != null && container.size !== items.length) throw new Error('Incomplete Plex inventory: page size mismatch')
+      for (const item of items) {
+        if (!item.ratingKey || ids.has(item.ratingKey)) throw new Error('Incomplete Plex inventory: missing or repeated item ID')
+        ids.add(item.ratingKey)
+        allItems.push(item)
+      }
+      if (expectedCount !== undefined && (allItems.length > expectedCount || (items.length === 0 && allItems.length < expectedCount))) {
+        throw new Error(`Incomplete Plex inventory: received ${allItems.length} of ${expectedCount} items`)
+      }
+      if (items.length === 0 || (expectedCount !== undefined && allItems.length === expectedCount)) {
         hasMore = false
       } else {
         offset += items.length
@@ -949,6 +954,31 @@ export class PlexProvider implements MediaProvider {
     }
 
     return allItems
+  }
+
+  /** Enumerate Plex collections using the historical type=18 inventory API. */
+  async getLibraryCollections(libraryId: string): Promise<PlexCollection[]> {
+    if (!this.selectedServer) throw new Error('No server selected')
+    return this.paginatedPlexFetch<PlexCollection>(`${this.selectedServer.uri}/library/sections/${encodeURIComponent(libraryId)}/all`, { type: 18 })
+  }
+
+  async getCollectionChildren(collectionId: string): Promise<PlexMediaItem[]> {
+    if (!this.selectedServer) throw new Error('No server selected')
+    return this.paginatedPlexFetch<PlexMediaItem>(`${this.selectedServer.uri}/library/collections/${encodeURIComponent(collectionId)}/children`)
+  }
+
+  async getCollectionPosters(libraryId?: string): Promise<Map<string, string>> {
+    if (!this.selectedServer) throw new Error('No server selected')
+    const server = this.selectedServer
+    const libraries = libraryId ? [libraryId] : (await this.getLibraries()).filter(library => library.type === 'movie').map(library => library.id)
+    const posters = new Map<string, string>()
+    for (const id of libraries) {
+      const collections = await this.getLibraryCollections(id)
+      for (const collection of collections) {
+        if (collection.thumb) posters.set(collection.title.toLowerCase(), buildUrl(`${server.uri}${collection.thumb}`, { 'X-Plex-Token': server.accessToken }))
+      }
+    }
+    return posters
   }
 
   private async getPlexLibraryItems(libraryKey: string, sinceTimestamp?: Date): Promise<PlexMediaItem[]> {
@@ -1120,6 +1150,12 @@ export class PlexProvider implements MediaProvider {
     const allMedia = item.Media || []
     if (allMedia.length === 0) return null
 
+    // Missing paths in a mixed inventory cannot authorize deleting stored editions.
+    if (allMedia.some(media => media.Part?.[0]?.file) &&
+        allMedia.some(media => !media.Part?.[0]?.file?.trim())) {
+      throw new Error(`Incomplete Plex edition inventory for ${item.title}: missing file path`)
+    }
+
     // Build version data for each Media entry
     type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
     const versions: VersionData[] = []
@@ -1183,16 +1219,10 @@ export class PlexProvider implements MediaProvider {
       const parsed = getFileNameParser().parse(part.file)
       const edition = (parsed?.type === 'movie' ? parsed.edition : undefined) || item.editionTitle || undefined
       const source = parsed?.type !== 'music' ? parsed?.source : undefined
-      const sourceType = source && /remux/i.test(source) ? 'REMUX'
-        : source && /web-dl|webdl/i.test(source) ? 'WEB-DL'
-        : undefined
+      const sourceType = classifyVersionSource(source)
 
       // Generate label: "4K Dolby Vision REMUX", "1080p WEB-DL", etc.
-      const labelParts = [resolution]
-      if (hdrFormat && hdrFormat !== 'None') labelParts.push(hdrFormat)
-      if (sourceType) labelParts.push(sourceType)
-      if (edition) labelParts.push(edition)
-      const label = labelParts.join(' ')
+      const label = buildVersionLabel({ resolution, hdr_format: hdrFormat, source_type: sourceType, edition })
 
       versions.push({
         version_source: `plex_media_${media.id}`,
@@ -1219,6 +1249,7 @@ export class PlexProvider implements MediaProvider {
         color_space: videoStream?.colorSpace,
         video_profile: videoStream?.profile,
         video_level: videoStream?.level,
+        dolby_vision_profile: parseDolbyVisionProfile(videoStream?.profile, videoStream?.displayTitle, videoStream?.extendedDisplayTitle, videoStream?.title),
         audio_profile: audioStream?.profile,
         audio_sample_rate: audioStream ? normalizeSampleRate(audioStream.samplingRate) : undefined,
         has_object_audio: audioStream ? hasObjectAudio(
@@ -1246,11 +1277,8 @@ export class PlexProvider implements MediaProvider {
       extractVersionNames(versions)
     }
 
-    // Pick the best version for parent MediaItem (highest resolution tier, then HDR, then bitrate)
-    const best = versions.reduce((a, b) => scoreVersion(b) > scoreVersion(a) ? b : a)
-    const bestPart = allMedia.flatMap(media => media.Part ?? []).find(part => part.file === best.file_path)
-    const bestVideoStream = bestPart?.Stream?.find(stream => stream.streamType === 1)
-    const dolbyVisionProfile = parseDolbyVisionProfile(bestVideoStream?.profile, bestVideoStream?.displayTitle, bestVideoStream?.extendedDisplayTitle, bestVideoStream?.title)
+    // Pick the best version for parent MediaItem (highest resolution tier)
+    const best = versions[selectPrimaryVersionIndex(versions)]
 
     // Extract external IDs
     let imdbId: string | undefined
@@ -1299,30 +1327,7 @@ export class PlexProvider implements MediaProvider {
         series_title: item.grandparentTitle,
         season_number: item.parentIndex,
         episode_number: item.index,
-        file_path: best.file_path,
-        file_size_bytes: best.file_size_bytes,
-        duration_ms: best.duration_ms,
-        resolution: best.resolution,
-        width: best.width,
-        height: best.height,
-        video_codec: best.video_codec,
-        video_bitrate_kbps: best.video_bitrate_kbps,
-        audio_codec: best.audio_codec,
-        audio_channels: best.audio_channels,
-        audio_bitrate_kbps: best.audio_bitrate_kbps,
-        video_frame_rate: best.video_frame_rate,
-        color_bit_depth: best.color_bit_depth,
-        hdr_format: best.hdr_format,
-        color_space: best.color_space,
-        video_profile: best.video_profile,
-        video_level: best.video_level,
-        dolby_vision_profile: dolbyVisionProfile,
-        audio_profile: best.audio_profile,
-        audio_sample_rate: best.audio_sample_rate,
-        has_object_audio: best.has_object_audio,
-        audio_tracks: best.audio_tracks,
-        subtitle_tracks: best.subtitle_tracks,
-        container: best.container,
+        ...projectVersionMetadata(best),
         version_count: versions.length,
         imdb_id: imdbId,
         tmdb_id: tmdbId,
@@ -1347,7 +1352,6 @@ export class PlexProvider implements MediaProvider {
     }
   }
 
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   // ============================================================================
   // MUSIC LIBRARY METHODS
@@ -1390,15 +1394,8 @@ export class PlexProvider implements MediaProvider {
 
     let albums: PlexMusicAlbum[]
     if (artistKey) {
-      // Get albums for specific artist using /children endpoint (small dataset, no pagination needed)
       const url = `${this.selectedServer.uri}/library/metadata/${artistKey}/children`
-      const responseData = await fetchJSON<{ MediaContainer?: { Metadata?: PlexMusicAlbum[] } }>(url, {
-        headers: {
-          'X-Plex-Token': this.selectedServer.accessToken,
-          Accept: 'application/json',
-        },
-      })
-      albums = responseData?.MediaContainer?.Metadata || []
+      albums = await this.paginatedPlexFetch<PlexMusicAlbum>(url)
     } else {
       // Get all albums in library — paginated
       const url = `${this.selectedServer.uri}/library/sections/${libraryKey}/all`
@@ -1448,17 +1445,9 @@ export class PlexProvider implements MediaProvider {
     // Request tracks with Media information included
     // Using includeFields to ensure we get all track data
     // Fetch tracks with includeMeta to get Mood and other tag data
-    const responseData = await fetchJSON<{ MediaContainer?: { Metadata?: PlexMusicTrack[] } }>(
-      buildUrl(`${this.selectedServer.uri}/library/metadata/${albumKey}/children`, { includeMeta: 1 }),
-      {
-        headers: {
-          'X-Plex-Token': this.selectedServer.accessToken,
-          Accept: 'application/json',
-        },
-      }
+    const tracks = await this.paginatedPlexFetch<PlexMusicTrack>(
+      `${this.selectedServer.uri}/library/metadata/${albumKey}/children`, { includeMeta: 1 }
     )
-
-    const tracks = responseData?.MediaContainer?.Metadata || []
     console.log(`[PlexProvider] Found ${tracks.length} tracks`)
 
     // Log first track to check if Media data is present
@@ -1484,9 +1473,8 @@ export class PlexProvider implements MediaProvider {
               }
             )
             const detailedTrack = detailData?.MediaContainer?.Metadata?.[0]
-            if (detailedTrack) {
-              detailedTracks.push(detailedTrack)
-            }
+            // Missing enrichment must not remove an observed track from the inventory.
+            detailedTracks.push(detailedTrack?.ratingKey === track.ratingKey ? detailedTrack : track)
           } catch (error) {
             console.warn(`[PlexProvider] Failed to fetch track ${track.ratingKey}:`, error)
             detailedTracks.push(track) // Use basic track data as fallback
@@ -1841,7 +1829,6 @@ export class PlexProvider implements MediaProvider {
       const db = getDatabase()
 
       // Track scanned IDs for cleanup
-      const scannedArtistIds = new Set<string>()
       const scannedAlbumIds = new Set<string>()
       const scannedTrackIds = new Set<string>()
 
@@ -1849,7 +1836,7 @@ export class PlexProvider implements MediaProvider {
       const existingTrackIds = new Set(
         (db.getMusicTracks({ sourceId: this.sourceId, libraryId }) as Array<{ provider_id?: string }>)
           .map((t: { provider_id?: string }) => t.provider_id)
-          .filter(Boolean)
+          .filter((id): id is string => Boolean(id))
       )
 
       // Helper to process an album
@@ -1882,32 +1869,7 @@ export class PlexProvider implements MediaProvider {
           }
         }
 
-        const stats = calculateAlbumStats(trackDataList)
-        albumData.track_count = stats.trackCount
-        albumData.total_duration = stats.totalDuration
-        albumData.total_size = stats.totalSize
-        albumData.best_audio_codec = stats.bestCodec
-        albumData.best_audio_bitrate = stats.bestBitrate
-        albumData.best_sample_rate = stats.bestSampleRate
-        albumData.best_bit_depth = stats.bestBitDepth
-        albumData.avg_audio_bitrate = stats.avgBitrate
-
-        // Upsert album
-        const albumId = await db.upsertMusicAlbum(albumData)
-        scannedAlbumIds.add(plexAlbum.ratingKey)
-
-        // Upsert tracks
-        for (const trackData of trackDataList) {
-          trackData.album_id = albumId
-          await db.upsertMusicTrack(trackData)
-          scannedTrackIds.add(trackData.provider_id)
-          result.itemsScanned++
-          if (existingTrackIds.has(trackData.provider_id)) {
-            result.itemsUpdated++
-          } else {
-            result.itemsAdded++
-          }
-        }
+        await persistScannedMusicAlbum(db, albumData, trackDataList, scannedAlbumIds, result, { observedTrackIds: scannedTrackIds, existingTrackIds })
 
         return { trackCount: trackDataList.length }
       }
@@ -1936,7 +1898,6 @@ export class PlexProvider implements MediaProvider {
 
           // Upsert artist
           const artistId = await db.upsertMusicArtist(artistData)
-          scannedArtistIds.add(plexArtist.ratingKey)
 
           // Get all albums for this artist
           const albums = await this.getMusicAlbums(libraryId, plexArtist.ratingKey)

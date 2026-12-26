@@ -8,6 +8,7 @@
 
 import { BrowserWindow } from 'electron'
 import { safeSend } from './safeSend'
+import { IPC_CHANNELS } from '../../../shared/ipcChannels'
 
 let trayUpdateCallback: (() => void) | null = null
 
@@ -20,9 +21,6 @@ export function setTrayUpdateCallback(cb: () => void): void {
  * Call this after every db.createNotification() to push updates to the UI.
  */
 export function emitNotificationCreated(): void {
-  const win = BrowserWindow.getAllWindows()[0]
-  if (win) {
-    safeSend(win, 'notifications:new', {})
-  }
+  safeSend(BrowserWindow.getAllWindows()[0] ?? null, IPC_CHANNELS.notificationsNew, {})
   trayUpdateCallback?.()
 }

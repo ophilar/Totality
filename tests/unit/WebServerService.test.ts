@@ -9,6 +9,10 @@
  */
 
 import crypto from 'crypto'
+import { EventEmitter } from 'node:events'
+import type { WebContents } from 'electron'
+import type { RegisteredIpcHandler } from '@main/ipc/utils/createHandler'
+import { OperationRequestRegistry } from '@main/ipc/utils/OperationRequestRegistry'
 
 // Mock getDatabase and getCredentialEncryptionService before importing the module
 const mockGetSetting = vi.fn<(key: string) => string | null>().mockReturnValue(null)
@@ -91,14 +95,14 @@ describe('persisted web sessions', () => {
 
   afterEach(() => vi.restoreAllMocks())
 
-  it('revokes unreadable encrypted sessions and keeps startup able to use fresh PIN login', () => {
+  it('revokes unreadable encrypted sessions and keeps startup able to use fresh PIN login', async () => {
     const service = Object.create(WebServerService.prototype) as {
-      loadPersistedSessions: () => void
+      loadPersistedSessions: () => Promise<void>
       sessions: Map<string, unknown>
     }
     service.sessions = new Map([['stale-token', {}]])
 
-    expect(() => service.loadPersistedSessions()).not.toThrow()
+    await expect(service.loadPersistedSessions()).resolves.toBeUndefined()
     expect(service.sessions.size).toBe(0)
     expect(mockDeleteSetting).toHaveBeenCalledWith('web_sessions')
     expect(console.error).toHaveBeenCalledWith(
@@ -410,43 +414,56 @@ describe('RPC rate limiting', () => {
 // Protected settings
 // ============================================================================
 
-describe('protected settings', () => {
-  const PROTECTED_SETTINGS = new Set([
+describe('protected settings at the production RPC boundary', () => {
+  const protectedKeys = [
     'web_access_pin', 'web_access_enabled', 'web_access_port',
-    'web_access_session_timeout', 'gemini_api_key', 'tmdb_api_key',
-    'musicbrainz_api_token', 'plex_token', 'web_access_ip_allowlist',
-  ])
+    'web_access_session_timeout', 'web_access_ip_allowlist', 'web_access_https',
+    'web_sessions', 'tmdb_api_key', 'musicbrainz_api_token', 'plex_token',
+  ]
+  function setup() {
+    const write = vi.fn(async () => true)
+    const read = vi.fn(async () => 'private-value')
+    const readAll = vi.fn(async () => Object.fromEntries(protectedKeys.map(key => [key, 'private-value'])))
+    const service = new WebServerService(new Map<string, RegisteredIpcHandler>([
+      ['db:setSetting', write], ['db:getSetting', read], ['db:getAllSettings', readAll],
+    ]))
+    const send = vi.fn()
+    const pin = 'test-pin'
+    mockGetSetting.mockImplementation(key => key === 'web_access_pin' ? pin : null)
+    const sessionToken = 'test-session'
+    const clientIp = '127.0.0.1'
+    const sessions = (service as unknown as { sessions: Map<string, unknown> }).sessions
+    sessions.set(sessionToken, { expiresAt: Date.now() + 60000, ip: clientIp, pinFingerprint: crypto.createHash('sha256').update(pin).digest('hex') })
+    const socket = Object.assign(new EventEmitter(), { send, readyState: 1, sessionToken, clientIp })
+    const rpc = async (channel: string, args: unknown[]) => {
+      send.mockClear()
+      await (service as unknown as { handleRpc: (ws: unknown, msg: unknown) => Promise<void> }).handleRpc(
+        socket, { id: 1, type: 'rpc', channel, args },
+      )
+      expect(send).toHaveBeenCalledTimes(1)
+      return JSON.parse(send.mock.calls[0][0])
+    }
+    return { write, read, rpc }
+  }
 
-  const WEB_SENSITIVE_SETTINGS = new Set([
-    'plex_token', 'tmdb_api_key', 'gemini_api_key',
-    'musicbrainz_api_token', 'web_access_pin',
-    'web_access_enabled', 'web_access_port', 'web_access_session_timeout',
-  ])
-
-  it('blocks modification of all protected settings', () => {
-    const protectedKeys = [
-      'web_access_pin', 'web_access_enabled', 'web_access_port',
-      'gemini_api_key', 'tmdb_api_key', 'plex_token',
-    ]
+  it('rejects remote changes to credentials and all web security settings before invoking the handler', async () => {
+    const { write, rpc } = setup()
     for (const key of protectedKeys) {
-      expect(PROTECTED_SETTINGS.has(key)).toBe(true)
+      expect(await rpc('db:setSetting', [key, 'replacement'])).toMatchObject({ error: 'Cannot modify this setting from web' })
     }
+    expect(write).not.toHaveBeenCalled()
+    expect(await rpc('db:setSetting', ['quality_video_weight', '1'])).toMatchObject({ result: true })
+    expect(write).toHaveBeenCalledTimes(1)
   })
 
-  it('marks sensitive settings for read masking', () => {
-    const sensitiveKeys = [
-      'plex_token', 'tmdb_api_key', 'gemini_api_key',
-      'web_access_pin',
-    ]
-    for (const key of sensitiveKeys) {
-      expect(WEB_SENSITIVE_SETTINGS.has(key)).toBe(true)
+  it('masks sensitive individual and bulk reads through the same production policy', async () => {
+    const { rpc } = setup()
+    for (const key of protectedKeys.filter(key => key !== 'web_access_https')) {
+      expect(await rpc('db:getSetting', [key])).toMatchObject({ result: '__set__' })
     }
-  })
-
-  it('allows modification of non-protected settings', () => {
-    expect(PROTECTED_SETTINGS.has('quality_video_weight')).toBe(false)
-    expect(PROTECTED_SETTINGS.has('dashboard_upgrade_sort')).toBe(false)
-    expect(PROTECTED_SETTINGS.has('exclude_empty_seasons')).toBe(false)
+    const result = (await rpc('db:getAllSettings', [])).result
+    for (const key of protectedKeys.filter(key => key !== 'web_access_https')) expect(result[key]).toBe('')
+    expect(result.web_access_https).toBe('private-value')
   })
 })
 
@@ -454,54 +471,21 @@ describe('protected settings', () => {
 // Port & timeout configuration
 // ============================================================================
 
-describe('configuration helpers', () => {
-  const DEFAULT_PORT = 9470
-  const DEFAULT_SESSION_TIMEOUT_MS = 24 * 60 * 60 * 1000
-
-  function parsePort(setting: string | null): number {
-    const parsed = setting ? parseInt(setting, 10) : NaN
-    return parsed > 0 && parsed < 65536 ? parsed : DEFAULT_PORT
-  }
-
-  function parseSessionTimeout(setting: string | null): number {
-    const parsed = setting ? parseInt(setting, 10) : NaN
-    return parsed > 0 ? parsed : DEFAULT_SESSION_TIMEOUT_MS
-  }
-
-  describe('port parsing', () => {
-    it('returns default for null', () => {
-      expect(parsePort(null)).toBe(DEFAULT_PORT)
-    })
-
-    it('returns default for invalid values', () => {
-      expect(parsePort('abc')).toBe(DEFAULT_PORT)
-      expect(parsePort('0')).toBe(DEFAULT_PORT)
-      expect(parsePort('-1')).toBe(DEFAULT_PORT)
-      expect(parsePort('99999')).toBe(DEFAULT_PORT)
-    })
-
-    it('returns valid port numbers', () => {
-      expect(parsePort('8080')).toBe(8080)
-      expect(parsePort('443')).toBe(443)
-      expect(parsePort('65535')).toBe(65535)
-    })
+describe('stored web configuration', () => {
+  it('uses the configured port only when it is valid', async () => {
+    const service = new WebServerService(new Map()) as unknown as { getConfiguredPort: () => Promise<number> }
+    for (const [setting, expected] of [[null, 9470], ['abc', 9470], ['0', 9470], ['-1', 9470], ['99999', 9470], ['8080', 8080], ['443', 443], ['65535', 65535]] as const) {
+      mockGetSetting.mockReturnValueOnce(setting)
+      await expect(service.getConfiguredPort()).resolves.toBe(expected)
+    }
   })
 
-  describe('session timeout parsing', () => {
-    it('returns default for null', () => {
-      expect(parseSessionTimeout(null)).toBe(DEFAULT_SESSION_TIMEOUT_MS)
-    })
-
-    it('returns default for invalid values', () => {
-      expect(parseSessionTimeout('abc')).toBe(DEFAULT_SESSION_TIMEOUT_MS)
-      expect(parseSessionTimeout('0')).toBe(DEFAULT_SESSION_TIMEOUT_MS)
-      expect(parseSessionTimeout('-1')).toBe(DEFAULT_SESSION_TIMEOUT_MS)
-    })
-
-    it('returns valid timeout values', () => {
-      expect(parseSessionTimeout('3600000')).toBe(3600000)
-      expect(parseSessionTimeout('86400000')).toBe(86400000)
-    })
+  it('uses a positive stored session timeout or the production default', async () => {
+    const service = new WebServerService(new Map()) as unknown as { getSessionTimeout: () => Promise<number> }
+    for (const [setting, expected] of [[null, 86_400_000], ['abc', 86_400_000], ['0', 86_400_000], ['-1', 86_400_000], ['3600000', 3_600_000], ['86400000', 86_400_000]] as const) {
+      mockGetSetting.mockReturnValueOnce(setting)
+      await expect(service.getSessionTimeout()).resolves.toBe(expected)
+    }
   })
 })
 
@@ -607,5 +591,43 @@ describe('session limits per IP', () => {
     sessions.set('token-b-0', { expiresAt: Date.now() + 60000, ip: '10.0.0.1' })
     enforceSessionLimit(sessions, '192.168.1.1')
     expect(sessions.has('token-b-0')).toBe(true) // other IP untouched
+  })
+})
+
+
+describe('web operation ownership', () => {
+  function connection() {
+    return Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), clientIp: '127.0.0.1' })
+  }
+
+  it('provides stable distinct owner IDs and cancels only the disconnected owner', () => {
+    const server = new WebServerService(new Map())
+    const bridge = server as unknown as { createRpcEvent: (ws: unknown) => { sender: WebContents } }
+    const registry = new OperationRequestRegistry()
+    const socketA = Object.assign(connection(), { sessionToken: 'session-a' })
+    const socketB = Object.assign(connection(), { sessionToken: 'session-b' })
+    const sessions = (server as unknown as { sessions: Map<string, unknown> }).sessions
+    for (const token of ['session-a', 'session-b']) sessions.set(token, { expiresAt: Date.now() + 60000, ip: '127.0.0.1', pinFingerprint: 'test' })
+    const a = bridge.createRpcEvent(socketA).sender
+    const b = bridge.createRpcEvent(socketB).sender
+    expect(a.id).toBeLessThan(0)
+    expect(a.id).toBe(bridge.createRpcEvent(socketA).sender.id)
+    expect(a.id).not.toBe(b.id)
+    const first = registry.register(a, 'same-id', { kind: 'duplicate-scan', label: 'A' })
+    const second = registry.register(b, 'same-id', { kind: 'duplicate-scan', label: 'B' })
+    expect(registry.getSnapshot(a.id).operations.map(operation => operation.label)).toEqual(['A'])
+    expect(registry.getSnapshot(b.id).operations.map(operation => operation.label)).toEqual(['B'])
+    socketA.readyState = 3
+    socketA.emit('close')
+    expect(first.signal.aborted).toBe(true)
+    expect(second.signal.aborted).toBe(false)
+    expect(registry.getSnapshot(a.id).operations).toEqual([])
+    expect(registry.getSnapshot(b.id).operations).toHaveLength(1)
+    socketB.send.mockClear()
+    sessions.delete('session-b')
+    b.send('private-event', 'secret')
+    expect(socketB.send).not.toHaveBeenCalled()
+    first.dispose()
+    second.dispose()
   })
 })

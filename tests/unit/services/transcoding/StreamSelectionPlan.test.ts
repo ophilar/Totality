@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { appendStreamMappingArgs, buildStreamSelectionPlan, getPlannedAudioStreams } from '../../../../src/main/services/transcoding/StreamSelectionPlan'
+import { verifyCompletedOutputMetadata, verifyPlannedStreams } from '../../../../src/main/services/transcoding/VerifyPlannedStreams'
 import type { FileAnalysisResult } from '../../../../src/main/services/MediaFileAnalyzer'
 
 const analysis = {
@@ -106,6 +107,27 @@ describe('buildStreamSelectionPlan', () => {
     }).defaultSubtitle).toBe(5)
   })
 
+  it('edits only the default subtitle disposition on retained streams', () => {
+    const args: string[] = []
+    appendStreamMappingArgs(args, analysis, {
+      streamSelection: { audio: 'all', subtitle: 'all', defaultSubtitle: { language: 'heb' } }
+    })
+    expect(args.slice(-8)).toEqual([
+      '-disposition:s:0', '-default', '-disposition:s:1', '+default',
+      '-disposition:s:2', '-default', '-disposition:s:3', '-default',
+    ])
+  })
+
+  it('preserves an explicitly absent source subtitle default instead of letting FFmpeg add one', () => {
+    const args: string[] = []
+    const noDefault = { ...analysis, subtitleTracks: analysis.subtitleTracks.map(track => ({ ...track, isDefault: false })) }
+    appendStreamMappingArgs(args, noDefault, {})
+    expect(args.slice(-8)).toEqual([
+      '-disposition:s:0', '-default', '-disposition:s:1', '-default',
+      '-disposition:s:2', '-default', '-disposition:s:3', '-default',
+    ])
+  })
+
   it('rejects a requested audio stream that does not exist in the analyzed inventory', () => {
     const noProtectedAnalysis: FileAnalysisResult = {
       ...analysis,
@@ -190,5 +212,39 @@ describe('buildStreamSelectionPlan', () => {
     })
 
     expect(plan.subtitleStreamIndexes).toEqual([])
+  })
+})
+
+describe('published subtitle default disposition', () => {
+  it.each(['preserve', 'none', 'jpn'] as const)('enforces the retained default against %s', choice => {
+    const options = { streamSelection: { audio: 'all' as const, subtitle: 'all' as const,
+      defaultSubtitle: choice === 'jpn' ? { language: choice } : choice } }
+    const expected = { ...analysis, subtitleTracks: analysis.subtitleTracks.map(track => ({
+      ...track, isDefault: choice === 'preserve' ? track.isDefault : choice === 'jpn' && track.language === choice,
+    })) }
+    expect(() => verifyPlannedStreams(analysis, expected, options, { encoder: 'copy' })).not.toThrow()
+    const wrong = { ...expected, subtitleTracks: expected.subtitleTracks.map((track, index) => ({
+      ...track, isDefault: index === 0 ? !track.isDefault : track.isDefault,
+    })) }
+    expect(() => verifyPlannedStreams(analysis, wrong, options, { encoder: 'copy' })).toThrow(/subtitle stream .*default disposition/i)
+  })
+})
+describe('OptimStream selected output metadata', () => {
+  it('defers the codec decision only for selected engine output and keeps local publication checks', () => {
+    const media = { ...analysis, video: { ...analysis.video!, durationMs: 1000, timestampPrecisionMs: 1 },
+      audioTracks: analysis.audioTracks.map(track => ({ ...track, durationMs: 1000, timestampPrecisionMs: 1 })) }
+    const request = { sourceAnalysis: media, timingAnalysis: media, outputAnalysis: media,
+      options: { optimizationMode: 'transcode', targetCodec: 'hevc' } as const,
+      params: { encoder: 'optimstream', expectedAudioCount: media.audioTracks.length, expectedSubtitleCount: media.subtitleTracks.length } }
+    const selected = { ...request, codecDecision: 'optimstream-receipt' } as const
+    expect(() => verifyCompletedOutputMetadata(request)).toThrow('Same-codec video recompression')
+    expect(() => verifyCompletedOutputMetadata({ ...selected, params: { ...selected.params, encoder: 'x265' } }))
+      .toThrow('Same-codec video recompression')
+    expect(verifyCompletedOutputMetadata(selected)).toEqual({ sourceVideoDurationMs: 1000 })
+    for (const [outputAnalysis, error] of [
+      [{ ...media, video: { ...media.video, codec: 'av1' } }, 'approved video codec'],
+      [{ ...media, audioTracks: [] }, 'audio streams'],
+      [{ ...media, video: { ...media.video, durationMs: 500 } }, 'video duration'],
+    ] as const) expect(() => verifyCompletedOutputMetadata({ ...selected, outputAnalysis })).toThrow(error)
   })
 })

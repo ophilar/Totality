@@ -1,10 +1,14 @@
 import { app, BrowserWindow, ipcMain, protocol, net, dialog, Tray, Menu, nativeImage, session } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
-import { createSyncHandler, validateSenderFrame } from './ipc/utils/createHandler'
+import { createSyncHandler, getRegisteredIpcHandlers, validateSenderFrame } from './ipc/utils/createHandler'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as os from 'os'
 import * as fs from 'fs'
+import { configureDisposableAcceptance } from './services/transcoding/DisposableAcceptanceProfile'
+import { configureAcceptanceEncoderPolicy } from './services/transcoding/AppEncoderCapabilityService'
+
+configureAcceptanceEncoderPolicy(configureDisposableAcceptance(app))
 
 
 // Disable Chromium SUID sandbox on Linux. AppImage packages cannot set root
@@ -80,9 +84,12 @@ import { getLiveMonitoringService } from './services/LiveMonitoringService'
 import { getTaskQueueService } from './services/TaskQueueService'
 import { setTrayUpdateCallback } from './ipc/utils/notificationEmitter'
 import { getLoggingService } from './services/LoggingService'
+import { fetchWithTimeout } from './services/utils/httpClient'
 import { getAutoUpdateService } from './services/AutoUpdateService'
 import { getWishlistCompletionService } from './services/WishlistCompletionService'
 import { getWebServerService, initWebServerService } from './services/WebServerService'
+import { getCredentialEncryptionService } from './services/CredentialEncryptionService'
+import type { MediaSource } from './types/database'
 import { registerWebAccessHandlers } from './ipc/webAccess'
 import { SETTING_KEYS } from '../shared/settingKeys'
 
@@ -142,6 +149,16 @@ let tray: Tray | null = null
 let isQuitting = false
 const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
 
+// One window binding for initial startup, macOS reopen, and shutdown.
+function bindMainWindow(window: BrowserWindow | null): void {
+  getLiveMonitoringService().setMainWindow(window)
+  getTaskQueueService().setMainWindow(window)
+  getLoggingService().setMainWindow(window)
+  getAutoUpdateService().setMainWindow(window)
+  getWishlistCompletionService().setMainWindow(window)
+  setMoodMainWindow(window)
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1215,
@@ -163,30 +180,50 @@ function createWindow() {
   })
 
   // Show window when React signals it's ready (via IPC)
-  const fallbackTimer = setTimeout(() => win?.show(), 3000)
-  ipcMain.once(IPC_CHANNELS.appReady, (event) => {
+  const window = win
+  bindMainWindow(window)
+  const fallbackTimer = setTimeout(() => { if (!window.isDestroyed() && !isQuitting) window.show() }, 3000)
+  const onReady = (event: Electron.IpcMainEvent) => {
     validateSenderFrame(event, IPC_CHANNELS.appReady)
     clearTimeout(fallbackTimer)
-    win?.show()
+    if (!window.isDestroyed() && !isQuitting) window.show()
+  }
+  ipcMain.once(IPC_CHANNELS.appReady, onReady)
+  window.once('closed', () => {
+    clearTimeout(fallbackTimer)
+    ipcMain.removeListener(IPC_CHANNELS.appReady, onReady)
+    if (win === window) {
+      win = null
+      bindMainWindow(null)
+    }
   })
-
-  // App version handler
-  createSyncHandler(IPC_CHANNELS.appGetVersion, () => app.getVersion())
 
   // Disable default menu
   win.removeMenu()
 
   // Minimize to tray: intercept close to hide instead of quit
-  win.on('close', (event) => {
-    if (isQuitting) return
+  let closeApproved = false
+  let closeDecision: Promise<void> | undefined
+  window.on('close', (event) => {
+    if (isQuitting || closeApproved) return
 
     const db = getDatabaseServiceSync()
-    const minimizeToTray = db.isInitialized ? db.getSetting('minimize_to_tray') : null
-
-    if (minimizeToTray === 'true') {
-      event.preventDefault()
-      win?.hide()
+    if (!db.isInitialized) return
+    event.preventDefault()
+    if (closeDecision) return
+    const closeWindow = () => {
+      if (window.isDestroyed()) return
+      closeApproved = true
+      window.close()
     }
+    closeDecision = db.getSetting(SETTING_KEYS.minimize_to_tray).then(minimizeToTray => {
+      if (window.isDestroyed() || isQuitting) return
+      if (minimizeToTray === 'true') window.hide()
+      else closeWindow()
+    }).catch(error => {
+      console.error('[Window] Failed to read minimize-to-tray setting:', error)
+      closeWindow()
+    }).finally(() => { closeDecision = undefined })
   })
 
   // Content Security Policy — defense-in-depth against XSS
@@ -232,7 +269,9 @@ function createTray() {
   updateTrayMenu()
 
   tray.on('click', () => {
-    if (win?.isVisible()) {
+    if (isQuitting) return
+    if (!win) createWindow()
+    else if (win.isVisible()) {
       win.hide()
     } else {
       win?.show()
@@ -242,7 +281,7 @@ function createTray() {
 }
 
 function updateTrayMenu() {
-  if (!tray) return
+  if (!tray || isQuitting) return
 
   let taskLabel = ''
   try {
@@ -324,6 +363,7 @@ app.on('child-process-gone', (_event, details) => {
 
 // Guard against double database close from concurrent quit events
 let isClosing = false
+let allowFinalQuit = false
 
 // Quit when all windows are closed, except on macOS
 app.on('window-all-closed', async () => {
@@ -336,7 +376,10 @@ app.on('window-all-closed', async () => {
 // Before quit, close database and cleanup services
 app.on('before-quit', async (event) => {
   isQuitting = true
-  if (isClosing) return
+  if (isClosing) {
+    if (!allowFinalQuit) event.preventDefault()
+    return
+  }
   event.preventDefault()
   isClosing = true
 
@@ -349,6 +392,10 @@ app.on('before-quit', async (event) => {
     stopAcceptingWork: async () => {
       getLiveMonitoringService().stop()
       getAutoUpdateService().cleanup()
+      // Stop renderer IPC producers before closing their backing database.
+      for (const window of BrowserWindow.getAllWindows()) window.destroy()
+      bindMainWindow(null)
+      win = null
     },
     pauseTaskQueue: async () => {
       await getTaskQueueService().stopForShutdown()
@@ -362,10 +409,10 @@ app.on('before-quit', async (event) => {
       }
     },
     persistInterruptedTasks: async () => {
-      getTaskQueueService().persistInterruptedTasks()
+      await getTaskQueueService().persistInterruptedTasks()
     },
     checkpointWal: async () => {
-      // WAL checkpoint
+      await db.forceSave()
     },
     closeDatabase: async () => {
       await db.close()
@@ -383,16 +430,10 @@ app.on('before-quit', async (event) => {
 
   if (willAutoInstall) {
     const { autoUpdater } = await import('electron-updater')
+    allowFinalQuit = true
     autoUpdater.quitAndInstall(false, true)
   } else {
     app.exit()
-  }
-})
-
-app.on('activate', () => {
-  // On macOS, re-create window when dock icon is clicked and no other windows are open
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow()
   }
 })
 
@@ -414,6 +455,55 @@ app.whenReady().then(async () => {
 
     protocol.handle('local-artwork', async (request) => {
       const url = new URL(request.url)
+
+      if (url.hostname === 'plex') {
+        const [, id, kind] = url.pathname.split('/')
+        if (!/^\d+$/.test(id) || (kind !== 'episode' && kind !== 'season')) {
+          return new Response(null, { status: 400 })
+        }
+        const item = getDatabaseServiceSync().getMediaItem(Number(id))
+        const stored = kind === 'episode' ? item?.episode_thumb_url : item?.season_poster_url
+        if (item?.source_type !== 'plex' || !stored) return new Response(null, { status: 404 })
+
+        const started = performance.now()
+        const context = { mediaItemId: item.id, sourceId: item.source_id, kind }
+        const logger = getLoggingService()
+        let endpointOrigin: string | undefined
+        let status: number | undefined
+        try {
+          const server = getSourceManager().getPlexProvider(item.source_id!)?.getSelectedServer()
+          if (!server) throw new Error('Plex source has no active connection')
+          const artworkPath = new URL(stored).pathname
+          if (!/^\/library\/metadata\/\d+\/thumb(?:\/\d+)?$/.test(artworkPath)) {
+            throw new Error('Invalid Plex artwork path')
+          }
+          const endpoint = new URL(artworkPath, server.uri)
+          endpointOrigin = endpoint.origin
+          logger.debug('[Artwork]', 'Plex artwork request started', { ...context, endpoint: endpointOrigin })
+          const response = await fetchWithTimeout(endpoint.href, {
+            headers: { 'X-Plex-Token': server.accessToken },
+            redirect: 'error',
+            signal: request.signal,
+          }, 10_000)
+          status = response.status
+          const contentType = response.headers.get('content-type')
+          if (!response.ok) {
+            await response.body?.cancel()
+            throw new Error(`Plex artwork returned HTTP ${response.status}`)
+          }
+          if (!contentType?.startsWith('image/')) {
+            await response.body?.cancel()
+            throw new Error('Plex artwork response was not an image')
+          }
+          const body = await response.arrayBuffer()
+          logger.debug('[Artwork]', 'Plex artwork loaded', { ...context, endpoint: endpoint.origin, status: response.status, durationMs: Math.round(performance.now() - started) })
+          return new Response(body, { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } })
+        } catch (error) {
+          const cause = error instanceof Error && 'cause' in error && error.cause instanceof Error ? error.cause : error
+          logger.warn('[Artwork]', 'Plex artwork request failed', { ...context, endpoint: endpointOrigin, status, reason: cause instanceof Error ? cause.message : String(cause), durationMs: Math.round(performance.now() - started) })
+          return new Response(null, { status: 502 })
+        }
+      }
 
       // Check if this is a direct file path request
       // URL format: local-artwork://file?path=C:\path\to\file.jpg
@@ -476,6 +566,18 @@ app.whenReady().then(async () => {
     await db.initialize()
     console.log('Database initialized successfully (better-sqlite3)')
 
+    await getCredentialEncryptionService().migrateCredentials(
+      async () => db.getRawMediaSources().map((source: MediaSource) => ({ source_id: source.source_id, connection_config: source.connection_config })),
+      async (sourceId, connectionConfig) => {
+        const source = db.getRawMediaSources().find((candidate: MediaSource) => candidate.source_id === sourceId)
+        if (!source) throw new Error(`Media source ${sourceId} was not found during credential migration`)
+        await db.upsertMediaSource({ ...source, connection_config: connectionConfig })
+      },
+      async () => db.getRawSettings(),
+      async (key, value) => { await db.setSetting(key, value) },
+    )
+    console.log('Credential migration completed')
+
     // Note: BetterSQLiteService runs PRAGMA integrity_check during initialize().
     // If integrity fails, it logs an error but continues (data is still usable).
 
@@ -490,15 +592,23 @@ app.whenReady().then(async () => {
     await sourceManager.initialize()
     console.log('Source manager initialized successfully')
 
-    // Intercept ipcMain.handle to build handler map for web server RPC bridge
-    const webHandlerMap = new Map<string, Function>()
-    const origHandle = ipcMain.handle.bind(ipcMain)
-    ipcMain.handle = ((channel: string, handler: (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
-      webHandlerMap.set(channel, handler)
-      return origHandle(channel, handler)
-    }) as typeof ipcMain.handle
+    // Restore before exposing IPC, web or monitoring producers. Execution stays
+    // deferred until services and renderer references have been initialized.
+    const taskQueueService = getTaskQueueService()
+    // Load persisted history and re-enqueue any tasks that were pending at last quit
+    await taskQueueService.loadPersistedHistory(async () => {
+      await resumeBackgroundPreflights()
+      const database = getDatabase()
+      if (await database.getSetting(SETTING_KEYS.optimization_quality_reanalysis_pending) === 'true') {
+        taskQueueService.addTask({ type: 'quality-analysis', label: 'Refresh media quality' })
+      }
+      if (await database.getSetting(SETTING_KEYS.optimization_savings_reanalysis_pending) === 'true') {
+        taskQueueService.addTask({ type: 'media-analysis', label: 'Measure media files', options: { completedMediaItemIds: [] } })
+      }
+    }, true)
 
-    // Register IPC handlers
+    // Register application-scoped handlers once, including the web RPC bridge.
+    createSyncHandler(IPC_CHANNELS.appGetVersion, () => app.getVersion())
     registerDatabaseHandlers()
     registerQualityHandlers()
     registerSeriesHandlers()
@@ -522,12 +632,9 @@ app.whenReady().then(async () => {
     registerOptimizationHandlers()
     registerWebAccessHandlers()
 
-    // Restore ipcMain.handle to original (interception complete)
-    ipcMain.handle = origHandle
-
-    // Initialize web server (uses captured handler map)
-    const webServer = initWebServerService(webHandlerMap, VITE_DEV_SERVER_URL)
-    const webAccessEnabled = db.getSetting(SETTING_KEYS.web_access_enabled)
+    // The web bridge uses the same registered, validated invoke handlers.
+    const webServer = initWebServerService(getRegisteredIpcHandlers(), VITE_DEV_SERVER_URL)
+    const webAccessEnabled = await db.getSetting(SETTING_KEYS.web_access_enabled)
     if (webAccessEnabled === 'true') {
       webServer.start().catch(err =>
         console.error('[WebServer] Failed to auto-start:', err)
@@ -540,12 +647,15 @@ app.whenReady().then(async () => {
 
     // Create main window and system tray
     createWindow()
+    app.on('activate', () => {
+      if (!isQuitting && !win) createWindow()
+    })
     createTray()
     setTrayUpdateCallback(() => updateTrayMenu())
 
     // Handle "start minimized to tray" setting
-    const startMinimized = db.getSetting('start_minimized_to_tray')
-    if (startMinimized === 'true' && db.getSetting('minimize_to_tray') === 'true') {
+    const startMinimized = await db.getSetting(SETTING_KEYS.start_minimized_to_tray)
+    if (startMinimized === 'true' && await db.getSetting(SETTING_KEYS.minimize_to_tray) === 'true') {
       win?.hide()
     }
 
@@ -560,28 +670,8 @@ app.whenReady().then(async () => {
       )
     })
 
-    // Set main window reference for services (must precede task queue restore
-    // so that restored tasks can emit IPC progress events immediately)
-    const taskQueueService = getTaskQueueService()
-    if (win) {
-      liveMonitoringService.setMainWindow(win)
-      taskQueueService.setMainWindow(win)
-      getLoggingService().setMainWindow(win)
-      autoUpdateService.setMainWindow(win)
-      getWishlistCompletionService().setMainWindow(win)
-      setMoodMainWindow(win)
-    }
-
-    // Load persisted history and re-enqueue any tasks that were pending at last quit
-    taskQueueService.loadPersistedHistory()
-    resumeBackgroundPreflights()
-    const database = getDatabase()
-    if (database.getSetting('optimization.quality_reanalysis_pending') === 'true') {
-      taskQueueService.addTask({ type: 'quality-analysis', label: 'Refresh media quality' })
-    }
-    if (database.getSetting('optimization.savings_reanalysis_pending') === 'true') {
-      taskQueueService.addTask({ type: 'media-analysis', label: 'Measure media files', options: { completedMediaItemIds: [] } })
-    }
+    // Window references are bound by createWindow before renderer startup.
+    taskQueueService.startRecoveredQueue()
     console.log('Task queue service initialized')
 
     // Update tray menu when task queue state changes or periodically during scans

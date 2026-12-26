@@ -87,3 +87,6 @@ data/timelines/*.json
 
 # Project Dev Docs
 dev_docs/
+
+# Local credentials and machine metadata
+Desktop.ini

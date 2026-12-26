@@ -22,6 +22,10 @@ import {
   UpdateSourceSchema,
   PlexAuthSchema,
   JellyfinApiKeyAuthSchema,
+  CompletenessFilterSchema,
+  ScanModeSchema,
+  LibraryEnabledBatchSchema,
+  JellyfinEmbyProviderSchema,
   JellyfinCredentialsAuthSchema,
   LocalFolderConfigSchema,
   LocalFolderWithLibrariesSchema,
@@ -271,6 +275,15 @@ describe('IPC Validation Schemas', () => {
     })
   })
 
+  describe('JellyfinEmbyProviderSchema', () => {
+    it('accepts only the two explicit provider discriminators', () => {
+      for (const provider of ['jellyfin', 'emby']) expect(JellyfinEmbyProviderSchema.parse(provider)).toBe(provider)
+      for (const provider of ['plex', '__proto__', 'constructor', '', undefined, null, true]) {
+        expect(JellyfinEmbyProviderSchema.safeParse(provider).success).toBe(false)
+      }
+    })
+  })
+
   describe('JellyfinApiKeyAuthSchema', () => {
     it('accepts valid Jellyfin auth', () => {
       const result = validateInput(JellyfinApiKeyAuthSchema, {
@@ -433,6 +446,12 @@ describe('IPC Validation Schemas', () => {
       }, 'test')
       expect(result?.qualityTier).toBe('LOSSLESS')
     })
+
+    it('preserves album exclusion and track tag filters', () => {
+      const filters = { excludeAlbumTypes: ['single', 'ep'], hasTagField: 'genre' as const }
+      expect(validateInput(MusicFiltersSchema, filters, 'test')).toEqual(filters)
+      expect(() => validateInput(MusicFiltersSchema, { hasTagField: 'invalid' }, 'test')).toThrow('Validation failed')
+    })
   })
 
   describe('WishlistFiltersSchema', () => {
@@ -560,5 +579,31 @@ describe('IPC Validation Schemas', () => {
       expect(safeValidateInput(PositiveIntSchema, -1)).toBeNull()
       expect(safeValidateInput(PositiveIntSchema, null)).toBeNull()
     })
+  })
+})
+
+describe('CompletenessFilterSchema', () => {
+  it('requires an explicit supported filter', () => {
+    expect(CompletenessFilterSchema.parse('all')).toBe('all')
+    expect(CompletenessFilterSchema.parse('incomplete')).toBe('incomplete')
+    for (const invalid of [undefined, null, true, '', 'complete', {}]) expect(CompletenessFilterSchema.safeParse(invalid).success).toBe(false)
+  })
+})
+
+describe('ScanModeSchema', () => {
+  it('requires full or incremental explicitly', () => {
+    expect(ScanModeSchema.parse('full')).toBe('full')
+    expect(ScanModeSchema.parse('incremental')).toBe('incremental')
+    for (const invalid of [undefined, null, '', true, 'targeted', {}]) expect(ScanModeSchema.safeParse(invalid).success).toBe(false)
+  })
+})
+
+describe('LibraryEnabledBatchSchema', () => {
+  it('validates complete, unique library updates before persistence', () => {
+    const library = { id: 'lib-1', name: 'Movies', type: 'movie', enabled: true }
+    expect(LibraryEnabledBatchSchema.parse([library])).toEqual([library])
+    for (const invalid of [[library, library], [{ ...library, enabled: 'true' }], [{ ...library, id: '' }], [{ ...library, type: '' }], [{ id: 'lib-1', enabled: true }], [{ ...library, lastScanAt: '2026-12-01' }]]) {
+      expect(LibraryEnabledBatchSchema.safeParse(invalid).success).toBe(false)
+    }
   })
 })

@@ -1,6 +1,10 @@
 
 import path from 'node:path'
 import { PathUtils } from './utils/PathUtils'
+import type { DatabaseServiceInterface } from '../database/DatabaseInterface'
+import type { MediaItem } from '../types/database'
+
+type MediaSourceLookup = Pick<DatabaseServiceInterface, 'getMediaItem' | 'getMediaSource'>
 
 export interface MediaSourcePathContext {
   source_type?: string
@@ -88,6 +92,21 @@ export class MediaPathAuthorization {
       }
     }
     return roots
+  }
+
+  /** Resolve the registered item and its owning source before any path authorization. */
+  static async resolveMediaSource(db: MediaSourceLookup, mediaItemId: number) {
+    const item = db.getMediaItem(mediaItemId)
+    if (!item?.file_path || !item.source_id) throw new Error('Media item has no local source path')
+    const source = await db.getMediaSource(item.source_id)
+    if (!source) throw new Error('Media source was not found')
+    return { item, source }
+  }
+
+  static async resolveAuthorizedMediaItem(db: MediaSourceLookup, mediaItemId: number): Promise<MediaItem> {
+    const { item, source } = await this.resolveMediaSource(db, mediaItemId)
+    this.assertMediaAuthorized(item, source)
+    return item
   }
 
   static assertMediaAuthorized(item: { file_path?: string | null }, source: MediaSourcePathContext): true {

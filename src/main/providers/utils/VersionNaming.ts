@@ -18,6 +18,22 @@ interface VersionInput {
   video_bitrate_kbps?: number
 }
 
+/** Source classification shared by all filename-backed edition projections. */
+export function classifyVersionSource(source?: string | null): 'REMUX' | 'WEB-DL' | undefined {
+  return source && /remux/i.test(source) ? 'REMUX'
+    : source && /web-dl|webdl/i.test(source) ? 'WEB-DL'
+    : undefined
+}
+
+/** Canonical edition label, before optional collision disambiguation. */
+export function buildVersionLabel(version: Pick<VersionInput, 'resolution' | 'hdr_format' | 'source_type' | 'edition'>): string {
+  const parts = [version.resolution]
+  if (version.hdr_format && version.hdr_format !== 'None') parts.push(version.hdr_format)
+  if (version.source_type) parts.push(version.source_type)
+  if (version.edition) parts.push(version.edition)
+  return parts.join(' ')
+}
+
 // Plex {edition-X} tag format
 const EDITION_TAG_REGEX = /\{edition-([^}]+)\}/i
 
@@ -223,11 +239,7 @@ export function extractVersionNames<T extends VersionInput>(versions: T[]): T[] 
 
   // Phase 3: Regenerate labels for all versions
   for (const v of versions) {
-    const parts = [v.resolution]
-    if (v.hdr_format && v.hdr_format !== 'None') parts.push(v.hdr_format)
-    if (v.source_type) parts.push(v.source_type)
-    if (v.edition) parts.push(v.edition)
-    v.label = parts.join(' ')
+    v.label = buildVersionLabel(v)
   }
 
   // Phase 4: Deduplicate labels — append codec, then bitrate if still colliding

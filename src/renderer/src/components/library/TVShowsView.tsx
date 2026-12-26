@@ -8,6 +8,7 @@ import { SharedOptimizationDialog } from './TranscodeModal'
 import { useMenuClose } from '../../hooks/useMenuClose'
 import { providerColors, formatBytes, formatSeasonLabel, getStatusBadge } from './mediaUtils'
 import type { MediaItem, TVShow, TVShowSummary, SeasonInfo, TVSeason, SeriesCompletenessData, MissingEpisode, TVOptimizationNavigation } from './types'
+import { isWebMode } from '../../services/webTransport'
 import type { ProviderType } from '../../contexts/SourceContext'
 import type { ShowTranscodePreflight } from '@main/services/TranscodingService'
 import { QualityBadges } from './QualityBadges'
@@ -15,6 +16,15 @@ import { ScopedOptimizationSummary } from './ScopedOptimizationSummary'
 import { logOptimizationDiagnostic } from './optimizationDiagnostics'
 import { EstimatedSavingsDisplay } from './EstimatedSavingsDisplay'
 import { tvSortOptions, type TVShowSortBy } from './sortDefinitions'
+import { formatMediaDisplayName } from '@shared/mediaDisplayName'
+import { findSelectedTVShow } from './tv/showIdentity'
+
+function plexArtworkUrl(episode: MediaItem, kind: 'episode' | 'season', url: string): string {
+  return episode.source_type === 'plex' && episode.id && !isWebMode() &&
+    URL.canParse(url) && new URL(url).pathname.startsWith('/library/metadata/')
+    ? `local-artwork://plex/${episode.id}/${kind}`
+    : url
+}
 
 // List item component for TV shows
 const ShowListItem = memo(({ show, onClick, completenessData, showSourceBadge, onAnalyzeSeries, onFixMatch, onOptimizeSeries }: {
@@ -214,8 +224,8 @@ const EpisodeRow = memo(({ episode, onClick, onRescan, onDismissUpgrade, onOptim
       <div className={`${isMobile ? 'w-24' : 'w-44'} aspect-video bg-muted overflow-hidden rounded-md shadow-md shadow-black/20 shrink-0`}>
         {episode.episode_thumb_url ? (
           <img
-            src={episode.episode_thumb_url}
-            alt={episode.title}
+            src={plexArtworkUrl(episode, 'episode', episode.episode_thumb_url)}
+            alt={formatMediaDisplayName(episode)}
             loading="lazy"
             className="w-full h-full object-cover"
             onError={(e) => {
@@ -233,7 +243,7 @@ const EpisodeRow = memo(({ episode, onClick, onRescan, onDismissUpgrade, onOptim
           <span className="text-sm font-semibold text-muted-foreground shrink-0">
             E{episode.episode_number}
           </span>
-          <h4 className="font-semibold truncate">{episode.title}</h4>
+          <h4 className="font-semibold truncate">{formatMediaDisplayName(episode)}</h4>
         </div>
         <div className="flex items-center gap-1 mt-0.5 text-xs text-muted-foreground">
           <span>{episode.resolution} • {(episode.video_bitrate_kbps / 1000).toFixed(1)} Mbps • {episode.audio_channels}.0 Audio</span>
@@ -440,8 +450,9 @@ export function TVShowsView({
     if (!selectedShow || selectedSeason !== null) return
 
     let cancelled = false
-    const show = shows.find(item => item.series_identity_key === selectedShow || item.series_title === selectedShow)
-    const completenessData = seriesCompleteness.get(selectedShow)
+    const show = findSelectedTVShow(shows, selectedShow)
+    const title = show?.series_title || selectedShowData?.title || (selectedShow.includes('\u001f') ? '' : selectedShow)
+    const completenessData = seriesCompleteness.get(title)
     const identityTmdbId = show?.series_identity_key?.startsWith('tmdb:')
       ? show.series_identity_key.slice('tmdb:'.length)
       : undefined
@@ -454,8 +465,9 @@ export function TVShowsView({
         return
       }
 
-      const matches = await window.electronAPI.seriesSearchTMDB(show?.series_title || selectedShow)
-      const exactMatch = matches.find(result => result.name.trim().toLocaleLowerCase() === (show?.series_title || selectedShow).trim().toLocaleLowerCase())
+      if (!title) return
+      const matches = await window.electronAPI.seriesSearchTMDB(title)
+      const exactMatch = matches.find(result => result.name.trim().toLocaleLowerCase() === title.trim().toLocaleLowerCase())
       if (!cancelled) setShowOverview(exactMatch?.overview || null)
     }
 
@@ -463,7 +475,7 @@ export function TVShowsView({
       if (!cancelled) console.error('Failed to load TV show overview:', error)
     })
     return () => { cancelled = true }
-  }, [selectedShow, selectedSeason, seriesCompleteness, shows])
+  }, [selectedShow, selectedSeason, seriesCompleteness, shows, selectedShowData?.title])
 
   // IntersectionObserver for infinite scroll
   const showSentinelRef = useRef<HTMLDivElement>(null)
@@ -822,7 +834,7 @@ export function TVShowsView({
     const ownedSeasons = Array.from(selectedShowData.seasons.values()).sort((a, b) => a.seasonNumber - b.seasonNumber)
     const regularOwnedSeasons = ownedSeasons.filter(season => season.seasonNumber > 0)
     const specialsEpisodes = selectedShowData.seasons.get(0)?.episodes
-    const completenessData = seriesCompleteness.get(selectedShow)
+    const completenessData = seriesCompleteness.get(selectedShowData.title)
 
     const missingSeasonNumbers = completenessData?.missing_seasons || []
 
@@ -1025,7 +1037,7 @@ export function TVShowsView({
   if (selectedShow && selectedSeason !== null && selectedShowData) {
     const season = selectedShowData.seasons.get(selectedSeason)
     const seasonHasCanonicalIdentity = season?.episodes.some(episode => episode.series_identity_key?.trim()) ?? false
-    const completenessData = seriesCompleteness.get(selectedShow)
+    const completenessData = seriesCompleteness.get(selectedShowData.title)
 
     // Get owned episodes for this season, filtered by resolution/quality
     const allOwnedEpisodes = season ? season.episodes : []
@@ -1144,11 +1156,12 @@ export function TVShowsView({
               <MissingEpisodeRowWithArtwork
                 key={`missing-${item.missing.season_number}-${item.missing.episode_number}`}
                 episode={item.missing}
+                seriesTitle={selectedShowData.title}
                 tmdbId={completenessData?.tmdb_id}
                 fallbackPosterUrl={missingEpisodePoster}
                 onClick={() => onMissingItemClick({
                   type: 'episode',
-                  title: item.missing.title || `Episode ${item.missing.episode_number}`,
+                  title: formatMediaDisplayName({ type: 'episode', title: item.missing.title, series_title: selectedShowData.title, season_number: item.missing.season_number, episode_number: item.missing.episode_number }),
                   airDate: item.missing.air_date,
                   seasonNumber: item.missing.season_number,
                   episodeNumber: item.missing.episode_number,
@@ -1378,6 +1391,7 @@ const MissingSeasonCardWithArtwork = memo(({
 // Component to fetch and display missing episode with actual TMDB artwork
 const MissingEpisodeRowWithArtwork = memo(({
   episode,
+  seriesTitle,
   tmdbId,
   fallbackPosterUrl,
   onClick,
@@ -1385,6 +1399,7 @@ const MissingEpisodeRowWithArtwork = memo(({
   isMobile = false,
 }: {
   episode: MissingEpisode
+  seriesTitle: string
   tmdbId?: string
   fallbackPosterUrl?: string
   onClick: () => void
@@ -1426,7 +1441,7 @@ const MissingEpisodeRowWithArtwork = memo(({
         {stillUrl ? (
           <img
             src={stillUrl}
-            alt={episode.title || `Episode ${episode.episode_number}`}
+            alt={formatMediaDisplayName({ type: 'episode', title: episode.title, series_title: seriesTitle, season_number: episode.season_number, episode_number: episode.episode_number })}
             loading="lazy"
             className="w-full h-full object-cover grayscale opacity-50"
             onError={(e) => {
@@ -1447,7 +1462,7 @@ const MissingEpisodeRowWithArtwork = memo(({
             E{episode.episode_number}
           </span>
           <h4 className="font-semibold truncate text-muted-foreground">
-            {episode.title || 'Unknown Title'}
+            {formatMediaDisplayName({ type: 'episode', title: episode.title, series_title: seriesTitle, season_number: episode.season_number, episode_number: episode.episode_number })}
           </h4>
         </div>
         {episode.air_date && (
@@ -1484,6 +1499,7 @@ const MissingEpisodeRowWithArtwork = memo(({
 })
 
 const SeasonCard = memo(({ season, showTitle, onClick, missingCount = 0 }: { season: SeasonInfo; showTitle: string; onClick: () => void; missingCount?: number }) => {
+  const artworkEpisode = season.posterUrl && season.episodes.find(episode => episode.season_poster_url === season.posterUrl)
   const cardRef = useRef<HTMLDivElement>(null)
   const owned = season.episodes.length
   const total = owned + missingCount
@@ -1504,7 +1520,7 @@ const SeasonCard = memo(({ season, showTitle, onClick, missingCount = 0 }: { sea
       <div className="aspect-2/3 bg-muted relative overflow-hidden rounded-md shadow-lg shadow-black/30">
         {season.posterUrl ? (
           <img
-            src={season.posterUrl}
+            src={artworkEpisode ? plexArtworkUrl(artworkEpisode, 'season', season.posterUrl) : season.posterUrl}
             alt={`${showTitle} - ${formatSeasonLabel(season.seasonNumber)}`}
             loading="lazy"
             className="w-full h-full object-cover"

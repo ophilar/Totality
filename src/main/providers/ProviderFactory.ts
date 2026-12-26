@@ -31,9 +31,8 @@ const providerCreators: Record<ProviderType, ProviderCreator> = {
  * Create a MediaProvider instance based on the provider type
  */
 export function createProvider(type: ProviderType, config: SourceConfig): MediaProvider {
-  const create = providerCreators[type]
-  if (!create) throw new Error(`Unknown provider type: ${type}`)
-  return create(config)
+  if (!isProviderSupported(type)) throw new Error(`Unknown provider type: ${type}`)
+  return providerCreators[type](config)
 }
 
 /**
@@ -61,7 +60,7 @@ export function getProviderDisplayName(type: ProviderType): string {
     local: 'Local Folder',
     mediamonkey: 'MediaMonkey',
   }
-  return names[type] || type
+  return isProviderSupported(type) ? names[type] : type
 }
 
 /**
@@ -78,7 +77,7 @@ export function getProviderIcon(type: ProviderType): string {
     local: 'folder',
     mediamonkey: 'music',
   }
-  return icons[type] || 'server'
+  return isProviderSupported(type) ? icons[type] : 'server'
 }
 
 export { PlexProvider }

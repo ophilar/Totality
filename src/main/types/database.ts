@@ -287,6 +287,7 @@ export interface MediaItemVersion {
   color_space?: string
   video_profile?: string
   video_level?: number
+  dolby_vision_profile?: number | null // 0: confirmed absent; null: unknown
 
   // Enhanced audio quality metadata
   audio_profile?: string
@@ -833,7 +834,8 @@ export enum TaskType {
   MediaAnalysis = 'media-analysis',
   Analysis = 'analysis',
   Transcode = 'transcode',
-  OptimizationPreflight = 'optimization-preflight'
+  OptimizationPreflight = 'optimization-preflight',
+  OptimizationCalibration = 'optimization-calibration'
 }
 
 export enum TaskStatus {

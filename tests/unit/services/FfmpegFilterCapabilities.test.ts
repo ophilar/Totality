@@ -11,3 +11,12 @@ describe('FFmpeg filter capabilities', () => {
       .toThrow('FFmpeg is missing required filters: libvmaf, libplacebo')
   })
 })
+
+it('records the complete native build and checks an explicitly required release', async () => {
+  const { ffmpegVersionEvidence } = await import('@main/services/transcoding/FfmpegFilterCapabilities')
+  expect(ffmpegVersionEvidence('ffmpeg version 9.1.2-full_build Copyright', '9.1')).toBe('9.1.2-full_build')
+  expect(ffmpegVersionEvidence('ffmpeg version 9.1 Copyright', '9.1')).toBe('9.1')
+  expect(() => ffmpegVersionEvidence('ffmpeg version 7.1.5 Copyright', '9.1')).toThrow('Required FFmpeg 9.1')
+  expect(() => ffmpegVersionEvidence('ffmpeg version 9.10 Copyright', '9.1')).toThrow('Required FFmpeg 9.1')
+  expect(() => ffmpegVersionEvidence('ffmpeg version N-123456 Copyright', '9.1')).toThrow('Required FFmpeg 9.1')
+})

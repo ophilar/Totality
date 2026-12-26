@@ -167,12 +167,23 @@
     "encoderProbeWidth": 640,
     "encoderProbeHeight": 360,
     "sampleDurationSeconds": 30,
+    "searchSampleDurationSeconds": 1,
+    "encodeProgressWatchdogMs": 120000,
+    "calibrationRepresentativesPerGroup": 4,
+    "calibrationRepresentativeConcurrency": 2,
     "measuredSampleCache": {
       "maxBytes": 5368709120,
       "maxAgeMs": 2592000000,
       "minEvictionAgeMs": 604800000,
       "pruneIntervalMs": 86400000,
       "maxConcurrentHashReads": 2
+    },
+    "bytesPerComputeSecond": null,
+    "kneeSensitivity": 1,
+    "qualityGates": {
+      "transparent": { "vmafMean": 96, "vmafP5": 93, "cambiMean": 5 },
+      "balanced": { "vmafMean": 95, "vmafP5": 92, "cambiMean": 8 },
+      "maximum_savings": { "vmafMean": 93, "vmafP5": 88, "cambiMean": 12 }
     },
     "sampleQualityDomains": {
       "x265": [
@@ -181,21 +192,39 @@
         26
       ],
       "svt_av1": [
+        1,
+        18,
         24,
         32,
-        40
+        40,
+        63
+      ],
+      "libaom_av1": [
+        1,
+        18,
+        24,
+        32,
+        40,
+        63
       ],
       "nvenc_hevc": [
+        1,
+        14,
         18,
         24,
         30
       ],
       "nvenc_av1": [
+        0.5,
+        14,
         24,
         36,
-        48
+        48,
+        63
       ],
       "qsv_hevc": [
+        6,
+        10,
         14,
         18,
         22,

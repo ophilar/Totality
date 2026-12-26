@@ -24,12 +24,14 @@ import os from 'os'
 import { app } from 'electron'
 import selfsigned from 'selfsigned'
 import { WebSocketServer, WebSocket } from 'ws'
-import { WEB_DENIED_CHANNELS, WEB_SENSITIVE_SETTINGS } from '../../shared/ipcChannelMap'
+import { WEB_DENIED_CHANNELS, WEB_PROTECTED_SETTINGS, WEB_SENSITIVE_SETTINGS } from '../../shared/ipcChannelMap'
+import { IPC_CHANNELS } from '../../shared/ipcChannels'
+import { decodeRpcArguments } from '../../shared/ipcArguments'
 import { getDatabase } from '../database/getDatabase'
 import { getCredentialEncryptionService } from './CredentialEncryptionService'
 import { SETTING_KEYS } from '../../shared/settingKeys'
 import { getLoggingService } from './LoggingService'
-import { createAuthenticatedWebRpcEvent, type AuthenticatedWebRpcEvent } from '../ipc/utils/createHandler'
+import { createAuthenticatedWebRpcEvent, type AuthenticatedWebRpcEvent, type RegisteredIpcHandler } from '../ipc/utils/createHandler'
 
 // Types
 interface RpcMessage {
@@ -37,6 +39,7 @@ interface RpcMessage {
   id: number
   channel: string
   args: unknown[]
+  omittedArgs?: number[]
   token?: string
 }
 
@@ -62,6 +65,7 @@ type WebMessage = RpcMessage | AuthMessage
 
 interface AuthenticatedWebSocket extends WebSocket {
   sessionToken?: string
+  operationOwnerId?: number
   clientIp?: string
   isAlive?: boolean
 }
@@ -85,6 +89,8 @@ const MIME_TYPES: Record<string, string> = {
   '.map': 'application/json',
 }
 
+// Electron WebContents IDs are positive. Negative IDs identify web connections.
+let nextWebOwnerId = -1
 const DEFAULT_PORT = 9470
 const MAX_AUTH_FAILURES = 5
 const AUTH_LOCKOUT_MS = 60_000
@@ -103,23 +109,13 @@ function timingSafeCompare(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hashA, hashB)
 }
 
-// Settings that web clients must NOT be allowed to modify
-const PROTECTED_SETTINGS: Set<string> = new Set([
-  SETTING_KEYS.web_access_pin,
-  SETTING_KEYS.web_access_enabled,
-  SETTING_KEYS.web_access_port,
-  SETTING_KEYS.web_access_session_timeout,
-  SETTING_KEYS.tmdb_api_key,
-  SETTING_KEYS.musicbrainz_api_token,
-  SETTING_KEYS.plex_token,
-])
-
 export class WebServerService {
   private httpServer: http.Server | https.Server | null = null
   private httpRedirectServer: http.Server | null = null
   private wss: WebSocketServer | null = null
-  private handlerMap: Map<string, Function>
+  private handlerMap: ReadonlyMap<string, RegisteredIpcHandler>
   private sessions = new Map<string, Session>()
+  private sessionPersistence: Promise<void> = Promise.resolve()
   private rateLimits = new Map<string, RateLimitEntry>()
   private artworkRateLimits = new Map<string, { count: number; windowStart: number }>()
   private sessionCleanupTimer: ReturnType<typeof setInterval> | null = null
@@ -135,7 +131,7 @@ export class WebServerService {
   private artworkBasePath: string
   private tlsDir: string
 
-  constructor(handlerMap: Map<string, Function>, devServerUrl?: string) {
+  constructor(handlerMap: ReadonlyMap<string, RegisteredIpcHandler>, devServerUrl?: string) {
     this.handlerMap = handlerMap
     this.devServerUrl = devServerUrl || null
     this.staticRoot = path.join(__dirname, '../../dist')
@@ -144,21 +140,21 @@ export class WebServerService {
   }
 
   /** Restore only encrypted sessions issued for the currently configured PIN. */
-  private loadPersistedSessions(): void {
+  private async loadPersistedSessions(): Promise<void> {
     const db = getDatabase()
-    const stored = db.getSetting('web_sessions')
+    const stored = await db.getSetting(SETTING_KEYS.web_sessions)
     if (!stored) return
 
     const encryption = getCredentialEncryptionService()
     if (!encryption.isEncrypted(stored)) {
-      db.deleteSetting('web_sessions')
+      await db.deleteSetting(SETTING_KEYS.web_sessions)
       console.warn('[WebServer] Revoked legacy plaintext web sessions')
       return
     }
 
     let entries: Array<[string, Session]>
     try {
-      const plain = encryption.decrypt(stored)
+      const plain = await encryption.decrypt(stored)
       if (!plain) throw new Error('decryption returned no data')
       entries = JSON.parse(plain) as Array<[string, Session]>
       if (!Array.isArray(entries) || entries.some((entry) =>
@@ -172,14 +168,14 @@ export class WebServerService {
       this.sessions.clear()
       console.error('[WebServer] Persisted sessions are unreadable; fresh PIN login is required:', error)
       try {
-        db.deleteSetting('web_sessions')
+        await db.deleteSetting(SETTING_KEYS.web_sessions)
       } catch (revokeError) {
         console.error('[WebServer] Could not remove unreadable persisted sessions:', revokeError)
       }
       return
     }
     const now = Date.now()
-    const pinFingerprint = this.getPinFingerprint()
+    const pinFingerprint = await this.getPinFingerprint()
     for (const [token, session] of entries) {
       if (session.expiresAt > now && session.pinFingerprint === pinFingerprint) {
         this.sessions.set(token, session)
@@ -187,14 +183,29 @@ export class WebServerService {
     }
   }
 
-  private persistSessions(): void {
-    const serialized = JSON.stringify(Array.from(this.sessions.entries()))
-    const encrypted = getCredentialEncryptionService().encrypt(serialized)
-    getDatabase().setSetting('web_sessions', encrypted)
+  private persistSessions(): Promise<void> {
+    const persist = async () => {
+      if (this.sessions.size === 0) {
+        await getDatabase().deleteSetting(SETTING_KEYS.web_sessions)
+        return
+      }
+      const serialized = JSON.stringify(Array.from(this.sessions.entries()))
+      const encrypted = await getCredentialEncryptionService().encrypt(serialized)
+      await getDatabase().setSetting(SETTING_KEYS.web_sessions, encrypted)
+    }
+    // Serialize writes so a slow earlier encryption cannot overwrite newer sessions.
+    this.sessionPersistence = this.sessionPersistence.then(persist, persist)
+    return this.sessionPersistence
   }
 
-  private getPinFingerprint(): string {
-    const storedPin = getDatabase().getSetting(SETTING_KEYS.web_access_pin)
+  async revokeSessions(): Promise<void> {
+    this.sessions.clear()
+    for (const client of this.wss?.clients ?? []) client.close(4001, 'Web access credentials or policy changed')
+    await this.persistSessions()
+  }
+
+  private async getPinFingerprint(): Promise<string> {
+    const storedPin = await getDatabase().getSetting(SETTING_KEYS.web_access_pin)
     return crypto.createHash('sha256').update(storedPin || '').digest('hex')
   }
 
@@ -202,16 +213,16 @@ export class WebServerService {
     if (this.httpServer) return
 
     // Security: require PIN to be set before allowing web access
-    if (!this.isPinRequired()) {
+    if (!await this.isPinRequired()) {
       console.warn('[WebServer] Cannot start: no PIN configured. Set a PIN in Settings → General → Web Access.')
       throw new Error('Web access requires a PIN. Set one in Settings → General → Web Access.')
     }
 
-    this.port = port || this.getConfiguredPort()
-    this.loadPersistedSessions()
+    this.port = port || await this.getConfiguredPort()
+    await this.loadPersistedSessions()
 
     // Create HTTP or HTTPS server
-    const useHttps = this.isHttpsEnabled()
+    const useHttps = await this.isHttpsEnabled()
     if (useHttps) {
       const tlsCert = await this.ensureTlsCertificate()
       this.httpServer = https.createServer(tlsCert, (req, res) => this.handleHttp(req, res))
@@ -225,7 +236,7 @@ export class WebServerService {
       perMessageDeflate: { threshold: 1024 },
     })
 
-    this.wss.on('connection', (ws: AuthenticatedWebSocket, req) => {
+    this.wss.on('connection', async (ws: AuthenticatedWebSocket, req) => {
       // Origin validation — reject connections from unexpected origins (CSRF protection)
       const origin = req.headers.origin
       if (origin) {
@@ -245,7 +256,7 @@ export class WebServerService {
       }
 
       ws.clientIp = req.socket.remoteAddress || 'unknown'
-      if (!this.isIpAllowed(ws.clientIp)) {
+      if (!await this.isIpAllowed(ws.clientIp)) {
         ws.close(4003, 'IP not allowed')
         return
       }
@@ -258,7 +269,7 @@ export class WebServerService {
         })
       })
       ws.on('close', (code, reason) => {
-        getLoggingService().verbose('WebServer', `WebSocket disconnected from ${ws.clientIp} (code: ${code}, reason: ${reason || 'none'}, clients: ${this.wss!.clients.size})`)
+        getLoggingService().verbose('WebServer', `WebSocket disconnected from ${ws.clientIp} (code: ${code}, reason: ${reason || 'none'}, clients: ${this.wss?.clients.size ?? 0})`)
       })
       ws.on('error', (err) => {
         console.error('[WebServer] WebSocket error:', err.message)
@@ -340,11 +351,9 @@ export class WebServerService {
             }
           }
           if (expired) {
-            try {
-              this.persistSessions()
-            } catch (error) {
+            void this.persistSessions().catch(error => {
               console.error('[WebServer] Failed to persist expired-session cleanup:', error)
-            }
+            })
           }
           // Evict expired rate limit entries
           for (const [ip, entry] of this.rateLimits.entries()) {
@@ -406,13 +415,22 @@ export class WebServerService {
 
   /** Broadcast an event to all authenticated WebSocket clients */
   broadcastEvent(channel: string, ...args: unknown[]): void {
-    if (!this.wss) return
+    this.broadcastOwnerEvent(channel, () => args)
+  }
 
-    const message = JSON.stringify({ type: 'event', channel, args })
+  /** Deliver owner-specific snapshots without exposing another client's operations. */
+  broadcastOwnerEvent(channel: string, argsForOwner: (id: number) => unknown[]): void {
+    if (!this.wss) return
     for (const client of this.wss.clients) {
       const ws = client as AuthenticatedWebSocket
-      if (ws.readyState === WebSocket.OPEN && ws.sessionToken && this.sessions.has(ws.sessionToken)) {
-        ws.send(message)
+      const session = ws.sessionToken ? this.sessions.get(ws.sessionToken) : undefined
+      if (ws.readyState !== WebSocket.OPEN || !session || session.expiresAt <= Date.now() || session.ip !== ws.clientIp) continue
+      try {
+        ws.operationOwnerId ??= nextWebOwnerId--
+        ws.send(JSON.stringify({ type: 'event', channel, args: argsForOwner(ws.operationOwnerId) }))
+      } catch (error) {
+        // A failed socket must not interrupt delivery to the other clients.
+        process.stderr.write(`[WebServer] Event delivery failed: ${error instanceof Error ? error.message : String(error)}\n`)
       }
     }
   }
@@ -434,14 +452,14 @@ export class WebServerService {
   // HTTP Handler
   // ---------------------------------------------------------------------------
 
-  private handleHttp(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     try {
     this.setSecurityHeaders(res)
 
     const url = new URL(req.url || '/', `http://${req.headers.host}`)
 
     const clientIp = req.socket.remoteAddress || 'unknown'
-    if (!this.isIpAllowed(clientIp)) {
+    if (!await this.isIpAllowed(clientIp)) {
       res.writeHead(403)
       res.end('IP not allowed')
       return
@@ -767,7 +785,13 @@ export class WebServerService {
       const rpc = msg as RpcMessage
 
       // Always require authentication
-      if (!rpc.token || !this.isValidSession(rpc.token, ws.clientIp)) {
+      if (ws.sessionToken && ws.sessionToken !== rpc.token) {
+        ws.close(4001, 'Session changed; reconnect')
+        return
+      }
+      if (!rpc.token || !await this.isValidSession(rpc.token, ws.clientIp)) {
+        if (ws.sessionToken) ws.close(4001, 'Session revoked')
+        ws.sessionToken = undefined
         ws.send(JSON.stringify({ type: 'response', id: rpc.id, error: 'Unauthorized' }))
         return
       }
@@ -780,8 +804,8 @@ export class WebServerService {
     ws.send(JSON.stringify({ type: 'error', error: 'Unknown message type' }))
   }
 
-  private isIpAllowed(ip: string): boolean {
-    const setting = getDatabase().getSetting(SETTING_KEYS.web_access_ip_allowlist)
+  private async isIpAllowed(ip: string): Promise<boolean> {
+    const setting = await getDatabase().getSetting(SETTING_KEYS.web_access_ip_allowlist)
     if (!setting?.trim()) return true
     const normalized = ip.replace(/^::ffff:/, '')
     return setting.split(',').map(value => value.trim()).filter(Boolean).includes(normalized)
@@ -789,6 +813,10 @@ export class WebServerService {
 
   private async handleAuth(ws: AuthenticatedWebSocket, msg: AuthMessage): Promise<void> {
     const ip = ws.clientIp || 'unknown'
+    if (ws.sessionToken) {
+      ws.close(4001, 'Reconnect before authenticating again')
+      return
+    }
 
     // Check rate limit
     const limit = this.rateLimits.get(ip)
@@ -799,7 +827,8 @@ export class WebServerService {
     }
 
     // Validate PIN (always required) — uses constant-time comparison
-    const storedPin = this.getStoredPin()
+    // getSetting already decrypts sensitive settings.
+    const storedPin = await getDatabase().getSetting(SETTING_KEYS.web_access_pin)
     if (!storedPin || !timingSafeCompare(msg.pin, storedPin)) {
       const entry = this.rateLimits.get(ip) || { failures: 0, lockedUntil: 0, lockoutCount: 0, lastAttemptAt: Date.now() }
       entry.lastAttemptAt = Date.now()
@@ -839,22 +868,33 @@ export class WebServerService {
       this.sessions.delete(ipSessions[0][0])
     }
 
-    // Issue IP-bound token
+    // Bind the token to the PIN actually validated, not a later settings value.
+    const pinFingerprint = crypto.createHash('sha256').update(storedPin).digest('hex')
+    const timeout = await this.getSessionTimeout()
+    if (pinFingerprint !== await this.getPinFingerprint() || !await this.isIpAllowed(ip) || ws.readyState !== WebSocket.OPEN) throw new Error('Web access policy changed during authentication')
     const token = crypto.randomUUID()
-    this.sessions.set(token, { expiresAt: Date.now() + this.getSessionTimeout(), ip, pinFingerprint: this.getPinFingerprint() })
+    this.sessions.set(token, { expiresAt: Date.now() + timeout, ip, pinFingerprint })
     try {
-      this.persistSessions()
+      await this.persistSessions()
     } catch (error) {
       this.sessions.delete(token)
       throw error
     }
+    if (!await this.isValidSession(token, ip) || ws.readyState !== WebSocket.OPEN) throw new Error('Web session was revoked during authentication')
     ws.sessionToken = token
     ws.send(JSON.stringify({ type: 'auth', success: true, token }))
     getLoggingService().verbose('WebServer', `Authenticated client from ${ip}`)
   }
 
   private async handleRpc(ws: AuthenticatedWebSocket, msg: RpcMessage): Promise<void> {
-    const { id, channel, args } = msg
+    const { id, channel } = msg
+    let args: unknown[]
+    try {
+      args = decodeRpcArguments(msg.args, msg.omittedArgs)
+    } catch (error) {
+      ws.send(JSON.stringify({ type: 'response', id, error: error instanceof Error ? error.message : String(error) }))
+      return
+    }
 
     // Check denylist
     if (WEB_DENIED_CHANNELS.has(channel)) {
@@ -863,30 +903,11 @@ export class WebServerService {
     }
 
     // Block modification of protected settings
-    if (channel === 'db:setSetting' && args.length >= 1) {
+    if (channel === IPC_CHANNELS.dbSetSetting && args.length >= 1) {
       const settingKey = args[0] as string
-      if (PROTECTED_SETTINGS.has(settingKey)) {
+      if (WEB_PROTECTED_SETTINGS.has(settingKey)) {
         ws.send(JSON.stringify({ type: 'response', id, error: 'Cannot modify this setting from web' }))
         return
-      }
-    }
-
-    // For sensitive settings, return whether the key has a value (not the value itself)
-    if (channel === 'db:getSetting' && args.length >= 1) {
-      const settingKey = args[0] as string
-      if (WEB_SENSITIVE_SETTINGS.has(settingKey)) {
-        // Return empty string (falsy) or 'true' (truthy) — never the actual value
-        try {
-          const handler = this.handlerMap.get(channel)
-          if (handler) {
-            const val = await handler(this.createRpcEvent(ws), ...args)
-            ws.send(JSON.stringify({ type: 'response', id, result: val ? '__set__' : null }))
-            return
-          }
-        } catch {
-          ws.send(JSON.stringify({ type: 'response', id, result: null }))
-          return
-        }
       }
     }
 
@@ -898,18 +919,23 @@ export class WebServerService {
     }
 
     try {
+      const token = ws.sessionToken
       const result = await handler(this.createRpcEvent(ws), ...args)
+      if (!token || ws.sessionToken !== token || !await this.isValidSession(token, ws.clientIp) || ws.readyState !== WebSocket.OPEN) return
 
       // Strip connection_config from source responses (contains passwords/tokens)
       let sanitizedResult = result
-      if (channel === 'sources:list' || channel === 'sources:getEnabled') {
+      if (channel === IPC_CHANNELS.dbGetSetting && WEB_SENSITIVE_SETTINGS.has(args[0] as string)) {
+        sanitizedResult = result ? '__set__' : null
+      }
+      if (channel === IPC_CHANNELS.sourcesList) {
         if (Array.isArray(sanitizedResult)) {
           sanitizedResult = sanitizedResult.map((source: Record<string, unknown>) => ({ ...source, connection_config: '{}' }))
         }
       }
 
       // Strip sensitive settings from getAllSettings response
-      if (channel === 'db:getAllSettings' && sanitizedResult && typeof sanitizedResult === 'object') {
+      if (channel === IPC_CHANNELS.dbGetAllSettings && sanitizedResult && typeof sanitizedResult === 'object') {
         const filtered = { ...(sanitizedResult as Record<string, string>) }
         for (const key of WEB_SENSITIVE_SETTINGS) {
           if (key in filtered) filtered[key] = ''
@@ -926,13 +952,23 @@ export class WebServerService {
   }
 
   private createRpcEvent(ws: AuthenticatedWebSocket): AuthenticatedWebRpcEvent {
+    ws.operationOwnerId ??= nextWebOwnerId--
+    const token = ws.sessionToken
+    const canSend = () => {
+      const session = token ? this.sessions.get(token) : undefined
+      return ws.readyState === WebSocket.OPEN && ws.sessionToken === token &&
+        !!session && session.expiresAt > Date.now() && session.ip === ws.clientIp
+    }
     return createAuthenticatedWebRpcEvent({
+      id: ws.operationOwnerId,
+      once: (_event, listener) => { ws.once('close', listener) },
+      removeListener: (_event, listener) => { ws.removeListener('close', listener) },
       send: (eventChannel: string, ...eventArgs: unknown[]) => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (canSend()) {
           ws.send(JSON.stringify({ type: 'event', channel: eventChannel, args: eventArgs }))
         }
       },
-      isDestroyed: () => ws.readyState !== WebSocket.OPEN,
+      isDestroyed: () => !canSend(),
     })
   }
 
@@ -940,50 +976,46 @@ export class WebServerService {
   // Helpers
   // ---------------------------------------------------------------------------
 
-  private isPinRequired(): boolean {
-    const pin = getDatabase().getSetting(SETTING_KEYS.web_access_pin)
+  private async isPinRequired(): Promise<boolean> {
+    const pin = await getDatabase().getSetting(SETTING_KEYS.web_access_pin)
     return !!pin && pin.trim().length > 0
   }
 
-  private getStoredPin(): string | null {
-    const pin = getDatabase().getSetting(SETTING_KEYS.web_access_pin)
-    if (!pin) return null
-    return getCredentialEncryptionService().decryptSetting(SETTING_KEYS.web_access_pin, pin)
-  }
-
-  private getConfiguredPort(): number {
-    const port = getDatabase().getSetting(SETTING_KEYS.web_access_port)
+  private async getConfiguredPort(): Promise<number> {
+    const port = await getDatabase().getSetting(SETTING_KEYS.web_access_port)
     const parsed = port ? parseInt(port, 10) : NaN
     return parsed > 0 && parsed < 65536 ? parsed : DEFAULT_PORT
   }
 
-  private getSessionTimeout(): number {
-    const timeout = getDatabase().getSetting(SETTING_KEYS.web_access_session_timeout)
+  private async getSessionTimeout(): Promise<number> {
+    const timeout = await getDatabase().getSetting(SETTING_KEYS.web_access_session_timeout)
     const parsed = timeout ? parseInt(timeout, 10) : NaN
     return parsed > 0 ? parsed : DEFAULT_SESSION_TIMEOUT_MS
   }
 
-  private isValidSession(token: string, clientIp?: string): boolean {
+  private async isValidSession(token: string, clientIp?: string): Promise<boolean> {
     const session = this.sessions.get(token)
     if (!session) return false
-    if (session.pinFingerprint !== this.getPinFingerprint()) return false
-    if (session.expiresAt < Date.now()) {
+    const pinFingerprint = await this.getPinFingerprint()
+    const allowed = await this.isIpAllowed(session.ip)
+    if (this.sessions.get(token) !== session) return false
+    if (!allowed || session.pinFingerprint !== pinFingerprint || session.expiresAt <= Date.now()) {
       this.sessions.delete(token)
-      this.persistSessions()
+      void this.persistSessions().catch(error => console.error('[WebServer] Failed to persist expired session:', error))
       return false
     }
     // Verify token is being used from the same IP it was issued to
     if (clientIp && session.ip !== clientIp) {
       console.warn(`[WebServer] Session token used from different IP: issued to ${session.ip}, used from ${clientIp}`)
       this.sessions.delete(token)
-      this.persistSessions()
+      void this.persistSessions().catch(error => console.error('[WebServer] Failed to persist revoked session:', error))
       return false
     }
     return true
   }
 
-  private isHttpsEnabled(): boolean {
-    const setting = getDatabase().getSetting(SETTING_KEYS.web_access_https)
+  private async isHttpsEnabled(): Promise<boolean> {
+    const setting = await getDatabase().getSetting(SETTING_KEYS.web_access_https)
     return setting !== 'false' // Default to true
   }
 
@@ -1045,7 +1077,7 @@ export class WebServerService {
 // Singleton
 let instance: WebServerService | null = null
 
-export function initWebServerService(handlerMap: Map<string, Function>, devServerUrl?: string): WebServerService {
+export function initWebServerService(handlerMap: ReadonlyMap<string, RegisteredIpcHandler>, devServerUrl?: string): WebServerService {
   instance = new WebServerService(handlerMap, devServerUrl)
   return instance
 }

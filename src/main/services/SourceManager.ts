@@ -7,6 +7,8 @@
  */
 
 import { getDatabase } from '../database/getDatabase'
+import { resolveSourceId } from '../providers/utils/SourceIdentity'
+import { sourceMutations } from './utils/sourceMutationGate'
 import { getLiveMonitoringService } from './LiveMonitoringService'
 import { getTaskQueueService } from './TaskQueueService'
 import { getLoggingService } from './LoggingService'
@@ -41,12 +43,22 @@ export type AggregateProgressCallback = (
   }
 ) => void
 
+export interface SourceLibrary extends MediaLibrary {
+  isEnabled: boolean
+  lastScanAt: string | null
+  itemsScanned: number
+  upgradeMinTier: string | null
+}
+
 export class SourceManager {
   private providers: Map<string, MediaProvider> = new Map()
+  private readonly activeSourceOperations = new Map<string, number>()
+  private readonly scanningSources = new Set<string>()
+  private manualScanSource: string | undefined
   private initPromise: Promise<void> | null = null
   private scanCancelled: boolean = false
   private isScanning: boolean = false
-  private getLibrariesPromises: Map<string, Promise<MediaLibrary[]>> = new Map()
+  private getLibrariesPromises: Map<string, Promise<SourceLibrary[]>> = new Map()
 
   constructor() {
     // Initialize will be called explicitly
@@ -81,9 +93,9 @@ export class SourceManager {
     if (!this.isScanning) return
     console.log('[SourceManager] Stopping scan...')
     this.scanCancelled = true
-    for (const provider of this.providers.values()) {
-      provider.cancelScan?.()
-      provider.cancelMusicScan?.()
+    if (this.manualScanSource) {
+      const provider = this.providers.get(this.manualScanSource)
+      provider?.cancelScan?.()
     }
   }
 
@@ -105,7 +117,7 @@ export class SourceManager {
 
   private async loadSources(): Promise<void> {
     const db = getDatabase()
-    const sources = db.getMediaSources()
+    const sources = await db.getMediaSources()
     const unavailableSources: Array<{ name: string; type: string }> = []
 
     // Load all providers in parallel with per-source timeout
@@ -156,18 +168,16 @@ export class SourceManager {
       if (source.source_type === 'plex' && connectionConfig.serverId && connectionConfig.token) {
         const plexProvider = provider as PlexProvider
         try {
-          const restored = await this.withTimeout(
-            this.restorePlexServer(plexProvider, connectionConfig, source, db),
-            5000,
-            `Plex server "${source.display_name}" connection timed out`
-          )
+          // Network timeout aborts selection itself; a timed-out startup cannot
+          // later publish a server or write stale source configuration.
+          const restored = await plexProvider.selectServer(connectionConfig.serverId, AbortSignal.timeout(5000))
           if (!restored) {
             unavailableSources.push({ name: source.display_name, type: source.source_type })
           } else {
             try {
-              await this.refreshPlexLibraryPaths(provider as PlexProvider, source.source_id, db)
+              await this.refreshPlexLibraryPaths(plexProvider, source.source_id, db)
             } catch (error) {
-              const persistedSource = db.getMediaSourceById(source.source_id)
+              const persistedSource = await db.getMediaSourceById(source.source_id)
               if (persistedSource) {
                 const persistedConfig = JSON.parse(persistedSource.connection_config) as Record<string, unknown>
                 delete persistedConfig.plexLibraryPaths
@@ -191,51 +201,6 @@ export class SourceManager {
     }
   }
 
-  private async restorePlexServer(
-    plexProvider: PlexProvider,
-    connectionConfig: Record<string, unknown>,
-    source: MediaSource,
-    db: ReturnType<typeof getDatabase>
-  ): Promise<boolean> {
-    // Set token first (should be set in constructor, but ensure it's set)
-    if (!await plexProvider.isAuthenticated()) {
-      plexProvider.setAuthToken(connectionConfig.token as string)
-    }
-    // Restore server selection
-    const success = await plexProvider.selectServer(connectionConfig.serverId as string)
-    if (success) {
-      const server = plexProvider.getSelectedServer()
-      // Update display name to actual server name if it differs
-      if (server && server.name && server.name !== source.display_name) {
-        const persistedSource = db.getMediaSourceById(source.source_id) || source
-        await db.upsertMediaSource({
-          ...persistedSource,
-          display_name: server.name,
-        })
-        console.log(`[SourceManager] Restored server selection: ${server.name}`)
-      } else {
-        console.log(`[SourceManager] Restored server selection for ${source.display_name}`)
-      }
-
-      return true
-    } else {
-      console.warn(`[SourceManager] Failed to restore server selection for ${source.display_name}`)
-      return false
-    }
-  }
-
-  /**
-   * Run a promise with a timeout. Rejects if the promise doesn't resolve within the given ms.
-   */
-  private withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
-    return Promise.race([
-      promise,
-      new Promise<T>((_resolve, reject) =>
-        setTimeout(() => reject(new Error(timeoutMessage)), ms)
-      ),
-    ])
-  }
-
   // ============================================================================
   // SOURCE CRUD
   // ============================================================================
@@ -243,128 +208,151 @@ export class SourceManager {
   /**
    * Add a new media source
    */
-  async addSource(config: SourceConfig): Promise<MediaSource> {
-    await this.initialize()
+  async addSource(config: SourceConfig, authenticatedProvider?: MediaProvider): Promise<MediaSource> {
+    const sourceId = resolveSourceId(config.sourceType, config.sourceId)
+    return this.withSourceMutation(sourceId, async () => {
+      const db = getDatabase()
+      if (this.providers.has(sourceId) || await db.getMediaSourceById(sourceId)) {
+        throw new Error(`Source already exists: ${sourceId}`)
+      }
+      if (authenticatedProvider && (authenticatedProvider.sourceId !== sourceId || authenticatedProvider.providerType !== config.sourceType)) {
+        throw new Error('Authenticated provider does not match source identity')
+      }
 
-    const db = getDatabase()
-    const sourceId = config.sourceId || this.generateSourceId(config.sourceType)
+      // Create the provider instance
+      const provider = authenticatedProvider ?? createProvider(config.sourceType, {
+        ...config,
+        sourceId,
+      })
 
-    // Create the provider instance
-    const provider = createProvider(config.sourceType, {
-      ...config,
-      sourceId,
+      // Store in database
+      const sourceRecord: Omit<MediaSource, 'id' | 'created_at' | 'updated_at'> = {
+        source_id: sourceId,
+        source_type: config.sourceType,
+        display_name: config.displayName,
+        connection_config: JSON.stringify(config.connectionConfig),
+        is_enabled: config.isEnabled !== false,
+      }
+
+      await db.upsertMediaSource(sourceRecord)
+
+      // Add to active providers
+      await this.installProvider(sourceId, provider)
+
+      // Return the full source record
+      const source = await db.getMediaSourceById(sourceId)
+      if (!source) {
+        throw new Error('Failed to retrieve created source')
+      }
+
+      console.log(`[SourceManager] Added source: ${config.displayName} (${sourceId})`)
+      try {
+        db.createNotification({ type: 'info', title: 'Source added', message: `${config.displayName} (${config.sourceType})`, sourceId, sourceName: config.displayName })
+        emitNotificationCreated()
+      } catch (error) {
+        getLoggingService().warn('[SourceManager]', `Source ${config.displayName} was added, but its notification could not be created:`, error)
+      }
+      return source
     })
-
-    // Store in database
-    const sourceRecord: Omit<MediaSource, 'id' | 'created_at' | 'updated_at'> = {
-      source_id: sourceId,
-      source_type: config.sourceType,
-      display_name: config.displayName,
-      connection_config: JSON.stringify(config.connectionConfig),
-      is_enabled: config.isEnabled !== false,
-    }
-
-    await db.upsertMediaSource(sourceRecord)
-
-    // Add to active providers
-    this.providers.set(sourceId, provider)
-
-    // Return the full source record
-    const source = db.getMediaSourceById(sourceId)
-    if (!source) {
-      throw new Error('Failed to retrieve created source')
-    }
-
-    console.log(`[SourceManager] Added source: ${config.displayName} (${sourceId})`)
-    try {
-      db.createNotification({ type: 'info', title: 'Source added', message: `${config.displayName} (${config.sourceType})`, sourceId, sourceName: config.displayName })
-      emitNotificationCreated()
-    } catch (error) {
-      getLoggingService().warn('[SourceManager]', `Source ${config.displayName} was added, but its notification could not be created:`, error)
-    }
-    return source
   }
 
   /**
    * Update an existing media source
    */
   async updateSource(sourceId: string, updates: Partial<SourceConfig>): Promise<void> {
-    await this.initialize()
+    return this.withSourceMutation(sourceId, async () => {
+      const db = getDatabase()
+      const existing = await db.getMediaSourceById(sourceId)
 
-    const db = getDatabase()
-    const existing = db.getMediaSourceById(sourceId)
-
-    if (!existing) {
-      throw new Error(`Source not found: ${sourceId}`)
-    }
-
-    const updatedSource: Omit<MediaSource, 'id' | 'created_at' | 'updated_at'> = {
-      source_id: sourceId,
-      source_type: updates.sourceType || existing.source_type,
-      display_name: updates.displayName || existing.display_name,
-      connection_config: updates.connectionConfig
-        ? JSON.stringify(updates.connectionConfig)
-        : existing.connection_config,
-      is_enabled: updates.isEnabled !== undefined ? updates.isEnabled : existing.is_enabled,
-    }
-
-    await db.upsertMediaSource(updatedSource)
-
-    // If connection config changed, recreate provider
-    if (updates.connectionConfig) {
-      const config: SourceConfig = {
-        sourceId,
-        sourceType: updatedSource.source_type,
-        displayName: updatedSource.display_name,
-        connectionConfig: updates.connectionConfig,
-        isEnabled: updatedSource.is_enabled,
+      if (!existing) {
+        throw new Error(`Source not found: ${sourceId}`)
       }
-      const provider = createProvider(updatedSource.source_type, config)
-      this.providers.set(sourceId, provider)
-    }
 
-    console.log(`[SourceManager] Updated source: ${sourceId}`)
+      const updatedSource: Omit<MediaSource, 'id' | 'created_at' | 'updated_at'> = {
+        ...existing,
+        source_id: sourceId,
+        source_type: updates.sourceType || existing.source_type,
+        display_name: updates.displayName || existing.display_name,
+        connection_config: updates.connectionConfig
+          ? JSON.stringify(updates.connectionConfig)
+          : existing.connection_config,
+        is_enabled: updates.isEnabled !== undefined ? updates.isEnabled : existing.is_enabled,
+      }
+
+      // Construct the replacement before persistence so invalid configuration
+      // cannot leave the database and active provider describing different sources.
+      const replacement = updates.connectionConfig || updatedSource.source_type !== existing.source_type || !this.providers.has(sourceId)
+        ? createProvider(updatedSource.source_type, {
+          sourceId,
+          sourceType: updatedSource.source_type,
+          displayName: updatedSource.display_name,
+          connectionConfig: JSON.parse(updatedSource.connection_config),
+          isEnabled: updatedSource.is_enabled,
+        })
+        : undefined
+
+      if (replacement?.providerType === 'plex') {
+        const config = JSON.parse(updatedSource.connection_config)
+        if (config.serverId && config.token && !await replacement.selectServer?.(config.serverId)) {
+          throw new Error('Could not restore selected Plex server for updated source')
+        }
+      }
+      await db.upsertMediaSource(updatedSource)
+      if (replacement) await this.installProvider(sourceId, replacement)
+      if (replacement || updatedSource.is_enabled !== existing.is_enabled) {
+        const monitoring = getLiveMonitoringService()
+        monitoring.removeSource(sourceId)
+        if (updatedSource.is_enabled) monitoring.addSource(sourceId, updatedSource.source_type, updatedSource.connection_config)
+      }
+
+      console.log(`[SourceManager] Updated source: ${sourceId}`)
+    })
   }
 
   /**
    * Remove a media source and all its data
    */
   async removeSource(sourceId: string): Promise<void> {
-    await this.initialize()
+    return this.withSourceMutation(sourceId, async () => {
+      const db = getDatabase()
+      const source = await db.getMediaSourceById(sourceId)
+      const sourceName = source?.display_name || sourceId
 
-    const db = getDatabase()
-    const source = db.getMediaSourceById(sourceId)
-    const sourceName = source?.display_name || sourceId
+      // Cancel queued tasks before deleting their source. The mutation gate
+      // prevents new applicable tasks or scans from starting.
+      getTaskQueueService().removeTasksForSource(sourceId)
 
-    // 1. Stop live monitoring for this source
-    getLiveMonitoringService().removeSource(sourceId)
+      // Preserve the active provider and monitoring until deletion is durable.
+      await db.deleteMediaSource(sourceId)
+      getLiveMonitoringService().removeSource(sourceId)
+      const retired = this.providers.get(sourceId)
+      this.providers.delete(sourceId)
+      this.getLibrariesPromises.delete(sourceId)
+      if (retired) await this.retireProvider(retired)
 
-    // 2. Cancel and remove any queued tasks for this source
-    getTaskQueueService().removeTasksForSource(sourceId)
+      // 5. Clean up cached artwork files
+      await this.cleanupArtworkCache(sourceId)
 
-    // 3. Remove from providers map
-    this.providers.delete(sourceId)
-
-    // 4. Remove from database (includes notifications cleanup)
-    await db.deleteMediaSource(sourceId)
-
-    // 5. Clean up cached artwork files
-    await this.cleanupArtworkCache(sourceId)
-
-    try {
-      db.createNotification({ type: 'info', title: 'Source removed', message: sourceName })
-      emitNotificationCreated()
-    } catch (error) {
-      getLoggingService().warn('[SourceManager]', `Source ${sourceName} was removed, but its notification could not be created:`, error)
-    }
-    console.log(`[SourceManager] Removed source: ${sourceId}`)
+      try {
+        db.createNotification({ type: 'info', title: 'Source removed', message: sourceName })
+        emitNotificationCreated()
+      } catch (error) {
+        getLoggingService().warn('[SourceManager]', `Source ${sourceName} was removed, but its notification could not be created:`, error)
+      }
+      console.log(`[SourceManager] Removed source: ${sourceId}`)
+    })
   }
 
   /**
    * Clean up cached artwork files for a deleted source
    */
   private async cleanupArtworkCache(sourceId: string): Promise<void> {
-    const artworkPath = path.join(app.getPath('userData'), 'artwork', sourceId)
+    const root = path.resolve(app.getPath('userData'), 'artwork')
+    const artworkPath = path.resolve(root, sourceId)
+    if (path.dirname(artworkPath) !== root || /[\\/]/.test(sourceId)) {
+      console.error('[SourceManager] Refusing artwork cleanup outside the source directory')
+      return
+    }
     try {
       await fs.rm(artworkPath, { recursive: true, force: true })
       console.log(`[SourceManager] Cleaned up artwork cache for ${sourceId}`)
@@ -380,7 +368,7 @@ export class SourceManager {
     await this.initialize()
 
     const db = getDatabase()
-    return db.getMediaSources(type)
+    return await db.getMediaSources(type)
   }
 
   /**
@@ -390,7 +378,7 @@ export class SourceManager {
     await this.initialize()
 
     const db = getDatabase()
-    return db.getMediaSourceById(sourceId)
+    return await db.getMediaSourceById(sourceId)
   }
 
   /**
@@ -407,10 +395,15 @@ export class SourceManager {
    * Toggle source enabled status
    */
   async toggleSource(sourceId: string, enabled: boolean): Promise<void> {
-    await this.initialize()
-
-    const db = getDatabase()
-    await db.toggleMediaSource(sourceId, enabled)
+    return this.withSourceMutation(sourceId, async () => {
+      const db = getDatabase()
+      const source = await db.getMediaSourceById(sourceId)
+      if (!source) throw new Error(`Source not found: ${sourceId}`)
+      await db.toggleMediaSource(sourceId, enabled)
+      const monitoring = getLiveMonitoringService()
+      monitoring.removeSource(sourceId)
+      if (enabled) monitoring.addSource(sourceId, source.source_type, source.connection_config)
+    })
   }
 
   // ============================================================================
@@ -440,11 +433,26 @@ export class SourceManager {
    */
   async testConnection(sourceId: string): Promise<ConnectionTestResult> {
     await this.initialize()
-
     const provider = this.providers.get(sourceId)
-    if (!provider) {
-      return { success: false, error: `Source not found: ${sourceId}` }
+    if (!provider) return { success: false, error: `Source not found: ${sourceId}` }
+
+    // A password-based authentication may persist new credentials and replace
+    // the provider. Keep that entire path exclusive.
+    try {
+      if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
+        return await this.withSourceMutation(sourceId, async () => {
+          const current = this.providers.get(sourceId)
+          if (!current) throw new Error(`Source not found: ${sourceId}`)
+          return this.testProviderConnection(sourceId, current)
+        })
+      }
+      return await this.withSourceOperation(sourceId, current => this.testProviderConnection(sourceId, current))
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
     }
+  }
+
+  private async testProviderConnection(sourceId: string, provider: MediaProvider): Promise<ConnectionTestResult> {
 
     // For Plex sources, check if a server is selected before testing connection
     if (provider.providerType === 'plex') {
@@ -487,7 +495,7 @@ export class SourceManager {
     provider: MediaProvider,
     db: ReturnType<typeof getDatabase>,
   ): Promise<ConnectionTestResult | null> {
-    const source = db.getMediaSourceById(sourceId)
+    const source = await db.getMediaSourceById(sourceId)
     if (!source) return null
 
     try {
@@ -496,7 +504,14 @@ export class SourceManager {
 
       console.log(`[SourceManager] Authenticating ${provider.providerType} with username/password`)
 
-      const authResult = await provider.authenticate({
+      const candidate = createProvider(source.source_type, {
+        sourceId,
+        sourceType: source.source_type,
+        displayName: source.display_name,
+        connectionConfig: config,
+        isEnabled: source.is_enabled,
+      })
+      const authResult = await candidate.authenticate({
         serverUrl: config.serverUrl,
         username: config.username,
         password: config.password,
@@ -515,6 +530,7 @@ export class SourceManager {
       }
 
       await db.upsertMediaSource({
+        ...source,
         source_id: sourceId,
         source_type: source.source_type,
         display_name: source.display_name,
@@ -522,15 +538,8 @@ export class SourceManager {
         is_enabled: source.is_enabled,
       })
 
-      // Recreate provider with new credentials
-      const newProvider = createProvider(source.source_type, {
-        sourceId,
-        sourceType: source.source_type as ProviderType,
-        displayName: source.display_name,
-        connectionConfig: updatedConfig,
-        isEnabled: source.is_enabled,
-      })
-      this.providers.set(sourceId, newProvider)
+      // Authentication initialized the candidate; publish only after persistence.
+      await this.installProvider(sourceId, candidate)
 
       console.log(`[SourceManager] ${provider.providerType} authenticated and credentials saved`)
       return null // Auth succeeded
@@ -609,10 +618,7 @@ export class SourceManager {
       ...config,
       sourceId: provider.sourceId,
       connectionConfig: { token },
-    })
-
-    // Update provider in map
-    this.providers.set(source.source_id, provider)
+    }, provider)
 
     return { source, servers }
   }
@@ -624,42 +630,51 @@ export class SourceManager {
     sourceId: string,
     serverId: string
   ): Promise<{ success: boolean; libraries?: MediaLibrary[] }> {
-    const provider = this.getPlexProvider(sourceId)
-    if (!provider) {
-      throw new Error(`Plex source not found: ${sourceId}`)
-    }
-
-    const success = await provider.selectServer(serverId)
-    if (!success) {
-      return { success: false }
-    }
-
-    // Get libraries and their server-side locations
-    const { libraries, paths: libraryPaths, errors: pathErrors } = await provider.getLibrariesWithPaths()
-    for (const error of pathErrors) {
-      getLoggingService().warn('[SourceManager]', `Could not load Plex library path for ${sourceId}:`, error)
-    }
-
-    // Update connection config and display name with selected server
-    const server = provider.getSelectedServer()
-    if (server) {
+    return this.withSourceMutation(sourceId, async () => {
       const db = getDatabase()
-      const source = db.getMediaSourceById(sourceId)
-      if (source) {
-        const config = JSON.parse(source.connection_config)
-        config.serverId = server.machineIdentifier
-        config.serverUrl = server.uri
-        config.plexLibraryPaths = libraryPaths
+      const source = await db.getMediaSourceById(sourceId)
+      if (!source || source.source_type !== 'plex') {
+        throw new Error(`Plex source not found: ${sourceId}`)
+      }
+      const config = JSON.parse(source.connection_config)
+      const candidate = createProvider('plex', {
+        sourceId,
+        sourceType: 'plex',
+        displayName: source.display_name,
+        connectionConfig: config,
+        isEnabled: source.is_enabled,
+      }) as PlexProvider
+      let installed = false
+      try {
+        if (!await candidate.selectServer(serverId)) return { success: false }
+        const server = candidate.getSelectedServer()
+        if (!server || server.machineIdentifier !== serverId) throw new Error('Plex selection did not return the requested server')
 
+        const { libraries, paths: libraryPaths, errors: pathErrors } = await candidate.getLibrariesWithPaths()
+        for (const error of pathErrors) {
+          getLoggingService().warn('[SourceManager]', `Could not load Plex library path for ${sourceId}:`, error)
+        }
+        const updatedConfig = {
+          ...config,
+          serverId: server.machineIdentifier,
+          serverUrl: server.uri,
+          plexLibraryPaths: libraryPaths,
+        }
         await db.upsertMediaSource({
           ...source,
-          display_name: server.name || source.display_name, // Use actual server name
-          connection_config: JSON.stringify(config),
+          display_name: server.name || source.display_name,
+          connection_config: JSON.stringify(updatedConfig),
         })
+        await this.installProvider(sourceId, candidate)
+        installed = true
+        const monitoring = getLiveMonitoringService()
+        monitoring.removeSource(sourceId)
+        if (source.is_enabled) monitoring.addSource(sourceId, 'plex', JSON.stringify(updatedConfig))
+        return { success: true, libraries }
+      } finally {
+        if (!installed) await this.retireProvider(candidate)
       }
-    }
-
-    return { success: true, libraries }
+    })
   }
 
   private async refreshPlexLibraryPaths(
@@ -671,35 +686,66 @@ export class SourceManager {
     for (const error of errors) {
       getLoggingService().warn('[SourceManager]', `Could not load Plex library path for ${sourceId}:`, error)
     }
-    const source = db.getMediaSourceById(sourceId)
+    const source = await db.getMediaSourceById(sourceId)
     if (!source) throw new Error(`Plex source not found: ${sourceId}`)
 
     const config = JSON.parse(source.connection_config) as Record<string, unknown>
-    if (JSON.stringify(config.plexLibraryPaths) === JSON.stringify(paths)) return
+    const server = provider.getSelectedServer()
+    const displayName = server?.name || source.display_name
+    if (JSON.stringify(config.plexLibraryPaths) === JSON.stringify(paths) && displayName === source.display_name) return
 
     config.plexLibraryPaths = paths
-    await db.upsertMediaSource({ ...source, connection_config: JSON.stringify(config) })
+    await db.upsertMediaSource({ ...source, display_name: displayName, connection_config: JSON.stringify(config) })
   }
 
   /**
    * Get Plex servers for a source
    */
   async plexGetServers(sourceId: string): Promise<ServerInstance[]> {
-    const provider = this.getPlexProvider(sourceId)
-    if (!provider) {
-      throw new Error(`Plex source not found: ${sourceId}`)
-    }
+    return this.withSourceOperation(sourceId, async provider => {
+      if (provider.providerType !== 'plex') {
+        throw new Error(`Plex source not found: ${sourceId}`)
+      }
 
-    if (!provider.discoverServers) {
-      throw new Error('Provider does not support server discovery')
-    }
+      if (!provider.discoverServers) {
+        throw new Error('Provider does not support server discovery')
+      }
 
-    return provider.discoverServers()
+      return provider.discoverServers()
+    })
   }
 
   // ============================================================================
   // SCANNING
   // ============================================================================
+
+  /** Invoke the provider with the inventory mode's exact timestamp semantics.
+   * Targeted file scans intentionally do not use inventory checkpoints.
+   */
+  private async scanInventoryLibrary(
+    provider: MediaProvider,
+    sourceId: string,
+    libraryId: string,
+    mode: 'full' | 'incremental',
+    onProgress?: ProgressCallback,
+  ): Promise<ScanResult> {
+    if (mode === 'full') return provider.scanLibrary(libraryId, { onProgress })
+    const lastScanTime = getDatabase().getLibraryScanTime(sourceId, libraryId)
+    // A missing checkpoint means the initial complete inventory.
+    const sinceTimestamp = lastScanTime ? new Date(lastScanTime) : undefined
+    return provider.scanLibrary(libraryId, { onProgress, sinceTimestamp })
+  }
+
+  /** A successful, non-cancelled inventory is the only checkpoint owner. */
+  private async recordInventoryScan(
+    sourceId: string,
+    library: MediaLibrary | undefined,
+    result: ScanResult,
+    manual: boolean,
+  ): Promise<void> {
+    if (!library || !result.success || result.cancelled || (manual && this.scanCancelled)) return
+    await getDatabase().updateLibraryScanTime(sourceId, library.id, library.name, library.type, result.itemsScanned)
+  }
 
   /**
    * Scan a library for a specific source
@@ -710,71 +756,61 @@ export class SourceManager {
     libraryId: string,
     onProgress?: ProgressCallback
   ): Promise<ScanResult> {
-    await this.initialize()
+    return this.withSourceScan(sourceId, async provider => {
+      if (this.isScanning) throw new Error('A manual scan is already in progress')
 
-    const provider = this.providers.get(sourceId)
-    if (!provider) {
-      throw new Error(`Source not found: ${sourceId}`)
-    }
-
-    // Set scanning state
-    this.isScanning = true
-    this.scanCancelled = false
-
-    try {
-      // Get library info for timestamp recording
-      const libraries = await provider.getLibraries()
-      const library = libraries.find(lib => lib.id === libraryId)
-
-      // Wrap progress callback to check for cancellation
-      const wrappedProgress: ProgressCallback | undefined = onProgress ? (progress) => {
-        if (this.scanCancelled) {
-          throw new Error('Scan cancelled by user')
-        }
-        onProgress(progress)
-      } : undefined
-
-      console.log(`[SourceManager] Starting scan: provider=${provider.providerType}, sourceId=${sourceId}, libraryId=${libraryId}`)
-      const result = await provider.scanLibrary(libraryId, { onProgress: wrappedProgress })
-      console.log(`[SourceManager] Scan result: itemsScanned=${result.itemsScanned}, itemsAdded=${result.itemsAdded}, itemsUpdated=${result.itemsUpdated}, itemsRemoved=${result.itemsRemoved}, success=${result.success}, errors=${result.errors.length}`)
-
-      // Verbose scan summary
-      const durationSec = (result.durationMs / 1000).toFixed(1)
-      getLoggingService().verbose('[SourceManager]',
-        `Scan complete: ${library?.name || libraryId} — ${result.itemsScanned} items (${result.itemsAdded} new, ${result.itemsUpdated} updated, ${result.itemsRemoved} removed) in ${durationSec}s`,
-        result.errors.length > 0 ? `Errors: ${result.errors.join('; ')}` : undefined)
-
-      // Check if cancelled
-      if (this.scanCancelled) {
-        return {
-          success: false,
-          itemsScanned: result.itemsScanned,
-          itemsAdded: result.itemsAdded,
-          itemsUpdated: result.itemsUpdated,
-          itemsRemoved: 0,
-          errors: ['Scan cancelled by user'],
-          durationMs: result.durationMs,
-        }
-      }
-
-      // Update library scan timestamp if successful
-      if (result.success && library) {
-        const db = getDatabase()
-        await db.updateLibraryScanTime(
-          sourceId,
-          libraryId,
-          library.name,
-          library.type,
-          result.itemsScanned
-        )
-        console.log(`[SourceManager] Updated scan timestamp for library ${library.name}`)
-      }
-
-      return result
-    } finally {
-      this.isScanning = false
+      // Set scanning state
+      this.isScanning = true
+      this.manualScanSource = sourceId
       this.scanCancelled = false
-    }
+
+      try {
+        // Get library info for timestamp recording
+        const libraries = await provider.getLibraries()
+        const library = libraries.find(lib => lib.id === libraryId)
+
+        // Wrap progress callback to check for cancellation
+        const wrappedProgress: ProgressCallback = (progress) => {
+          if (this.scanCancelled) {
+            throw new Error('Scan cancelled by user')
+          }
+          onProgress?.(progress)
+        }
+
+        if (this.scanCancelled) throw new Error('Scan cancelled by user')
+        console.log(`[SourceManager] Starting scan: provider=${provider.providerType}, sourceId=${sourceId}, libraryId=${libraryId}`)
+        const result = await this.scanInventoryLibrary(provider, sourceId, libraryId, 'full', wrappedProgress)
+        console.log(`[SourceManager] Scan result: itemsScanned=${result.itemsScanned}, itemsAdded=${result.itemsAdded}, itemsUpdated=${result.itemsUpdated}, itemsRemoved=${result.itemsRemoved}, success=${result.success}, errors=${result.errors.length}`)
+
+        // Verbose scan summary
+        const durationSec = (result.durationMs / 1000).toFixed(1)
+        getLoggingService().verbose('[SourceManager]',
+          `Scan complete: ${library?.name || libraryId} — ${result.itemsScanned} items (${result.itemsAdded} new, ${result.itemsUpdated} updated, ${result.itemsRemoved} removed) in ${durationSec}s`,
+          result.errors.length > 0 ? `Errors: ${result.errors.join('; ')}` : undefined)
+
+        // Check if cancelled
+        if (this.scanCancelled) {
+          return {
+            success: false,
+            cancelled: true,
+            itemsScanned: result.itemsScanned,
+            itemsAdded: result.itemsAdded,
+            itemsUpdated: result.itemsUpdated,
+            itemsRemoved: 0,
+            errors: ['Scan cancelled by user'],
+            durationMs: result.durationMs,
+          }
+        }
+
+        await this.recordInventoryScan(sourceId, library, result, true)
+
+        return result
+      } finally {
+        this.manualScanSource = undefined
+        this.isScanning = false
+        this.scanCancelled = false
+      }
+    })
   }
 
   /**
@@ -783,14 +819,14 @@ export class SourceManager {
   async scanAllSources(onProgress?: AggregateProgressCallback): Promise<Map<string, ScanResult>> {
     await this.initialize()
 
-    // Set scanning state
+    if (this.isScanning) throw new Error('A manual scan is already in progress')
     this.isScanning = true
     this.scanCancelled = false
 
     const results = new Map<string, ScanResult>()
-    const enabledSources = await this.getEnabledSources()
 
     try {
+      const enabledSources = await this.getEnabledSources()
       for (const source of enabledSources) {
         // Check for cancellation before each source
         if (this.scanCancelled) {
@@ -814,47 +850,45 @@ export class SourceManager {
         }
 
         try {
-          // Get libraries for this source
-          const libraries = await provider.getLibraries()
-          const db = getDatabase()
+          await this.withSourceScan(source.source_id, async current => {
+            if (current !== provider) throw new Error('Media source changed before scan')
+            this.manualScanSource = source.source_id
+            // Get libraries for this source
+            const libraries = await provider.getLibraries()
+            const db = getDatabase()
 
-          for (const library of libraries) {
-            // Check for cancellation before each library
-            if (this.scanCancelled) {
-              console.log('[SourceManager] Scan cancelled by user')
-              break
-            }
-
-            // Music libraries are scanned separately via music:scanLibrary
-            if (library.type === 'music') continue
-
-            // Skip disabled libraries
-            if (!db.isLibraryEnabled(source.source_id, library.id)) {
-              console.log(`[SourceManager] Skipping disabled library: ${library.name}`)
-              continue
-            }
-
-            getLoggingService().verbose('[SourceManager]', `Scanning library: ${library.name} (${library.type}) from ${source.display_name}`)
-
-            const result = await provider.scanLibrary(library.id, {
-              onProgress: (progress) => {
-                // Check for cancellation during progress
-                if (this.scanCancelled) {
-                  throw new Error('Scan cancelled by user')
-                }
-                if (onProgress) {
-                  onProgress(source.source_id, source.display_name, progress)
-                }
+            for (const library of libraries) {
+              // Check for cancellation before each library
+              if (this.scanCancelled) {
+                console.log('[SourceManager] Scan cancelled by user')
+                break
               }
-            })
 
-            const durationSec = (result.durationMs / 1000).toFixed(1)
-            getLoggingService().verbose('[SourceManager]',
-              `Scan complete: "${source.display_name}/${library.name}" — ${result.itemsScanned} items (${result.itemsAdded} new, ${result.itemsUpdated} updated, ${result.itemsRemoved} removed) in ${durationSec}s`,
-              result.errors.length > 0 ? `Errors:\n${result.errors.join('\n')}` : undefined)
+              // Music libraries are scanned separately via music:scanLibrary
+              if (library.type === 'music') continue
 
-            results.set(`${source.source_id}:${library.id}`, result)
-          }
+              // Skip disabled libraries
+              if (!db.isLibraryEnabled(source.source_id, library.id)) {
+                console.log(`[SourceManager] Skipping disabled library: ${library.name}`)
+                continue
+              }
+
+              getLoggingService().verbose('[SourceManager]', `Scanning library: ${library.name} (${library.type}) from ${source.display_name}`)
+
+              const result = await this.scanInventoryLibrary(provider, source.source_id, library.id, 'full', progress => {
+                if (this.scanCancelled) throw new Error('Scan cancelled by user')
+                onProgress?.(source.source_id, source.display_name, progress)
+              })
+
+              const durationSec = (result.durationMs / 1000).toFixed(1)
+              getLoggingService().verbose('[SourceManager]',
+                `Scan complete: "${source.display_name}/${library.name}" — ${result.itemsScanned} items (${result.itemsAdded} new, ${result.itemsUpdated} updated, ${result.itemsRemoved} removed) in ${durationSec}s`,
+                result.errors.length > 0 ? `Errors:\n${result.errors.join('\n')}` : undefined)
+
+              results.set(`${source.source_id}:${library.id}`, result)
+              await this.recordInventoryScan(source.source_id, library, result, true)
+            }
+          })
         } catch (error) {
           // If cancelled, just break out
           if (this.scanCancelled) {
@@ -875,6 +909,7 @@ export class SourceManager {
 
       return results
     } finally {
+      this.manualScanSource = undefined
       this.isScanning = false
       this.scanCancelled = false
     }
@@ -893,46 +928,14 @@ export class SourceManager {
     libraryId: string,
     onProgress?: ProgressCallback
   ): Promise<ScanResult> {
-    await this.initialize()
+    return this.withSourceScan(sourceId, async provider => {
+      const libraries = await provider.getLibraries()
+      const library = libraries.find(l => l.id === libraryId)
+      const result = await this.scanInventoryLibrary(provider, sourceId, libraryId, 'incremental', onProgress)
+      await this.recordInventoryScan(sourceId, library, result, false)
 
-    const db = getDatabase()
-    const lastScanTime = db.getLibraryScanTime(sourceId, libraryId)
-
-    // If never scanned, do full scan
-    if (!lastScanTime) {
-      console.log(`[SourceManager] No previous scan for ${sourceId}:${libraryId}, doing full scan`)
-      return this.scanLibrary(sourceId, libraryId, onProgress)
-    }
-
-    const sinceTimestamp = new Date(lastScanTime)
-    console.log(`[SourceManager] Incremental scan for ${sourceId}:${libraryId} since ${sinceTimestamp.toISOString()}`)
-
-    const provider = this.providers.get(sourceId)
-    if (!provider) {
-      throw new Error(`Source not found: ${sourceId}`)
-    }
-
-    // Get library info for updating scan timestamp
-    const libraries = await provider.getLibraries()
-    const library = libraries.find(l => l.id === libraryId)
-
-    const result = await provider.scanLibrary(libraryId, {
-      onProgress,
-      sinceTimestamp,
+      return result
     })
-
-    // Update library scan timestamp if successful
-    if (result.success && library) {
-      await db.updateLibraryScanTime(
-        sourceId,
-        libraryId,
-        library.name,
-        library.type,
-        result.itemsScanned
-      )
-    }
-
-    return result
   }
 
   /**
@@ -945,21 +948,16 @@ export class SourceManager {
     filePaths: string[],
     onProgress?: ProgressCallback
   ): Promise<ScanResult> {
-    await this.initialize()
+    return this.withSourceScan(sourceId, async provider => {
+      console.log(`[SourceManager] Targeted scan of ${filePaths.length} files for ${sourceId}:${libraryId}`)
 
-    const provider = this.providers.get(sourceId)
-    if (!provider) {
-      throw new Error(`Source not found: ${sourceId}`)
-    }
+      const result = await provider.scanLibrary(libraryId, {
+        onProgress,
+        targetFiles: filePaths,
+      })
 
-    console.log(`[SourceManager] Targeted scan of ${filePaths.length} files for ${sourceId}:${libraryId}`)
-
-    const result = await provider.scanLibrary(libraryId, {
-      onProgress,
-      targetFiles: filePaths,
+      return result
     })
-
-    return result
   }
 
   /**
@@ -972,7 +970,7 @@ export class SourceManager {
     await this.initialize()
 
     const db = getDatabase()
-    const enabledSources = db.getEnabledMediaSources()
+    const enabledSources = await db.getEnabledMediaSources()
     const results = new Map<string, ScanResult>()
 
     console.log(`[SourceManager] Starting incremental scan of ${enabledSources.length} sources`)
@@ -982,47 +980,29 @@ export class SourceManager {
       if (!provider) continue
 
       try {
-        const libraries = await provider.getLibraries()
+        await this.withSourceScan(source.source_id, async current => {
+          if (current !== provider) throw new Error('Media source changed before scan')
+          const libraries = await provider.getLibraries()
 
-        for (const library of libraries) {
-          // Skip music libraries
-          if (library.type === 'music') continue
+          for (const library of libraries) {
+            // Skip music libraries
+            if (library.type === 'music') continue
 
-          // Skip disabled libraries
-          if (!db.isLibraryEnabled(source.source_id, library.id)) {
-            console.log(`[SourceManager] Skipping disabled library: ${source.display_name}/${library.name}`)
-            continue
-          }
+            // Skip disabled libraries
+            if (!db.isLibraryEnabled(source.source_id, library.id)) {
+              console.log(`[SourceManager] Skipping disabled library: ${source.display_name}/${library.name}`)
+              continue
+            }
 
-          const lastScanTime = db.getLibraryScanTime(source.source_id, library.id)
-          const sinceTimestamp = lastScanTime ? new Date(lastScanTime) : undefined
-
-          if (sinceTimestamp) {
-            console.log(`[SourceManager] Incremental scan: ${source.display_name}/${library.name} since ${sinceTimestamp.toISOString()}`)
-          } else {
-            console.log(`[SourceManager] Full scan (no previous): ${source.display_name}/${library.name}`)
-          }
-
-          const result = await provider.scanLibrary(library.id, {
-            sinceTimestamp,
-            onProgress: onProgress ? (progress) => {
-              onProgress(source.source_id, source.display_name, progress)
-            } : undefined,
-          })
-
-          // Update library scan timestamp if successful
-          if (result.success) {
-            await db.updateLibraryScanTime(
-              source.source_id,
-              library.id,
-              library.name,
-              library.type,
-              result.itemsScanned
+            const result = await this.scanInventoryLibrary(
+              provider, source.source_id, library.id, 'incremental',
+              onProgress ? progress => onProgress(source.source_id, source.display_name, progress) : undefined,
             )
-          }
+            await this.recordInventoryScan(source.source_id, library, result, false)
 
-          results.set(`${source.source_id}:${library.id}`, result)
-        }
+            results.set(`${source.source_id}:${library.id}`, result)
+          }
+        })
       } catch (error) {
         console.error(`[SourceManager] Incremental scan failed for ${source.source_id}:`, error)
       }
@@ -1036,51 +1016,53 @@ export class SourceManager {
    * Get libraries for a source
    * Libraries are enriched with scan timestamps from the database
    */
-  async getLibraries(sourceId: string): Promise<MediaLibrary[]> {
-    await this.initialize()
+  async getLibraries(sourceId: string): Promise<SourceLibrary[]> {
+    return this.withSourceOperation(sourceId, async provider => {
 
-    const provider = this.providers.get(sourceId)
-    if (!provider) {
-      throw new Error(`Source not found: ${sourceId}`)
-    }
-
-    // For Plex sources, check if a server is selected before trying to get libraries
-    if (provider.providerType === 'plex') {
-      const plexProvider = provider as PlexProvider
-      if (!plexProvider.hasSelectedServer()) {
-        console.log(`[SourceManager] Plex source ${sourceId} has no server selected, returning empty libraries`)
-        return []
+      // For Plex sources, check if a server is selected before trying to get libraries
+      if (provider.providerType === 'plex') {
+        const plexProvider = provider as PlexProvider
+        if (!plexProvider.hasSelectedServer()) {
+          console.log(`[SourceManager] Plex source ${sourceId} has no server selected, returning empty libraries`)
+          return []
+        }
       }
-    }
 
-    // Deduplicate concurrent calls for the same source
-    const existing = this.getLibrariesPromises.get(sourceId)
-    if (existing) {
-      return existing
-    }
+      // Deduplicate concurrent calls for the same source
+      const existing = this.getLibrariesPromises.get(sourceId)
+      if (existing) {
+        return existing
+      }
 
-    const promise = this.fetchLibraries(sourceId, provider)
-    this.getLibrariesPromises.set(sourceId, promise)
-    try {
-      return await promise
-    } finally {
-      this.getLibrariesPromises.delete(sourceId)
-    }
+      const promise = this.fetchLibraries(sourceId, provider)
+      this.getLibrariesPromises.set(sourceId, promise)
+      try {
+        return await promise
+      } finally {
+        if (this.getLibrariesPromises.get(sourceId) === promise) this.getLibrariesPromises.delete(sourceId)
+      }
+    })
   }
 
-  private async fetchLibraries(sourceId: string, provider: MediaProvider): Promise<MediaLibrary[]> {
+  private async fetchLibraries(sourceId: string, provider: MediaProvider): Promise<SourceLibrary[]> {
     console.log(`[SourceManager] Getting libraries for ${sourceId} (${provider.providerType})`)
     const libraries = await provider.getLibraries()
+    if (this.providers.get(sourceId) !== provider) throw new Error('Media source changed while loading libraries')
 
-    // Enrich libraries with scan timestamps from database
-    const db = getDatabase()
-    const scanTimes = db.getLibraryScanTimes(sourceId)
-
-    return libraries.map(lib => ({
-      ...lib,
-      scannedAt: scanTimes.get(lib.id)?.lastScanAt || lib.scannedAt,
-      itemCount: scanTimes.get(lib.id)?.itemsScanned || lib.itemCount,
-    }))
+    // One authoritative database snapshot for both inventory and status.
+    const stored = new Map(getDatabase().getSourceLibraries(sourceId).map(row => [row.libraryId, row]))
+    return libraries.map(lib => {
+      const state = stored.get(lib.id)
+      return {
+        ...lib,
+        scannedAt: state?.lastScanAt || lib.scannedAt,
+        itemCount: state?.lastScanAt ? state.itemsScanned : lib.itemCount,
+        isEnabled: state ? state.isEnabled : true,
+        lastScanAt: state?.lastScanAt || null,
+        itemsScanned: state?.itemsScanned || 0,
+        upgradeMinTier: state?.upgradeMinTier ?? null,
+      }
+    })
   }
 
   // ============================================================================
@@ -1112,9 +1094,6 @@ export class SourceManager {
   // UTILITY
   // ============================================================================
 
-  private generateSourceId(type: ProviderType): string {
-    return `${type}_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   /**
    * Get supported provider types
@@ -1123,31 +1102,108 @@ export class SourceManager {
     return getSupportedProviders()
   }
 
+  /** Keep a source stable for the complete lifetime of a provider operation. */
+  async withSourceOperation<T>(sourceId: string, operation: (provider: MediaProvider) => Promise<T>): Promise<T> {
+    await this.initialize()
+    if (sourceMutations.has(sourceId)) throw new Error('Media source is being changed')
+    const provider = this.providers.get(sourceId)
+    if (!provider) throw new Error(`Source not found: ${sourceId}`)
+    this.activeSourceOperations.set(sourceId, (this.activeSourceOperations.get(sourceId) ?? 0) + 1)
+    try {
+      return await operation(provider)
+    } finally {
+      const remaining = this.activeSourceOperations.get(sourceId)! - 1
+      if (remaining === 0) this.activeSourceOperations.delete(sourceId)
+      else this.activeSourceOperations.set(sourceId, remaining)
+    }
+  }
+
+  /** A provider has mutable scan/cancellation state; permit only one scan at a time. */
+  async withSourceScan<T>(sourceId: string, operation: (provider: MediaProvider) => Promise<T>): Promise<T> {
+    return this.withSourceOperation(sourceId, async provider => {
+      if (this.scanningSources.has(sourceId)) throw new Error('A scan is already in progress for this source')
+      this.scanningSources.add(sourceId)
+      try {
+        return await operation(provider)
+      } finally {
+        this.scanningSources.delete(sourceId)
+      }
+    })
+  }
+
+  /** Exclusive provider work (e.g. external metadata writes) shares mutation admission. */
+  async withExclusiveSourceOperation<T>(sourceId: string, operation: (provider: MediaProvider) => Promise<T>): Promise<T> {
+    return this.withSourceMutation(sourceId, async () => {
+      const provider = this.providers.get(sourceId)
+      if (!provider) throw new Error(`Source not found: ${sourceId}`)
+      return operation(provider)
+    })
+  }
+
+  private async withSourceMutation<T>(sourceId: string, operation: () => Promise<T>): Promise<T> {
+    await this.initialize()
+    if (sourceMutations.has(sourceId) || this.activeSourceOperations.has(sourceId)) {
+      throw new Error('Media source is busy; finish or cancel its active operation before changing it')
+    }
+    const current = getTaskQueueService().getQueueState().currentTask
+    if (current && (!current.sourceId || current.sourceId === sourceId)) {
+      throw new Error('Media source is busy with an active background task')
+    }
+    sourceMutations.add(sourceId)
+    try {
+      return await operation()
+    } finally {
+      sourceMutations.delete(sourceId)
+      getTaskQueueService().notifySourceMutationComplete()
+    }
+  }
+
+  private async retireProvider(provider: MediaProvider): Promise<void> {
+    try {
+      await provider.disconnect()
+    } catch (error) {
+      // Persistence is already committed. Surface disposal failure without
+      // reinstating stale credentials or a deleted source.
+      getLoggingService().warn('[SourceManager]', `Could not dispose retired provider ${provider.sourceId}:`, error)
+    }
+  }
+
+  private async installProvider(sourceId: string, provider: MediaProvider): Promise<void> {
+    const retired = this.providers.get(sourceId)
+    this.getLibrariesPromises.delete(sourceId)
+    this.providers.set(sourceId, provider)
+    if (retired && retired !== provider) await this.retireProvider(retired)
+  }
+
   /**
    * Reload a provider (e.g., after config change)
    */
   async reloadProvider(sourceId: string): Promise<void> {
-    await this.initialize()
+    return this.withSourceMutation(sourceId, async () => {
+      const db = getDatabase()
+      const source = await db.getMediaSourceById(sourceId)
 
-    const db = getDatabase()
-    const source = db.getMediaSourceById(sourceId)
+      if (!source) {
+        throw new Error(`Source not found: ${sourceId}`)
+      }
 
-    if (!source) {
-      throw new Error(`Source not found: ${sourceId}`)
-    }
+      const config: SourceConfig = {
+        sourceId: source.source_id,
+        sourceType: source.source_type,
+        displayName: source.display_name,
+        connectionConfig: JSON.parse(source.connection_config),
+        isEnabled: source.is_enabled,
+      }
 
-    const config: SourceConfig = {
-      sourceId: source.source_id,
-      sourceType: source.source_type,
-      displayName: source.display_name,
-      connectionConfig: JSON.parse(source.connection_config),
-      isEnabled: source.is_enabled,
-    }
+      const provider = createProvider(source.source_type, config)
+      const credentials = JSON.parse(source.connection_config)
+      if (provider.providerType === 'plex' && credentials.serverId && credentials.token && !await provider.selectServer?.(credentials.serverId)) {
+        throw new Error('Could not restore selected Plex server while reloading source')
+      }
+      await this.installProvider(sourceId, provider)
 
-    const provider = createProvider(source.source_type, config)
-    this.providers.set(sourceId, provider)
-
-    console.log(`[SourceManager] Reloaded provider: ${sourceId}`)
+      console.log(`[SourceManager] Reloaded provider: ${sourceId}`)
+    })
   }
 }
 

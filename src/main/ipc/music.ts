@@ -9,15 +9,12 @@ import { getDatabase } from '../database/getDatabase'
 import { createIpcHandler, createIpcHandlerWithEvent, createValidatedIpcHandler } from './utils/createHandler'
 import { getMusicBrainzService, MusicBrainzReleaseDataNotFoundError } from '../services/MusicBrainzService'
 import { getSourceManager } from '../services/SourceManager'
-import { PlexProvider } from '../providers/plex/PlexProvider'
-import { LocalFolderProvider } from '../providers/local/LocalFolderProvider'
-import { JellyfinEmbyBase } from '../providers/jellyfin-emby/JellyfinEmbyBase'
-import { KodiProvider } from '../providers/kodi/KodiProvider'
-import { KodiLocalProvider } from '../providers/kodi/KodiLocalProvider'
+import { scanProviderMusic } from '../providers/utils/scanProviderMusic'
 import type { MusicTrack } from '../types/database'
-import { safeSend, getWindowFromEvent } from './utils/safeSend'
+import { getWindowFromEvent } from './utils/safeSend'
+import { emitLibraryUpdated } from './utils/libraryEvents'
 import { createProgressUpdater } from './utils/progressUpdater'
-import { validateInput, PositiveIntSchema, NonEmptyStringSchema, OptionalSourceIdSchema, SourceIdSchema, LibraryIdSchema, MusicFiltersSchema } from '../validation/schemas'
+import { validateInput, CompletenessFilterSchema, PositiveIntSchema, NonEmptyStringSchema, OptionalSourceIdSchema, SourceIdSchema, LibraryIdSchema, MusicFiltersSchema } from '../validation/schemas'
 import { z } from 'zod'
 import { getTaskQueueService } from '../services/TaskQueueService'
 import { analyzeAlbumQuality } from '../services/MusicQualityAnalyzer'
@@ -59,74 +56,31 @@ export function registerMusicHandlers(): void {
     }
 
     try {
-      let result
+      return await manager.withSourceScan(validSourceId, async provider => {
+        const libraries = await provider.getLibraries()
+        const library = libraries.find(lib => lib.id === validLibraryId)
+        const result = await scanProviderMusic(provider, validLibraryId, progressCallback)
 
-      // Get library info first (for timestamp recording)
-      const libraries = await provider.getLibraries()
-      const library = libraries.find(lib => lib.id === validLibraryId)
+        console.log(`[music:scanLibrary] Scan result:`, JSON.stringify(result, null, 2))
 
-      if (provider.providerType === 'plex') {
-        // Plex provider
-        const plexProvider = provider as PlexProvider
-        console.log(`[music:scanLibrary] Plex provider - has selected server: ${plexProvider.hasSelectedServer()}`)
+        // Analyze quality for all albums
+        const db = getDatabase()
+        await analyzeAlbumQuality(db, validSourceId)
 
-        if (!plexProvider.hasSelectedServer()) {
-          throw new Error('Plex provider has no selected server. Please reconnect to your Plex server.')
+        // Update library scan timestamp if successful
+        if (result.success && !result.cancelled && library) {
+          await db.updateLibraryScanTime(
+            validSourceId,
+            validLibraryId,
+            library.name,
+            library.type,
+            result.itemsScanned
+          )
+          console.log(`[music:scanLibrary] Updated scan timestamp for library ${library.name}`)
         }
 
-        result = await plexProvider.scanMusicLibrary(validLibraryId, progressCallback)
-      } else if (provider.providerType === 'local') {
-        // Local folder provider
-        const localProvider = provider as LocalFolderProvider
-        console.log(`[music:scanLibrary] Local folder provider`)
-
-        // Local folder uses scanLibrary which routes to scanMusicLibrary internally
-        result = await localProvider.scanLibrary(validLibraryId, { onProgress: progressCallback })
-      } else if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
-        // Jellyfin/Emby provider
-        const jellyfinProvider = provider as JellyfinEmbyBase
-        console.log(`[music:scanLibrary] ${provider.providerType} provider`)
-
-        result = await jellyfinProvider.scanMusicLibrary(validLibraryId, progressCallback)
-      } else if (provider.providerType === 'kodi') {
-        // Kodi JSON-RPC provider
-        const kodiProvider = provider as KodiProvider
-        console.log(`[music:scanLibrary] Kodi JSON-RPC provider`)
-
-        result = await kodiProvider.scanMusicLibrary(progressCallback)
-      } else if (provider.providerType === 'kodi-local') {
-        // Kodi-Local SQLite provider
-        const kodiLocalProvider = provider as KodiLocalProvider
-        console.log(`[music:scanLibrary] Kodi-Local provider`)
-
-        result = await kodiLocalProvider.scanMusicLibrary(progressCallback)
-      } else if (provider.providerType === 'mediamonkey') {
-        // MediaMonkey SQLite provider
-        console.log(`[music:scanLibrary] MediaMonkey provider`)
-        result = await provider.scanLibrary('music', { onProgress: progressCallback })
-      } else {
-        throw new Error(`Music scanning is not supported for provider type: ${provider.providerType}`)
-      }
-
-      console.log(`[music:scanLibrary] Scan result:`, JSON.stringify(result, null, 2))
-
-      // Analyze quality for all albums
-      const db = getDatabase()
-      await analyzeAlbumQuality(db, validSourceId)
-
-      // Update library scan timestamp if successful
-      if (result.success && library) {
-        await db.updateLibraryScanTime(
-          validSourceId,
-          validLibraryId,
-          library.name,
-          library.type,
-          result.itemsScanned
-        )
-        console.log(`[music:scanLibrary] Updated scan timestamp for library ${library.name}`)
-      }
-
-      return result
+        return result
+      })
     } catch (error: unknown) {
       console.error('[music:scanLibrary] Error:', error)
       throw error
@@ -177,20 +131,6 @@ export function registerMusicHandlers(): void {
       return db.getMusicAlbums(validFilters)
     } catch (error: unknown) {
       console.error('[music:getAlbums] Error:', error)
-      throw error
-    }
-  })
-
-  /**
-   * Get albums for a specific artist
-   */
-  createIpcHandler(IPC_CHANNELS.musicGetAlbumsByArtist, async (artistId: unknown) => {
-    try {
-      const validArtistId = validateInput(PositiveIntSchema, artistId, 'music:getAlbumsByArtist')
-      const db = getDatabase()
-      return db.getMusicAlbums({ artistId: validArtistId })
-    } catch (error: unknown) {
-      console.error('[music:getAlbumsByArtist] Error:', error)
       throw error
     }
   })
@@ -259,20 +199,6 @@ export function registerMusicHandlers(): void {
       return db.countMusicTracks(validFilters)
     } catch (error: unknown) {
       console.error('[music:countTracks] Error:', error)
-      throw error
-    }
-  })
-
-  /**
-   * Get tracks for a specific album
-   */
-  createIpcHandler(IPC_CHANNELS.musicGetTracksByAlbum, async (albumId: unknown) => {
-    try {
-      const validAlbumId = validateInput(PositiveIntSchema, albumId, 'music:getTracksByAlbum')
-      const db = getDatabase()
-      return db.getMusicTracks({ albumId: validAlbumId })
-    } catch (error: unknown) {
-      console.error('[music:getTracksByAlbum] Error:', error)
       throw error
     }
   })
@@ -536,6 +462,7 @@ export function registerMusicHandlers(): void {
       if (completeness) {
         console.log(`[music:analyzeAlbumTrackCompleteness] Found completeness: ${completeness.owned_tracks}/${completeness.total_tracks} tracks, missing: ${completeness.total_tracks - completeness.owned_tracks}`)
         await db.upsertAlbumCompleteness(completeness)
+        emitLibraryUpdated({ type: 'music' })
       } else {
         console.log(`[music:analyzeAlbumTrackCompleteness] No completeness data found (album not in MusicBrainz?)`)
       }
@@ -561,30 +488,11 @@ export function registerMusicHandlers(): void {
     }
   })
 
-  /**
-   * Get all album completeness data
-   */
-  createIpcHandler(IPC_CHANNELS.musicGetAllAlbumCompleteness, async () => {
-    try {
-      const db = getDatabase()
-      return db.getAllAlbumCompleteness()
-    } catch (error: unknown) {
-      console.error('[music:getAllAlbumCompleteness] Error:', error)
-      throw error
-    }
-  })
-
-  /**
-   * Get incomplete albums (albums with missing tracks)
-   */
-  createIpcHandler(IPC_CHANNELS.musicGetIncompleteAlbums, async () => {
-    try {
-      const db = getDatabase()
-      return db.getIncompleteAlbums()
-    } catch (error: unknown) {
-      console.error('[music:getIncompleteAlbums] Error:', error)
-      throw error
-    }
+  /** List all or incomplete albums without changing the stored query semantics. */
+  createIpcHandler(IPC_CHANNELS.musicListAlbumCompleteness, async (filter: unknown) => {
+    const mode = validateInput(CompletenessFilterSchema, filter, 'music:listAlbumCompleteness.filter')
+    const db = getDatabase()
+    return mode === 'incomplete' ? db.getIncompleteAlbums() : db.getAllAlbumCompleteness()
   })
 
   // ============================================================================
@@ -604,25 +512,9 @@ export function registerMusicHandlers(): void {
         throw new Error(`Source not found: ${validSourceId}`)
       }
 
-      // Call cancelMusicScan on the appropriate provider
-      if (provider.providerType === 'plex') {
-        const plexProvider = provider as PlexProvider
-        plexProvider.cancelMusicScan()
-      } else if (provider.providerType === 'jellyfin' || provider.providerType === 'emby') {
-        const jellyfinProvider = provider as JellyfinEmbyBase
-        jellyfinProvider.cancelMusicScan()
-      } else if (provider.providerType === 'kodi') {
-        const kodiProvider = provider as KodiProvider
-        kodiProvider.cancelMusicScan()
-      } else if (provider.providerType === 'kodi-local') {
-        const kodiLocalProvider = provider as KodiLocalProvider
-        kodiLocalProvider.cancelMusicScan()
-      } else if (provider.providerType === 'mediamonkey') {
-        const mmProvider = provider as import('../providers/mediamonkey/MediaMonkeyProvider').MediaMonkeyProvider
-        mmProvider.cancelScan()
-      } else {
-        throw new Error(`Music scan cancellation is not supported for provider type: ${provider.providerType}`)
-      }
+      if (provider.cancelMusicScan) provider.cancelMusicScan()
+      else if (provider.cancelScan) provider.cancelScan()
+      else throw new Error(`Music scan cancellation is not supported for provider type: ${provider.providerType}`)
 
       return { success: true }
     } catch (error: unknown) {
@@ -639,13 +531,12 @@ export function registerMusicHandlers(): void {
    * Fix the MusicBrainz match for an artist
    * Updates the artist's musicbrainz_id and re-runs completeness analysis
    */
-  createIpcHandlerWithEvent(IPC_CHANNELS.musicFixArtistMatch, async (event, artistId: unknown, musicbrainzId: unknown) => {
+  createIpcHandler(IPC_CHANNELS.musicFixArtistMatch, async (artistId: unknown, musicbrainzId: unknown) => {
     try {
       const validArtistId = validateInput(PositiveIntSchema, artistId, 'music:fixArtistMatch')
       const validMusicbrainzId = validateInput(NonEmptyStringSchema, musicbrainzId, 'music:fixArtistMatch')
       const db = getDatabase()
       const mbService = getMusicBrainzService()
-      const win = getWindowFromEvent(event)
 
       // Get the artist
       const artist = db.getMusicArtistById(validArtistId)
@@ -673,7 +564,7 @@ export function registerMusicHandlers(): void {
       await db.upsertArtistCompleteness(completeness)
 
       // Send library update for live refresh
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type: 'music' })
+      emitLibraryUpdated({ type: 'music' })
 
       return {
         success: true,
@@ -704,13 +595,12 @@ export function registerMusicHandlers(): void {
    * Fix the MusicBrainz match for an album
    * Updates the album's musicbrainz_id and re-runs track completeness analysis
    */
-  createIpcHandlerWithEvent(IPC_CHANNELS.musicFixAlbumMatch, async (event, albumId: unknown, musicbrainzReleaseGroupId: unknown) => {
+  createIpcHandler(IPC_CHANNELS.musicFixAlbumMatch, async (albumId: unknown, musicbrainzReleaseGroupId: unknown) => {
     try {
       const validAlbumId = validateInput(PositiveIntSchema, albumId, 'music:fixAlbumMatch')
       const validMusicbrainzReleaseGroupId = validateInput(NonEmptyStringSchema, musicbrainzReleaseGroupId, 'music:fixAlbumMatch')
       const db = getDatabase()
       const mbService = getMusicBrainzService()
-      const win = getWindowFromEvent(event)
 
       // Get the album
       const album = db.getMusicAlbumById(validAlbumId)
@@ -739,7 +629,7 @@ export function registerMusicHandlers(): void {
       }
 
       // Send library update for live refresh
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type: 'music' })
+      emitLibraryUpdated({ type: 'music' })
 
       return {
         success: true,

@@ -1,16 +1,16 @@
-import { useEffect, useRef, useCallback } from 'react'
+import { useEffect, useEffectEvent } from 'react'
 import { SETTING_KEYS } from '../../../../../shared/settingKeys'
 import type { AnalysisProgress } from '../types'
+import { mergeLibraryRefresh, type LibraryRefreshPlan } from './libraryRefreshPlan'
 import { formatOptimizationBytes } from '../transcoding/optimizationResults'
 
 interface UseLibraryEventListenersOptions {
   activeSourceId: string | null
-  scanProgressSize: number
   loadMedia: () => Promise<void>
   loadStats: (sourceId?: string) => Promise<void>
   loadCompletenessData: () => Promise<void>
   loadMusicData: () => Promise<void>
-  loadMusicCompletenessData: (overrideEps?: boolean, overrideSingles?: boolean) => Promise<void>
+  loadMusicCompletenessData: () => Promise<void>
   loadActiveSourceLibraries: () => Promise<void>
   loadEpSingleSettings: () => Promise<void>
   setIsAnalyzing: (analyzing: boolean) => void
@@ -38,9 +38,8 @@ interface UseLibraryEventListenersOptions {
  */
 export function useLibraryEventListeners({
   activeSourceId,
-  scanProgressSize: _scanProgressSize,
   loadMedia,
-  loadStats: _loadStats,
+  loadStats,
   loadCompletenessData,
   loadMusicData,
   loadMusicCompletenessData,
@@ -55,46 +54,64 @@ export function useLibraryEventListeners({
   markLibraryAsNew,
   addToast,
 }: UseLibraryEventListenersOptions): void {
-  // Debounced library update handler for live refresh during scans/analysis
-  const pendingUpdateRef = useRef<NodeJS.Timeout | null>(null)
+  const flushLibraryRefresh = useEffectEvent(async (refresh: LibraryRefreshPlan) => {
+    if (refresh.libraries) await loadActiveSourceLibraries()
+    const updates: Promise<void>[] = []
+    if (refresh.media) updates.push(loadStats(activeSourceId || undefined), loadMedia())
+    if (refresh.media || refresh.mediaCompleteness) updates.push(loadCompletenessData())
+    if (refresh.music) updates.push(loadMusicData())
+    if (refresh.music || refresh.musicCompleteness) updates.push(loadMusicCompletenessData())
+    if (refresh.musicSettings) updates.push(loadEpSingleSettings())
+    await Promise.all(updates)
+  })
 
-  const handleLibraryUpdate = useCallback(
-    (data: { type: 'media' | 'music' | 'libraryToggle'; sourceId?: string }) => {
-      // Debounce updates to avoid excessive refreshes
-      if (pendingUpdateRef.current) {
-        clearTimeout(pendingUpdateRef.current)
-      }
-      pendingUpdateRef.current = setTimeout(() => {
-        // Only refresh if it's the active source or no sourceId specified
-        if (data.sourceId && data.sourceId !== activeSourceId) return
+  // Keep pending updates across ordinary renders. Only a source change or
+  // unmount invalidates this subscription's scope.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let pending: LibraryRefreshPlan | null = null
 
-        if (data.type === 'libraryToggle') {
-          // Refresh enabled libraries when a library is toggled
-          loadActiveSourceLibraries().then(() => {
-            loadMedia()
-            loadCompletenessData()
+    const schedule = (data: Parameters<typeof mergeLibraryRefresh>[1]) => {
+      const plan = mergeLibraryRefresh(pending, data, activeSourceId)
+      if (!plan) return
+      pending = plan
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const refresh = pending
+        pending = null
+        timer = undefined
+        if (refresh) {
+          void flushLibraryRefresh(refresh).catch(error => {
+            console.error('Failed to refresh library after update:', error)
           })
-        } else if (data.type === 'media') {
-          // Refresh media data when items are added/removed/updated
-          loadMedia()
-          loadCompletenessData()
-        } else if (data.type === 'music') {
-          // Refresh music data when tracks are added/removed/updated
-          loadMusicData()
-          loadMusicCompletenessData()
         }
-        pendingUpdateRef.current = null
-      }, 500) // 500ms debounce for live updates
-    },
-    [
-      activeSourceId,
-      loadActiveSourceLibraries,
-      loadMedia,
-      loadCompletenessData,
-      loadMusicData,
-      loadMusicCompletenessData,
-    ]
-  )
+      }, 500)
+    }
+    const cleanup = window.electronAPI.onLibraryUpdated(schedule)
+    const cleanupSettings = window.electronAPI.onSettingsChanged?.(data => {
+      if (data.key === SETTING_KEYS.completeness_include_eps || data.key === SETTING_KEYS.completeness_include_singles) {
+        schedule({ type: 'musicSettings' })
+      }
+      if (data.key === SETTING_KEYS.exclude_empty_seasons || data.key === SETTING_KEYS.collection_theatrical_lag_days) {
+        schedule({ type: 'mediaSettings' })
+      }
+    })
+    const cleanupScan = window.electronAPI.onScanCompleted?.(data => {
+      if (data.itemsAdded > 0 || data.itemsUpdated > 0 || (data as { itemsRemoved?: number }).itemsRemoved) {
+        schedule({ type: 'scan', sourceId: data.sourceId || undefined })
+      }
+    })
+    const handleExclusionsChanged = () => schedule({ type: 'exclusions' })
+    window.addEventListener('exclusions-changed', handleExclusionsChanged)
+
+    return () => {
+      clearTimeout(timer)
+      cleanup()
+      cleanupSettings?.()
+      cleanupScan?.()
+      window.removeEventListener('exclusions-changed', handleExclusionsChanged)
+    }
+  }, [activeSourceId])
 
   useEffect(() => {
     // Shape guard for IPC event payloads
@@ -116,30 +133,12 @@ export function useLibraryEventListeners({
       }
     )
 
-    // Listen for library updates (live refresh during scans/analysis)
-    const cleanupLibraryUpdated = window.electronAPI.onLibraryUpdated(handleLibraryUpdate)
-
     // Listen for auto-refresh events (incremental scan on app start)
     const cleanupAutoRefreshStarted = window.electronAPI.onAutoRefreshStarted(() => {
       setIsAutoRefreshing(true)
     })
     const cleanupAutoRefreshComplete = window.electronAPI.onAutoRefreshComplete(() => {
       setIsAutoRefreshing(false)
-    })
-
-    // Listen for task queue task completion
-    const cleanupTaskComplete = window.electronAPI.onTaskQueueTaskComplete?.((task: unknown) => {
-      if (task == null || typeof task !== 'object') return
-      const t = task as { type?: string; status?: string }
-      // Refresh completeness data after completeness tasks (not scans — scans don't auto-reload)
-      if (t.status === 'completed') {
-        if (t.type === 'series-completeness' || t.type === 'collection-completeness') {
-          loadCompletenessData()
-        }
-        if (t.type === 'music-completeness') {
-          loadMusicCompletenessData()
-        }
-      }
     })
 
     // Listen for task queue state updates to sync analyzing state
@@ -177,34 +176,9 @@ export function useLibraryEventListeners({
       }
     })
 
-    // Listen for settings changes (e.g., API key added/removed in Settings)
-    const cleanupSettingsChanged = window.electronAPI.onSettingsChanged?.(async (data) => {
-      if (data.key === SETTING_KEYS.tmdb_api_key) {
-        setTmdbApiKeySet(data.hasValue)
-      }
-      if (data.key === SETTING_KEYS.completeness_include_eps || data.key === SETTING_KEYS.completeness_include_singles) {
-        // Read fresh settings to avoid stale state race condition
-        const [epsVal, singlesVal] = await Promise.all([
-          window.electronAPI.getSetting(SETTING_KEYS.completeness_include_eps),
-          window.electronAPI.getSetting(SETTING_KEYS.completeness_include_singles),
-        ])
-        const freshEps = (epsVal as string) !== 'false'
-        const freshSingles = (singlesVal as string) !== 'false'
-        loadEpSingleSettings()
-        loadMusicData()
-        loadMusicCompletenessData(freshEps, freshSingles)
-      }
-      if (data.key === SETTING_KEYS.exclude_empty_seasons || data.key === SETTING_KEYS.collection_theatrical_lag_days) {
-        loadCompletenessData()
-      }
+    const cleanupSettingsChanged = window.electronAPI.onSettingsChanged?.(data => {
+      if (data.key === SETTING_KEYS.tmdb_api_key) setTmdbApiKeySet(data.hasValue)
     })
-
-    // Listen for exclusion changes (from Settings > Library tab)
-    const handleExclusionsChanged = () => {
-      loadCompletenessData()
-      loadMusicCompletenessData()
-    }
-    window.addEventListener('exclusions-changed', handleExclusionsChanged)
 
     // Listen for wishlist auto-completion
     const cleanupWishlistAutoCompleted = window.electronAPI.onWishlistAutoCompleted?.((items) => {
@@ -274,36 +248,21 @@ export function useLibraryEventListeners({
         markLibraryAsNew(`${data.sourceId}:${data.libraryId}`, data.itemsAdded)
       }
 
-      // Reload library data after scan completes with changes
-      if (data.itemsAdded > 0 || data.itemsUpdated > 0 || (data as { itemsRemoved?: number } | undefined)?.itemsRemoved) {
-        loadMedia()
-        loadCompletenessData()
-        loadMusicData()
-        loadMusicCompletenessData()
-      }
     })
 
     // Cleanup all listeners on unmount
     return () => {
-      if (pendingUpdateRef.current) {
-        clearTimeout(pendingUpdateRef.current)
-      }
       cleanupSeriesProgress?.()
       cleanupCollectionsProgress?.()
       cleanupMusicAnalysisProgress?.()
-      cleanupLibraryUpdated?.()
       cleanupAutoRefreshStarted?.()
       cleanupAutoRefreshComplete?.()
-      cleanupTaskComplete?.()
       cleanupTaskQueueUpdated?.()
       cleanupSettingsChanged?.()
       cleanupWishlistAutoCompleted?.()
       cleanupScanCompleted?.()
-      window.removeEventListener('exclusions-changed', handleExclusionsChanged)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadMedia is stable via parent; adding it causes re-subscription loops
   }, [
-    handleLibraryUpdate,
     addToast,
     setActiveSource,
     markLibraryAsNew,
@@ -312,9 +271,5 @@ export function useLibraryEventListeners({
     setAnalysisProgress,
     setTmdbApiKeySet,
     setIsAutoRefreshing,
-    loadEpSingleSettings,
-    loadCompletenessData,
-    loadMusicCompletenessData,
-    loadMusicData,
   ])
 }

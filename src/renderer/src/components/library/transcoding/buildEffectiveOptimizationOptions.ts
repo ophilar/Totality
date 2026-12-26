@@ -11,8 +11,12 @@ export function buildEffectiveOptimizationOptions(
 ): TranscodeOptions {
   const targetProfileId = context.targetProfileId || null
   const streamSelection = options.streamSelection ?? { audio: 'all' as const }
+  const request: TranscodeOptions = { ...options }
+  delete request.encoder
+  delete request.crf
+  delete request.preset
   return {
-    ...options,
+    ...request,
     targetProfileId,
     targetContainer: targetProfileId ? context.targetContainer : undefined,
     targetHdrFormat: targetProfileId ? options.targetHdrFormat : undefined,

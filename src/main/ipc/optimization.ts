@@ -11,6 +11,7 @@ import { getLoggingService } from '@main/services/LoggingService'
 import { getQualityAnalyzer } from '@main/services/QualityAnalyzer'
 import { validatePersistedFileAnalysis } from '@main/services/utils/PersistedFileAnalysis'
 import type { FileAnalysisResult } from '@main/services/MediaFileAnalyzer'
+import type { MediaItem } from '@main/types/database'
 
 const pendingRecord = z.object({
   requestedAt: z.string(),
@@ -19,15 +20,9 @@ const pendingRecord = z.object({
   state: z.string()
 })
 
-async function getMediaItemAndSource(db: ReturnType<typeof getDatabase>, mediaItemId: number) {
-  const item = await db.media.getItemById(mediaItemId)
-  if (!item || !item.file_path || !item.source_id) throw new Error('Media item has no local source path')
-  const source = await db.sources.getSourceById(item.source_id)
-  if (!source) throw new Error('Media source was not found')
-  return { item: item as typeof item & { id: number; file_path: string }, source }
-}
+export type PendingOptimizationRecord = { key: string; value: z.infer<typeof pendingRecord> }
 
-async function readCurrentAnalysis(item: Awaited<ReturnType<ReturnType<typeof getDatabase>['media']['getItemById']>> & { file_path: string }): Promise<{
+async function readCurrentAnalysis(item: MediaItem): Promise<{
   analysis?: FileAnalysisResult
   rejectionReason: string
 }> {
@@ -47,7 +42,7 @@ async function readCurrentAnalysis(item: Awaited<ReturnType<ReturnType<typeof ge
 export function registerOptimizationHandlers() {
   const db = getDatabase()
 
-  createIpcHandler(IPC_CHANNELS.optimizationGetPending, async () => {
+  createIpcHandler(IPC_CHANNELS.optimizationGetPending, async (): Promise<PendingOptimizationRecord[]> => {
     const settings = await db.config.getAllSettings()
     return Object.entries(settings)
       .filter(([key]) => key.startsWith('optimization.pending.'))
@@ -64,7 +59,7 @@ export function registerOptimizationHandlers() {
   createValidatedIpcHandler(IPC_CHANNELS.optimizationGetRemuxJob, z.number().int().positive(), async mediaItemId => db.mediaRemuxJobs.getLatest(mediaItemId))
 
   createValidatedIpcHandler(IPC_CHANNELS.optimizationGetDecision, z.number().int().positive(), async mediaItemId => {
-    const { item, source } = await getMediaItemAndSource(db, mediaItemId)
+    const { item, source } = await MediaPathAuthorization.resolveMediaSource(db, mediaItemId)
 
     try {
       MediaPathAuthorization.assertMediaAuthorized(item, source)
@@ -75,7 +70,7 @@ export function registerOptimizationHandlers() {
     const qualityAnalyzer = getQualityAnalyzer()
     const { analysis, rejectionReason } = await readCurrentAnalysis(item)
     getLoggingService().debug('[Optimization]', `Recommendation evidence ${analysis ? 'reused' : 'metadata-only'}: mediaItem=${item.id}, analysisEvidence=${rejectionReason}`)
-    const savings = qualityAnalyzer.getOptimizationSavingsBreakdown(item, analysis)
+    const savings = await qualityAnalyzer.getOptimizationSavingsBreakdown(item, analysis)
     const audioTracks = qualityAnalyzer.getOptimizationAudioTracks(item, analysis)
     return buildOptimizationDecision({
       originalLanguage: item.original_language,

@@ -1,6 +1,6 @@
 
 import type { GpuInfo } from './utils/GpuDetector'
-import { OPTIMIZATION_VIDEO_CODECS, getOptimizationVideoCodec, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
+import { OPTIMIZATION_VIDEO_CODECS, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 
 export interface TranscodingAvailability {
   ffmpeg: boolean
@@ -46,10 +46,40 @@ export const ENCODER_PROBES: Readonly<Record<string, EncoderProbeDefinition>> = 
   libx264: { ffmpegName: 'libx264', codec: 'h264' },
   x265: { ffmpegName: 'libx265', codec: 'hevc' },
   svt_av1: { ffmpegName: 'libsvtav1', codec: 'av1' },
+  libaom_av1: { ffmpegName: 'libaom-av1', codec: 'av1', arguments: ['-cpu-used', '8', '-crf', '32', '-b:v', '0'] },
 }
 
 export function getHardwareEncoder(vendor: GpuInfo['vendor'], codec: EncodingCodec): string | undefined {
   return Object.entries(ENCODER_PROBES).find(([, probe]) => probe.vendor === vendor && probe.codec === codec)?.[0]
+}
+
+/** Resolve the registered FFmpeg name for a supported hardware encoder. */
+export function requireHardwareEncoderName(vendor: GpuInfo['vendor'], codec: EncodingCodec): string {
+  const id = getHardwareEncoder(vendor, codec)
+  if (!id) throw new Error(`No registered hardware encoder for ${vendor}/${codec}`)
+  return ENCODER_PROBES[id].ffmpegName
+}
+
+/** Device initialization common to capability probes and native encode commands.
+ * AMD production encoding has a distinct AMF derivation; the probe retains
+ * its existing DirectX route until that path is qualified on hardware. */
+export function encoderDeviceInitializationArgs(
+  vendor: GpuInfo['vendor'], selector: GpuInfo['encoderDeviceSelector'],
+  platform: NodeJS.Platform = process.platform, qsvD3d11Upload = false,
+): string[] | undefined {
+  if (platform === 'linux' && vendor === 'NVIDIA' && selector?.kind === 'nvenc') return []
+  if (platform === 'win32' && selector?.kind === 'directx') {
+    if (vendor === 'Intel' && !qsvD3d11Upload) {
+      return ['-init_hw_device', `d3d11va=intel:${selector.index}`, '-init_hw_device', 'qsv=selected@intel', '-filter_hw_device', 'selected']
+    }
+    if (vendor === 'NVIDIA' || vendor === 'AMD' || vendor === 'Intel') {
+      return ['-init_hw_device', `d3d11va=selected:${selector.index}`, '-filter_hw_device', 'selected']
+    }
+  }
+  if (platform === 'linux' && vendor === 'Intel' && selector?.kind === 'drm') {
+    return ['-init_hw_device', `qsv=selected:hw,child_device=${selector.path}`, '-filter_hw_device', 'selected']
+  }
+  return undefined
 }
 
 export function resolveSelectedGpuId(gpus: GpuInfo[], persistedGpuId?: string | null): string | null {
@@ -68,9 +98,9 @@ export function buildTranscodingCapabilities(
     ...gpus.map(gpu => ({ id: gpu.id, name: gpu.name, kind: 'hardware' as const })),
   ]
   const encoderAvailable = (deviceId: string, vendor: GpuInfo['vendor'] | 'Software', codec: EncodingCodec): boolean => {
-    const encoder = vendor === 'Software'
-      ? codec === 'h264' ? 'libx264' : getOptimizationVideoCodec(codec).softwareEncoder
-      : getHardwareEncoder(vendor, codec)
+    if (vendor === 'Software') return Object.entries(ENCODER_PROBES).some(([encoder, probe]) =>
+      !probe.vendor && probe.codec === codec && deviceEncoders[deviceId]?.includes(encoder))
+    const encoder = getHardwareEncoder(vendor, codec)
     return encoder !== undefined && Boolean(deviceEncoders[deviceId]?.includes(encoder))
   }
   const encodingMatrix: EncodingMatrix = {

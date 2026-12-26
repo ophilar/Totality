@@ -8,6 +8,7 @@
 
 import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react'
 import { useToast } from './ToastContext'
+import { useScopedRequests } from '../components/library/hooks/useScopedRequests'
 import type {
   MediaSourceResponse,
   MediaLibraryResponse,
@@ -131,15 +132,15 @@ export function SourceProvider({ children }: SourceProviderProps) {
   const [newItemCounts, setNewItemCounts] = useState<Map<string, number>>(new Map())
   const { addToast } = useToast()
   const hasShownStartupToast = useRef(false)
+  const beginRequest = useScopedRequests<'sources' | 'stats' | 'libraries'>(null)
 
   // Library type availability (global + per-source)
-  const [globalHasMovies, setGlobalHasMovies] = useState(false)
-  const [globalHasTV, setGlobalHasTV] = useState(false)
-  const [globalHasMusic, setGlobalHasMusic] = useState(false)
   const [sourceLibraryTypes, setSourceLibraryTypes] = useState<Map<string, { movies: boolean; tv: boolean; music: boolean }>>(new Map())
 
   // Computed: active (enabled) sources
   const activeSources = sources.filter(s => s.is_enabled)
+  const enabledSourceKey = JSON.stringify(activeSources.map(s => s.source_id).sort())
+  const beginConnectionRequest = useScopedRequests<'connections'>(enabledSourceKey)
 
   // Set active source for server-based navigation
   const setActiveSource = useCallback((sourceId: string | null) => {
@@ -168,6 +169,8 @@ export function SourceProvider({ children }: SourceProviderProps) {
 
   // Check connection status for all enabled sources
   const checkAllConnections = useCallback(async () => {
+    const isCurrent = beginConnectionRequest('connections')
+    if (!isCurrent()) return
     const enabledSources = sourcesRef.current.filter(s => s.is_enabled)
     const newStatus = new Map<string, boolean>()
 
@@ -182,14 +185,13 @@ export function SourceProvider({ children }: SourceProviderProps) {
       })
     )
 
-    setConnectionStatus(newStatus)
-  }, [])
+    if (isCurrent()) setConnectionStatus(newStatus)
+  }, [beginConnectionRequest])
 
   // Load sources on mount
   useEffect(() => {
     refreshSources()
     loadSupportedProviders()
-    loadStats()
 
     // Set up progress listener with optimized state updates
     const handleProgress = (progress: ScanProgress) => {
@@ -212,18 +214,13 @@ export function SourceProvider({ children }: SourceProviderProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Check connections when sources change and periodically
+  // Refresh immediately on enabled-source membership changes, then every five minutes.
   useEffect(() => {
-    if (sources.length > 0) {
-      // Check immediately
-      checkAllConnections()
-
-      // Check every 30 seconds
-      const interval = setInterval(checkAllConnections, 300000) // 5 minutes
-      return () => clearInterval(interval)
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sources.length])
+    void checkAllConnections()
+    if (enabledSourceKey === '[]') return
+    const interval = setInterval(checkAllConnections, 300000)
+    return () => clearInterval(interval)
+  }, [enabledSourceKey, checkAllConnections])
 
   // Auto-select first enabled source when sources load
   useEffect(() => {
@@ -246,19 +243,20 @@ export function SourceProvider({ children }: SourceProviderProps) {
   }
 
   // Load stats
-  const loadStats = async () => {
+  const loadStats = useCallback(async () => {
+    const isCurrent = beginRequest('stats')
     try {
       const sourceStats = await window.electronAPI.sourcesGetStats()
-      setStats(sourceStats)
+      if (isCurrent()) setStats(sourceStats)
     } catch (err) {
       console.error('Failed to load stats:', err)
     }
-  }
+  }, [beginRequest])
 
   // Detect which library types are available from enabled sources
   // Runs all sources in parallel with a per-source timeout to avoid blocking on unreachable servers
-  const detectLibraryTypesFromList = async (sourceList: MediaSourceResponse[]) => {
-    let movies = false, tv = false, music = false
+  const detectLibraryTypesFromList = useCallback(async (sourceList: MediaSourceResponse[]) => {
+    const isCurrent = beginRequest('libraries')
     const unreachable: string[] = []
 
     const enabledSources = sourceList.filter(s => s.is_enabled)
@@ -267,7 +265,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
       enabledSources.map(async (source) => {
         try {
           const libraries = await Promise.race([
-            window.electronAPI.sourcesGetLibrariesWithStatus(source.source_id),
+            window.electronAPI.sourcesGetLibraries(source.source_id),
             new Promise<never>((_resolve, reject) =>
               setTimeout(() => reject(new Error('timeout')), 5000)
             ),
@@ -288,41 +286,48 @@ export function SourceProvider({ children }: SourceProviderProps) {
       const srcTypes = { movies: false, tv: false, music: false }
       for (const lib of libraries) {
         if (lib.isEnabled) {
-          if (lib.type === 'movie') { movies = true; srcTypes.movies = true }
-          if (lib.type === 'show') { tv = true; srcTypes.tv = true }
-          if (lib.type === 'music') { music = true; srcTypes.music = true }
+          if (lib.type === 'movie') srcTypes.movies = true
+          if (lib.type === 'show') srcTypes.tv = true
+          if (lib.type === 'music') srcTypes.music = true
         }
       }
       perSource.set(source.source_id, srcTypes)
     }
 
-    setGlobalHasMovies(movies)
-    setGlobalHasTV(tv)
-    setGlobalHasMusic(music)
-    setSourceLibraryTypes(perSource)
-
-    return unreachable
-  }
+    if (isCurrent()) {
+      setSourceLibraryTypes(perSource)
+      return unreachable
+    }
+    return []
+  }, [beginRequest])
 
   // Public function to refresh library types (e.g., after toggling a library)
   const refreshLibraryTypes = useCallback(async () => {
-    await detectLibraryTypesFromList(sources)
-  }, [sources])
+    await detectLibraryTypesFromList(sourcesRef.current)
+  }, [detectLibraryTypesFromList])
 
   // Refresh sources from backend
+  // This callback is intentionally stable because the scan-completion effect
+  // subscribes to it. The compiler cannot prove the stability of the shared
+  // IPC callbacks, so preserve the explicit dependency contract here.
+  // oxlint-disable-next-line react/preserve-manual-memoization
   const refreshSources = useCallback(async () => {
+    const isCurrent = beginRequest('sources')
     setIsLoading(true)
     setError(null)
 
     try {
       const sourceList = await window.electronAPI.sourcesList()
+      if (!isCurrent()) return
       setSources(sourceList)
-      await loadStats()
-      // Detect library types immediately after loading sources
-      const unreachable = await detectLibraryTypesFromList(sourceList)
+      sourcesRef.current = sourceList
+      const [, unreachable] = await Promise.all([
+        loadStats(),
+        detectLibraryTypesFromList(sourceList),
+      ])
 
       // Show toast for unreachable sources on initial load
-      if (unreachable.length > 0 && !hasShownStartupToast.current) {
+      if (isCurrent() && unreachable.length > 0 && !hasShownStartupToast.current) {
         hasShownStartupToast.current = true
         const names = unreachable.join(', ')
         addToast({
@@ -335,13 +340,12 @@ export function SourceProvider({ children }: SourceProviderProps) {
         })
       }
     } catch (err: unknown) {
-      setError((err as Error).message || 'Failed to load sources')
+      if (isCurrent()) setError((err as Error).message || 'Failed to load sources')
       console.error('Failed to refresh sources:', err)
     } finally {
-      setIsLoading(false)
+      if (isCurrent()) setIsLoading(false)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [beginRequest, loadStats, detectLibraryTypesFromList, addToast])
 
   // Refresh source data when a scan completes (updates last_scan_at)
   useEffect(() => {
@@ -350,6 +354,18 @@ export function SourceProvider({ children }: SourceProviderProps) {
     })
     return () => cleanup?.()
   }, [refreshSources])
+
+  // Library toggles are already published across transports. Refresh availability
+  // for known sources without reloading an incomplete source during onboarding.
+  useEffect(() => {
+    const cleanup = window.electronAPI.onLibraryUpdated(event => {
+      if (event.type === 'libraryToggle' &&
+          (!event.sourceId || sourcesRef.current.some(source => source.source_id === event.sourceId))) {
+        void refreshLibraryTypes()
+      }
+    })
+    return cleanup
+  }, [refreshLibraryTypes])
 
   // Add a new source
   const addSource = useCallback(async (config: {
@@ -430,7 +446,7 @@ export function SourceProvider({ children }: SourceProviderProps) {
     setIsScanning(true)
 
     try {
-      const result = await window.electronAPI.sourcesScanLibrary(sourceId, libraryId)
+      const result = await window.electronAPI.sourcesScanLibrary('full', sourceId, libraryId)
       await loadStats()
       return result
     } finally {
@@ -442,20 +458,20 @@ export function SourceProvider({ children }: SourceProviderProps) {
         return next
       })
     }
-  }, [])
+  }, [loadStats])
 
   // Scan all enabled sources
   const scanAllSources = useCallback(async () => {
     setIsScanning(true)
 
     try {
-      await window.electronAPI.sourcesScanAll()
+      await window.electronAPI.sourcesScanAll('full')
       await loadStats()
     } finally {
       setIsScanning(false)
       setScanProgress(new Map())
     }
-  }, [])
+  }, [loadStats])
 
   // Stop current scan
   const stopScan = useCallback(async () => {
@@ -505,15 +521,12 @@ export function SourceProvider({ children }: SourceProviderProps) {
   }, [])
 
   // Derive effective library types from selected source (or global if none selected)
-  const hasMovies = activeSourceId
-    ? sourceLibraryTypes.get(activeSourceId)?.movies ?? false
-    : globalHasMovies
-  const hasTV = activeSourceId
-    ? sourceLibraryTypes.get(activeSourceId)?.tv ?? false
-    : globalHasTV
-  const hasMusic = activeSourceId
-    ? sourceLibraryTypes.get(activeSourceId)?.music ?? false
-    : globalHasMusic
+  const visibleLibraryTypes = activeSourceId
+    ? [sourceLibraryTypes.get(activeSourceId)]
+    : [...sourceLibraryTypes.values()]
+  const hasMovies = visibleLibraryTypes.some(types => types?.movies)
+  const hasTV = visibleLibraryTypes.some(types => types?.tv)
+  const hasMusic = visibleLibraryTypes.some(types => types?.music)
 
   const value: SourceContextType = {
     sources,

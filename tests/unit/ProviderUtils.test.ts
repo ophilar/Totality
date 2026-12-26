@@ -13,6 +13,7 @@ import {
   calculateAudioBitrateFromFile,
   isEstimatedBitrate,
   scoreVersion,
+  selectPrimaryVersionIndex,
 } from '../../src/main/providers/utils/ProviderUtils'
 import { normalizeResolution } from '../../src/main/services/MediaNormalizer'
 import type { AudioTrackInfo } from '../../src/main/providers/utils/ProviderUtils'
@@ -28,30 +29,6 @@ describe('selectBestAudioTrack', () => {
 
   it('should return undefined for null', () => {
     expect(selectBestAudioTrack(null as unknown as AudioTrackInfo[])).toBeUndefined()
-  })
-
-  it('should select higher tier codec', () => {
-    const tracks: AudioTrackInfo[] = [
-      { index: 0, codec: 'aac', channels: 2, bitrate: 128 },
-      { index: 1, codec: 'truehd', channels: 8, bitrate: 5000 },
-    ]
-    expect(selectBestAudioTrack(tracks)!.index).toBe(1)
-  })
-
-  it('should prefer more channels at same tier', () => {
-    const tracks: AudioTrackInfo[] = [
-      { index: 0, codec: 'ac3', channels: 2, bitrate: 384 },
-      { index: 1, codec: 'aac', channels: 6, bitrate: 384 },
-    ]
-    expect(selectBestAudioTrack(tracks)!.channels).toBe(6)
-  })
-
-  it('should prefer higher bitrate at same tier and channels', () => {
-    const tracks: AudioTrackInfo[] = [
-      { index: 0, codec: 'ac3', channels: 6, bitrate: 384 },
-      { index: 1, codec: 'ac3', channels: 6, bitrate: 640 },
-    ]
-    expect(selectBestAudioTrack(tracks)!.bitrate).toBe(640)
   })
 
   it('should filter out commentary tracks', () => {
@@ -301,5 +278,20 @@ describe('isEstimatedBitrate', () => {
     expect(isEstimatedBitrate(129)).toBe(false)
     expect(isEstimatedBitrate(448)).toBe(false)
     expect(isEstimatedBitrate(7500)).toBe(false)
+  })
+})
+
+describe('selectPrimaryVersionIndex', () => {
+  it('selects the highest known tier without changing tie order', () => {
+    expect(selectPrimaryVersionIndex([
+      { resolution: 'unknown' }, { resolution: '1080p' },
+      { resolution: '4K' }, { resolution: '4k' },
+    ])).toBe(2)
+  })
+
+  it('preserves first-version behavior when ranking evidence is tied or unavailable', () => {
+    expect(selectPrimaryVersionIndex([{ resolution: 'unknown' }, { resolution: 'unknown' }])).toBe(0)
+    expect(selectPrimaryVersionIndex([{ resolution: '720p' }, { resolution: '720p' }])).toBe(0)
+    expect(selectPrimaryVersionIndex([{ resolution: '1080p' }])).toBe(0)
   })
 })

@@ -52,6 +52,8 @@ describe('ProviderFactory', () => {
 
     it('returns false for unknown type', () => {
       expect(isProviderSupported('invalid' as any)).toBe(false)
+      expect(isProviderSupported('constructor')).toBe(false)
+      expect(isProviderSupported('__proto__')).toBe(false)
     })
   })
 
@@ -109,6 +111,8 @@ describe('ProviderFactory', () => {
 
     it('throws for unknown type', () => {
       expect(() => createProvider('invalid' as any, mockConfig)).toThrow('Unknown provider type')
+      expect(() => createProvider('constructor' as any, mockConfig)).toThrow('Unknown provider type')
+      expect(() => createProvider('__proto__' as any, mockConfig)).toThrow('Unknown provider type')
     })
   })
 })

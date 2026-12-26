@@ -1,18 +1,20 @@
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
-import { BrowserWindow, dialog, shell } from 'electron'
+import { dialog, shell } from 'electron'
 import * as path from 'node:path'
 import { z } from 'zod'
 import { getDatabase } from '../database/getDatabase'
 import { getQualityAnalyzer } from '../services/QualityAnalyzer'
 import { getTaskQueueService } from '../services/TaskQueueService'
+import { getWebServerService } from '../services/WebServerService'
 import { getTMDBService } from '../services/TMDBService'
 import { invalidateNfsMappingsCache } from '../providers/kodi/KodiDatabaseSchema'
 import { getErrorMessage, isNodeError } from './utils'
-import { safeSend } from './utils/safeSend'
+import { safeSend, getWindowFromEvent } from './utils/safeSend'
+import { emitLibraryUpdated } from './utils/libraryEvents'
 import fs from 'fs/promises'
 import type { MediaItem } from '../types/database'
 import { validateInput, PositiveIntSchema, NonEmptyStringSchema, SettingKeySchema, SettingValueSchema, MediaItemFiltersSchema, TVShowFiltersSchema, MediaItemSchema, QualityScoreSchema, NfsMappingsSchema, ExportCSVOptionsSchema, AddExclusionSchema, OptionalSourceIdSchema, FilePathSchema, LetterOffsetSchema } from '../validation/schemas'
-import { SETTING_KEYS } from '../../shared/settingKeys'
+import { SETTING_KEYS, CREDENTIAL_SETTING_KEYS } from '../../shared/settingKeys'
 
 import { operationRequestRegistry } from './utils/OperationRequestRegistry'
 import { createIpcHandler, createIpcHandlerWithEvent, createValidatedIpcHandlerWithEvent } from './utils/createHandler'
@@ -31,10 +33,7 @@ export function registerDatabaseHandlers() {
   createValidatedIpcHandlerWithEvent(IPC_CHANNELS.operationsGetResult, z.string().min(1).max(100), async (event, requestId) => operationRequestRegistry.getResult(event.sender.id, requestId))
   createValidatedIpcHandlerWithEvent(IPC_CHANNELS.operationsDismiss, z.string().min(1).max(100), async (event, requestId) => {
     operationRequestRegistry.dismiss(event.sender.id, requestId)
-    await db.config.deleteSetting(`transcoding.backgroundPreflight.${requestId}`)
-    for (const key of Object.keys(db.config.getAllSettings()).filter(key => key.startsWith(`transcoding.preflightCheckpoint.${requestId}.`))) {
-      await db.config.deleteSetting(key)
-    }
+    db.clearPreflightRequestArtifacts(requestId)
   })
   createValidatedIpcHandlerWithEvent(IPC_CHANNELS.operationsSetPaused, z.tuple([z.string().min(1).max(100), z.boolean()]), async (event, requestId, paused) => ({
     status: operationRequestRegistry.setPaused(event.sender.id, requestId, paused),
@@ -44,9 +43,11 @@ export function registerDatabaseHandlers() {
   // MEDIA ITEMS
   // ============================================================================
 
-  createIpcHandler(IPC_CHANNELS.dbGetMediaItems, async (filters?: unknown) => {
+  createIpcHandler(IPC_CHANNELS.dbGetMediaItems, async (filters?: unknown, projection?: unknown) => {
     try {
       const validFilters = filters !== undefined ? validateInput(MediaItemFiltersSchema, filters, 'db:getMediaItems') : undefined
+      const validProjection = projection === undefined ? undefined : validateInput(z.literal('card'), projection, 'db:getMediaItems.projection')
+      if (validProjection === 'card') return db.getMediaItems(validFilters, validProjection)
       const items = db.getMediaItems(validFilters) as MediaItem[]
       // Debug logging for movies without year data
       const moviesWithoutYear = items.filter((i: MediaItem) => i.type === 'movie' && !i.year)
@@ -62,13 +63,6 @@ export function registerDatabaseHandlers() {
       console.error('Error getting media items:', error)
       throw error
     }
-  })
-
-  createIpcHandler(IPC_CHANNELS.dbGetMediaItemsSlim, async (filters?: unknown) => {
-    const validFilters = filters !== undefined
-      ? validateInput(MediaItemFiltersSchema, filters, 'db:getMediaItemsSlim')
-      : undefined
-    return db.getMediaItems(validFilters, 'card')
   })
 
   createIpcHandler(IPC_CHANNELS.dbCountMediaItems, async (filters?: unknown) => {
@@ -105,24 +99,10 @@ export function registerDatabaseHandlers() {
     }
   })
 
-  createIpcHandler(IPC_CHANNELS.dbCountTVShows, async (filters?: unknown) => {
-    try {
-      const validFilters = validateInput(TVShowFiltersSchema, filters, 'db:countTVShows')
-      return db.countTVShows(validFilters)
-    } catch (error) {
-      console.error('Error counting TV shows:', error)
-      throw error
-    }
-  })
-
-  createIpcHandler(IPC_CHANNELS.dbCountTVEpisodes, async (filters?: unknown) => {
-    try {
-      const validFilters = validateInput(TVShowFiltersSchema, filters, 'db:countTVEpisodes')
-      return db.countTVEpisodes(validFilters)
-    } catch (error) {
-      console.error('Error counting TV episodes:', error)
-      throw error
-    }
+  createIpcHandler(IPC_CHANNELS.dbCountTV, async (kind: unknown, filters?: unknown) => {
+    const unit = validateInput(z.enum(['shows', 'episodes']), kind, 'db:countTV.kind')
+    const validFilters = validateInput(TVShowFiltersSchema, filters, 'db:countTV.filters')
+    return unit === 'shows' ? db.countTVShows(validFilters) : db.countTVEpisodes(validFilters)
   })
 
   createIpcHandler(IPC_CHANNELS.dbGetLetterOffset, async (params: unknown) => {
@@ -169,6 +149,7 @@ export function registerDatabaseHandlers() {
     try {
       const validId = validateInput(PositiveIntSchema, id, 'db:deleteMediaItem')
       await db.deleteMediaItem(validId)
+      emitLibraryUpdated({ type: 'media' })
       return true
     } catch (error) {
       console.error('Error deleting media item:', error)
@@ -223,17 +204,17 @@ export function registerDatabaseHandlers() {
     }
   })
 
-  const sensitiveSettingKeys = new Set(['plex_token', 'tmdb_api_key', 'musicbrainz_api_token'])
-
   createIpcHandlerWithEvent(IPC_CHANNELS.dbSetSetting, async (event, key: unknown, value: unknown) => {
     try {
       const validKey = validateInput(SettingKeySchema, key, 'db:setSetting')
       const validValue = validateInput(SettingValueSchema, value, 'db:setSetting')
-      console.log('[IPC db:setSetting]', validKey, sensitiveSettingKeys.has(validKey) ? '(redacted)' : validValue)
-      const previousValue = validKey === SETTING_KEYS.optimization_default_target_profile_id || validKey.startsWith('quality_')
+      console.log('[IPC db:setSetting]', validKey, CREDENTIAL_SETTING_KEYS.has(validKey) || validKey === SETTING_KEYS.web_sessions ? '(redacted)' : validValue)
+      const webAccessPolicyChanged = validKey === SETTING_KEYS.web_access_pin || validKey === SETTING_KEYS.web_access_ip_allowlist
+      const previousValue = webAccessPolicyChanged || validKey === SETTING_KEYS.optimization_default_target_profile_id || validKey.startsWith('quality_')
         ? await db.getSetting(validKey)
         : null
       await db.setSetting(validKey, validValue)
+      if (webAccessPolicyChanged && previousValue !== validValue) await getWebServerService()?.revokeSessions()
       const targetProfileChanged = validKey === SETTING_KEYS.optimization_default_target_profile_id && previousValue !== validValue
       const mediaQualitySettingChanged = validKey.startsWith('quality_') && !validKey.startsWith('quality_music_') && previousValue !== validValue
 
@@ -242,21 +223,21 @@ export function registerDatabaseHandlers() {
         getQualityAnalyzer().invalidateThresholdsCache()
       }
       if (targetProfileChanged) {
-        await db.setSetting('optimization.savings_reanalysis_pending', 'true')
+        await db.setSetting(SETTING_KEYS.optimization_savings_reanalysis_pending, 'true')
         getTaskQueueService().addTask({ type: 'media-analysis', label: 'Measure media files', options: { completedMediaItemIds: [] } })
       }
       if (mediaQualitySettingChanged) {
-        await db.setSetting('optimization.quality_reanalysis_pending', 'true')
+        await db.setSetting(SETTING_KEYS.optimization_quality_reanalysis_pending, 'true')
         getTaskQueueService().addTask({ type: 'quality-analysis', label: 'Refresh media quality' })
       }
 
       // Refresh TMDB API key when it changes (no restart needed)
-      if (validKey === 'tmdb_api_key') {
-        getTMDBService().refreshApiKey()
+      if (validKey === SETTING_KEYS.tmdb_api_key) {
+        await getTMDBService().refreshApiKey()
       }
 
       // Broadcast settings change event to all windows
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
       safeSend(win, IPC_CHANNELS.settingsChanged, { key: validKey, hasValue: !!validValue })
 
       return true
@@ -264,6 +245,14 @@ export function registerDatabaseHandlers() {
       console.error('Error setting setting:', error)
       throw error
     }
+  })
+
+  createIpcHandler(IPC_CHANNELS.tmdbTestApiKey, async (apiKey: unknown) => {
+    // Do not include supplied credential values in validation errors.
+    if (typeof apiKey !== 'string' || !apiKey.trim() || apiKey.length > 256) {
+      throw new Error('A valid TMDB API key string is required')
+    }
+    return getTMDBService().testApiKey(apiKey)
   })
 
   createIpcHandler(IPC_CHANNELS.dbGetAllSettings, async () => {
@@ -278,7 +267,7 @@ export function registerDatabaseHandlers() {
   // NFS Mount Mappings (for Kodi NFS path conversion)
   createIpcHandler(IPC_CHANNELS.settingsGetNfsMappings, async () => {
     try {
-      const json = db.getSetting('nfs_mount_mappings')
+      const json = await db.getSetting(SETTING_KEYS.nfs_mount_mappings)
       return json ? JSON.parse(json) : {}
     } catch (error) {
       console.error('Error getting NFS mappings:', error)
@@ -289,7 +278,7 @@ export function registerDatabaseHandlers() {
   createIpcHandler(IPC_CHANNELS.settingsSetNfsMappings, async (mappings: unknown) => {
     try {
       const validMappings = validateInput(NfsMappingsSchema, mappings, 'settings:setNfsMappings')
-      await db.setSetting('nfs_mount_mappings', JSON.stringify(validMappings))
+      await db.setSetting(SETTING_KEYS.nfs_mount_mappings, JSON.stringify(validMappings))
       invalidateNfsMappingsCache()
       return true
     } catch (error) {
@@ -552,7 +541,7 @@ export function registerDatabaseHandlers() {
   createIpcHandler(IPC_CHANNELS.syncPlexWatchlist, async () => {
     try {
       // Get Plex token from saved settings
-      const plexToken = db.getSetting('plex_token')
+      const plexToken = await db.getSetting(SETTING_KEYS.plex_token)
       if (!plexToken) throw new Error('No Plex account connected. Add a Plex source first.')
       const { getWatchlistSyncService } = await import('../services/WatchlistSyncService')
       return await getWatchlistSyncService().syncPlex(plexToken)
@@ -577,7 +566,7 @@ export function registerDatabaseHandlers() {
 
   createIpcHandler(IPC_CHANNELS.syncFetchPlex, async () => {
     try {
-      const plexToken = db.getSetting('plex_token')
+      const plexToken = await db.getSetting(SETTING_KEYS.plex_token)
       if (!plexToken) throw new Error('No Plex account connected.')
       const { getWatchlistSyncService } = await import('../services/WatchlistSyncService')
       return await getWatchlistSyncService().fetchPlex(plexToken)
@@ -640,7 +629,7 @@ export function registerDatabaseHandlers() {
       console.log('[movie:searchTMDB] Got', response.results.length, 'results')
 
       // Transform results and enrich with physical/digital release dates
-      const region = (db.getSetting('store_region') || 'US').toUpperCase()
+      const region = (await db.getSetting(SETTING_KEYS.store_region) || 'US').toUpperCase()
       const results = await Promise.all(response.results.slice(0, 10).map(async movie => {
         let physical_release_date: string | null = null
         try {
@@ -678,12 +667,11 @@ export function registerDatabaseHandlers() {
   /**
    * Fix the TMDB match for a movie
    */
-  createIpcHandlerWithEvent(IPC_CHANNELS.movieFixMatch, async (event, mediaItemId: unknown, tmdbId: unknown) => {
+  createIpcHandler(IPC_CHANNELS.movieFixMatch, async (mediaItemId: unknown, tmdbId: unknown) => {
     try {
       const validMediaItemId = validateInput(PositiveIntSchema, mediaItemId, 'movie:fixMatch')
       const validTmdbId = validateInput(PositiveIntSchema, tmdbId, 'movie:fixMatch')
       const tmdb = getTMDBService()
-      const win = BrowserWindow.fromWebContents(event.sender)
 
       // Get movie details from TMDB for the poster, title, and year
       await tmdb.initialize()
@@ -698,7 +686,7 @@ export function registerDatabaseHandlers() {
       await db.updateMovieMatch(validMediaItemId, validTmdbId.toString(), posterUrl, title, year, movieDetails.original_language)
 
       // Send library update for live refresh
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type: 'media' })
+      emitLibraryUpdated({ type: 'media' })
 
       return {
         success: true,
@@ -746,7 +734,7 @@ export function registerDatabaseHandlers() {
    */
   createIpcHandlerWithEvent(IPC_CHANNELS.dbExport, async (event) => {
     try {
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
       if (!win) throw new Error('No window found')
 
       // Show save dialog
@@ -780,7 +768,7 @@ export function registerDatabaseHandlers() {
   createIpcHandlerWithEvent(IPC_CHANNELS.dbExportCSV, async (event, options: unknown) => {
     try {
       const validOptions = validateInput(ExportCSVOptionsSchema, options, 'db:exportCSV')
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
       if (!win) throw new Error('No window found')
 
       // Show save dialog
@@ -819,7 +807,7 @@ export function registerDatabaseHandlers() {
    */
   createIpcHandlerWithEvent(IPC_CHANNELS.dbImport, async (event) => {
     try {
-      const win = BrowserWindow.fromWebContents(event.sender)
+      const win = getWindowFromEvent(event)
       if (!win) throw new Error('No window found')
 
       // Show open dialog
@@ -926,7 +914,7 @@ export function registerDatabaseHandlers() {
       const validArgs = validateInput(AddExclusionSchema, { exclusionType, referenceId, referenceKey, parentKey, title }, 'db:addExclusion')
       console.log('[IPC db:addExclusion]', validArgs.exclusionType, validArgs.title || validArgs.referenceKey || '')
       const result = db.addExclusion(validArgs.exclusionType, validArgs.referenceId, validArgs.referenceKey, validArgs.parentKey, validArgs.title)
-      safeSend(BrowserWindow.getAllWindows()[0] || null, IPC_CHANNELS.libraryUpdated, { type: 'media' })
+      emitLibraryUpdated({ type: 'exclusions' })
       return result
     } catch (error) {
       console.error('Error adding exclusion:', error)
@@ -939,7 +927,7 @@ export function registerDatabaseHandlers() {
       const validId = validateInput(PositiveIntSchema, id, 'db:removeExclusion')
       console.log('[IPC db:removeExclusion] id:', validId)
       db.removeExclusion(validId)
-      safeSend(BrowserWindow.getAllWindows()[0] || null, IPC_CHANNELS.libraryUpdated, { type: 'media' })
+      emitLibraryUpdated({ type: 'exclusions' })
     } catch (error) {
       console.error('Error removing exclusion:', error)
       throw error

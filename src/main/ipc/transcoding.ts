@@ -10,12 +10,25 @@ import { getDatabase } from '@main/database/getDatabase'
 import { MediaPathAuthorization } from '@main/services/MediaPathAuthorization'
 import { getErrorMessage } from './utils'
 import { getTaskQueueService } from '@main/services/TaskQueueService'
+import { formatMediaDisplayName } from '@shared/mediaDisplayName'
+import { SHOW_PREFLIGHT_SETTING_PREFIX } from '@main/services/MeasuredOptimizationPolicy'
+import { BACKGROUND_PREFLIGHT_SETTING_PREFIX } from '@shared/settingKeys'
 
-const ShowQuarantineIdentitySchema = z.tuple([
+const showQuarantineIdentityFields = [
   NonEmptyStringSchema,
   SourceIdSchema,
   NonEmptyStringSchema,
   LibraryIdSchema,
+] as const
+const ShowQuarantineIdentitySchema = z.tuple(showQuarantineIdentityFields)
+const PurgeShowQuarantineSchema = z.tuple([
+  ...showQuarantineIdentityFields,
+  z.array(z.object({
+    mediaItemId: z.number().int().positive(),
+    path: NonEmptyStringSchema,
+    size: z.number().int().nonnegative(),
+    modifiedAt: NonEmptyStringSchema,
+  })).min(1),
 ])
 const FindShowPreflightSchema = z.tuple([
   NonEmptyStringSchema,
@@ -26,8 +39,6 @@ const FindShowPreflightSchema = z.tuple([
   z.number().int().nonnegative().optional(),
 ])
 
-const BACKGROUND_PREFLIGHT_SETTING_PREFIX = 'transcoding.backgroundPreflight.'
-
 interface PersistedBackgroundPreflight {
   request: ShowTranscodeRequest
   preflightId: string
@@ -35,21 +46,21 @@ interface PersistedBackgroundPreflight {
   activity?: { state?: string; outcome?: { message?: string } }
 }
 
-function queuePreflight(requestId: string, preflightRequest: ShowTranscodeRequest, preflightId = `preflight_${requestId}`, batchId = `batch_${requestId}`): string {
+function queuePreflight(requestId: string, preflightRequest: ShowTranscodeRequest, recoveredIdentity?: Pick<PersistedBackgroundPreflight, 'preflightId' | 'batchId'>): string {
+  const preflightId = recoveredIdentity?.preflightId ?? `preflight_${requestId}`
+  const batchId = recoveredIdentity?.batchId ?? `batch_${requestId}`
+  if (!recoveredIdentity && getDatabase().getRawSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`) !== null) {
+    throw new Error('Optimization preflight identity already has a saved review; use a new request identity')
+  }
   const mediaItem = preflightRequest.mediaItemId === undefined
     ? null
     : getDatabase().media.getItemById(preflightRequest.mediaItemId)
+  if (preflightRequest.mediaItemId !== undefined && !mediaItem) throw new Error('Optimization media item was not found')
   const seriesTitle = preflightRequest.seriesTitle ?? mediaItem?.series_title
-  const episodeCoordinates = mediaItem?.season_number != null && mediaItem.episode_number != null
-    ? `S${String(mediaItem.season_number).padStart(2, '0')}E${String(mediaItem.episode_number).padStart(2, '0')}`
-    : undefined
-  const episodeDescription = [seriesTitle, episodeCoordinates, mediaItem?.title]
-    .filter((part): part is string => Boolean(part))
-    .join(' · ')
   const target = mediaItem?.type === 'movie'
-    ? `movie: ${mediaItem.title}${mediaItem.year ? ` (${mediaItem.year})` : ''}`
-    : preflightRequest.mediaItemId !== undefined
-      ? `TV episode: ${episodeDescription || `media item ${preflightRequest.mediaItemId}`}`
+    ? `movie: ${formatMediaDisplayName(mediaItem)}${mediaItem.year ? ` (${mediaItem.year})` : ''}`
+    : mediaItem
+      ? `TV episode: ${formatMediaDisplayName(mediaItem, seriesTitle) || `media item ${preflightRequest.mediaItemId}`}`
       : preflightRequest.seasonNumber !== undefined
         ? `TV season: ${seriesTitle ? `${seriesTitle} · ` : ''}Season ${preflightRequest.seasonNumber}`
         : `TV show${seriesTitle ? `: ${seriesTitle}` : ''}`
@@ -66,9 +77,9 @@ function queuePreflight(requestId: string, preflightRequest: ShowTranscodeReques
   return taskId
 }
 
-export function resumeBackgroundPreflights(): void {
-  const pending = Object.entries(getDatabase().getAllSettings())
-    .filter(([key]) => key.startsWith(BACKGROUND_PREFLIGHT_SETTING_PREFIX))
+export async function resumeBackgroundPreflights(): Promise<void> {
+  const db = getDatabase()
+  const pending = Object.entries(await db.getSettingsByPrefix(BACKGROUND_PREFLIGHT_SETTING_PREFIX))
   for (const [key, raw] of pending) {
     const requestId = key.slice(BACKGROUND_PREFLIGHT_SETTING_PREFIX.length)
     try {
@@ -82,39 +93,49 @@ export function resumeBackgroundPreflights(): void {
         const [{ requestId: parsedRequestId, ...request }] = legacy.data
         if (parsedRequestId !== requestId) throw new Error('Background preflight identity does not match its saved key')
         record = { request, preflightId: `preflight_${requestId}`, batchId: `batch_${requestId}` }
-        getDatabase().config.setSetting(key, JSON.stringify(record))
+        await db.setSetting(key, JSON.stringify(record))
       }
       if (!record.request || !record.preflightId || !record.batchId) throw new Error('Background preflight record is incomplete')
       const interruptedForShutdown = record.activity?.state === 'partial' && record.activity.outcome?.message === 'Interrupted because the app is closing. Saved progress will resume on next launch.'
       if (record.activity?.outcome && !interruptedForShutdown) continue
-      queuePreflight(requestId, record.request, record.preflightId, record.batchId)
+      const restored = getTaskQueueService().getTasks().find(task => {
+        if (task.type !== 'optimization-preflight') return false
+        const payload = task.options as { requestId?: string; preflightId?: string } | undefined
+        return payload?.requestId === requestId || payload?.preflightId === record.preflightId
+      })
+      if (restored) {
+        const payload = restored.options as { requestId: string; preflightId: string; batchId: string; request: ShowTranscodeRequest }
+        if (payload.requestId !== requestId || payload.preflightId !== record.preflightId || payload.batchId !== record.batchId || JSON.stringify(payload.request) !== JSON.stringify(record.request)) throw new Error('Restored preflight does not match the background record')
+        continue
+      }
+      queuePreflight(requestId, record.request, record)
     } catch (error) {
       getLoggingService().error('[TVOptimization]', `Could not resume background preflight record: key=${key}`, getErrorMessage(error))
     }
   }
 }
 
-async function authorizedMediaPath(mediaItemId: number): Promise<string> {
-  const db = getDatabase()
-  const item = await db.media.getItemById(mediaItemId)
-  if (!item?.file_path || !item.source_id) throw new Error('Media item has no local source path')
-  const source = await db.sources.getSourceById(item.source_id)
-  if (!source) throw new Error('Media source was not found')
-  MediaPathAuthorization.assertMediaAuthorized(item, source)
-  return item.file_path
-}
-
 export function registerTranscodingHandlers(): void {
+  createValidatedIpcHandler(IPC_CHANNELS.transcodingStartCalibration, z.object({ requestId: z.string().min(1).max(100), includeAv1: z.boolean() }), async ({ requestId, includeAv1 }) => {
+    const taskId = getTaskQueueService().addTask({
+      type: 'optimization-calibration',
+      label: 'Calibrate optimization profiles',
+      options: { requestId, includeAv1 },
+    })
+    if (!taskId) throw new Error('Optimization calibration could not be added to the task queue')
+    return { requestId, taskId }
+  })
+  createIpcHandler(IPC_CHANNELS.transcodingCleanupArtifacts, async () => {
+    await getTranscodingService().cleanupMeasuredSamples()
+    return { cleaned: true }
+  })
+
   createIpcHandler(IPC_CHANNELS.transcodingCheckAvailability, async () => {
     return await getTranscodingService().checkAvailability()
   })
 
-  createIpcHandler(IPC_CHANNELS.transcodingGetCapabilities, async () => {
-    return await getTranscodingService().getCapabilities()
-  })
-
-  createIpcHandler(IPC_CHANNELS.transcodingRefreshCapabilities, async () => {
-    return await getTranscodingService().getCapabilities({ refresh: true })
+  createValidatedIpcHandler(IPC_CHANNELS.transcodingGetCapabilities, z.boolean().optional(), async (refresh) => {
+    return await getTranscodingService().getCapabilities({ refresh })
   })
 
   createValidatedIpcHandler(IPC_CHANNELS.transcodingSetSelectedGpu, SetSelectedGpuSchema, async (gpuId) => {
@@ -122,7 +143,7 @@ export function registerTranscodingHandlers(): void {
   })
 
   createValidatedIpcHandler(IPC_CHANNELS.transcodingGetParameters, GetTranscodeParamsByMediaItemSchema, async (mediaItemId, options) => {
-    const filePath = await authorizedMediaPath(mediaItemId)
+    const { file_path: filePath } = await MediaPathAuthorization.resolveAuthorizedMediaItem(getDatabase(), mediaItemId)
     return await getTranscodingService().getTranscodeParameters(filePath, options as TranscodeOptions)
   })
 
@@ -157,9 +178,8 @@ export function registerTranscodingHandlers(): void {
 
   createValidatedIpcHandler(IPC_CHANNELS.transcodingDiscardShow, QueueShowTranscodeSchema, async (preflightId) => getTranscodingService().discardShowPreflight(preflightId))
   createValidatedIpcHandler(IPC_CHANNELS.transcodingOpenShowSample, z.tuple([NonEmptyStringSchema, z.number().int().positive(), z.number().int().nonnegative()]), async (preflightId, mediaItemId, index) => {
-    const saved = await getDatabase().config.getSetting(`transcoding.preflight.${preflightId}`)
-    if (!saved) throw new Error('Sample plan no longer exists')
-    const plan = JSON.parse(saved) as { result: import('@main/services/TranscodingService').ShowTranscodePreflight }
+    const plan = await getTranscodingService().getShowPreflight(preflightId)
+    if (!plan) throw new Error('Sample plan no longer exists')
     const sample = plan.result.episodes.find(episode => episode.mediaItemId === mediaItemId)?.samplePaths?.[index]
     if (!sample) throw new Error('Sample is not part of the reviewed plan')
     const error = await shell.openPath(sample)
@@ -170,12 +190,16 @@ export function registerTranscodingHandlers(): void {
     return await getTranscodingService().queueShowTranscode(preflightId)
   })
 
+  createValidatedIpcHandler(IPC_CHANNELS.transcodingSelectRecommendation, z.tuple([NonEmptyStringSchema, z.number().int().positive(), NonEmptyStringSchema]), async (preflightId, mediaItemId, candidateKey) => {
+    return await getTranscodingService().selectOptimStreamRecommendation(preflightId, mediaItemId, candidateKey)
+  })
+
   createValidatedIpcHandler(IPC_CHANNELS.transcodingApproveShow, QueueShowTranscodeSchema, async (preflightId) => {
     return await getTranscodingService().approveShowTranscode(preflightId)
   })
 
   createValidatedIpcHandler(IPC_CHANNELS.transcodingListShowQuarantine, ShowQuarantineIdentitySchema, async (seriesTitle, sourceId, seriesIdentityKey, libraryId) => getTranscodingService().listShowQuarantine(seriesTitle, sourceId, seriesIdentityKey, libraryId))
-  createValidatedIpcHandler(IPC_CHANNELS.transcodingPurgeShowQuarantine, ShowQuarantineIdentitySchema, async (seriesTitle, sourceId, seriesIdentityKey, libraryId) => getTranscodingService().purgeShowQuarantine(seriesTitle, sourceId, seriesIdentityKey, libraryId))
+  createValidatedIpcHandler(IPC_CHANNELS.transcodingPurgeShowQuarantine, PurgeShowQuarantineSchema, async (seriesTitle, sourceId, seriesIdentityKey, libraryId, confirmed) => getTranscodingService().purgeShowQuarantine(seriesTitle, sourceId, seriesIdentityKey, libraryId, confirmed))
 
   getLoggingService().info('[transcoding]', 'Transcoding IPC handlers registered')
 }

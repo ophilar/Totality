@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ValidatedFileAnalysisCache } from '@main/services/transcoding/ValidatedFileAnalysisCache'
@@ -36,6 +36,19 @@ describe('validated file analysis cache', () => {
     await writeFile(file, 'original but changed')
     expect((await cache.get(file, load)).count).toBe(2)
     expect(cache.size).toBe(1)
+  })
+
+  it('retains reviewed evidence after eviction and rejects changed source identity', async () => {
+    const file = await source(), other = await source()
+    const cache = new ValidatedFileAnalysisCache<{ success: boolean; complete: boolean }>(1)
+    const reviewed = { identity: await stat(file), value: { success: true, complete: true } }
+    cache.set(file, reviewed.identity, reviewed.value)
+    const load = async () => ({ success: true, complete: false })
+    await cache.get(other, load)
+    expect(cache.size).toBe(1)
+    expect(await cache.get(file, load, reviewed)).toBe(reviewed.value)
+    await writeFile(file, 'changed after review')
+    await expect(cache.get(file, load, reviewed)).rejects.toThrow('Reviewed source analysis is stale')
   })
 
   it('never caches failed analyses or failed loads', async () => {

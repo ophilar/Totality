@@ -252,7 +252,7 @@ export class SeriesCompletenessService extends CancellableOperation {
       console.log(`Could not find TMDB ID for series: ${seriesTitle} (${seriesIdentityKey})`)
       // Store with null data - user can manually match later
       const result = this.createUnmatchedResult(seriesTitle, ownedEpisodes, sourceId, libraryId)
-      ;(result as any).series_identity_key = seriesIdentityKey
+      result.series_identity_key = seriesIdentityKey
       await db.upsertSeriesCompleteness(result)
       return db.getSeriesCompletenessByIdentity(seriesIdentityKey, sourceId, libraryId)
     }
@@ -260,7 +260,7 @@ export class SeriesCompletenessService extends CancellableOperation {
     // Check if source is a local drive (kodi-local or local) - these need artwork from TMDB
     let updateArtwork = false
     if (sourceId) {
-      const source = db.getMediaSourceById(sourceId)
+      const source = await db.getMediaSourceById(sourceId)
       if (source && (source.source_type === 'kodi-local' || source.source_type === 'local')) {
         updateArtwork = true
         console.log(`[SeriesCompletenessService] Will update artwork for local source: ${sourceId}`)
@@ -287,7 +287,7 @@ export class SeriesCompletenessService extends CancellableOperation {
       backdrop_url: analysis.backdropUrl,
       status: analysis.status,
       series_identity_key: seriesIdentityKey,
-    } as any
+    }
 
     getLoggingService().verbose('[SeriesCompletenessService]',
       `"${seriesTitle}" (${seriesIdentityKey}) — ${analysis.ownedEpisodes}/${analysis.totalEpisodes} episodes, ${analysis.missingEpisodes.length} missing, ${analysis.completenessPercentage}% complete`)

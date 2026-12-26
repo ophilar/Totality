@@ -6,7 +6,9 @@
  * routes all IPC calls over the WebSocket.
  */
 
-import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP } from '../../../shared/ipcChannelMap'
+import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP, WEB_DENIED_CHANNELS } from '../../../shared/ipcChannelMap'
+import { IPC_CHANNELS } from '../../../shared/ipcChannels'
+import { RPC_ARGUMENTS, encodeRpcArguments } from '../../../shared/ipcArguments'
 
 // Image URL fields that may contain local server URLs needing proxy
 const IMAGE_URL_FIELDS = new Set([
@@ -56,16 +58,11 @@ function rewriteImageUrls(data: unknown): unknown {
   return changed ? result : data
 }
 
-// Reverse maps: channel → method name (for incoming events)
-const channelToEvent = new Map<string, string>()
-for (const [method, channel] of Object.entries(EVENT_CHANNEL_MAP)) {
-  channelToEvent.set(channel, method)
-}
-
 let ws: WebSocket | null = null
 let requestId = 0
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
-const eventListeners = new Map<string, Set<Function>>()
+type EventListener = (...args: unknown[]) => void
+const eventListeners = new Map<string, Set<EventListener>>()
 let sessionToken: string | null = null
 let authPromise: { resolve: (token: string) => void; reject: (e: Error) => void } | null = null
 // Auth callback for future use (e.g., auto-showing login screen)
@@ -88,8 +85,8 @@ function connect(): Promise<void> {
       }
       resolve()
       if (sessionToken) {
-        void sendRpc('taskQueue:getState', []).then(state => {
-          dispatchEvent('taskQueue:updated', [state])
+        void sendRpc(IPC_CHANNELS.taskQueueGetState, []).then(state => {
+          dispatchEvent(IPC_CHANNELS.taskQueueUpdated, [state])
         }).catch(error => {
           console.error('[WebTransport] Failed to refresh task queue after reconnect:', error)
         })
@@ -165,7 +162,8 @@ function handleMessage(data: { type: string; [key: string]: unknown }): void {
 function dispatchEvent(channel: string, args: unknown[]): void {
   const listeners = eventListeners.get(channel)
   if (!listeners) return
-  for (const callback of listeners) {
+  // Snapshot registrations: subscription changes during dispatch affect the next event.
+  for (const callback of Array.from(listeners)) {
     try {
       callback(...args)
     } catch (error) {
@@ -174,7 +172,7 @@ function dispatchEvent(channel: string, args: unknown[]): void {
   }
 }
 
-function sendRpc(channel: string, args: unknown[]): Promise<unknown> {
+function sendRpc(channel: string, args: readonly unknown[]): Promise<unknown> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       reject(new Error('Not connected'))
@@ -186,7 +184,7 @@ function sendRpc(channel: string, args: unknown[]): Promise<unknown> {
       type: 'rpc',
       id,
       channel,
-      args,
+      ...encodeRpcArguments(args),
       token: sessionToken,
     }))
   })
@@ -225,7 +223,7 @@ export async function initWebTransport(): Promise<void> {
   // Try authenticating with stored token by making a test RPC
   if (sessionToken) {
     try {
-      await sendRpc('app:getVersion', [])
+      await sendRpc(IPC_CHANNELS.appGetVersion, [])
       // Token is valid
     } catch (error) {
       if (error instanceof Error && error.message === 'Unauthorized') {
@@ -255,14 +253,20 @@ function createApiProxy(): unknown {
       // Event listener methods (on*)
       if (prop in EVENT_CHANNEL_MAP) {
         const channel = EVENT_CHANNEL_MAP[prop]
-        return (callback: Function) => {
-          if (!eventListeners.has(channel)) {
-            eventListeners.set(channel, new Set())
+        return (callback: EventListener) => {
+          let listeners = eventListeners.get(channel)
+          if (!listeners) {
+            listeners = new Set<EventListener>()
+            eventListeners.set(channel, listeners)
           }
-          eventListeners.get(channel)!.add(callback)
-          // Return cleanup function
+          // Each subscription owns a separate registration, as in Electron.
+          const listener: EventListener = (...args) => callback(...args)
+          listeners.add(listener)
           return () => {
-            eventListeners.get(channel)?.delete(callback)
+            listeners.delete(listener)
+            if (listeners.size === 0 && eventListeners.get(channel) === listeners) {
+              eventListeners.delete(channel)
+            }
           }
         }
       }
@@ -270,7 +274,11 @@ function createApiProxy(): unknown {
       // RPC methods
       if (prop in RPC_CHANNEL_MAP) {
         const channel = RPC_CHANNEL_MAP[prop]
-        return (...args: unknown[]) => sendRpc(channel, args)
+        if (WEB_DENIED_CHANNELS.has(channel)) return () => Promise.reject(new Error('Not available in web mode'))
+        const encode = Object.hasOwn(RPC_ARGUMENTS, prop)
+          ? RPC_ARGUMENTS[prop as keyof typeof RPC_ARGUMENTS] as (...args: never[]) => readonly unknown[]
+          : undefined
+        return (...args: unknown[]) => sendRpc(channel, encode ? encode(...args as never[]) : args)
       }
 
       // Unknown method — return a function that rejects

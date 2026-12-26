@@ -1,3 +1,4 @@
+import { lookupCollectionCompleteness } from '../../src/main/services/MovieCollectionCompleteness'
 /**
  * MovieCollectionService Tests
  *
@@ -20,8 +21,12 @@ vi.mock('../../src/main/services/LoggingService', () => ({
   })),
 }))
 
-vi.mock('../../src/main/services/utils/httpClient', () => ({
-  fetchJSON: vi.fn(),
+const mockPlexPosters = vi.hoisted(() => vi.fn())
+vi.mock('../../src/main/services/SourceManager', () => ({
+  getSourceManager: () => ({
+    initialize: vi.fn(),
+    getPlexProvider: () => ({ getCollectionPosters: mockPlexPosters }),
+  }),
 }))
 
 const mockDb = {
@@ -60,6 +65,14 @@ describe('MovieCollectionService', () => {
     service.resetCancellation()
   })
 
+  it('delegates Plex collection artwork to the source-scoped provider', async () => {
+    mockDb.getMediaSourceById.mockResolvedValueOnce({ source_type: 'plex' } as never)
+    mockPlexPosters.mockResolvedValueOnce(new Map([['collection', '/art']]))
+    const result = await (service as unknown as { fetchPlexCollectionPosters(sourceId: string, libraryId: string): Promise<Map<string, string>> }).fetchPlexCollectionPosters('plex-source', 'library')
+    expect(mockPlexPosters).toHaveBeenCalledWith('library')
+    expect(result.get('collection')).toBe('/art')
+  })
+
   describe('lookupCollectionCompleteness', () => {
     it('calculates completeness percentage correctly', async () => {
       mockTmdb.getCollectionDetails.mockResolvedValue({
@@ -73,7 +86,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('123', ['1', '2']) // Own 2 of 3
+      const result = await lookupCollectionCompleteness('123', ['1', '2']) // Own 2 of 3
 
       expect(result).not.toBeNull()
       expect(result!.totalMovies).toBe(3)
@@ -92,7 +105,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('456', ['1'])
+      const result = await lookupCollectionCompleteness('456', ['1'])
       expect(result).toBeNull()
     })
 
@@ -107,7 +120,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('789', ['1'])
+      const result = await lookupCollectionCompleteness('789', ['1'])
 
       expect(result).not.toBeNull()
       expect(result!.totalMovies).toBe(2) // Only released movies count
@@ -123,7 +136,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('100', ['1', '2'])
+      const result = await lookupCollectionCompleteness('100', ['1', '2'])
 
       expect(result!.completenessPercentage).toBe(100)
       expect(result!.missingMovies).toHaveLength(0)
@@ -138,7 +151,7 @@ describe('MovieCollectionService', () => {
         ],
       })
 
-      const result = await service.lookupCollectionCompleteness('200', [])
+      const result = await lookupCollectionCompleteness('200', [])
 
       expect(result!.completenessPercentage).toBe(0)
       expect(result!.missingMovies).toHaveLength(2)

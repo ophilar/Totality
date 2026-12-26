@@ -20,6 +20,7 @@ import type { ProviderType } from '../providers/base/MediaProvider'
 import type { KodiLocalProvider } from '../providers/kodi/KodiLocalProvider'
 import { KodiMySQLProvider } from '../providers/kodi/KodiMySQLProvider'
 import { safeSend, getWindowFromEvent } from './utils/safeSend'
+import { emitLibraryUpdated } from './utils/libraryEvents'
 import { getErrorMessage } from './utils'
 import { createProgressUpdater } from './utils/progressUpdater'
 import {
@@ -30,6 +31,8 @@ import {
   KodiMySQLTestConfigSchema,
   SafeUrlSchema,
   SourceIdSchema,
+  ScanModeSchema,
+  LibraryEnabledBatchSchema,
   BooleanSchema,
   FilePathSchema,
   OptionalProviderTypeSchema,
@@ -109,9 +112,14 @@ export function registerSourceHandlers(): void {
   /**
    * Get all sources (optionally filtered by type)
    */
-  createIpcHandler(IPC_CHANNELS.sourcesList, async (type?: unknown) => {
+  createIpcHandler(IPC_CHANNELS.sourcesList, async (type?: unknown, enabledOnly?: unknown) => {
     try {
       const validType = type !== undefined ? validateInput(OptionalProviderTypeSchema, type, 'sources:list') : undefined
+      const enabled = enabledOnly === undefined ? false : validateInput(BooleanSchema, enabledOnly, 'sources:list.enabledOnly')
+      if (enabled) {
+        if (validType !== undefined) throw new Error('Enabled-source listing does not accept a provider filter')
+        return await manager.getEnabledSources()
+      }
       return await manager.getSources(validType)
     } catch (error: unknown) {
       console.error('Error listing sources:', error)
@@ -135,15 +143,6 @@ export function registerSourceHandlers(): void {
   /**
    * Get enabled sources only
    */
-  createIpcHandler(IPC_CHANNELS.sourcesGetEnabled, async () => {
-    try {
-      return await manager.getEnabledSources()
-    } catch (error: unknown) {
-      console.error('Error getting enabled sources:', error)
-      throw error
-    }
-  })
-
   /**
    * Toggle source enabled status
    */
@@ -242,46 +241,9 @@ export function registerSourceHandlers(): void {
   })
 
   /**
-   * Get libraries for a source with enabled status from database
-   */
-  createIpcHandler(IPC_CHANNELS.sourcesGetLibrariesWithStatus, async (sourceId: unknown) => {
-    try {
-      const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:getLibrariesWithStatus')
-      const db = getDatabase()
-      const manager = getSourceManager()
-
-      // Get libraries from the provider
-      const libraries = await manager.getLibraries(validSourceId)
-
-      // Get stored library settings from database
-      const storedLibraries = db.getSourceLibraries(validSourceId) as Array<{
-        libraryId: string; libraryName: string; libraryType: string
-        isEnabled: boolean; lastScanAt: string | null; itemsScanned: number; upgradeMinTier: string | null
-      }>
-      const storedMap = new Map(storedLibraries.map(l => [l.libraryId, l]))
-
-      // Merge: libraries from provider + enabled status + upgrade targets from DB
-      return libraries.map(lib => {
-        const stored = storedMap.get(lib.id)
-        return {
-          ...lib,
-          isEnabled: stored ? stored.isEnabled : true, // Default to enabled
-          lastScanAt: stored?.lastScanAt || null,
-          itemsScanned: stored?.itemsScanned || 0,
-          upgradeMinTier: stored?.upgradeMinTier ?? null,
-        }
-      })
-    } catch (error: unknown) {
-      const msg = getErrorMessage(error)
-      console.warn(`[IPC] sources:getLibrariesWithStatus failed for ${sourceId}: ${msg}`)
-      return []
-    }
-  })
-
-  /**
    * Toggle a library's enabled status
    */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesToggleLibrary, async (event, sourceId: unknown, libraryId: unknown, enabled: unknown) => {
+  createIpcHandler(IPC_CHANNELS.sourcesToggleLibrary, async (sourceId: unknown, libraryId: unknown, enabled: unknown) => {
     try {
       const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:toggleLibrary')
       const validLibraryId = validateInput(SourceIdSchema, libraryId, 'sources:toggleLibrary')
@@ -291,8 +253,7 @@ export function registerSourceHandlers(): void {
       await db.toggleLibrary(validSourceId, validLibraryId, validEnabled)
 
       // Notify renderer that library settings changed
-      const win = getWindowFromEvent(event)
-      safeSend(win, IPC_CHANNELS.libraryUpdated, { type: 'libraryToggle', sourceId: validSourceId, libraryId: validLibraryId, enabled: validEnabled })
+      emitLibraryUpdated({ type: 'libraryToggle', sourceId: validSourceId, libraryId: validLibraryId, enabled: validEnabled })
 
       return { success: true }
     } catch (error: unknown) {
@@ -325,16 +286,13 @@ export function registerSourceHandlers(): void {
   /**
    * Set multiple libraries' enabled status at once (used during source setup)
    */
-  createIpcHandler(IPC_CHANNELS.sourcesSetLibrariesEnabled, async (sourceId: unknown, libraries: Array<{
-    id: string
-    name: string
-    type: string
-    enabled: boolean
-  }>) => {
+  createIpcHandler(IPC_CHANNELS.sourcesSetLibrariesEnabled, async (sourceId: unknown, libraries: unknown) => {
     try {
       const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:setLibrariesEnabled')
+      const validLibraries = validateInput(LibraryEnabledBatchSchema, libraries, 'sources:setLibrariesEnabled.libraries')
       const db = getDatabase()
-      await db.setLibrariesEnabled(validSourceId, libraries)
+      await db.setLibrariesEnabled(validSourceId, validLibraries)
+      emitLibraryUpdated({ type: 'libraryToggle', sourceId: validSourceId })
       return { success: true }
     } catch (error: unknown) {
       console.error('Error setting libraries enabled:', error)
@@ -370,64 +328,36 @@ export function registerSourceHandlers(): void {
     }
   })
 
-  /**
-   * Scan a library
-   */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanLibrary, async (event, sourceId: unknown, libraryId: unknown) => {
-    const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:scanLibrary')
-    const validLibraryId = validateInput(SourceIdSchema, libraryId, 'sources:scanLibrary')
-    const win = getWindowFromEvent(event)
-    console.log(`[IPC sources:scanLibrary] Starting scan for ${validSourceId}/${validLibraryId}, win exists: ${!!win}`)
-    const { onProgress, flush } = createProgressUpdater(win, 'sources:scanProgress', 'media')
-    let progressCount = 0
-
+  /** Scan one library using an explicitly selected inventory mode. */
+  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanLibrary, async (event, mode: unknown, sourceId: unknown, libraryId: unknown) => {
+    const scanMode = validateInput(ScanModeSchema, mode, 'sources:scanLibrary.mode')
+    const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:scanLibrary.sourceId')
+    const validLibraryId = validateInput(SourceIdSchema, libraryId, 'sources:scanLibrary.libraryId')
+    const { onProgress, flush } = createProgressUpdater(getWindowFromEvent(event), 'sources:scanProgress', 'media')
+    const scan = scanMode === 'full' ? manager.scanLibrary.bind(manager) : manager.scanLibraryIncremental.bind(manager)
     try {
-      const result = await manager.scanLibrary(validSourceId, validLibraryId, (progress) => {
-        progressCount++
-        if (progressCount <= 3 || progressCount % 50 === 0) {
-          console.log(`[IPC sources:scanLibrary] Progress #${progressCount}: ${progress.percentage?.toFixed(1)}% - ${progress.currentItem}`)
-        }
+      return await scan(validSourceId, validLibraryId, progress => {
         onProgress(progress, { sourceId: validSourceId, libraryId: validLibraryId })
       })
-
-      console.log(`[IPC sources:scanLibrary] Scan complete, sent ${progressCount} progress events`)
-      return result
-    } catch (error: unknown) {
-      console.error('Error scanning library:', error)
-      throw error
     } finally {
       flush()
     }
   })
 
-  /**
-   * Scan all enabled sources
-   */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanAll, async (event) => {
-    const win = getWindowFromEvent(event)
-    const { onProgress, flush } = createProgressUpdater(win, 'sources:scanProgress', 'media')
-
+  /** Scan enabled sources with the selected mode and the original aggregate result. */
+  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanAll, async (event, mode: unknown) => {
+    const scanMode = validateInput(ScanModeSchema, mode, 'sources:scanAll.mode')
+    const { onProgress, flush } = createProgressUpdater(getWindowFromEvent(event), 'sources:scanProgress', 'media')
+    const scan = scanMode === 'full' ? manager.scanAllSources.bind(manager) : manager.scanAllIncremental.bind(manager)
     try {
-      const results = await manager.scanAllSources((sourceId, sourceName, progress) => {
+      const results = await scan((sourceId, sourceName, progress) => {
         onProgress(progress, { sourceId, sourceName })
       })
-
-      // Convert Map to array for IPC
-      return Array.from(results.entries()).map(([key, value]) => ({
-        key,
-        ...value,
-      }))
-    } catch (error: unknown) {
-      console.error('Error scanning all sources:', error)
-      throw error
+      return Array.from(results.entries()).map(([key, value]) => ({ key, ...value }))
     } finally {
       flush()
     }
   })
-
-  // ============================================================================
-  // INCREMENTAL SCANNING
-  // ============================================================================
 
   /**
    * Scan a single media item by file path
@@ -466,59 +396,6 @@ export function registerSourceHandlers(): void {
       return result
     } catch (error: unknown) {
       console.error('Error scanning single item:', error)
-      throw error
-    } finally {
-      flush()
-    }
-  })
-
-  /**
-   * Incremental scan of a single library (only new/changed items since last scan)
-   */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanLibraryIncremental, async (event, sourceId: unknown, libraryId: unknown) => {
-    const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:scanLibraryIncremental')
-    const validLibraryId = validateInput(SourceIdSchema, libraryId, 'sources:scanLibraryIncremental')
-    const win = getWindowFromEvent(event)
-    console.log(`[IPC sources:scanLibraryIncremental] Starting incremental scan for ${validSourceId}/${validLibraryId}`)
-    const { onProgress, flush } = createProgressUpdater(win, 'sources:scanProgress', 'media')
-
-    try {
-      const result = await manager.scanLibraryIncremental(validSourceId, validLibraryId, (progress) => {
-        onProgress(progress, { sourceId: validSourceId, libraryId: validLibraryId })
-      })
-
-      console.log(`[IPC sources:scanLibraryIncremental] Scan complete: ${result.itemsScanned} items`)
-      return result
-    } catch (error: unknown) {
-      console.error('Error in incremental library scan:', error)
-      throw error
-    } finally {
-      flush()
-    }
-  })
-
-  /**
-   * Incremental scan of all enabled sources (only new/changed items since last scan)
-   */
-  createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanAllIncremental, async (event) => {
-    const win = getWindowFromEvent(event)
-    console.log('[IPC sources:scanAllIncremental] Starting incremental scan of all sources')
-    const { onProgress, flush } = createProgressUpdater(win, 'sources:scanProgress', 'media')
-
-    try {
-      const results = await manager.scanAllIncremental((sourceId, sourceName, progress) => {
-        onProgress(progress, { sourceId, sourceName })
-      })
-
-      console.log('[IPC sources:scanAllIncremental] Incremental scan complete')
-
-      // Convert Map to array for IPC
-      return Array.from(results.entries()).map(([key, value]) => ({
-        key,
-        ...value,
-      }))
-    } catch (error: unknown) {
-      console.error('Error in incremental scan all:', error)
       throw error
     } finally {
       flush()
@@ -652,8 +529,11 @@ export function registerSourceHandlers(): void {
     try {
       // Import collections
       const kodiProvider = provider as KodiLocalProvider
-      const result = await kodiProvider.importCollections((progress: { current: number; total: number; currentItem: string }) => {
-        onProgress(progress)
+      const result = await manager.withSourceOperation(validSourceId, async current => {
+        if (current !== kodiProvider) throw new Error('Media source changed before collection import')
+        return kodiProvider.importCollections((progress: { current: number; total: number; currentItem: string }) => {
+          onProgress(progress)
+        })
       })
 
       return result
@@ -671,17 +551,12 @@ export function registerSourceHandlers(): void {
   createIpcHandler(IPC_CHANNELS.kodiGetCollections, async (sourceId: unknown) => {
     try {
       const validSourceId = validateInput(SourceIdSchema, sourceId, 'kodi:getCollections')
-      const provider = manager.getProvider(validSourceId)
-      if (!provider) {
-        throw new Error(`Source not found: ${sourceId}`)
-      }
-
-      if (provider.providerType !== 'kodi-local') {
-        throw new Error('This operation is only supported for Kodi local sources')
-      }
-
-      const kodiProvider = provider as KodiLocalProvider
-      return await kodiProvider.getCollections()
+      return await manager.withSourceOperation(validSourceId, async provider => {
+        if (provider.providerType !== 'kodi-local') {
+          throw new Error('This operation is only supported for Kodi local sources')
+        }
+        return (provider as KodiLocalProvider).getCollections()
+      })
     } catch (error: unknown) {
       console.error('Error getting Kodi collections:', error)
       throw error
@@ -838,7 +713,7 @@ export function registerSourceHandlers(): void {
       const db = getDatabase()
       const item = db.getMediaItemByPath(validFilePath)
       if (!item || !item.source_id) throw new Error('File analysis requires an indexed media item')
-      const source = db.getMediaSourceById(item.source_id)
+      const source = await db.getMediaSourceById(item.source_id)
       if (!source) throw new Error('Media source was not found')
       MediaPathAuthorization.assertMediaAuthorized(item, source)
       return (await getQualityAnalyzer().analyzeMediaItemFileEvidence(item)).analysis

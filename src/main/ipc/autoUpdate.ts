@@ -18,24 +18,21 @@ export function registerAutoUpdateHandlers(): void {
    * Manually check for updates
    */
   createIpcHandler(IPC_CHANNELS.autoUpdateCheckForUpdates, async () => {
-    await service.checkForUpdates()
-    return { success: true }
+    return { success: await service.checkForUpdates() }
   })
 
   /**
    * Download the available update
    */
   createIpcHandler(IPC_CHANNELS.autoUpdateDownloadUpdate, async () => {
-    await service.downloadUpdate()
-    return { success: true }
+    return { success: await service.downloadUpdate() }
   })
 
   /**
    * Quit and install the downloaded update
    */
   createIpcHandler(IPC_CHANNELS.autoUpdateInstallUpdate, async () => {
-    await service.installUpdate()
-    return { success: true }
+    return { success: await service.installUpdate() }
   })
 
   console.log('[IPC] Auto-update handlers registered')

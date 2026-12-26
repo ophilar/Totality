@@ -82,6 +82,29 @@ describe('TMDBService', () => {
   // MOVIE API
   // ============================================================================
 
+  describe('credential validation', () => {
+    it('bypasses cached configuration and does not replace the configured credential', async () => {
+      const config = { images: { secure_base_url: 'https://image.tmdb.org/t/p/' } }
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify(config), { status: 200 }))
+      await service.getConfiguration()
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ status_message: 'Invalid API key' }), { status: 401 }))
+      expect(await service.testApiKey('invalid-key')).toBe(false)
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify(config), { status: 200 }))
+      expect(await service.testApiKey('candidate-key')).toBe(true)
+      expect(mockFetch).toHaveBeenCalledTimes(3)
+      expect(new URL(String(mockFetch.mock.calls[1][0])).searchParams.get('api_key')).toBe('invalid-key')
+      expect(new URL(String(mockFetch.mock.calls[2][0])).searchParams.get('api_key')).toBe('candidate-key')
+      expect(service['getApiKey']()).toBe('test-api-key-12345')
+      expect(await service.getConfiguration()).toEqual(config)
+      expect(mockFetch).toHaveBeenCalledTimes(3)
+    })
+
+    it('distinguishes service unavailability from invalid credentials without exposing a supplied key', async () => {
+      mockFetch.mockResolvedValueOnce(new Response('{}', { status: 404 }))
+      await expect(service.testApiKey('candidate-key')).rejects.toThrow('TMDB validation unavailable')
+    })
+  })
+
   describe('movie API', () => {
     beforeEach(async () => {
       await service.initialize()

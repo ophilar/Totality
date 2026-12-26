@@ -1,6 +1,6 @@
 # Totality
 
-Totality is a desktop app for checking the quality and completeness of movies, TV shows and music across Plex, Jellyfin, Emby, Kodi and local folders. It identifies possible upgrades, tracks missing titles and keeps a wishlist. You can also browse your library from a mobile browser.
+Totality is a desktop app for checking the quality and completeness of movies, TV shows and music across Plex, Jellyfin, Emby, Kodi and local folders. It identifies possible upgrades, tracks missing titles and keeps a wishlist.
 
 ## Screenshots
 
@@ -180,8 +180,8 @@ Manage long-running operations:
 git clone https://github.com/bbidwell85/totality.git
 cd totality
 
-# Install dependencies
-npm install
+# Install dependencies with the committed lockfile (Node.js version in .node-version)
+npm ci
 
 # Start development mode
 npm run electron:dev
@@ -283,21 +283,22 @@ src/
 ```bash
 npm run electron:dev   # Start Vite + Electron together (recommended)
 npm run build          # TypeScript + Vite + Electron Builder
-npm run lint           # Run ESLint
+npm run lint           # Run Oxlint
 npm run test           # Run Vitest in watch mode
-npm run test:run       # Run all tests once
+npm run test:run       # Portable Vitest suite
+npm run test:native    # Production SQLite, upgrade and transaction tests using Electron's ABI
+npm run verify         # Typecheck, lint, portable, native and benchmark-helper suites
 npm run test:coverage  # Run tests with coverage
 ```
 
+The default Windows package is a local/manual-update build: it ships no update-feed manifest, excludes prior `release/` artifacts from the application archive, and does not schedule, download or install managed updates without the packaged updater configuration. Install a separately verified package to update. A managed release must explicitly configure its own signed publisher and update manifest; signature verification remains enabled.
+
 ### Tech Stack
 
-- **Electron** 27 - Desktop framework
-- **React** 18 - UI framework
-- **TypeScript** - Type safety
-- **Vite** 5 - Build tool
-- **Tailwind CSS** - Styling
-- **SQL.js** - SQLite database (in-memory with disk persistence)
-- **Axios** - HTTP client
+- **Electron**, **React**, **TypeScript**, **Vite** and **Tailwind CSS** — versions in the manifest and lockfile.
+- **better-sqlite3** — application database, using native SQLite and WAL.
+- **SQL.js** — external Kodi Local and MediaMonkey database readers.
+- **SQLite Wasm** — portable database-service tests; native-driver tests run separately.
 
 ## API Integrations
 
@@ -310,3 +311,11 @@ npm run test:coverage  # Run tests with coverage
 ## License
 
 MIT License - See LICENSE file for details.
+
+### Shared optimization dependency
+
+The optimizer uses the MIT-licensed `@fluxcommon/optimization` package included as a pinned source snapshot in this repository. Run `npm ci` normally; neither FluxCommon nor OptimStream needs to be installed or checked out. Totality retains its embedded optimizer. The vendored package's upstream revision and update procedure are recorded in [vendor/fluxcommon/UPSTREAM.md](vendor/fluxcommon/UPSTREAM.md).
+
+### Local file identity
+
+The dependency-free [filesystem identity module](src/main/services/utils/FilesystemIdentity.mjs) and its [conformance test](scripts/filesystem-identity.test.mjs) are byte-identical snapshots from OptimStream revision `f2779fc3fd357d57203a38c086eed073848d876369427edb2fa10772c615b2ea`. Neither requires an installed OptimStream executable. Keep the two snapshots synchronized when changing the versioned identity contract. The current review, cache and publication paths retain their existing content-hash contracts until their coordinated migration is verified.

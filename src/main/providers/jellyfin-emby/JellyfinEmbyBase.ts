@@ -1,3 +1,4 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { getErrorMessage, isHttpError, isNodeError } from '../../services/utils/errorUtils'
 import { parseDolbyVisionProfile } from '../../services/utils/dolbyVision'
 import { retryWithBackoff } from '../../services/utils/retryWithBackoff'
@@ -12,8 +13,8 @@ import * as path from 'node:path'
 import { fetchJSON, fetchResponse, fetchWithTimeout, buildUrl } from '../../services/utils/httpClient'
 import { getDatabase } from '../../database/getDatabase'
 import { getQualityAnalyzer } from '../../services/QualityAnalyzer'
-import { getMovieCollectionService } from '../../services/MovieCollectionService'
 import { getTMDBService } from '../../services/TMDBService'
+import { lookupCollectionCompleteness } from '../../services/MovieCollectionCompleteness'
 import {
   normalizeVideoCodec,
   normalizeAudioCodec,
@@ -26,12 +27,13 @@ import {
   normalizeContainer,
   hasObjectAudio,
 } from '../../services/MediaNormalizer'
-import { groupByMediaIdentity, selectBestAudioTrack, scoreVersion } from '../utils/ProviderUtils'
+import { groupByMediaIdentity, selectBestAudioTrack, selectPrimaryVersionIndex } from '../utils/ProviderUtils'
+import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { getFileNameParser } from '../../services/FileNameParser'
-import { extractVersionNames } from '../utils/VersionNaming'
+import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
+import { projectVersionMetadata } from '../utils/VersionMetadata'
 import type {
   MediaProvider,
-  ProviderType,
   ProviderCredentials,
   AuthResult,
   ConnectionTestResult,
@@ -46,7 +48,7 @@ import {
   isLosslessCodec,
   isHiRes,
   extractMusicBrainzId,
-  calculateAlbumStats,
+  persistScannedMusicAlbum,
   MUSICBRAINZ_ARTIST_KEYS,
   MUSICBRAINZ_ALBUM_KEYS,
   MUSICBRAINZ_TRACK_KEYS,
@@ -225,7 +227,7 @@ export interface JellyfinMusicTrack {
 }
 
 export abstract class JellyfinEmbyBase implements MediaProvider {
-  abstract readonly providerType: ProviderType
+  readonly providerType: 'jellyfin' | 'emby'
   readonly sourceId: string
 
   protected serverUrl: string = ''
@@ -248,8 +250,9 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
   protected abstract clientName: string
   protected abstract clientVersion: string
 
-  constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+  constructor(config: SourceConfig, providerType: 'jellyfin' | 'emby') {
+    this.providerType = providerType
+    this.sourceId = resolveSourceId(providerType, config.sourceId)
     this.config = { ...config, sourceId: this.sourceId }
 
     // Load from connection config if provided
@@ -262,9 +265,6 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
   }
 
-  protected generateSourceId(): string {
-    return `${this.providerType}_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   protected getAuthHeaders(): Record<string, string> {
     const headers: Record<string, string> = {
@@ -743,7 +743,6 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
   async scanLibrary(libraryId: string, options?: ScanOptions): Promise<ScanResult> {
     this.scanCancelled = false
     const { onProgress, sinceTimestamp, forceFullScan } = options || {}
-    const isIncremental = !!sinceTimestamp && !forceFullScan
 
     const startTime = Date.now()
     const result: ScanResult = {
@@ -767,6 +766,8 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         throw new Error(`Cannot scan ${this.providerType} library ${libraryId} with type ${libraryType} as video`)
       }
       const isBoxsets = library.collectionType === 'boxsets'
+      // BoxSet enumeration always reads the complete collection inventory.
+      const isIncremental = !!sinceTimestamp && !forceFullScan && !isBoxsets
 
       // Get all items in library
       const allItems: JellyfinMediaItem[] = []
@@ -784,63 +785,24 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         console.log(`[${this.providerType}Provider ${this.sourceId}] Scanning BoxSets/Collections library...`)
 
         // Phase 1: Fetch all BoxSet containers from the library
-        const boxsets: JellyfinMediaItem[] = []
-        let boxsetOffset = 0
-        let hasMoreBoxsets = true
-
-        while (hasMoreBoxsets) {
-          const boxsetResponse = await fetchJSON<{ Items: JellyfinMediaItem[]; TotalRecordCount: number }>(
-            buildUrl(`${this.serverUrl}/Items`, {
-              ParentId: libraryId,
-              Recursive: true,
-              IncludeItemTypes: 'BoxSet',
-              Fields: 'ProviderIds,ImageTags',
-              EnableTotalRecordCount: true,
-              StartIndex: boxsetOffset,
-              Limit: batchSize,
-            }),
-            { headers: this.getAuthHeaders() }
-          )
-          if (boxsetResponse.TotalRecordCount == null) throw new Error('Missing BoxSet inventory count')
-          boxsets.push(...boxsetResponse.Items)
-          if (boxsetResponse.Items.length === 0 && boxsets.length < boxsetResponse.TotalRecordCount) {
-            throw new Error(`Incomplete BoxSet inventory: ${boxsets.length} of ${boxsetResponse.TotalRecordCount}`)
-          }
-          if (boxsets.length >= boxsetResponse.TotalRecordCount || boxsetResponse.Items.length === 0) {
-            hasMoreBoxsets = false
-          } else {
-            boxsetOffset += boxsetResponse.Items.length
-          }
-        }
+        const boxsets = await this.fetchCompleteInventory<JellyfinMediaItem>({
+          ParentId: libraryId,
+          Recursive: true,
+          IncludeItemTypes: 'BoxSet',
+          Fields: 'ProviderIds,ImageTags',
+        }, batchSize, 'BoxSet inventory')
 
         console.log(`[${this.providerType}Provider ${this.sourceId}] Found ${boxsets.length} BoxSets in collections library`)
 
         // Phase 2: For each BoxSet, fetch its child movies
         for (const boxset of boxsets) {
-          const movieItems: JellyfinMediaItem[] = []
-          let movieOffset = 0
-          while (true) {
-            const movieResponse = await fetchJSON<{ Items: JellyfinMediaItem[]; TotalRecordCount: number }>(
-              buildUrl(`${this.serverUrl}/Items`, {
-                ParentId: boxset.Id,
-                Recursive: true,
-                IncludeItemTypes: 'Movie',
-                Fields: fieldsParam,
-                EnableImageTypes: 'Primary,Thumb,Screenshot,Banner,Backdrop',
-                EnableTotalRecordCount: true,
-                StartIndex: movieOffset,
-                Limit: 1000,
-              }),
-              { headers: this.getAuthHeaders() }
-            )
-            if (movieResponse.TotalRecordCount == null) throw new Error('Missing collection movie count')
-            movieItems.push(...movieResponse.Items)
-            if (movieItems.length >= movieResponse.TotalRecordCount) break
-            if (movieResponse.Items.length === 0) {
-              throw new Error(`Incomplete collection ${boxset.Id}: ${movieItems.length} of ${movieResponse.TotalRecordCount} movies`)
-            }
-            movieOffset += movieResponse.Items.length
-          }
+          const movieItems = await this.fetchCompleteInventory<JellyfinMediaItem>({
+            ParentId: boxset.Id,
+            Recursive: true,
+            IncludeItemTypes: 'Movie',
+            Fields: fieldsParam,
+            EnableImageTypes: 'Primary,Thumb,Screenshot,Banner,Backdrop',
+          }, 1000, `collection ${boxset.Id}`)
           allItems.push(...movieItems)
 
           // Create a collection entry for this BoxSet
@@ -884,8 +846,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
             // If we have a TMDB collection ID (direct or derived), look up full membership
             if (resolvedTmdbCollectionId) {
               try {
-                const collectionService = getMovieCollectionService()
-                const result = await collectionService.lookupCollectionCompleteness(
+                const result = await lookupCollectionCompleteness(
                   resolvedTmdbCollectionId,
                   ownedTmdbIds,
                 )
@@ -928,45 +889,19 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
         console.log(`[${this.providerType}Provider ${this.sourceId}] Found ${allItems.length} movies across ${boxsets.length} BoxSets, created ${boxsets.length} collection(s)`)
       } else {
-        // Standard fetch with pagination for normal libraries
-        let offset = 0
-        let hasMoreItems = true
-
-        while (hasMoreItems) {
-          // Build params with optional timestamp filter for incremental scan
-          const params: Record<string, unknown> = {
-            ParentId: libraryId,
-            Recursive: true,
-            IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
-            Fields: fieldsParam,
-            EnableImageTypes: 'Primary,Thumb,Screenshot,Banner,Backdrop',
-            EnableTotalRecordCount: true,
-            StartIndex: offset,
-            Limit: batchSize,
-          }
-
-          // Add timestamp filter for incremental scans
-          if (isIncremental && sinceTimestamp) {
-            params.MinDateLastSaved = sinceTimestamp.toISOString()
-          }
-
-          const response = await fetchJSON<{ Items: JellyfinMediaItem[]; TotalRecordCount: number }>(
-            buildUrl(`${this.serverUrl}/Items`, params as Record<string, string | number | boolean | null | undefined>),
-            { headers: this.getAuthHeaders() }
-          )
-
-          if (response.TotalRecordCount == null) throw new Error('Missing library inventory count')
-          allItems.push(...response.Items)
-          if (response.Items.length === 0 && allItems.length < response.TotalRecordCount) {
-            throw new Error(`Incomplete ${this.providerType} library inventory: ${allItems.length} of ${response.TotalRecordCount}`)
-          }
-
-          if (allItems.length >= response.TotalRecordCount || response.Items.length === 0) {
-            hasMoreItems = false
-          } else {
-            offset += response.Items.length
-          }
+        const params: Record<string, string | number | boolean | null | undefined> = {
+          ParentId: libraryId,
+          Recursive: true,
+          IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
+          Fields: fieldsParam,
+          EnableImageTypes: 'Primary,Thumb,Screenshot,Banner,Backdrop',
         }
+        if (isIncremental && sinceTimestamp) {
+          params.MinDateLastSaved = sinceTimestamp.toISOString()
+        }
+        allItems.push(...await this.fetchCompleteInventory<JellyfinMediaItem>(
+          params, batchSize, `${this.providerType} library inventory`,
+        ))
       }
 
       const totalItems = allItems.length
@@ -1040,17 +975,16 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
       const scannedProviderIds = new Set<string>()
 
-      // Start batch mode
-      db.startBatch()
-
       // Group movie items by TMDB ID so multiple versions of the same movie
       // (e.g. colorized vs B&W) become one media_items record with multiple versions.
       const groups = this.groupMovieVersions(allItems, libraryType)
+      const movieParents = libraryType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
       const multiVersionGroups = groups.filter(g => g.length > 1).length
       if (multiVersionGroups > 0) {
         console.log(`[${this.providerType}Provider ${this.sourceId}] Grouped ${totalItems} items into ${groups.length} entries (${multiVersionGroups} with multiple versions)`)
       }
 
+      db.startBatch()
       try {
         type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
         let itemIndex = 0
@@ -1086,30 +1020,8 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
                 extractVersionNames(allVersions)
 
                 // Pick best version for parent item fields
-                const best = allVersions.reduce((a, b) => scoreVersion(b) > scoreVersion(a) ? b : a)
-                canonicalItem.file_path = best.file_path
-                canonicalItem.file_size_bytes = best.file_size_bytes
-                canonicalItem.duration_ms = best.duration_ms
-                canonicalItem.resolution = best.resolution
-                canonicalItem.width = best.width
-                canonicalItem.height = best.height
-                canonicalItem.video_codec = best.video_codec
-                canonicalItem.video_bitrate_kbps = best.video_bitrate_kbps
-                canonicalItem.audio_codec = best.audio_codec
-                canonicalItem.audio_channels = best.audio_channels
-                canonicalItem.audio_bitrate_kbps = best.audio_bitrate_kbps
-                canonicalItem.video_frame_rate = best.video_frame_rate
-                canonicalItem.color_bit_depth = best.color_bit_depth
-                canonicalItem.hdr_format = best.hdr_format
-                canonicalItem.color_space = best.color_space
-                canonicalItem.video_profile = best.video_profile
-                canonicalItem.video_level = best.video_level
-                canonicalItem.audio_profile = best.audio_profile
-                canonicalItem.audio_sample_rate = best.audio_sample_rate
-                canonicalItem.has_object_audio = best.has_object_audio
-                canonicalItem.audio_tracks = best.audio_tracks
-                canonicalItem.subtitle_tracks = best.subtitle_tracks
-                canonicalItem.container = best.container
+                const best = allVersions[selectPrimaryVersionIndex(allVersions)]
+                Object.assign(canonicalItem, projectVersionMetadata(best))
               }
               canonicalItem.version_count = allVersions.length
 
@@ -1117,6 +1029,11 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
               canonicalItem.source_type = this.providerType
               canonicalItem.library_id = libraryId
 
+              const parent = movieParents?.resolve({ tmdbId: canonicalItem.tmdb_id, imdbId: canonicalItem.imdb_id, title: canonicalItem.title, year: canonicalItem.year }, allVersions.map(version => version.file_path), group.map(item => item.Id))
+              if (parent) canonicalItem.plex_id = parent.plex_id
+              if (!isIncremental && scannedProviderIds.has(canonicalItem.plex_id)) {
+                throw new Error('Multiple full-inventory groups resolved to the same media parent')
+              }
               const id = await db.upsertMediaItem(canonicalItem)
               scannedProviderIds.add(canonicalItem.plex_id)
 
@@ -1125,11 +1042,13 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
                 const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
                 return { ...version, media_item_id: id, ...vScore } as MediaItemVersion
               })
-              db.syncMediaItemVersions(id, scoredVersions)
+              db.syncMediaItemVersions(id, scoredVersions, isIncremental ? 'merge' : 'replace')
 
-              // Analyze quality (parent item)
-              canonicalItem.id = id
-              const qualityScore = await analyzer.analyzeMediaItem(canonicalItem)
+              // Analyze the actual canonical edition after version synchronization.
+              const canonical = db.getMediaItem(id)
+              if (!canonical) throw new Error('Updated media parent is missing')
+              movieParents?.remember(canonical, allVersions.map(version => version.file_path), group.map(item => item.Id), isIncremental ? 'merge' : 'replace')
+              const qualityScore = await analyzer.analyzeMediaItem(canonical)
               await db.upsertQualityScore(qualityScore)
 
               result.itemsScanned++
@@ -1172,7 +1091,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       if (!isIncremental) {
         // Full scan: reconcile against all scanned IDs
         const itemType = libraryType === 'show' ? 'episode' : 'movie'
-        const items = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
+        const items = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId, includeDisabledLibraries: true })
 
         // Safety guard: refuse deletion when API returned 0 IDs but DB has items
         if (scannedProviderIds.size === 0 && items.length > 0) {
@@ -1188,38 +1107,16 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
           }
         }
       } else {
-        // Incremental scan: lightweight count check to detect deletions
-        // Only do full reconciliation if server count < DB count
         try {
-          const itemType = libraryType === 'show' ? 'episode' : 'movie'
-          const serverCount = await this.getLibraryItemCount(libraryId, libraryType)
-          const dbCount = db.countMediaItems({ type: itemType, sourceId: this.sourceId, libraryId, includeDisabledLibraries: true })
-
-          if (serverCount === 0 && dbCount > 0) {
-            throw new Error(`Incomplete ${this.providerType} inventory: server reported no items while ${dbCount} are stored`)
+          const needsFullScan = libraryType === 'movie'
+            ? await this.hasChangedMovieEditions(libraryId)
+            : await this.hasChangedEpisodeInventory(libraryId)
+          if (this.scanCancelled) {
+            result.cancelled = true
+            result.durationMs = Date.now() - startTime
+            return result
           }
-          if (serverCount > 0 && serverCount < dbCount) {
-            console.log(`[${this.providerType}Provider ${this.sourceId}] Server has ${serverCount} items but DB has ${dbCount} — reconciling deletions`)
-
-            // Fetch all current server IDs to find deletions
-            const serverIds = await this.getAllLibraryItemIds(libraryId, libraryType)
-            const items = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
-
-            if (serverIds.size === 0) throw new Error('Incomplete deletion inventory: server returned no IDs')
-            {
-              for (const item of items) {
-                if (!serverIds.has(item.plex_id)) {
-                  if (item.id) {
-                    await db.deleteMediaItem(item.id)
-                    result.itemsRemoved++
-                  }
-                }
-              }
-            }
-            if (result.itemsRemoved > 0) {
-              console.log(`[${this.providerType}Provider ${this.sourceId}] Removed ${result.itemsRemoved} deleted items during incremental scan`)
-            }
-          }
+          if (needsFullScan) return await this.scanLibrary(libraryId, { ...options, forceFullScan: true })
         } catch (err) {
           result.errors.push(`Incremental deletion reconciliation failed: ${getErrorMessage(err)}`)
         }
@@ -1251,63 +1148,107 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
   // RECONCILIATION HELPERS
   // ============================================================================
 
-  /**
-   * Get total item count from server for a library (lightweight, no item data).
-   */
-  private async getLibraryItemCount(libraryId: string, libraryType: string): Promise<number> {
-    const response = await fetchJSON<{ Items: unknown[]; TotalRecordCount: number }>(
-      buildUrl(`${this.serverUrl}/Items`, {
-        ParentId: libraryId,
-        Recursive: true,
-        IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
-        EnableTotalRecordCount: true,
-        Limit: 0,
-      }),
-      { headers: this.getAuthHeaders() }
-    )
-    if (response.TotalRecordCount == null) throw new Error('Missing library count')
-    return response.TotalRecordCount
+  /** A partial or unstable paginated inventory must never authorize reconciliation. */
+  private async fetchCompleteInventory<T extends { Id: string }>(
+    params: Record<string, string | number | boolean | null | undefined>,
+    batchSize: number,
+    label: string,
+    endpoint = '/Items',
+  ): Promise<T[]> {
+    const items: T[] = []
+    const ids = new Set<string>()
+    let expectedCount: number | undefined
+    while (true) {
+      const response = await fetchJSON<{ Items: T[]; TotalRecordCount: number }>(
+        buildUrl(`${this.serverUrl}${endpoint}`, {
+          ...params,
+          EnableTotalRecordCount: true,
+          StartIndex: items.length,
+          Limit: batchSize,
+        }),
+        { headers: this.getAuthHeaders() }
+      )
+      const count = response.TotalRecordCount
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error(`Missing or invalid ${label} count`)
+      if (expectedCount !== undefined && expectedCount !== count) {
+        throw new Error(`Incomplete ${label}: count changed from ${expectedCount} to ${count}`)
+      }
+      expectedCount = count
+      for (const item of response.Items) {
+        if (!item.Id || ids.has(item.Id)) throw new Error(`Incomplete ${label}: missing or repeated item ID`)
+        ids.add(item.Id)
+        items.push(item)
+      }
+      if (items.length === count) return items
+      if (items.length > count || response.Items.length === 0) {
+        throw new Error(`Incomplete ${label}: ${items.length} of ${count}`)
+      }
+    }
+  }
+
+  private async hasChangedMovieEditions(libraryId: string): Promise<boolean> {
+    const db = getDatabase()
+    const stored: MediaItem[] = db.getMediaItems({
+      type: 'movie', sourceId: this.sourceId, libraryId, includeDisabledLibraries: true,
+    })
+    const inventory = await this.fetchCompleteInventory<Pick<JellyfinMediaItem, 'Id' | 'MediaSources'>>({
+      ParentId: libraryId,
+      Recursive: true,
+      IncludeItemTypes: 'Movie',
+      Fields: 'MediaSources',
+    }, 100, 'movie edition inventory')
+    if (inventory.length === 0 && stored.length > 0) {
+      throw new Error(`Incomplete ${this.providerType} inventory: server reported no items while ${stored.length} are stored`)
+    }
+    const currentPaths = new Set<string>()
+    for (const item of inventory) {
+      if (!item.MediaSources?.length) throw new Error(`Incomplete movie edition inventory: missing media sources for ${item.Id}`)
+      for (const source of item.MediaSources) {
+        if (!source.Path) throw new Error(`Incomplete movie edition inventory: missing path for ${item.Id}`)
+        currentPaths.add(source.Path)
+      }
+    }
+    const ids = stored.map(item => {
+      if (item.id === undefined) throw new Error('Cannot reconcile media without a database ID')
+      return item.id
+    })
+    const versions = db.getItemVersionsForMediaIds(ids)
+    const storedPaths = new Set<string>()
+    for (const item of stored) {
+      const editions = versions.get(item.id!) ?? []
+      for (const edition of editions) storedPaths.add(edition.file_path)
+      if (!editions.length) storedPaths.add(item.file_path)
+    }
+    return this.inventoryDiffers(storedPaths, currentPaths)
+  }
+
+  private inventoryDiffers(stored: Set<string>, current: Set<string>): boolean {
+    return stored.size !== current.size || [...stored].some(value => !current.has(value))
+  }
+
+  private async hasChangedEpisodeInventory(libraryId: string): Promise<boolean> {
+    const db = getDatabase()
+    const stored = db.getMediaItems({
+      type: 'episode', sourceId: this.sourceId, libraryId, includeDisabledLibraries: true,
+    })
+    const current = await this.getAllLibraryItemIds(libraryId, 'show')
+    if (current.size === 0 && stored.length > 0) {
+      throw new Error(`Incomplete ${this.providerType} inventory: server reported no items while ${stored.length} are stored`)
+    }
+    return this.inventoryDiffers(new Set(stored.map(item => item.plex_id)), current)
   }
 
   /**
    * Fetch all item IDs from server for a library (for deletion reconciliation).
    */
   private async getAllLibraryItemIds(libraryId: string, libraryType: string): Promise<Set<string>> {
-    const ids = new Set<string>()
-    const batchSize = 100
-    let offset = 0
-    let hasMore = true
-
-    while (hasMore) {
-      const response = await fetchJSON<{ Items: Array<{ Id: string }>; TotalRecordCount: number }>(
-        buildUrl(`${this.serverUrl}/Items`, {
-          ParentId: libraryId,
-          Recursive: true,
-          IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
-          Fields: '',
-          EnableTotalRecordCount: true,
-          StartIndex: offset,
-          Limit: batchSize,
-        }),
-        { headers: this.getAuthHeaders() }
-      )
-
-      if (response.TotalRecordCount == null) throw new Error('Missing deletion inventory count')
-      for (const item of response.Items) {
-        ids.add(item.Id)
-      }
-      if (response.Items.length === 0 && ids.size < response.TotalRecordCount) {
-        throw new Error(`Incomplete deletion inventory: ${ids.size} of ${response.TotalRecordCount}`)
-      }
-
-      if (ids.size >= response.TotalRecordCount || response.Items.length === 0) {
-        hasMore = false
-      } else {
-        offset += response.Items.length
-      }
-    }
-
-    return ids
+    const items = await this.fetchCompleteInventory<{ Id: string }>({
+      ParentId: libraryId,
+      Recursive: true,
+      IncludeItemTypes: libraryType === 'show' ? 'Episode' : 'Movie',
+      Fields: '',
+    }, 100, 'deletion inventory')
+    return new Set(items.map(item => item.Id))
   }
 
   // ============================================================================
@@ -1411,6 +1352,14 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     const allSources = item.MediaSources || []
     if (allSources.length === 0) return null
 
+    // An incomplete edition must not turn a full scan into a partial replacement.
+    for (const source of allSources) {
+      if (!source.Path?.trim() || !source.MediaStreams?.some(stream => stream.Type === 'Video') ||
+          !source.MediaStreams.some(stream => stream.Type === 'Audio')) {
+        throw new Error(`Incomplete media source ${source.Id} for ${item.Name}: path, video or audio metadata missing`)
+      }
+    }
+
     // Build version data for each MediaSource entry
     type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
     const versions: VersionData[] = []
@@ -1420,7 +1369,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       const audioStreams = mediaSource.MediaStreams?.filter(s => s.Type === 'Audio') || []
       const subtitleStreams = mediaSource.MediaStreams?.filter(s => s.Type === 'Subtitle') || []
 
-      if (!videoStream || audioStreams.length === 0) continue
+      if (!videoStream || audioStreams.length === 0) throw new Error(`Incomplete stream metadata for ${mediaSource.Id}`)
 
       // Build audio tracks array with normalized values
       // Note: Jellyfin returns BitRate in bps
@@ -1559,16 +1508,10 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       const parsed = filePath ? getFileNameParser().parse(filePath) : null
       const edition = (parsed?.type === 'movie' ? parsed.edition : undefined) || undefined
       const source = parsed?.type !== 'music' ? parsed?.source : undefined
-      const sourceType = source && /remux/i.test(source) ? 'REMUX'
-        : source && /web-dl|webdl/i.test(source) ? 'WEB-DL'
-        : undefined
+      const sourceType = classifyVersionSource(source)
 
       // Generate label: "4K Dolby Vision REMUX", "1080p WEB-DL", etc.
-      const labelParts = [resolution]
-      if (hdrFormat !== 'None') labelParts.push(hdrFormat)
-      if (sourceType) labelParts.push(sourceType)
-      if (edition) labelParts.push(edition)
-      const label = labelParts.join(' ')
+      const label = buildVersionLabel({ resolution, hdr_format: hdrFormat, source_type: sourceType, edition })
 
       // Emby/Jellyfin videoStream.BitRate often reports the container bitrate
       // (video + audio) rather than the video-only bitrate. Detect this by
@@ -1610,6 +1553,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         color_space: videoStream.ColorSpace,
         video_profile: videoStream.Profile,
         video_level: videoStream.Level,
+        dolby_vision_profile: parseDolbyVisionProfile(videoStream.Profile, videoStream.DisplayTitle, videoStream.Title),
         audio_profile: audioStream.Profile,
         audio_sample_rate: normalizeSampleRate(audioStream.SampleRate),
         has_object_audio: hasObjectAudio(
@@ -1631,10 +1575,8 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
       extractVersionNames(versions)
     }
 
-    // Pick the best version for parent MediaItem (highest resolution tier, then HDR, then bitrate)
-    const best = versions.reduce((a, b) => scoreVersion(b) > scoreVersion(a) ? b : a)
-    const bestVideoStream = item.MediaSources?.find(source => source.Path === best.file_path)?.MediaStreams?.find(stream => stream.Type === 'Video')
-    const dolbyVisionProfile = parseDolbyVisionProfile(bestVideoStream?.Profile, bestVideoStream?.DisplayTitle, bestVideoStream?.Title)
+    // Pick the best version for parent MediaItem (highest resolution tier)
+    const best = versions[selectPrimaryVersionIndex(versions)]
 
     const isEpisode = item.Type === 'Episode'
 
@@ -1695,30 +1637,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         series_title: item.SeriesName,
         season_number: item.ParentIndexNumber,
         episode_number: item.IndexNumber,
-        file_path: best.file_path,
-        file_size_bytes: best.file_size_bytes,
-        duration_ms: best.duration_ms,
-        resolution: best.resolution,
-        width: best.width,
-        height: best.height,
-        video_codec: best.video_codec,
-        video_bitrate_kbps: best.video_bitrate_kbps,
-        audio_codec: best.audio_codec,
-        audio_channels: best.audio_channels,
-        audio_bitrate_kbps: best.audio_bitrate_kbps,
-        video_frame_rate: best.video_frame_rate,
-        color_bit_depth: best.color_bit_depth,
-        hdr_format: best.hdr_format,
-        color_space: best.color_space,
-        video_profile: best.video_profile,
-        video_level: best.video_level,
-        dolby_vision_profile: dolbyVisionProfile,
-        audio_profile: best.audio_profile,
-        audio_sample_rate: best.audio_sample_rate,
-        has_object_audio: best.has_object_audio,
-        audio_tracks: best.audio_tracks,
-        subtitle_tracks: best.subtitle_tracks,
-        container: best.container,
+        ...projectVersionMetadata(best),
         version_count: versions.length,
         imdb_id: item.ProviderIds?.Imdb,
         tmdb_id: item.ProviderIds?.Tmdb,
@@ -1737,7 +1656,6 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     }
   }
 
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   /**
    * Group movie items by TMDB ID (or title+year fallback) so that multiple
@@ -1816,40 +1734,15 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     }
 
     try {
-      const allArtists: JellyfinMusicArtist[] = []
-      let startIndex = 0
-      const batchSize = 100
-      let hasMore = true
-
-      while (hasMore) {
-        // Use /Artists/AlbumArtists endpoint - this returns the actual album artists
-        // that appear in the Emby/Jellyfin UI, not all artist metadata entries
-        const response = await fetchJSON<{ Items: JellyfinMusicArtist[]; TotalRecordCount?: number }>(
-          buildUrl(`${this.serverUrl}/Artists/AlbumArtists`, {
-            ParentId: libraryId,
-            Fields: 'ProviderIds,Genres,Overview,ImageTags,SortName',
-            StartIndex: startIndex,
-            Limit: batchSize,
-            EnableTotalRecordCount: true,
-          }),
-          { headers: this.getAuthHeaders() }
-        )
-
-        const items = response.Items || []
-        allArtists.push(...items)
-
-        const total = response.TotalRecordCount
-        if (total == null) throw new Error('Missing music inventory count')
-        if (items.length === 0 && startIndex < total) throw new Error(`Incomplete music inventory: ${startIndex} of ${total}`)
-        startIndex += items.length
-        hasMore = startIndex < total
-      }
-
-      console.log(`[${this.providerType}] getMusicArtists: Found ${allArtists.length} album artists`)
-      return allArtists
+      const artists = await this.fetchCompleteInventory<JellyfinMusicArtist>({
+        ParentId: libraryId,
+        Fields: 'ProviderIds,Genres,Overview,ImageTags,SortName',
+      }, 100, 'music artist inventory', '/Artists/AlbumArtists')
+      console.log(`[${this.providerType}] getMusicArtists: Found ${artists.length} album artists`)
+      return artists
     } catch (error: unknown) {
       console.error(`[${this.providerType}] Failed to get music artists:`, error)
-      throw new Error('Failed to fetch music artists')
+      throw new Error(`Failed to fetch music artists: ${getErrorMessage(error)}`)
     }
   }
 
@@ -1862,49 +1755,17 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     }
 
     try {
-      const allAlbums: JellyfinMusicAlbum[] = []
-      let startIndex = 0
-      const batchSize = 100
-      let hasMore = true
-
-      while (hasMore) {
-        const params: Record<string, unknown> = {
-          IncludeItemTypes: 'MusicAlbum',
-          Recursive: true,
-          Fields: 'ProviderIds,Genres,ImageTags,ChildCount,RunTimeTicks,AlbumArtist,AlbumArtists,Artists,PrimaryImageAspectRatio',
-          EnableImages: true,
-          EnableImageTypes: 'Primary,Thumb',
-          StartIndex: startIndex,
-          Limit: batchSize,
-          EnableTotalRecordCount: true,
-        }
-
-        // If artistId provided, get albums by that artist; otherwise get all from library
-        if (artistId) {
-          params.AlbumArtistIds = artistId
-        } else {
-          params.ParentId = libraryId
-        }
-
-        const response = await fetchJSON<{ Items: JellyfinMusicAlbum[]; TotalRecordCount?: number }>(
-          buildUrl(`${this.serverUrl}/Items`, params as Record<string, string | number | boolean | null | undefined>),
-          { headers: this.getAuthHeaders() }
-        )
-
-        const items = response.Items || []
-        allAlbums.push(...items)
-
-        const total = response.TotalRecordCount
-        if (total == null) throw new Error('Missing music inventory count')
-        if (items.length === 0 && startIndex < total) throw new Error(`Incomplete music inventory: ${startIndex} of ${total}`)
-        startIndex += items.length
-        hasMore = startIndex < total
-      }
-
-      return allAlbums
+      return await this.fetchCompleteInventory<JellyfinMusicAlbum>({
+        IncludeItemTypes: 'MusicAlbum',
+        Recursive: true,
+        Fields: 'ProviderIds,Genres,ImageTags,ChildCount,RunTimeTicks,AlbumArtist,AlbumArtists,Artists,PrimaryImageAspectRatio',
+        EnableImages: true,
+        EnableImageTypes: 'Primary,Thumb',
+        ...(artistId ? { AlbumArtistIds: artistId } : { ParentId: libraryId }),
+      }, 100, 'music album inventory')
     } catch (error: unknown) {
       console.error(`[${this.providerType}] Failed to get music albums:`, error)
-      throw new Error('Failed to fetch music albums')
+      throw new Error(`Failed to fetch music albums: ${getErrorMessage(error)}`)
     }
   }
 
@@ -1915,31 +1776,11 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
     if (!this.serverUrl) throw new Error('Not connected to server')
 
     try {
-      const allTracks: JellyfinMusicTrack[] = []
-      const batchSize = 100
-      let startIndex = 0
-      while (true) {
-        const response = await fetchJSON<{ Items: JellyfinMusicTrack[]; TotalRecordCount: number }>(
-          buildUrl(`${this.serverUrl}/Items`, {
-            ParentId: albumId,
-            IncludeItemTypes: 'Audio',
-            Fields: 'MediaSources,Path,ProviderIds,Artists,ArtistItems,ImageTags,PrimaryImageTag',
-            StartIndex: startIndex,
-            Limit: batchSize,
-            EnableTotalRecordCount: true,
-          }),
-          { headers: this.getAuthHeaders() }
-        )
-
-        if (response.TotalRecordCount == null) throw new Error('Missing music track inventory count')
-        const items = response.Items || []
-        allTracks.push(...items)
-        if (allTracks.length >= response.TotalRecordCount) return allTracks
-        if (items.length === 0) {
-          throw new Error(`Incomplete music track inventory: ${allTracks.length} of ${response.TotalRecordCount}`)
-        }
-        startIndex += items.length
-      }
+      return await this.fetchCompleteInventory<JellyfinMusicTrack>({
+        ParentId: albumId,
+        IncludeItemTypes: 'Audio',
+        Fields: 'MediaSources,Path,ProviderIds,Artists,ArtistItems,ImageTags,PrimaryImageTag',
+      }, 100, 'music track inventory')
     } catch (error: unknown) {
       throw new Error(`Failed to fetch music tracks: ${getErrorMessage(error)}`)
     }
@@ -2127,26 +1968,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
         }
 
         // Calculate album stats from tracks
-        const stats = calculateAlbumStats(trackDataList)
-        albumData.track_count = stats.trackCount
-        albumData.total_duration = stats.totalDuration
-        albumData.total_size = stats.totalSize
-        albumData.best_audio_codec = stats.bestCodec
-        albumData.best_audio_bitrate = stats.bestBitrate
-        albumData.best_sample_rate = stats.bestSampleRate
-        albumData.best_bit_depth = stats.bestBitDepth
-        albumData.avg_audio_bitrate = stats.avgBitrate
-
-        // Upsert album
-        const albumId = await db.upsertMusicAlbum(albumData)
-        scannedAlbumIds.add(jellyfinAlbum.Id)
-
-        // Upsert tracks
-        for (const trackData of trackDataList) {
-          trackData.album_id = albumId
-          await db.upsertMusicTrack(trackData)
-          result.itemsScanned++
-        }
+        await persistScannedMusicAlbum(db, albumData, trackDataList, scannedAlbumIds, result)
 
         return { trackCount: trackDataList.length }
       }

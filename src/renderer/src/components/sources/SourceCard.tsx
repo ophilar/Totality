@@ -150,8 +150,8 @@ export function SourceCard({ source, onScan, expanded = false, onToggleExpand }:
       setIsLoadingLibraries(true)
       setConnectionError(null)
       try {
-        // Use the new API that includes enabled status
-        const libs = await window.electronAPI.sourcesGetLibrariesWithStatus(source.source_id)
+        // The canonical library response includes enabled status
+        const libs = await window.electronAPI.sourcesGetLibraries(source.source_id)
         setLibraries(libs)
 
         // Also test connection

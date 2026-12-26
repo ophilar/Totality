@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod'
+import { OPTIMIZATION_ENCODER_POLICIES } from '../../shared/optimizationEncoderPolicies'
 import { PROVIDER_TYPES, WISHLIST_MEDIA_TYPES, WISHLIST_REASONS, WISHLIST_STATUSES } from '../types/database'
 import { MEDIA_ITEM_SORT_FIELDS, TV_SHOW_SORT_FIELDS } from '../../shared/librarySortFields'
 
@@ -22,6 +23,8 @@ export const ProviderTypeSchema = z.enum(PROVIDER_TYPES)
  * Media types
  */
 export const MediaTypeSchema = z.enum(['movie', 'episode'])
+export const CompletenessFilterSchema = z.enum(['all', 'incomplete'])
+export const ScanModeSchema = z.enum(['full', 'incremental'])
 
 /**
  * Quality tier
@@ -91,6 +94,16 @@ export const SettingValueSchema = z.string().max(10000)
  */
 export const BooleanSchema = z.boolean()
 
+/** Complete selection metadata is mandatory for bulk library configuration. */
+export const LibraryEnabledBatchSchema = z.array(z.strictObject({
+  id: LibraryIdSchema,
+  name: z.string(),
+  type: z.string().min(1),
+  enabled: BooleanSchema,
+})).refine(libraries => new Set(libraries.map(library => library.id)).size === libraries.length, {
+  message: 'Duplicate library IDs',
+})
+
 // ============================================================================
 // FILTER SCHEMAS (for IPC handlers)
 // ============================================================================
@@ -127,6 +140,8 @@ export const MusicFiltersSchema = z.object({
   sortBy: z.enum(['title', 'artist', 'album', 'codec', 'duration', 'added_at', 'name', 'year']).optional(),
   sortOrder: z.enum(['asc', 'desc']).optional(),
   alphabetFilter: z.string().max(1).optional(),
+  excludeAlbumTypes: z.array(z.string()).optional(),
+  hasTagField: z.enum(['mood', 'genre']).optional(),
 }).optional()
 
 /**
@@ -242,6 +257,8 @@ export const PlexAuthSchema = z.object({
 /**
  * Jellyfin/Emby API key authentication
  */
+export const JellyfinEmbyProviderSchema = z.enum(['jellyfin', 'emby'])
+
 export const JellyfinApiKeyAuthSchema = z.object({
   serverUrl: z.url('Invalid server URL'),
   apiKey: z.string().min(1, 'API key is required'),
@@ -507,6 +524,7 @@ export const LetterOffsetSchema = z.object({
 export const TranscodeOptionsSchema = z.object({
   playbackPolicy: z.enum(['allow-transcoding', 'avoid-video-transcoding', 'direct-play']).optional(),
   targetCodec: z.enum(['av1', 'hevc']).optional(),
+  grainPolicy: z.enum(['preserve', 'remove']).optional(),
   outputMode: z.enum(['copy', 'quarantine-replace', 'replace']).optional(),
   tempDirectory: z.string().optional(),
   priority: z.enum(['low', 'normal', 'high']).optional(),
@@ -519,7 +537,7 @@ export const TranscodeOptionsSchema = z.object({
   transcodingEngine: z.literal('ffmpeg').optional(),
   optimizationMode: z.enum(['smart', 'remux_only', 'transcode']).optional(),
   qualityProfile: z.enum(['transparent', 'balanced', 'maximum_savings']).optional(),
-  encoderPolicy: z.enum(['automatic', 'hardware', 'software', 'compare']).optional(),
+  encoderPolicy: z.enum(OPTIMIZATION_ENCODER_POLICIES).optional(),
   targetProfileId: z.string().min(1).nullable().optional(),
   targetContainer: z.enum(['mkv', 'mp4']).optional(),
   targetContainerSelection: z.enum(['automatic', 'user-selected']).optional(),
@@ -568,7 +586,7 @@ export const CancelTranscodeSchema = z.tuple([
 
 export const PreflightShowTranscodeSchema = z.tuple([
   z.object({
-    requestId: z.string().min(1).max(100),
+    requestId: z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/, 'Invalid preflight request identity'),
     mediaItemId: z.number().int().positive().optional(),
     seasonNumber: z.number().int().nonnegative().optional(),
     representativeMediaItemId: z.number().int().positive().optional(),
@@ -579,7 +597,7 @@ export const PreflightShowTranscodeSchema = z.tuple([
     seriesIdentityKey: z.string().min(1).optional(),
     sourceId: z.string().min(1),
     libraryId: z.string().min(1).optional(),
-    options: TranscodeOptionsSchema.unwrap()
+    options: TranscodeOptionsSchema.unwrap().extend({ encoder: z.never().optional(), crf: z.never().optional(), preset: z.never().optional() })
   }).refine(request => request.mediaItemId === undefined || request.seasonNumber === undefined, {
     message: 'An optimization preflight can target an episode or a season, not both.'
   }).refine(request => request.options.outputMode !== undefined, {

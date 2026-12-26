@@ -1,4 +1,5 @@
 import { IPC_CHANNELS } from './ipcChannels'
+import { CREDENTIAL_SETTING_KEYS, SETTING_KEYS } from './settingKeys'
 /**
  * IPC Channel Map
  *
@@ -20,11 +21,10 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   sourcesRemove: IPC_CHANNELS.sourcesRemove,
   sourcesList: IPC_CHANNELS.sourcesList,
   sourcesGet: IPC_CHANNELS.sourcesGet,
-  sourcesGetEnabled: IPC_CHANNELS.sourcesGetEnabled,
+  sourcesGetEnabled: IPC_CHANNELS.sourcesList,
   sourcesToggle: IPC_CHANNELS.sourcesToggle,
   sourcesTestConnection: IPC_CHANNELS.sourcesTestConnection,
   sourcesGetLibraries: IPC_CHANNELS.sourcesGetLibraries,
-  sourcesGetLibrariesWithStatus: IPC_CHANNELS.sourcesGetLibrariesWithStatus,
   sourcesToggleLibrary: IPC_CHANNELS.sourcesToggleLibrary,
   sourcesSetLibraryUpgradeTier: IPC_CHANNELS.sourcesSetLibraryUpgradeTier,
   sourcesSetLibrariesEnabled: IPC_CHANNELS.sourcesSetLibrariesEnabled,
@@ -32,8 +32,6 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   sourcesScanLibrary: IPC_CHANNELS.sourcesScanLibrary,
   sourcesScanAll: IPC_CHANNELS.sourcesScanAll,
   sourcesStopScan: IPC_CHANNELS.sourcesStopScan,
-  sourcesScanLibraryIncremental: IPC_CHANNELS.sourcesScanLibraryIncremental,
-  sourcesScanAllIncremental: IPC_CHANNELS.sourcesScanAllIncremental,
   sourcesScanItem: IPC_CHANNELS.sourcesScanItem,
   sourcesGetStats: IPC_CHANNELS.sourcesGetStats,
   sourcesGetSupportedProviders: IPC_CHANNELS.sourcesGetSupportedProviders,
@@ -85,10 +83,12 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   localAddSource: IPC_CHANNELS.localAddSource,
   localAddSourceWithLibraries: IPC_CHANNELS.localAddSourceWithLibraries,
 
-  // Jellyfin
-  jellyfinDiscoverServers: IPC_CHANNELS.jellyfinDiscoverServers,
-  jellyfinTestServerUrl: IPC_CHANNELS.jellyfinTestServerUrl,
-  jellyfinAuthenticateApiKey: IPC_CHANNELS.jellyfinAuthenticateApiKey,
+  // Shared Jellyfin/Emby server operations
+  mediaServerDiscover: IPC_CHANNELS.mediaServerDiscover,
+  mediaServerTestUrl: IPC_CHANNELS.mediaServerTestUrl,
+  mediaServerAuthenticateApiKey: IPC_CHANNELS.mediaServerAuthenticateApiKey,
+
+  // Jellyfin Quick Connect and credentials
   jellyfinIsQuickConnectEnabled: IPC_CHANNELS.jellyfinIsQuickConnectEnabled,
   jellyfinInitiateQuickConnect: IPC_CHANNELS.jellyfinInitiateQuickConnect,
   jellyfinCheckQuickConnectStatus: IPC_CHANNELS.jellyfinCheckQuickConnectStatus,
@@ -96,9 +96,6 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   jellyfinAuthenticateCredentials: IPC_CHANNELS.jellyfinAuthenticateCredentials,
 
   // Emby
-  embyDiscoverServers: IPC_CHANNELS.embyDiscoverServers,
-  embyTestServerUrl: IPC_CHANNELS.embyTestServerUrl,
-  embyAuthenticateApiKey: IPC_CHANNELS.embyAuthenticateApiKey,
 
   // Quality
   qualityAnalyzeAll: IPC_CHANNELS.qualityAnalyzeAll,
@@ -119,12 +116,53 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
 
   // Database - Media Items
   getMediaItems: IPC_CHANNELS.dbGetMediaItems,
-  getMediaItemsSlim: IPC_CHANNELS.dbGetMediaItemsSlim,
+  getMediaItemsSlim: IPC_CHANNELS.dbGetMediaItems,
   countMediaItems: IPC_CHANNELS.dbCountMediaItems,
   getOptimizationMetrics: IPC_CHANNELS.dbGetOptimizationMetrics,
+  musicGetTrackById: IPC_CHANNELS.musicGetTrackById,
+  duplicatesGetPending: IPC_CHANNELS.duplicatesGetPending,
+  duplicatesScan: IPC_CHANNELS.duplicatesScan,
+  duplicatesGetRecommendation: IPC_CHANNELS.duplicatesGetRecommendation,
+  duplicatesResolve: IPC_CHANNELS.duplicatesResolve,
+  listPlaybackTargetProfiles: IPC_CHANNELS.dbPlaybackTargetProfilesList,
+  createPlaybackTargetProfile: IPC_CHANNELS.dbPlaybackTargetProfilesCreate,
+  updatePlaybackTargetProfile: IPC_CHANNELS.dbPlaybackTargetProfilesUpdate,
+  duplicatePlaybackTargetProfile: IPC_CHANNELS.dbPlaybackTargetProfilesDuplicate,
+  deletePlaybackTargetProfile: IPC_CHANNELS.dbPlaybackTargetProfilesDelete,
+  evaluatePlaybackCompatibility: IPC_CHANNELS.dbPlaybackCompatibilityEvaluate,
+  optimizationGetPending: IPC_CHANNELS.optimizationGetPending,
+  optimizationGetDecision: IPC_CHANNELS.optimizationGetDecision,
+  startOptimizationCalibration: IPC_CHANNELS.transcodingStartCalibration,
+  cleanupOptimizationArtifacts: IPC_CHANNELS.transcodingCleanupArtifacts,
+  seriesGetEpisodesByIdentity: IPC_CHANNELS.seriesGetEpisodes,
+  seriesGetAudioLanguagesByIdentity: IPC_CHANNELS.seriesGetAudioLanguagesByIdentity,
+  seriesAnalyzeByIdentity: IPC_CHANNELS.seriesAnalyze,
+  preflightShow: IPC_CHANNELS.transcodingPreflightShow,
+  discoverShowOptimization: IPC_CHANNELS.transcodingDiscoverShow,
+  startPreflightShow: IPC_CHANNELS.transcodingStartPreflightShow,
+  getShowPreflight: IPC_CHANNELS.transcodingGetShowPreflight,
+  findShowPreflight: IPC_CHANNELS.transcodingFindShowPreflight,
+  setShowSampleApproval: IPC_CHANNELS.transcodingSetShowSampleApproval,
+  queueShow: IPC_CHANNELS.transcodingQueueShow,
+  selectRecommendation: IPC_CHANNELS.transcodingSelectRecommendation,
+  approveShow: IPC_CHANNELS.transcodingApproveShow,
+  discardShow: IPC_CHANNELS.transcodingDiscardShow,
+  openShowSample: IPC_CHANNELS.transcodingOpenShowSample,
+  listShowQuarantine: IPC_CHANNELS.transcodingListShowQuarantine,
+  purgeShowQuarantine: IPC_CHANNELS.transcodingPurgeShowQuarantine,
+  transcodingGetCapabilities: IPC_CHANNELS.transcodingGetCapabilities,
+  transcodingPreflightRemux: IPC_CHANNELS.transcodingPreflightRemux,
+  transcodingCancel: IPC_CHANNELS.transcodingCancel,
+  getMediaItem: IPC_CHANNELS.dbGetMediaItemById,
+  getCapabilities: IPC_CHANNELS.transcodingGetCapabilities,
+  refreshCapabilities: IPC_CHANNELS.transcodingGetCapabilities,
+  checkAvailability: IPC_CHANNELS.transcodingCheckAvailability,
+  setSelectedGpu: IPC_CHANNELS.transcodingSetSelectedGpu,
+  getParameters: IPC_CHANNELS.transcodingGetParameters,
+  cancel: IPC_CHANNELS.transcodingCancel,
+  logRendererEvent: IPC_CHANNELS.logsRendererEvent,
   getTVShows: IPC_CHANNELS.dbGetTVShows,
-  countTVShows: IPC_CHANNELS.dbCountTVShows,
-  countTVEpisodes: IPC_CHANNELS.dbCountTVEpisodes,
+  countTV: IPC_CHANNELS.dbCountTV,
   getLetterOffset: IPC_CHANNELS.dbGetLetterOffset,
   getMediaItemById: IPC_CHANNELS.dbGetMediaItemById,
   upsertMediaItem: IPC_CHANNELS.dbUpsertMediaItem,
@@ -158,11 +196,11 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   // Series Completeness
   seriesAnalyzeAll: IPC_CHANNELS.seriesAnalyzeAll,
   seriesAnalyze: IPC_CHANNELS.seriesAnalyze,
-  seriesGetAll: IPC_CHANNELS.seriesGetAll,
-  seriesGetIncomplete: IPC_CHANNELS.seriesGetIncomplete,
+  seriesListCompleteness: IPC_CHANNELS.seriesListCompleteness,
   seriesGetStats: IPC_CHANNELS.seriesGetStats,
   seriesGetEpisodes: IPC_CHANNELS.seriesGetEpisodes,
   seriesDelete: IPC_CHANNELS.seriesDelete,
+  tmdbTestApiKey: IPC_CHANNELS.tmdbTestApiKey,
   tmdbGetMovieDetails: IPC_CHANNELS.tmdbGetMovieDetails,
   tmdbGetTVShowDetails: IPC_CHANNELS.tmdbGetTVShowDetails,
   seriesGetSeasonDetails: IPC_CHANNELS.seriesGetSeasonDetails,
@@ -178,8 +216,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
 
   // Collections
   collectionsAnalyzeAll: IPC_CHANNELS.collectionsAnalyzeAll,
-  collectionsGetAll: IPC_CHANNELS.collectionsGetAll,
-  collectionsGetIncomplete: IPC_CHANNELS.collectionsGetIncomplete,
+  collectionsListCompleteness: IPC_CHANNELS.collectionsListCompleteness,
   collectionsGetStats: IPC_CHANNELS.collectionsGetStats,
   collectionsDelete: IPC_CHANNELS.collectionsDelete,
   collectionsCancelAnalysis: IPC_CHANNELS.collectionsCancelAnalysis,
@@ -189,10 +226,10 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   musicGetArtists: IPC_CHANNELS.musicGetArtists,
   musicGetArtistById: IPC_CHANNELS.musicGetArtistById,
   musicGetAlbums: IPC_CHANNELS.musicGetAlbums,
-  musicGetAlbumsByArtist: IPC_CHANNELS.musicGetAlbumsByArtist,
+  musicGetAlbumsByArtist: IPC_CHANNELS.musicGetAlbums,
   musicGetAlbumById: IPC_CHANNELS.musicGetAlbumById,
   musicGetTracks: IPC_CHANNELS.musicGetTracks,
-  musicGetTracksByAlbum: IPC_CHANNELS.musicGetTracksByAlbum,
+  musicGetTracksByAlbum: IPC_CHANNELS.musicGetTracks,
   musicGetStats: IPC_CHANNELS.musicGetStats,
   musicCountArtists: IPC_CHANNELS.musicCountArtists,
   musicCountAlbums: IPC_CHANNELS.musicCountAlbums,
@@ -208,8 +245,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   musicGetAllArtistCompleteness: IPC_CHANNELS.musicGetAllArtistCompleteness,
   musicAnalyzeAlbumTrackCompleteness: IPC_CHANNELS.musicAnalyzeAlbumTrackCompleteness,
   musicGetAlbumCompleteness: IPC_CHANNELS.musicGetAlbumCompleteness,
-  musicGetAllAlbumCompleteness: IPC_CHANNELS.musicGetAllAlbumCompleteness,
-  musicGetIncompleteAlbums: IPC_CHANNELS.musicGetIncompleteAlbums,
+  musicListAlbumCompleteness: IPC_CHANNELS.musicListAlbumCompleteness,
   musicFixArtistMatch: IPC_CHANNELS.musicFixArtistMatch,
   musicSearchMusicBrainzRelease: IPC_CHANNELS.musicSearchMusicBrainzRelease,
   musicFixAlbumMatch: IPC_CHANNELS.musicFixAlbumMatch,
@@ -266,8 +302,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   // Monitoring
   monitoringGetConfig: IPC_CHANNELS.monitoringGetConfig,
   monitoringSetConfig: IPC_CHANNELS.monitoringSetConfig,
-  monitoringStart: IPC_CHANNELS.monitoringStart,
-  monitoringStop: IPC_CHANNELS.monitoringStop,
+  monitoringSetActive: IPC_CHANNELS.monitoringSetActive,
   monitoringIsActive: IPC_CHANNELS.monitoringIsActive,
   monitoringForceCheck: IPC_CHANNELS.monitoringForceCheck,
   getMonitoringStatus: IPC_CHANNELS.monitoringGetStatus,
@@ -293,13 +328,12 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   taskQueueRemoveTask: IPC_CHANNELS.taskQueueRemoveTask,
   taskQueueReorderQueue: IPC_CHANNELS.taskQueueReorderQueue,
   taskQueueClearQueue: IPC_CHANNELS.taskQueueClearQueue,
-  taskQueuePause: IPC_CHANNELS.taskQueuePause,
-  taskQueueResume: IPC_CHANNELS.taskQueueResume,
+  taskQueueSetPaused: IPC_CHANNELS.taskQueueSetPaused,
   taskQueueCancelCurrent: IPC_CHANNELS.taskQueueCancelCurrent,
-  taskQueueGetTaskHistory: IPC_CHANNELS.taskQueueGetTaskHistory,
-  taskQueueGetMonitoringHistory: IPC_CHANNELS.taskQueueGetMonitoringHistory,
-  taskQueueClearTaskHistory: IPC_CHANNELS.taskQueueClearTaskHistory,
-  taskQueueClearMonitoringHistory: IPC_CHANNELS.taskQueueClearMonitoringHistory,
+  taskQueueGetTaskHistory: IPC_CHANNELS.taskQueueGetHistory,
+  taskQueueGetMonitoringHistory: IPC_CHANNELS.taskQueueGetHistory,
+  taskQueueClearTaskHistory: IPC_CHANNELS.taskQueueClearHistory,
+  taskQueueClearMonitoringHistory: IPC_CHANNELS.taskQueueClearHistory,
 
   // Auto Update
   autoUpdateGetState: IPC_CHANNELS.autoUpdateGetState,
@@ -324,8 +358,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
 
   // Web Access
   webAccessGetStatus: IPC_CHANNELS.webAccessGetStatus,
-  webAccessStart: IPC_CHANNELS.webAccessStart,
-  webAccessStop: IPC_CHANNELS.webAccessStop,
+  webAccessSetRunning: IPC_CHANNELS.webAccessSetRunning,
 }
 
 /** Event channels (ipcRenderer.on) — maps listener method name to channel */
@@ -360,12 +393,15 @@ export const EVENT_CHANNEL_MAP: Record<string, string> = {
   onMessage: IPC_CHANNELS.mainProcessMessage,
   onAutoUpdateStateChanged: IPC_CHANNELS.autoUpdateStateChanged,
   onNewLog: IPC_CHANNELS.logsNew,
+  onTranscodingProgress: IPC_CHANNELS.transcodingProgress,
+  onProgress: IPC_CHANNELS.transcodingProgress,
 }
 
 /** Channels that must NOT be exposed to web clients */
 export const WEB_DENIED_CHANNELS = new Set<string>([
   // File system / shell operations
   IPC_CHANNELS.appOpenExternal,
+  IPC_CHANNELS.transcodingOpenShowSample,
   IPC_CHANNELS.dbOpenFolder,
   IPC_CHANNELS.dbExport,
   IPC_CHANNELS.dbExportCSV,
@@ -391,19 +427,21 @@ export const WEB_DENIED_CHANNELS = new Set<string>([
   IPC_CHANNELS.sourcesGet,             // Single source with decrypted connection_config
   // Web access control (prevent web clients from modifying their own auth)
   IPC_CHANNELS.webAccessGetStatus,
-  IPC_CHANNELS.webAccessStart,
-  IPC_CHANNELS.webAccessStop,
+  IPC_CHANNELS.webAccessSetRunning,
 ])
 
 /** Settings keys that web clients must NOT read via db:getSetting */
-export const WEB_SENSITIVE_SETTINGS = new Set([
-  'plex_token',
-  'tmdb_api_key',
-'musicbrainz_api_token',
-  'web_access_pin',
-  'web_access_enabled',
-  'web_access_port',
-  'web_access_session_timeout',
-  'web_access_ip_allowlist',
+export const WEB_SENSITIVE_SETTINGS: ReadonlySet<string> = new Set([
+  ...CREDENTIAL_SETTING_KEYS,
+  SETTING_KEYS.web_access_enabled,
+  SETTING_KEYS.web_access_port,
+  SETTING_KEYS.web_access_session_timeout,
+  SETTING_KEYS.web_access_ip_allowlist,
   'web_sessions',
+])
+
+/** Remote clients cannot change their own authentication or transport policy. */
+export const WEB_PROTECTED_SETTINGS: ReadonlySet<string> = new Set([
+  ...WEB_SENSITIVE_SETTINGS,
+  SETTING_KEYS.web_access_https,
 ])

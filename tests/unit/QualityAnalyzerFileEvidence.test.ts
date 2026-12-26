@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { QualityAnalyzer } from '../../src/main/services/QualityAnalyzer'
+import { FFPROBE_METADATA_VERSION } from '../../src/main/services/utils/ffprobeParser'
 import type { MediaItem } from '../../src/main/types/database'
 
 const mockGetMediaItemByPath = vi.fn()
@@ -90,6 +91,7 @@ describe('QualityAnalyzer - File Evidence Analysis Caching', () => {
   it('reuses cached deep analysis only with complete source identity', async () => {
     const cachedAnalysis = {
       success: true,
+      metadataProbeVersion: FFPROBE_METADATA_VERSION,
       filePath: '/media/movies/Test.mkv',
       fileAnalysisFingerprint: {
         size: 1048576,
@@ -151,6 +153,28 @@ describe('QualityAnalyzer - File Evidence Analysis Caching', () => {
     expect((await analyzer.analyzeMediaItem(item, result.analysis)).quality_tier).toBe('4K')
   })
 
+  it('refreshes an unchanged legacy HEVC cache before relying on Dolby Vision metadata', async () => {
+    const filePath = '/media/movies/Legacy HDR.mp4'
+    const previous = {
+      success: true, filePath, video: { codec: 'hevc', bitDepth: 10 }, audioTracks: [], subtitleTracks: [],
+      fileAnalysisFingerprint: { size: 1048576, mtimeMs: 1700000000000, ctimeMs: 1700000000300, ino: 15 },
+      analysisOptions: { scanBitrate: true, detectVolume: true },
+      optimizationMeasurement: { cacheKey: 'stale-prediction' },
+    }
+    const item = { id: 42, file_path: filePath, deep_analysis: JSON.stringify(previous) } as MediaItem
+    mockGetMediaItemByPath.mockResolvedValue(item)
+    mockAnalyzeCompleteFile.mockResolvedValue({
+      ...previous, optimizationMeasurement: undefined, metadataProbeVersion: FFPROBE_METADATA_VERSION,
+      video: { ...previous.video, hdrFormat: 'Dolby Vision', dolbyVisionProfile: 5 },
+    })
+    const { analysis } = await analyzer.analyzeMediaItemFileEvidence(item, undefined, { persist: false })
+    expect(mockAnalyzeCompleteFile).toHaveBeenCalledOnce()
+    expect(analysis.video).toMatchObject({ hdrFormat: 'Dolby Vision', dolbyVisionProfile: 5 })
+    expect(analysis.optimizationMeasurement).toBeUndefined()
+    expect(mockUpdateDeepAnalysisByPath).not.toHaveBeenCalled()
+  })
+
+
   it('refreshes legacy size/mtime-only evidence rather than assuming it matches a replaced file', async () => {
     const filePath = '/media/movies/Legacy.mkv'
     const item = {
@@ -172,6 +196,26 @@ describe('QualityAnalyzer - File Evidence Analysis Caching', () => {
     expect(analysis.fileAnalysisFingerprint).toEqual({
       size: 1048576, mtimeMs: 1700000000000, ctimeMs: 1700000000300, ino: 15,
     })
+  })
+
+  it('does not carry reviewed measurements across a different path with the same stat identity', async () => {
+    const filePath = '/media/movies/Current.mkv'
+    const item = {
+      plex_id: 'different-path', title: 'Current', type: 'movie', file_path: filePath,
+      deep_analysis: JSON.stringify({
+        success: true, filePath: '/media/movies/Other.mkv',
+        fileAnalysisFingerprint: { size: 1048576, mtimeMs: 1700000000000, ctimeMs: 1700000000300, ino: 15 },
+        analysisOptions: { scanBitrate: true, detectVolume: true },
+        optimizationMeasurement: { preflightId: 'other-review', cacheKey: 'other-cache' },
+        audioTracks: [], subtitleTracks: [],
+      }),
+    } as MediaItem
+    mockGetMediaItemByPath.mockReturnValue(item)
+    mockAnalyzeCompleteFile.mockResolvedValue({ success: true, filePath, audioTracks: [], subtitleTracks: [] })
+    const { analysis } = await analyzer.analyzeMediaItemFileEvidence(item)
+    expect(mockAnalyzeCompleteFile).toHaveBeenCalledTimes(1)
+    expect(analysis.optimizationMeasurement).toBeUndefined()
+    expect(mockUpdateDeepAnalysisByPath.mock.calls[0][1].optimizationMeasurement).toBeUndefined()
   })
 
   it('runs deep analysis and persists fingerprint when no cache matches', async () => {

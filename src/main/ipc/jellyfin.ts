@@ -14,6 +14,7 @@ import { getErrorMessage } from './utils'
 import {
   validateInput,
   JellyfinApiKeyAuthSchema,
+  JellyfinEmbyProviderSchema,
   SafeUrlSchema,
 } from '../validation/schemas'
 import { createIpcHandler } from './utils/createHandler'
@@ -24,164 +25,41 @@ export function registerJellyfinHandlers(): void {
   const embyDiscovery = getEmbyDiscoveryService()
   const manager = getSourceManager()
 
-  // ============================================================================
-  // SERVER DISCOVERY
-  // ============================================================================
+  // Shared provider operations. Validate the provider discriminator before dispatch.
+  const discovery = { jellyfin: jellyfinDiscovery, emby: embyDiscovery }
+  const providers = { jellyfin: JellyfinProvider, emby: EmbyProvider }
 
-  /**
-   * Discover Jellyfin servers on the local network via UDP broadcast
-   */
-  createIpcHandler(IPC_CHANNELS.jellyfinDiscoverServers, async () => {
-    try {
-      console.log('[IPC] Starting Jellyfin server discovery...')
-      const servers = await jellyfinDiscovery.discoverServers()
-      return servers
-    } catch (error: unknown) {
-      console.error('Error discovering Jellyfin servers:', error)
-      throw error
-    }
+  createIpcHandler(IPC_CHANNELS.mediaServerDiscover, async (provider: unknown) => {
+    const type = validateInput(JellyfinEmbyProviderSchema, provider, 'mediaServer:discover')
+    console.log(`[IPC] Starting ${type} server discovery...`)
+    return discovery[type].discoverServers()
   })
 
-  /**
-   * Test a server URL to check if it's a valid Jellyfin server
-   */
-  createIpcHandler(IPC_CHANNELS.jellyfinTestServerUrl, async (url: unknown) => {
-    try {
-      const validatedUrl = validateInput(SafeUrlSchema, url, 'jellyfin:testServerUrl')
-      return await jellyfinDiscovery.testServerUrl(validatedUrl)
-    } catch (error: unknown) {
-      console.error('Error testing server URL:', error)
-      throw error
-    }
+  createIpcHandler(IPC_CHANNELS.mediaServerTestUrl, async (provider: unknown, url: unknown) => {
+    const type = validateInput(JellyfinEmbyProviderSchema, provider, 'mediaServer:testUrl')
+    const validatedUrl = validateInput(SafeUrlSchema, url, 'mediaServer:testUrl')
+    return discovery[type].testServerUrl(validatedUrl)
   })
 
-  // ============================================================================
-  // EMBY SERVER DISCOVERY
-  // ============================================================================
-
-  /**
-   * Discover Emby servers on the local network via UDP broadcast
-   */
-  createIpcHandler(IPC_CHANNELS.embyDiscoverServers, async () => {
+  createIpcHandler(IPC_CHANNELS.mediaServerAuthenticateApiKey, async (provider: unknown, serverUrl: unknown, apiKey: unknown, displayName: unknown) => {
+    const type = validateInput(JellyfinEmbyProviderSchema, provider, 'mediaServer:authenticateApiKey')
     try {
-      console.log('[IPC] Starting Emby server discovery...')
-      const servers = await embyDiscovery.discoverServers()
-      return servers
-    } catch (error: unknown) {
-      console.error('Error discovering Emby servers:', error)
-      throw error
-    }
-  })
-
-  /**
-   * Test a server URL to check if it's a valid Emby server
-   */
-  createIpcHandler(IPC_CHANNELS.embyTestServerUrl, async (url: unknown) => {
-    try {
-      const validatedUrl = validateInput(SafeUrlSchema, url, 'emby:testServerUrl')
-      return await embyDiscovery.testServerUrl(validatedUrl)
-    } catch (error: unknown) {
-      console.error('Error testing Emby server URL:', error)
-      throw error
-    }
-  })
-
-  /**
-   * Authenticate with Jellyfin using an API key and create source
-   */
-  createIpcHandler(IPC_CHANNELS.jellyfinAuthenticateApiKey, async (serverUrl: unknown, apiKey: unknown, displayName: unknown) => {
-    try {
-      const validated = validateInput(JellyfinApiKeyAuthSchema, {
-        serverUrl,
-        apiKey,
-        displayName,
-      }, 'jellyfin:authenticateApiKey')
-
-      const provider = new JellyfinProvider({
-        sourceId: undefined, // Will be generated
-        sourceType: 'jellyfin',
+      const validated = validateInput(JellyfinApiKeyAuthSchema, { serverUrl, apiKey, displayName }, 'mediaServer:authenticateApiKey')
+      const Provider = providers[type]
+      const config = {
+        sourceType: type,
         displayName: validated.displayName,
         connectionConfig: { serverUrl: validated.serverUrl, apiKey: validated.apiKey },
-      })
-
-      // Test the connection with the API key
-      const testResult = await provider.testConnection()
-      if (!testResult.success) {
-        return {
-          success: false,
-          error: testResult.error || 'Failed to connect with API key',
-        }
       }
+      const instance = new Provider(config)
+      const result = await instance.testConnection()
+      if (!result.success) return { success: false, error: result.error || 'Failed to connect with API key' }
 
-      // Add the source with the API key
-      const source = await manager.addSource({
-        sourceType: 'jellyfin',
-        displayName: validated.displayName,
-        connectionConfig: {
-          serverUrl: validated.serverUrl,
-          apiKey: validated.apiKey,
-        },
-      })
-
-      return {
-        success: true,
-        source,
-        serverName: testResult.serverName,
-      }
+      const source = await manager.addSource(config)
+      return { success: true, source, serverName: result.serverName }
     } catch (error: unknown) {
-      console.error('Error authenticating with Jellyfin API key:', error)
-      return {
-        success: false,
-        error: getErrorMessage(error) || 'Authentication failed',
-      }
-    }
-  })
-
-  /**
-   * Authenticate with Emby using an API key and create source
-   */
-  createIpcHandler(IPC_CHANNELS.embyAuthenticateApiKey, async (serverUrl: unknown, apiKey: unknown, displayName: unknown) => {
-    const validated = validateInput(JellyfinApiKeyAuthSchema, {
-      serverUrl, apiKey, displayName,
-    }, 'emby:authenticateApiKey')
-    try {
-      const provider = new EmbyProvider({
-        sourceId: undefined, // Will be generated
-        sourceType: 'emby',
-        displayName: validated.displayName,
-        connectionConfig: { serverUrl: validated.serverUrl, apiKey: validated.apiKey },
-      })
-
-      // Test the connection with the API key
-      const testResult = await provider.testConnection()
-      if (!testResult.success) {
-        return {
-          success: false,
-          error: testResult.error || 'Failed to connect with API key',
-        }
-      }
-
-      // Add the source with the API key
-      const source = await manager.addSource({
-        sourceType: 'emby',
-        displayName: validated.displayName,
-        connectionConfig: {
-          serverUrl: validated.serverUrl,
-          apiKey: validated.apiKey,
-        },
-      })
-
-      return {
-        success: true,
-        source,
-        serverName: testResult.serverName,
-      }
-    } catch (error: unknown) {
-      console.error('Error authenticating with Emby API key:', error)
-      return {
-        success: false,
-        error: getErrorMessage(error) || 'Authentication failed',
-      }
+      console.error(`Error authenticating with ${type} API key:`, error)
+      return { success: false, error: getErrorMessage(error) || 'Authentication failed' }
     }
   })
 

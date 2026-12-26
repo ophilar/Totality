@@ -3,9 +3,11 @@ import type { ITranscodeCommandBuilder, TranscodeOptions } from './types'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { buildHdrMetadataArgs } from './HdrTranscodingPolicy'
 import { appendStreamMappingArgs } from './StreamSelectionPlan'
-import { applyTargetTranscodePlan } from './TargetTranscodePlan'
+import { finalizeVideoTranscodeArgs } from './TargetTranscodePlan'
 import { APP_CONFIG } from '@main/config'
+import { requireHardwareEncoderName, encoderDeviceInitializationArgs } from '../TranscodingCapabilities'
 import { getEncoderBitDepth } from './EncoderPixelFormat'
+import { grainPolicy } from './GrainPolicy'
 
 export class IntelCommandBuilder implements ITranscodeCommandBuilder {
   buildFFmpegArgs(input: string, output: string, options: TranscodeOptions, analysis: FileAnalysisResult): string[] {
@@ -14,21 +16,32 @@ export class IntelCommandBuilder implements ITranscodeCommandBuilder {
     if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Per-device Intel QSV encoding is unavailable on this platform.')
     const hdrArgs = buildHdrMetadataArgs(analysis, options)
     const bitDepth = getEncoderBitDepth(analysis, options)
-    const codec = options.targetCodec === 'av1' ? 'av1_qsv' : 'hevc_qsv'
+    const codec = requireHardwareEncoderName('Intel', options.targetCodec === 'av1' ? 'av1' : 'hevc')
     const quality = (options.crf ?? APP_CONFIG.transcoding.defaultIntelQuality).toString()
     const surfaceFormat = bitDepth === 10 ? 'p010le' : 'nv12'
-    const windowsHardwareDecode = process.platform === 'win32'
+    const windows = process.platform === 'win32'
+    const softwareUpload = grainPolicy(options) === 'remove' || options.qsvDiagnosticSoftwareDecode === true
+    // Restore the previously working Windows D3D11VA frame path, but bind
+    // decoding and QSV derivation to the same explicitly selected adapter.
+    // Native-depth frames need no VPP conversion. A changed depth still
+    // requires a hardware surface conversion after mapping.
+    const d3d11Map = 'hwmap=derive_device=qsv,format=qsv'
+    const softwareUploadFilter = windows
+      ? `format=${surfaceFormat},hwupload,${d3d11Map}`
+      : `format=${surfaceFormat},hwupload=extra_hw_frames=64,format=qsv`
+    const hardwareFilter = windows
+      ? d3d11Map + (analysis.video?.bitDepth === bitDepth ? '' : `,vpp_qsv=format=${surfaceFormat}`)
+      : `vpp_qsv=format=${surfaceFormat}`
 
     const args: string[] = [
       '-y',
-      '-init_hw_device', process.platform === 'win32'
-        ? `qsv=selected:hw,child_device=${options.gpuDeviceSelector?.kind === 'directx' ? options.gpuDeviceSelector.index : ''},child_device_type=d3d11va`
-        : `qsv=selected:hw,child_device=${options.gpuDeviceSelector?.kind === 'drm' ? options.gpuDeviceSelector.path : ''}`,
-      '-filter_hw_device', 'selected',
-      ...(windowsHardwareDecode ? ['-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11'] : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
+      ...encoderDeviceInitializationArgs('Intel', options.gpuDeviceSelector, process.platform, windows)!,
+      ...(softwareUpload ? [] : windows
+        ? ['-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11', '-hwaccel_device', 'selected']
+        : ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-hwaccel_device', 'selected']),
       '-i', input,
       '-fps_mode', 'passthrough',
-      '-vf', windowsHardwareDecode ? 'hwmap=derive_device=qsv,format=qsv' : `vpp_qsv=format=${surfaceFormat}`,
+      '-vf', softwareUpload ? softwareUploadFilter : hardwareFilter,
       '-c:v', codec,
       '-preset', options.preset || APP_CONFIG.transcoding.defaultIntelPreset,
       '-global_quality', quality,
@@ -36,11 +49,6 @@ export class IntelCommandBuilder implements ITranscodeCommandBuilder {
 
     appendStreamMappingArgs(args, analysis, options)
     args.push(...hdrArgs)
-    if (!options.targetConversion && output.toLowerCase().endsWith('.mp4')) {
-      args.push('-movflags', '+faststart')
-    }
-    args.push(output)
-    applyTargetTranscodePlan(args, options)
-    return args
+    return finalizeVideoTranscodeArgs(args, output, options)
   }
 }

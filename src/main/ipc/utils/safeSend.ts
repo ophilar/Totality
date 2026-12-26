@@ -6,32 +6,37 @@
  */
 
 import { BrowserWindow } from 'electron'
+import { getWebServerService } from '../../services/WebServerService'
+import { isAuthenticatedWebRpcEvent } from './createHandler'
 
 /**
- * Safely send a message to a BrowserWindow's webContents.
- * Returns false if the window or webContents is no longer valid.
+ * Deliver one event independently to the target desktop windows and authenticated web clients.
+ * The return value reports desktop delivery, as before.
  *
- * @param win The target BrowserWindow (may be null)
+ * @param win The target BrowserWindow, list of windows, or null
  * @param channel The IPC channel name
  * @param args Arguments to send
- * @returns true if message was sent, false if window was invalid
+ * @returns true if at least one desktop window received the message
  *
  * @example
  * const win = BrowserWindow.fromWebContents(event.sender)
  * safeSend(win, 'sources:scanProgress', { current: 5, total: 100 })
  */
-export function safeSend(win: BrowserWindow | null, channel: string, ...args: unknown[]): boolean {
-  try {
-    if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
-      win.webContents.send(channel, ...args)
-      return true
+export function safeSend(win: BrowserWindow | BrowserWindow[] | null, channel: string, ...args: unknown[]): boolean {
+  let desktopDelivered = false
+  const windows = Array.isArray(win) ? win : win ? [win] : []
+  for (const target of windows) {
+    try {
+      if (!target.isDestroyed() && target.webContents && !target.webContents.isDestroyed()) {
+        target.webContents.send(channel, ...args)
+        desktopDelivered = true
+      }
+    } catch (error) {
+      console.debug(`[IPC] Failed to send ${channel} to the Electron window`, error)
     }
-  } catch (error) {
-    console.debug(`[IPC] Failed to send ${channel} to the Electron window`, error)
   }
   // Also broadcast to web clients
   try {
-    const { getWebServerService } = require('../../services/WebServerService')
     const webServer = getWebServerService()
     if (webServer?.isRunning()) {
       webServer.broadcastEvent(channel, ...args)
@@ -40,7 +45,7 @@ export function safeSend(win: BrowserWindow | null, channel: string, ...args: un
     process.stderr.write(`[IPC] Failed to broadcast ${channel} to web clients: ${error instanceof Error ? error.message : String(error)}\n`)
   }
 
-  return false
+  return desktopDelivered
 }
 
 /**
@@ -51,5 +56,5 @@ export function safeSend(win: BrowserWindow | null, channel: string, ...args: un
  * @returns The BrowserWindow or null if not found
  */
 export function getWindowFromEvent(event: Electron.IpcMainInvokeEvent): BrowserWindow | null {
-  return BrowserWindow.fromWebContents(event.sender)
+  return isAuthenticatedWebRpcEvent(event) ? null : BrowserWindow.fromWebContents(event.sender)
 }

@@ -8,9 +8,13 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { MEASUREMENT_VERSION } from '../../src/main/services/MeasuredOptimizationPolicy'
+import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../../src/main/services/MeasuredOptimizationPolicy'
 
 const configuredSettings = new Map<string, string>()
+const mockCapabilityFingerprint = vi.fn(async () => 'current-capability')
+vi.mock('../../src/main/services/transcoding/AppEncoderCapabilityService', () => ({
+  getEncoderCapabilityService: () => ({ getCurrentCapabilityFingerprint: mockCapabilityFingerprint }),
+}))
 const mockGetSetting = vi.fn((key: string) => configuredSettings.get(key) ?? null)
 const mockGetSettingsByPrefix = vi.fn(() => ({} as Record<string, string>))
 const mockGetPlaybackTargetProfile = vi.fn<() => Promise<PlaybackTargetProfile | null>>(async () => null)
@@ -37,37 +41,74 @@ describe('QualityAnalyzer', () => {
     configuredSettings.clear()
     mockGetSettingsByPrefix.mockReturnValue({})
     mockGetPlaybackTargetProfile.mockResolvedValue(null)
+    mockCapabilityFingerprint.mockResolvedValue('current-capability')
     analyzer = new QualityAnalyzer()
   })
 
   it('reuses a measured plan total, including zero, and invalidates changed source or measurement revisions', async () => {
     const filePath = fileURLToPath(import.meta.url)
     const source = await stat(filePath)
-    const measurement = { cacheKey: 'measured-plan', qualityProfile: 'balanced', samplingRole: 'measured', sourceSize: source.size, sourceMtimeMs: source.mtimeMs }
+    const measurement = { preflightId: 'reviewed-measured-plan', cacheKey: 'measured-plan', qualityProfile: 'balanced', targetCodec: 'hevc', nonVideoBytesPerSecond: 0, samplingRole: 'measured', sourceSize: source.size, sourceMtimeMs: source.mtimeMs }
+    let subtitleTracks: Array<{ index: number; codec: string; language: string; isDefault: boolean; isForced: boolean }> = []
     const trustedAnalysis = () => JSON.stringify({
       success: true, filePath, durationMs: 60_000,
       fileAnalysisFingerprint: { size: source.size, mtimeMs: source.mtimeMs, ctimeMs: source.ctimeMs, ino: source.ino },
-      audioTracks: [], subtitleTracks: [],
+      audioTracks: [], subtitleTracks,
       optimizationMeasurement: measurement,
     })
     const item = createMediaItem({ file_path: filePath, file_size_bytes: source.size, duration_ms: 60_000, deep_analysis: trustedAnalysis() })
     const candidate = { encoder: 'qsv_h265', quality: 18, preset: 'medium', outputBytes: source.size - 100, sampledDurationSeconds: 60, vmafMean: 95, vmafP5: 92, cambiMean: 0 }
-    const cached = { version: MEASUREMENT_VERSION, cacheKey: measurement.cacheKey, complete: true, candidates: [candidate] }
+    const sourceSha256 = 'a'.repeat(64)
+    const cached = { version: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, cacheKey: measurement.cacheKey, sourceSha256, complete: true, candidates: [candidate] }
+    const saveReview = (targetProfile?: unknown) => configuredSettings.set(`transcoding.preflight.${measurement.preflightId}`, JSON.stringify({ request: { sourceId: item.source_id, libraryId: item.library_id, options: {} }, result: { preflightId: measurement.preflightId, measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, capabilityFingerprint: 'current-capability', episodes: [{ mediaItemId: item.id, sourceSha256, sourceAnalysis: JSON.parse(trustedAnalysis()), targetProfile }] } }))
+    saveReview()
     configuredSettings.set('transcoding.measurement.measured-plan', JSON.stringify(cached))
     const score = await analyzer.analyzeMediaItem(item)
     expect(score.estimated_savings_bytes).toBe(100)
     expect(score.savings_basis).toBe('video_sample_encode')
     expect(score.evidence_status).toBe('estimated')
+    mockCapabilityFingerprint.mockResolvedValue('changed-capability')
+    expect((await analyzer.analyzeMediaItem(item)).savings_basis).not.toBe('video_sample_encode')
+    mockCapabilityFingerprint.mockResolvedValue('current-capability')
+    subtitleTracks = [{ index: 1, codec: 'srt', language: 'fra', isDefault: false, isForced: false }]
+    item.deep_analysis = trustedAnalysis()
+    saveReview()
+    configuredSettings.set('subtitle_preferred_languages', 'eng')
+    expect((await analyzer.analyzeMediaItem(item)).savings_basis).not.toBe('video_sample_encode')
+    configuredSettings.delete('subtitle_preferred_languages')
+    subtitleTracks = []
+    item.deep_analysis = trustedAnalysis()
 
     measurement.qualityProfile = 'transparent'
     item.deep_analysis = trustedAnalysis()
-    expect((await analyzer.analyzeMediaItem(item)).estimated_savings_bytes).toBeNull()
+    saveReview()
+    // The dynamic Pareto policy ranks calibrated evidence identically for each legacy UI profile.
+    expect((await analyzer.analyzeMediaItem(item)).estimated_savings_bytes).toBe(100)
     measurement.qualityProfile = 'balanced'
     item.deep_analysis = trustedAnalysis()
 
+    measurement.nonVideoBytesPerSecond = 1
+    item.deep_analysis = trustedAnalysis()
+    saveReview()
+    expect((await analyzer.analyzeMediaItem(item)).estimated_savings_bytes).toBe(40)
+    measurement.nonVideoBytesPerSecond = 0
+    item.deep_analysis = trustedAnalysis()
+    saveReview()
     candidate.outputBytes = source.size
     configuredSettings.set('transcoding.measurement.measured-plan', JSON.stringify(cached))
     expect((await analyzer.analyzeMediaItem(item)).estimated_savings_bytes).toBe(0)
+
+    cached.sourceSha256 = 'b'.repeat(64)
+    configuredSettings.set('transcoding.measurement.measured-plan', JSON.stringify(cached))
+    expect((await analyzer.analyzeMediaItem(item)).savings_basis).toBe('video_bitrate_estimate')
+    cached.sourceSha256 = sourceSha256
+    configuredSettings.set('transcoding.measurement.measured-plan', JSON.stringify(cached))
+    configuredSettings.set('optimization_default_target_profile_id', 'changed-profile')
+    expect((await analyzer.analyzeMediaItem(item)).savings_basis).toBe('video_bitrate_estimate')
+    configuredSettings.delete('optimization_default_target_profile_id')
+    configuredSettings.delete(`transcoding.preflight.${measurement.preflightId}`)
+    expect((await analyzer.analyzeMediaItem(item)).savings_basis).toBe('video_bitrate_estimate')
+    saveReview()
 
     measurement.sourceMtimeMs++
     item.deep_analysis = trustedAnalysis()
@@ -75,12 +116,13 @@ describe('QualityAnalyzer', () => {
 
     measurement.sourceMtimeMs = source.mtimeMs
     item.deep_analysis = trustedAnalysis()
+    saveReview()
     cached.version--
     configuredSettings.set('transcoding.measurement.measured-plan', JSON.stringify(cached))
     expect((await analyzer.analyzeMediaItem(item)).savings_basis).toBe('video_bitrate_estimate')
   })
 
-  it('estimates only measured subtitle bytes when an explicit language policy removes tracks', () => {
+  it('estimates only measured subtitle bytes when an explicit language policy removes tracks', async () => {
     configuredSettings.set('subtitle_preferred_languages', 'eng')
     const item = createMediaItem({ file_size_bytes: 1_000, original_language: 'en', video_codec: 'hevc' })
     const analysis = {
@@ -97,15 +139,15 @@ describe('QualityAnalyzer', () => {
       streamBytes: { 2: 10, 3: 50 },
     }
 
-    const breakdown = analyzer.getOptimizationSavingsBreakdown(item, analysis)
+    const breakdown = await analyzer.getOptimizationSavingsBreakdown(item, analysis)
     expect(breakdown.videoSavingsBytes).toBe(0)
     expect(breakdown.subtitlePruningBytes).toBe(50)
     expect(breakdown.totalEstimatedSavingsBytes).toBe(50)
     expect(breakdown.coverage).toBe('complete')
   })
 
-  it('keeps every subtitle when no language policy is configured', () => {
-    const breakdown = analyzer.getOptimizationSavingsBreakdown(createMediaItem({ original_language: 'en' }), {
+  it('keeps every subtitle when no language policy is configured', async () => {
+    const breakdown = await analyzer.getOptimizationSavingsBreakdown(createMediaItem({ original_language: 'en' }), {
       success: true,
       filePath: '/test/file.mkv',
       durationMs: 60_000,
@@ -120,8 +162,8 @@ describe('QualityAnalyzer', () => {
     expect(breakdown.coverage).toBe('complete')
   })
 
-  it('models H.264 migration from video stream bytes before encoding samples', () => {
-    const breakdown = analyzer.getOptimizationSavingsBreakdown(createMediaItem({
+  it('models H.264 migration from video stream bytes before encoding samples', async () => {
+    const breakdown = await analyzer.getOptimizationSavingsBreakdown(createMediaItem({
       file_size_bytes: 1_000_000_000,
       video_codec: 'h264',
       video_bitrate_kbps: 8_000,
@@ -139,8 +181,8 @@ describe('QualityAnalyzer', () => {
     expect(breakdown.videoSavingsBytes).toBe(200_000_000)
   })
 
-  it('does not infer achievable savings from a same-codec bitrate threshold', () => {
-    const breakdown = analyzer.getOptimizationSavingsBreakdown(createMediaItem({
+  it('does not infer achievable savings from a same-codec bitrate threshold', async () => {
+    const breakdown = await analyzer.getOptimizationSavingsBreakdown(createMediaItem({
       file_size_bytes: 10_000_000_000,
       video_codec: 'hevc',
       video_bitrate_kbps: 20_000,
@@ -148,6 +190,19 @@ describe('QualityAnalyzer', () => {
     }))
 
     expect(breakdown.videoSavingsBytes).toBe(0)
+    expect(breakdown.videoTargetCodec).toBeNull()
+    expect((await analyzer.getOptimizationAdvice(createMediaItem({ video_codec: 'h265' }), undefined, 'hevc')).action).not.toBe('video_transcode')
+    expect((await analyzer.getOptimizationAdvice(createMediaItem({ video_codec: 'av01' }), undefined, 'av1')).action).not.toBe('video_transcode')
+  })
+
+  it('preserves AV1 in storage-saving advice even when HEVC is selected', async () => {
+    const item = createMediaItem({ video_codec: 'av01', video_bitrate_kbps: 8000, duration_ms: 3_600_000 })
+    for (const target of [undefined, 'hevc'] as const) {
+      const savings = await analyzer.getOptimizationSavingsBreakdown(item, undefined, target)
+      expect(savings.videoSavingsBytes).toBe(0)
+      expect(savings.videoTargetCodec).toBeNull()
+      expect((await analyzer.getOptimizationAdvice(item, undefined, target)).action).not.toBe('video_transcode')
+    }
   })
 
   it.each([
@@ -157,9 +212,9 @@ describe('QualityAnalyzer', () => {
     ['hevc', 'av1', 200_000_000],
     ['av1', 'hevc', 0],
     ['av1', 'av1', 0],
-  ] as const)('models %s to %s from the source codec without applying the AVC saving twice', (sourceCodec, targetCodec, expected) => {
+  ] as const)('models %s to %s from the source codec without applying the AVC saving twice', async (sourceCodec, targetCodec, expected) => {
     const item = createMediaItem({ video_codec: sourceCodec, file_size_bytes: 1_000_000_000, duration_ms: 3_600_000 })
-    const breakdown = analyzer.getOptimizationSavingsBreakdown(item, {
+    const breakdown = await analyzer.getOptimizationSavingsBreakdown(item, {
       success: true, filePath: '/test/file.mkv', fileSizeBytes: 1_000_000_000, durationMs: 3_600_000,
       video: { index: 0, codec: sourceCodec, width: 1920, height: 1080 }, audioTracks: [], subtitleTracks: [], streamBytes: { 0: 1_000_000_000 },
     }, targetCodec)
@@ -169,7 +224,7 @@ describe('QualityAnalyzer', () => {
   it('keeps H.264 eligible for migration when configured codec factors predict no saving', async () => {
     mockGetSettingsByPrefix.mockReturnValue({ quality_codec_h265: '1' })
     await analyzer.loadThresholdsFromDatabase()
-    const advice = analyzer.getOptimizationAdvice(createMediaItem({ duration_ms: 3_600_000 }), undefined, 'hevc')
+    const advice = await analyzer.getOptimizationAdvice(createMediaItem({ duration_ms: 3_600_000 }), undefined, 'hevc')
     expect(advice.action).toBe('video_transcode')
     expect(advice.estimatedSavingsBytes).toBe(0)
   })
@@ -192,7 +247,7 @@ describe('QualityAnalyzer', () => {
     })
     await analyzer.loadThresholdsFromDatabase()
 
-    const breakdown = analyzer.getOptimizationSavingsBreakdown(createMediaItem({
+    const breakdown = await analyzer.getOptimizationSavingsBreakdown(createMediaItem({
       file_size_bytes: 10_000_000_000,
       video_codec: 'h264',
       video_bitrate_kbps: 20_000,
@@ -200,26 +255,26 @@ describe('QualityAnalyzer', () => {
     }))
 
     expect(breakdown.videoSavingsBytes).toBe(5_400_000_000)
-    const hevcSource = analyzer.getOptimizationSavingsBreakdown(createMediaItem({
+    const hevcSource = await analyzer.getOptimizationSavingsBreakdown(createMediaItem({
       video_codec: 'hevc', video_bitrate_kbps: 20_000, duration_ms: 3_600_000, file_size_bytes: 10_000_000_000,
     }))
     expect(hevcSource.videoSavingsBytes).toBe(1_800_000_000)
     configuredSettings.delete('optimization_default_target_profile_id')
     analyzer.invalidateThresholdsCache()
     await analyzer.loadThresholdsFromDatabase()
-    expect(analyzer.getOptimizationSavingsBreakdown(createMediaItem({
+    expect((await analyzer.getOptimizationSavingsBreakdown(createMediaItem({
       video_codec: 'hevc', video_bitrate_kbps: 20_000, duration_ms: 3_600_000,
-    })).videoSavingsBytes).toBe(0)
+    }))).videoSavingsBytes).toBe(0)
   })
 
-  it('leaves unsupported codecs and missing video inputs unknown', () => {
-    const unsupported = analyzer.getOptimizationSavingsBreakdown(createMediaItem({
+  it('leaves unsupported codecs and missing video inputs unknown', async () => {
+    const unsupported = await analyzer.getOptimizationSavingsBreakdown(createMediaItem({
       video_codec: 'mpeg2', video_bitrate_kbps: 8_000, duration_ms: 3_600_000,
     }))
-    const incomplete = analyzer.getOptimizationSavingsBreakdown(createMediaItem({
+    const incomplete = await analyzer.getOptimizationSavingsBreakdown(createMediaItem({
       video_codec: 'h264', video_bitrate_kbps: null, duration_ms: null,
     }))
-    const zeroBitrate = analyzer.getOptimizationSavingsBreakdown(createMediaItem({
+    const zeroBitrate = await analyzer.getOptimizationSavingsBreakdown(createMediaItem({
       video_codec: 'h264', video_bitrate_kbps: 0, duration_ms: 3_600_000,
     }))
     expect(unsupported.videoSavingsBytes).toBeNull()
@@ -227,8 +282,8 @@ describe('QualityAnalyzer', () => {
     expect(zeroBitrate.videoSavingsBytes).toBeNull()
   })
 
-  it('estimates H.264 migration before sampling and bounds inconsistent bitrate metadata by file size', () => {
-    const advice = analyzer.getOptimizationAdvice(createMediaItem({
+  it('estimates H.264 migration before sampling and bounds inconsistent bitrate metadata by file size', async () => {
+    const advice = await analyzer.getOptimizationAdvice(createMediaItem({
       file_path: 'C:/library/WEB-DL/title.mkv',
       file_size_bytes: 1_000_000_000,
       video_codec: 'h264',
@@ -262,7 +317,7 @@ describe('QualityAnalyzer', () => {
       subtitleTracks: [],
       streamBytes: { 1: 86_400_000, 2: 360_000_000 },
     }
-    const breakdown = analyzer.getOptimizationSavingsBreakdown(item, analysis)
+    const breakdown = await analyzer.getOptimizationSavingsBreakdown(item, analysis)
 
     expect(breakdown.videoSavingsBytes).toBe(1_276_800_000)
     expect(breakdown.audioPruningBytes).toBe(360_000_000)
@@ -273,7 +328,7 @@ describe('QualityAnalyzer', () => {
     expect(score.confidence).toBe('low')
   })
 
-  it('does not include audio conversion savings unless selected in a plan', () => {
+  it('does not include audio conversion savings unless selected in a plan', async () => {
     const item = createMediaItem({
       file_size_bytes: 1_000_000_000,
       duration_ms: 3_600_000,
@@ -294,7 +349,7 @@ describe('QualityAnalyzer', () => {
       streamBytes: { 1: 675_000_000, 2: 100_000_000 },
     }
 
-    const breakdown = analyzer.getOptimizationSavingsBreakdown(item, analysis)
+    const breakdown = await analyzer.getOptimizationSavingsBreakdown(item, analysis)
 
     expect(breakdown.videoSavingsBytes).toBe(112_500_000)
     expect(breakdown.audioPruningBytes).toBe(100_000_000)

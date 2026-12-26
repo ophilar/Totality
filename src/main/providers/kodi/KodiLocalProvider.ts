@@ -1,3 +1,6 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
+import { persistKodiVideoInventory, reconcileKodiVideoInventory } from './KodiVideoInventory'
+import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
  * KodiLocalProvider
@@ -16,6 +19,7 @@ import { getErrorMessage } from '../../services/utils/errorUtils'
  */
 
 import type { Database } from 'sql.js'
+import { loadSqlJs, querySqlJs, SqlJsReadSnapshot } from '../utils/SqlJsDatabase'
 import * as fs from 'fs'
 import * as path from 'node:path'
 import { getDatabase } from '../../database/getDatabase'
@@ -34,8 +38,7 @@ import type {
   SourceConfig,
   ProviderType,
 } from '../base/MediaProvider'
-import type { MediaItemVersion, MusicArtist, MusicAlbum, MusicTrack, AlbumType } from '../../types/database'
-import { extractVersionNames } from '../utils/VersionNaming'
+import type { MusicTrack } from '../../types/database'
 import {
   QUERY_MOVIES_WITH_DETAILS,
   QUERY_EPISODES_WITH_DETAILS,
@@ -47,7 +50,6 @@ import {
   KodiMovieWithDetails,
   KodiEpisodeWithDetails,
   KodiSetWithDetails,
-  buildFilePath,
   convertKodiImageUrl,
 } from './KodiDatabaseSchema'
 import {
@@ -59,56 +61,34 @@ import {
   KodiMusicArtistResult,
   KodiMusicAlbumResult,
   KodiMusicSongResult,
-  parseTrackNumber,
-  buildMusicFilePath,
 } from './KodiMusicDatabaseSchema'
 import {
   isLosslessCodec,
-  calculateAlbumStats,
-  parseKodiMoodString,
-  guessCodecFromExtension,
+  persistScannedMusicAlbum,
 } from '../base/MusicScannerUtils'
 import {
   normalizeVideoCodec,
   normalizeAudioCodec,
   normalizeResolution,
-  normalizeHdrFormat,
-  normalizeAudioChannels,
-  hasObjectAudio,
 } from '../../services/MediaNormalizer'
-import { MediaConverter } from '../../services/MediaConverter'
-import {
-  estimateAudioBitrate,
-  calculateAudioBitrateFromFile,
-  groupByMediaIdentity,
-  selectBestAudioTrack,
-  scoreVersion,
-} from '../utils/ProviderUtils'
 import { AudioCodecRanker } from '../../services/AudioCodecRanker'
-import type { AudioStreamInfo } from '../base/MediaProvider'
 
-// Type for audio stream query result
-interface KodiAudioStream {
-  idFile: number
-  codec: string | null
-  channels: number | null
-  language: string | null
-}
+import { KodiDatabaseMetadataMapper, type KodiAudioStream } from './KodiDatabaseMetadataMapper'
 
 export class KodiLocalProvider implements MediaProvider {
   readonly providerType: ProviderType = 'kodi-local' as ProviderType
   readonly sourceId: string
+  private readonly metadataMapper: KodiDatabaseMetadataMapper
 
   private _config: SourceConfig
   private databasePath: string = ''
   private databaseVersion: number = 0
-  private db: Database | null = null
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private sqlJs: any = null
-
+  private readonly videoSnapshot = new SqlJsReadSnapshot()
+  private get db(): Database | null { return this.videoSnapshot.current }
   // Music database support
   private musicDatabasePath: string = ''
-  private musicDb: Database | null = null
+  private readonly musicSnapshot = new SqlJsReadSnapshot()
+  private get musicDb(): Database | null { return this.musicSnapshot.current }
 
   getMusicDatabasePath(): string { return this.musicDatabasePath }
   private musicScanCancelled = false
@@ -127,7 +107,8 @@ export class KodiLocalProvider implements MediaProvider {
   private ffprobeAvailable: boolean | null = null
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId('kodi-local', config.sourceId)
+    this.metadataMapper = new KodiDatabaseMetadataMapper(this.sourceId, 'kodi-local', filePath => this.getFileSize(filePath))
     this._config = { ...config, sourceId: this.sourceId }
     void this._config // Suppress unused warning - config stored for potential future use
 
@@ -145,27 +126,12 @@ export class KodiLocalProvider implements MediaProvider {
     void this._includeMusic
   }
 
-  private generateSourceId(): string {
-    return `kodi_local_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
-
-  /**
-   * Initialize SQL.js if not already done
-   */
-  private async initSqlJs(): Promise<void> {
-    if (!this.sqlJs) {
-      const { default: initSqlJs } = await import('sql.js')
-      this.sqlJs = await initSqlJs()
-    }
-  }
 
   /**
    * Open the Kodi database for reading
    */
   private async openDatabase(): Promise<void> {
-    if (this.db) {
-      return // Already open
-    }
+    if (this.videoSnapshot.retain()) return
 
     if (!this.databasePath) {
       throw new Error('Database path not configured')
@@ -175,13 +141,14 @@ export class KodiLocalProvider implements MediaProvider {
       throw new Error(`Database file not found: ${this.databasePath}`)
     }
 
-    await this.initSqlJs()
+    const SQL = await loadSqlJs()
 
     try {
-      // Read database file as buffer
-      const dbBuffer = fs.readFileSync(this.databasePath)
-      this.db = new this.sqlJs!.Database(dbBuffer)
-      console.debug(`[KodiLocalProvider] Database opened: ${path.basename(this.databasePath)}`)
+      this.videoSnapshot.acquire(() => {
+        const database = new SQL.Database(fs.readFileSync(this.databasePath))
+        console.debug(`[KodiLocalProvider] Database opened: ${path.basename(this.databasePath)}`)
+        return database
+      })
     } catch (error: unknown) {
       throw new Error(`Failed to open database: ${getErrorMessage(error)}`)
     }
@@ -191,11 +158,7 @@ export class KodiLocalProvider implements MediaProvider {
    * Close the database connection
    */
   private closeDatabase(): void {
-    if (this.db) {
-      this.db.close()
-      this.db = null
-      console.debug('[KodiLocalProvider] Database closed')
-    }
+    this.videoSnapshot.release()
   }
 
   /**
@@ -206,20 +169,7 @@ export class KodiLocalProvider implements MediaProvider {
       throw new Error('Database not opened')
     }
 
-    const results: T[] = []
-    const stmt = this.db.prepare(sql)
-
-    if (params.length > 0) {
-      stmt.bind(params)
-    }
-
-    while (stmt.step()) {
-      const row = stmt.getAsObject()
-      results.push(row as T)
-    }
-
-    stmt.free()
-    return results
+    return querySqlJs<T>(this.db, sql, params)
   }
 
   // ============================================================================
@@ -288,7 +238,8 @@ export class KodiLocalProvider implements MediaProvider {
   }
 
   async disconnect(): Promise<void> {
-    this.closeDatabase()
+    // Readers own their snapshot until their operation exits.
+    this.cancelScan()
   }
 
   // ============================================================================
@@ -460,9 +411,11 @@ export class KodiLocalProvider implements MediaProvider {
     }
 
     const startTime = Date.now()
+    let acquired = false
 
     try {
       await this.openDatabase()
+      acquired = true
 
       // Test by counting movies
       const movieCount = this.query<{ count: number }>(QUERY_MOVIE_COUNT)
@@ -471,8 +424,6 @@ export class KodiLocalProvider implements MediaProvider {
       const movies = movieCount[0]?.count || 0
       const episodes = episodeCount[0]?.count || 0
 
-      this.closeDatabase()
-
       return {
         success: true,
         serverName: `Kodi Local Database (${movies} movies, ${episodes} episodes)`,
@@ -480,11 +431,12 @@ export class KodiLocalProvider implements MediaProvider {
         latencyMs: Date.now() - startTime,
       }
     } catch (error: unknown) {
-      this.closeDatabase()
       return {
         success: false,
         error: getErrorMessage(error) || 'Connection test failed',
       }
+    } finally {
+      if (acquired) this.closeDatabase()
     }
   }
 
@@ -512,19 +464,16 @@ export class KodiLocalProvider implements MediaProvider {
 
     // Check video database
     if (this.databasePath) {
-      const videoWasAlreadyOpen = !!this.db
+      let acquired = false
       try {
         await this.openDatabase()
+        acquired = true
 
         if (!this.db) {
           console.log('[KodiLocalProvider] Video database not ready yet')
         } else {
           const movieCount = this.query<{ count: number }>(QUERY_MOVIE_COUNT)
           const episodeCount = this.query<{ count: number }>(QUERY_EPISODE_COUNT)
-
-          if (!videoWasAlreadyOpen) {
-            this.closeDatabase()
-          }
 
           const movies = movieCount[0]?.count || 0
           const episodes = episodeCount[0]?.count || 0
@@ -546,23 +495,18 @@ export class KodiLocalProvider implements MediaProvider {
           })
         }
       } catch (error: unknown) {
-        if (!videoWasAlreadyOpen) {
-          this.closeDatabase()
-        }
         console.log('[KodiLocalProvider] Could not read video libraries:', getErrorMessage(error))
+      } finally {
+        if (acquired) this.closeDatabase()
       }
     }
 
     // Check music database
-    const musicWasAlreadyOpen = !!this.musicDb
+    let musicAcquired = false
     try {
-      const musicDbAvailable = await this.openMusicDatabase()
-      if (musicDbAvailable) {
+      musicAcquired = await this.openMusicDatabase()
+      if (musicAcquired) {
         const songCount = this.queryMusicDb<{ count: number }>(QUERY_MUSIC_SONG_COUNT)
-        if (!musicWasAlreadyOpen) {
-          this.closeMusicDatabase()
-        }
-
         const songs = songCount[0]?.count || 0
 
         // Always add Music library if music database exists
@@ -574,10 +518,9 @@ export class KodiLocalProvider implements MediaProvider {
         })
       }
     } catch (error: unknown) {
-      if (!musicWasAlreadyOpen) {
-        this.closeMusicDatabase()
-      }
       console.log('[KodiLocalProvider] Music library not available:', getErrorMessage(error))
+    } finally {
+      if (musicAcquired) this.closeMusicDatabase()
     }
 
     return libraries
@@ -624,47 +567,6 @@ export class KodiLocalProvider implements MediaProvider {
     return streamsByFile
   }
 
-  // NOTE: detectObjectAudio, estimateAudioBitrate, and calculateAudioBitrateFromFile
-  // are now imported from MediaNormalizer/ProviderUtils.
-  // The duplicate private methods were removed.
-
-  /**
-   * Convert Kodi audio streams to AudioStreamInfo array
-   * Now includes object audio detection and better bitrate calculation
-   */
-  private convertAudioStreams(
-    streams: KodiAudioStream[] | undefined,
-    title?: string,
-    totalBitrate?: number,
-    videoBitrate?: number
-  ): AudioStreamInfo[] {
-    if (!streams || streams.length === 0) return []
-
-    // Try to calculate audio bitrate from file if we have the data
-    const numTracks = streams.length
-    const calculatedBitrate = (totalBitrate && videoBitrate)
-      ? calculateAudioBitrateFromFile(totalBitrate, videoBitrate, numTracks)
-      : 0
-
-    return streams.map((stream, index) => {
-      const hasObjAudio = hasObjectAudio(stream.codec, null, title, null)
-      // Use calculated bitrate if reasonable, otherwise estimate
-      let bitrate = calculatedBitrate
-      if (bitrate <= 0 || bitrate > 20000) {
-        bitrate = estimateAudioBitrate(stream.codec, stream.channels)
-      }
-
-      return {
-        codec: normalizeAudioCodec(stream.codec) || 'Unknown',
-        channels: normalizeAudioChannels(stream.channels, undefined) || 2,
-        language: stream.language || undefined,
-        isDefault: index === 0,
-        bitrate,
-        hasObjectAudio: hasObjAudio,
-      }
-    })
-  }
-
   /**
    * Get file size from filesystem
    * Returns size in bytes, or 0 if file doesn't exist or can't be read
@@ -681,18 +583,6 @@ export class KodiLocalProvider implements MediaProvider {
     }
   }
 
-  /**
-   * Calculate video bitrate from file size and duration
-   * Returns bitrate in kbps, or 0 if calculation not possible
-   */
-  private calculateBitrate(fileSizeBytes: number, durationSeconds: number): number {
-    if (!fileSizeBytes || !durationSeconds || durationSeconds <= 0) {
-      return 0
-    }
-    // bitrate (kbps) = (file_size_bytes * 8) / duration_seconds / 1000
-    return Math.round((fileSizeBytes * 8) / durationSeconds / 1000)
-  }
-
   private async getMovies(): Promise<MediaMetadata[]> {
     await this.openDatabase()
 
@@ -702,7 +592,7 @@ export class KodiLocalProvider implements MediaProvider {
 
       return movies.map((movie) => {
         const audioStreams = audioStreamsByFile.get(movie.idFile)
-        return this.convertMovieToMetadata(movie, audioStreams)
+        return this.metadataMapper.convertMovieToMetadata(movie, audioStreams)
       })
     } finally {
       this.closeDatabase()
@@ -718,7 +608,7 @@ export class KodiLocalProvider implements MediaProvider {
 
       return episodes.map((episode) => {
         const audioStreams = audioStreamsByFile.get(episode.idFile)
-        return this.convertEpisodeToMetadata(episode, audioStreams)
+        return this.metadataMapper.convertEpisodeToMetadata(episode, audioStreams)
       })
     } finally {
       this.closeDatabase()
@@ -742,7 +632,7 @@ export class KodiLocalProvider implements MediaProvider {
 
       return movies.map((movie) => {
         const audioStreams = audioStreamsByFile.get(movie.idFile)
-        return this.convertMovieToMetadata(movie, audioStreams)
+        return this.metadataMapper.convertMovieToMetadata(movie, audioStreams)
       })
     } finally {
       this.closeDatabase()
@@ -766,7 +656,7 @@ export class KodiLocalProvider implements MediaProvider {
 
       return episodes.map((episode) => {
         const audioStreams = audioStreamsByFile.get(episode.idFile)
-        return this.convertEpisodeToMetadata(episode, audioStreams)
+        return this.metadataMapper.convertEpisodeToMetadata(episode, audioStreams)
       })
     } finally {
       this.closeDatabase()
@@ -786,13 +676,13 @@ export class KodiLocalProvider implements MediaProvider {
         if (movies.length === 0) {
           throw new Error(`Movie not found: ${numId}`)
         }
-        return this.convertMovieToMetadata(movies[0])
+        return this.metadataMapper.convertMovieToMetadata(movies[0])
       } else if (type === 'episode') {
         const episodes = this.query<KodiEpisodeWithDetails>(QUERY_EPISODE_BY_ID, [numId])
         if (episodes.length === 0) {
           throw new Error(`Episode not found: ${numId}`)
         }
-        return this.convertEpisodeToMetadata(episodes[0])
+        return this.metadataMapper.convertEpisodeToMetadata(episodes[0])
       }
 
       throw new Error(`Unknown item type: ${type}`)
@@ -834,6 +724,7 @@ export class KodiLocalProvider implements MediaProvider {
       await analyzer.loadThresholdsFromDatabase()
 
       const scannedProviderIds = new Set<string>()
+      const scanContext = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi_local', label: 'KodiLocalProvider', isIncremental: isIncremental }
       let items: MediaMetadata[]
 
       // Log incremental scan info
@@ -913,86 +804,19 @@ export class KodiLocalProvider implements MediaProvider {
         }
 
         // Phase 2: Group movies by TMDB/IMDB ID, process groups with versions
-        type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
-        const isMovieLib = libraryId === 'movies'
-
-        const groups = isMovieLib
-          ? groupByMediaIdentity(items, item => item)
-          : items.map(item => [item])
-
-        const multiVersionGroups = groups.filter(g => g.length > 1).length
-        if (multiVersionGroups > 0) {
-          console.log(`[KodiLocalProvider ${this.sourceId}] Grouped ${items.length} items into ${groups.length} entries (${multiVersionGroups} with multiple versions)`)
-        }
-
-        for (const group of groups) {
-          try {
-            const versions: VersionData[] = group.map(m => MediaConverter.toMediaItemVersion(m, 'kodi_local'))
-
-            if (versions.length > 1) {
-              extractVersionNames(versions)
-            }
-
-            const bestIdx = versions.reduce((bi, v, i) => scoreVersion(v) > scoreVersion(versions[bi]) ? i : bi, 0)
-            const bestMetadata = group[bestIdx]
-
-            const mediaItem = MediaConverter.toMediaItem(bestMetadata, { sourceId: this.sourceId, sourceType: this.providerType, libraryId })
-
-            mediaItem.version_count = versions.length
-            mediaItem.plex_id = group[0].itemId
-
-            const id = await db.upsertMediaItem(mediaItem)
-            scannedProviderIds.add(mediaItem.plex_id)
-
-            const scoredVersions = versions.map(version => {
-              const vScore = analyzer.analyzeVersion(version as MediaItemVersion)
-              return { ...version, media_item_id: id, ...vScore } as MediaItemVersion
-            })
-            db.syncMediaItemVersions(id, scoredVersions)
-
-            mediaItem.id = id
-            const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-            await db.upsertQualityScore(qualityScore)
-
-            result.itemsScanned++
-          } catch (error: unknown) {
-            const msg = getErrorMessage(error)
-            if (/cancel/i.test(msg)) throw error
-            const names = group.map(g => g.title).join(', ')
-            result.errors.push(`Failed to process ${names}: ${msg}`)
-          }
-
-          if (result.itemsScanned % 50 === 0 && result.itemsScanned > 0) {
-            await db.forceSave()
-          }
-        }
+        await persistKodiVideoInventory(db, analyzer, items, scanContext, result, scannedProviderIds, undefined, () => this.scanCancelled)
       } finally {
         await db.endBatch()
       }
 
       // Failed or cancelled inventories cannot authorize destructive reconciliation.
-      if (result.errors.length > 0 || this.scanCancelled) {
+      if (result.errors.length > 0 || this.scanCancelled || result.cancelled) {
+        if (this.scanCancelled) result.cancelled = true
         result.durationMs = Date.now() - startTime
         return result
       }
 
-      // Remove stale items (only for full scans, not incremental)
-      if (!isIncremental) {
-        const itemType = libraryId === 'movies' ? 'movie' : 'episode'
-        const existingItems = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId })
-
-        // Safety guard: refuse deletion when scan returned 0 items but DB has items
-        if (scannedProviderIds.size === 0 && existingItems.length > 0) {
-          throw new Error(`Incomplete KodiLocalProvider inventory: server returned no items while ${existingItems.length} are stored`)
-        } else for (const item of existingItems) {
-          if (!scannedProviderIds.has(item.plex_id)) {
-            if (item.id) {
-              await db.deleteMediaItem(item.id)
-              result.itemsRemoved++
-            }
-          }
-        }
-      }
+      await reconcileKodiVideoInventory(db, scanContext, scannedProviderIds, result, isIncremental)
 
       // Update scan time
       await db.updateSourceScanTime(this.sourceId)
@@ -1044,7 +868,7 @@ export class KodiLocalProvider implements MediaProvider {
       await analyzer.loadThresholdsFromDatabase()
 
       // Check FFprobe availability (respects user setting)
-      const ffprobeEnabled = db.getSetting('ffprobe_enabled') !== 'false'
+      const ffprobeEnabled = (await db.getSetting('ffprobe_enabled')) !== 'false'
       const ffprobeAvailable = ffprobeEnabled && this.useFFprobeAnalysis && await this.isFFprobeAvailable()
 
       console.log(`[KodiLocalProvider ${this.sourceId}] Targeted scan - FFprobe: ${ffprobeAvailable ? 'enabled' : 'disabled'}`)
@@ -1052,10 +876,17 @@ export class KodiLocalProvider implements MediaProvider {
       await this.openDatabase()
 
       try {
-        // Get audio streams for all files at once
+        // Targeted events are partial inventories; retain unobserved editions.
         const audioStreamsByFile = this.getAudioStreamsByFileId()
+        const context = { sourceId: this.sourceId, sourceType: this.providerType, libraryId, versionSource: 'kodi_local', label: 'KodiLocalProvider', isIncremental: true }
+        const movieParents = libraryId === 'movies' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
+        const scannedProviderIds = new Set<string>()
 
         for (let i = 0; i < filePaths.length; i++) {
+          if (this.scanCancelled) {
+            result.cancelled = true
+            break
+          }
           const inputFilePath = filePaths[i]
 
           onProgress?.({
@@ -1096,9 +927,9 @@ export class KodiLocalProvider implements MediaProvider {
             // Convert to metadata
             let metadata: MediaMetadata
             if (itemType === 'movie') {
-              metadata = this.convertMovieToMetadata(kodiItem as KodiMovieWithDetails, audioStreams)
+              metadata = this.metadataMapper.convertMovieToMetadata(kodiItem as KodiMovieWithDetails, audioStreams)
             } else {
-              metadata = this.convertEpisodeToMetadata(kodiItem as KodiEpisodeWithDetails, audioStreams)
+              metadata = this.metadataMapper.convertEpisodeToMetadata(kodiItem as KodiEpisodeWithDetails, audioStreams)
             }
 
             // Enhance with FFprobe analysis if available
@@ -1127,19 +958,17 @@ export class KodiLocalProvider implements MediaProvider {
               }
             }
 
-            // Convert to MediaItem and save
-            const mediaItem = MediaConverter.toMediaItem(metadata, { sourceId: this.sourceId, sourceType: this.providerType, libraryId })
+            if (this.scanCancelled) {
+              result.cancelled = true
+              break
+            }
 
-              const id = await db.upsertMediaItem(mediaItem)
-
-              // Analyze quality
-              mediaItem.id = id
-              const qualityScore = await analyzer.analyzeMediaItem(mediaItem)
-              await db.upsertQualityScore(qualityScore)
-
-              result.itemsScanned++
+            const before = result.itemsScanned
+            await persistKodiVideoInventory(db, analyzer, [metadata], context, result, scannedProviderIds, undefined, () => this.scanCancelled, movieParents)
+            if (result.itemsScanned > before) {
               result.itemsUpdated++
               console.log(`[KodiLocalProvider ${this.sourceId}] Updated: ${metadata.title}`)
+            }
           } catch (error: unknown) {
             result.errors.push(`Failed to process ${inputFilePath}: ${getErrorMessage(error)}`)
           }
@@ -1148,7 +977,8 @@ export class KodiLocalProvider implements MediaProvider {
         this.closeDatabase()
       }
 
-      result.success = result.errors.length === 0
+      result.cancelled = result.cancelled || this.scanCancelled
+      result.success = !result.cancelled && result.errors.length === 0
       result.durationMs = Date.now() - startTime
 
       console.log(`[KodiLocalProvider ${this.sourceId}] Targeted scan complete: ${result.itemsScanned} items updated in ${result.durationMs}ms`)
@@ -1364,146 +1194,6 @@ export class KodiLocalProvider implements MediaProvider {
   // CONVERSION HELPERS
   // ============================================================================
 
-  private convertMovieToMetadata(movie: KodiMovieWithDetails, audioStreams?: KodiAudioStream[]): MediaMetadata {
-    const filePath = buildFilePath(movie.filepath || '', movie.filename || '')
-
-    // Normalize video/audio properties using shared normalizer
-    const width = movie.videoWidth || 0
-    const height = movie.videoHeight || 0
-    const resolution = normalizeResolution(width, height)
-    const hdrFormat = normalizeHdrFormat(movie.hdrType, undefined, undefined, undefined, undefined)
-    const videoCodec = normalizeVideoCodec(movie.videoCodec)
-
-    // Duration: prefer streamdetails (seconds), fall back to movie runtime (minutes)
-    let durationSeconds = movie.videoDuration || 0
-    if (!durationSeconds && movie.runtime && movie.runtime > 0) {
-      durationSeconds = movie.runtime * 60 // minutes to seconds
-    }
-    const duration = durationSeconds > 0 ? durationSeconds * 1000 : undefined // to ms
-
-    // Get actual file size and calculate total bitrate
-    const fileSize = this.getFileSize(filePath)
-    const totalBitrate = this.calculateBitrate(fileSize, durationSeconds)
-    // Estimate video portion (~90% of total)
-    const videoBitrate = totalBitrate > 0 ? Math.round(totalBitrate * 0.90) : 0
-
-    // Convert audio streams with object audio detection and calculated bitrate
-    const audioTracks = this.convertAudioStreams(audioStreams, movie.title, totalBitrate, videoBitrate)
-
-    // Find the best audio track (highest quality, prefer object audio)
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
-
-    const audioCodec = bestAudio?.codec || normalizeAudioCodec(movie.audioCodec) || undefined
-    const audioChannels = bestAudio?.channels || normalizeAudioChannels(movie.audioChannels, undefined) || undefined
-    const audioBitrate = bestAudio?.bitrate || undefined
-
-    // Debug logging for year extraction
-    const extractedYear = movie.year || undefined
-    if (extractedYear) {
-      console.log(`[KodiLocalProvider] Movie "${movie.title}" - year from DB: ${extractedYear}`)
-    } else {
-      console.log(`[KodiLocalProvider] Movie "${movie.title}" - no year in DB (c07: "${movie.c07_raw || ''}", premiered: "${movie.premiered_raw || ''}")`)
-    }
-
-    return {
-      providerId: this.sourceId,
-      providerType: 'kodi-local' as ProviderType,
-      itemId: `movie_${movie.idMovie}`,
-      title: movie.title,
-      sortTitle: movie.sortTitle || undefined,
-      type: 'movie',
-      year: extractedYear,
-      imdbId: movie.imdbId || undefined,
-      tmdbId: movie.tmdbId ? parseInt(movie.tmdbId, 10) : undefined,
-      filePath,
-      fileSize: fileSize || undefined,
-      duration,
-      resolution,
-      width: width || undefined,
-      height: height || undefined,
-      videoCodec: videoCodec || undefined,
-      videoBitrate: videoBitrate || undefined,
-      hdrFormat: hdrFormat || undefined,
-      audioCodec: audioCodec || undefined,
-      audioChannels: audioChannels || undefined,
-      audioBitrate: audioBitrate,
-      hasObjectAudio: hasAnyObjectAudio,
-      audioTracks: audioTracks.length > 0 ? audioTracks : undefined,
-      posterUrl: convertKodiImageUrl(movie.posterUrl),
-      backdropUrl: convertKodiImageUrl(movie.fanartUrl),
-      tmdbRating: movie.rating || undefined,
-      playCount: movie.playCount || 0,
-      lastWatched: movie.lastPlayed || undefined,
-    }
-  }
-
-  private convertEpisodeToMetadata(episode: KodiEpisodeWithDetails, audioStreams?: KodiAudioStream[]): MediaMetadata {
-    const filePath = buildFilePath(episode.filepath || '', episode.filename || '')
-
-    // Normalize video/audio properties using shared normalizer
-    const width = episode.videoWidth || 0
-    const height = episode.videoHeight || 0
-    const resolution = normalizeResolution(width, height)
-    const hdrFormat = normalizeHdrFormat(episode.hdrType, undefined, undefined, undefined, undefined)
-    const videoCodec = normalizeVideoCodec(episode.videoCodec)
-
-    // Duration from streamdetails (seconds)
-    const durationSeconds = episode.videoDuration || 0
-    const duration = durationSeconds > 0 ? durationSeconds * 1000 : undefined // to ms
-
-    // Get actual file size and calculate total bitrate
-    const fileSize = this.getFileSize(filePath)
-    const totalBitrate = this.calculateBitrate(fileSize, durationSeconds)
-    const videoBitrate = totalBitrate > 0 ? Math.round(totalBitrate * 0.90) : 0
-
-    // Convert audio streams with object audio detection and calculated bitrate
-    const audioTracks = this.convertAudioStreams(audioStreams, episode.title, totalBitrate, videoBitrate)
-
-    // Find the best audio track
-    const bestAudio = selectBestAudioTrack(audioTracks.map((track, index) => ({ ...track, index: track.index ?? index, bitrate: track.bitrate ?? 0 })))
-    const hasAnyObjectAudio = audioTracks.some(track => track.hasObjectAudio)
-
-    const audioCodec = bestAudio?.codec || normalizeAudioCodec(episode.audioCodec) || undefined
-    const audioChannels = bestAudio?.channels || normalizeAudioChannels(episode.audioChannels, undefined) || undefined
-    const audioBitrate = bestAudio?.bitrate || undefined
-
-    return {
-      providerId: this.sourceId,
-      providerType: 'kodi-local' as ProviderType,
-      itemId: `episode_${episode.idEpisode}`,
-      title: episode.title,
-      sortTitle: episode.showSortTitle || undefined,
-      type: 'episode',
-      seriesTitle: episode.showTitle,
-      seasonNumber: episode.seasonNumber || undefined,
-      episodeNumber: episode.episodeNumber || undefined,
-      imdbId: episode.showImdbId || undefined,
-      filePath,
-      fileSize: fileSize || undefined,
-      duration,
-      resolution,
-      width: width || undefined,
-      height: height || undefined,
-      videoCodec: videoCodec || undefined,
-      videoBitrate: videoBitrate || undefined,
-      hdrFormat: hdrFormat || undefined,
-      audioCodec: audioCodec || undefined,
-      audioChannels: audioChannels || undefined,
-      audioBitrate: audioBitrate,
-      hasObjectAudio: hasAnyObjectAudio,
-      audioTracks: audioTracks.length > 0 ? audioTracks : undefined,
-      episodeThumbUrl: convertKodiImageUrl(episode.thumbUrl),
-      posterUrl: convertKodiImageUrl(episode.seasonPosterUrl) || convertKodiImageUrl(episode.showPosterUrl),
-      seasonPosterUrl: convertKodiImageUrl(episode.seasonPosterUrl),
-      playCount: episode.playCount || 0,
-      lastWatched: episode.lastPlayed || undefined,
-    }
-  }
-
-
-
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   // ============================================================================
   // MUSIC LIBRARY SUPPORT
@@ -1514,9 +1204,7 @@ export class KodiLocalProvider implements MediaProvider {
    * Returns true if music database is available, false otherwise
    */
   private async openMusicDatabase(): Promise<boolean> {
-    if (this.musicDb) {
-      return true // Already open
-    }
+    if (this.musicSnapshot.retain()) return true
 
     // Try to find the music database path from the video database path
     if (!this.musicDatabasePath && this.databasePath) {
@@ -1554,12 +1242,14 @@ export class KodiLocalProvider implements MediaProvider {
       return false
     }
 
-    await this.initSqlJs()
+    const SQL = await loadSqlJs()
 
     try {
-      const dbBuffer = fs.readFileSync(this.musicDatabasePath)
-      this.musicDb = new this.sqlJs!.Database(dbBuffer)
-      console.debug(`[KodiLocalProvider] Music database opened: ${path.basename(this.musicDatabasePath)}`)
+      this.musicSnapshot.acquire(() => {
+        const database = new SQL.Database(fs.readFileSync(this.musicDatabasePath))
+        console.debug(`[KodiLocalProvider] Music database opened: ${path.basename(this.musicDatabasePath)}`)
+        return database
+      })
       return true
     } catch (error: unknown) {
       console.error(`[KodiLocalProvider] Failed to open music database: ${getErrorMessage(error)}`)
@@ -1571,11 +1261,7 @@ export class KodiLocalProvider implements MediaProvider {
    * Close the music database connection
    */
   private closeMusicDatabase(): void {
-    if (this.musicDb) {
-      this.musicDb.close()
-      this.musicDb = null
-      console.debug('[KodiLocalProvider] Music database closed')
-    }
+    this.musicSnapshot.release()
   }
 
   /**
@@ -1587,107 +1273,10 @@ export class KodiLocalProvider implements MediaProvider {
     }
 
     try {
-      const stmt = this.musicDb.prepare(sql)
-      stmt.bind(params)
-
-      const results: T[] = []
-      while (stmt.step()) {
-        results.push(stmt.getAsObject() as T)
-      }
-      stmt.free()
-
-      return results
+      return querySqlJs<T>(this.musicDb, sql, params)
     } catch (error: unknown) {
       console.error('[KodiLocalProvider] Music query error:', getErrorMessage(error))
       throw error
-    }
-  }
-
-  /**
-   * Convert Kodi artist result to MusicArtist type
-   */
-  private convertToMusicArtist(item: KodiMusicArtistResult): MusicArtist {
-    return {
-      source_id: this.sourceId,
-      source_type: 'kodi-local',
-      library_id: 'music',
-      provider_id: String(item.idArtist),
-      name: item.strArtist,
-      sort_name: item.strSortName || undefined,
-      musicbrainz_id: item.strMusicBrainzArtistID || undefined,
-      genres: item.strGenres || undefined,
-      biography: item.strBiography || undefined,
-      thumb_url: convertKodiImageUrl(item.thumbUrl),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    }
-  }
-
-  /**
-   * Convert Kodi album result to MusicAlbum type
-   */
-  private convertToMusicAlbum(item: KodiMusicAlbumResult, artistId?: number): MusicAlbum {
-    // Map Kodi album types to our AlbumType
-    const kodiType = (item.strType || '').toLowerCase()
-    let albumType: AlbumType | undefined = undefined
-    if (kodiType === 'album') albumType = 'album'
-    else if (kodiType === 'ep') albumType = 'ep'
-    else if (kodiType === 'single') albumType = 'single'
-    else if (kodiType === 'compilation') albumType = 'compilation'
-    else if (kodiType === 'live') albumType = 'live'
-    else if (kodiType === 'soundtrack') albumType = 'soundtrack'
-    else if (kodiType) albumType = 'unknown'
-
-    return {
-      source_id: this.sourceId,
-      source_type: 'kodi-local',
-      library_id: 'music',
-      provider_id: String(item.idAlbum),
-      artist_id: artistId,
-      artist_name: item.strArtistDisp || 'Unknown Artist',
-      title: item.strAlbum,
-      // Note: year field removed for compatibility with older Kodi database versions
-      musicbrainz_id: item.strMusicBrainzAlbumID || undefined,
-      musicbrainz_release_group_id: item.strReleaseGroupMBID || undefined,
-      genres: item.strGenres || undefined,
-      studio: item.strLabel || undefined,
-      album_type: albumType,
-      thumb_url: convertKodiImageUrl(item.thumbUrl),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    }
-  }
-
-  /**
-   * Convert Kodi song result to MusicTrack type
-   */
-  private convertToMusicTrack(item: KodiMusicSongResult, albumId?: number, artistId?: number): MusicTrack {
-    const { disc, track } = parseTrackNumber(item.iTrack)
-    const filePath = buildMusicFilePath(item.strPath, item.strFileName)
-    const audioCodec = guessCodecFromExtension(item.strFileName)
-    const lossless = isLosslessCodec(audioCodec)
-
-    return {
-      source_id: this.sourceId,
-      source_type: 'kodi-local',
-      library_id: 'music',
-      provider_id: String(item.idSong),
-      album_id: albumId,
-      artist_id: artistId,
-      album_name: item.albumTitle || undefined,
-      artist_name: item.artistDisp || 'Unknown Artist',
-      title: item.strTitle,
-      track_number: track,
-      disc_number: disc,
-      duration: item.iDuration ? item.iDuration * 1000 : undefined, // Kodi stores seconds, we want ms
-      file_path: filePath,
-      audio_codec: audioCodec,
-      is_lossless: lossless,
-      is_hi_res: false, // Will be updated by FFprobe if available
-      musicbrainz_id: item.strMusicBrainzTrackID || undefined,
-      mood: parseKodiMoodString(item.mood),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
     }
   }
 
@@ -1776,9 +1365,10 @@ export class KodiLocalProvider implements MediaProvider {
       cancelled: false,
     }
 
+    let acquired = false
     try {
-      const musicDbAvailable = await this.openMusicDatabase()
-      if (!musicDbAvailable) {
+      acquired = await this.openMusicDatabase()
+      if (!acquired) {
         result.errors.push('Music database not available')
         result.durationMs = Date.now() - startTime
         return result
@@ -1791,9 +1381,7 @@ export class KodiLocalProvider implements MediaProvider {
       console.log(`[KodiLocalProvider ${this.sourceId}] Music scan - FFprobe: ${ffprobeEnabled ? 'enabled' : 'disabled'}`)
 
       // Track scanned IDs for cleanup
-      const scannedArtistIds = new Set<string>()
       const scannedAlbumIds = new Set<string>()
-      const scannedTrackIds = new Set<string>()
 
       // Helper to process an album
       const processAlbum = async (
@@ -1801,7 +1389,7 @@ export class KodiLocalProvider implements MediaProvider {
         artistId: number | undefined,
         artistName?: string
       ): Promise<{ trackCount: number; cancelled?: boolean }> => {
-        const albumData = this.convertToMusicAlbum(kodiAlbum, artistId)
+        const albumData = this.metadataMapper.convertToMusicAlbum(kodiAlbum, artistId)
 
         // Override artist name if provided (for compilations)
         if (artistName && !albumData.artist_name) {
@@ -1819,7 +1407,7 @@ export class KodiLocalProvider implements MediaProvider {
             return { trackCount: 0, cancelled: true }
           }
 
-          let trackData = this.convertToMusicTrack(kodiSong, undefined, artistId)
+          let trackData = this.metadataMapper.convertToMusicTrack(kodiSong, undefined, artistId)
 
           // Enhance with FFprobe if enabled
           if (ffprobeEnabled && trackData.file_path) {
@@ -1830,27 +1418,7 @@ export class KodiLocalProvider implements MediaProvider {
         }
 
         // Calculate album stats from tracks
-        const stats = calculateAlbumStats(trackDataList)
-        albumData.track_count = stats.trackCount
-        albumData.total_duration = stats.totalDuration
-        albumData.total_size = stats.totalSize
-        albumData.best_audio_codec = stats.bestCodec
-        albumData.best_audio_bitrate = stats.bestBitrate
-        albumData.best_sample_rate = stats.bestSampleRate
-        albumData.best_bit_depth = stats.bestBitDepth
-        albumData.avg_audio_bitrate = stats.avgBitrate
-
-        // Upsert album
-        const albumId = await db.upsertMusicAlbum(albumData)
-        scannedAlbumIds.add(String(kodiAlbum.idAlbum))
-
-        // Upsert tracks
-        for (const trackData of trackDataList) {
-          trackData.album_id = albumId
-          await db.upsertMusicTrack(trackData)
-          scannedTrackIds.add(trackData.provider_id)
-          result.itemsScanned++
-        }
+        await persistScannedMusicAlbum(db, albumData, trackDataList, scannedAlbumIds, result)
 
         return { trackCount: trackDataList.length }
       }
@@ -1869,16 +1437,14 @@ export class KodiLocalProvider implements MediaProvider {
           console.log(`[KodiLocalProvider ${this.sourceId}] Music scan cancelled at artist ${processed}/${totalArtists}`)
           result.cancelled = true
           result.durationMs = Date.now() - startTime
-          this.closeMusicDatabase()
           return result
         }
 
         try {
-          const artistData = this.convertToMusicArtist(kodiArtist)
+          const artistData = this.metadataMapper.convertToMusicArtist(kodiArtist)
 
           // Upsert artist
           const artistId = await db.upsertMusicArtist(artistData)
-          scannedArtistIds.add(String(kodiArtist.idArtist))
 
           // Get all albums for this artist
           const albums = this.queryMusicDb<KodiMusicAlbumResult>(QUERY_MUSIC_ALBUMS_BY_ARTIST, [kodiArtist.idArtist])
@@ -1892,7 +1458,6 @@ export class KodiLocalProvider implements MediaProvider {
               console.log(`[KodiLocalProvider ${this.sourceId}] Music scan cancelled during album processing`)
               result.cancelled = true
               result.durationMs = Date.now() - startTime
-              this.closeMusicDatabase()
               return result
             }
             artistTrackCount += trackCount
@@ -1938,7 +1503,6 @@ export class KodiLocalProvider implements MediaProvider {
           console.log(`[KodiLocalProvider ${this.sourceId}] Music scan cancelled at compilation ${compilationProcessed}/${totalCompilations}`)
           result.cancelled = true
           result.durationMs = Date.now() - startTime
-          this.closeMusicDatabase()
           return result
         }
 
@@ -1949,7 +1513,6 @@ export class KodiLocalProvider implements MediaProvider {
             console.log(`[KodiLocalProvider ${this.sourceId}] Music scan cancelled during compilation processing`)
             result.cancelled = true
             result.durationMs = Date.now() - startTime
-            this.closeMusicDatabase()
             return result
           }
 
@@ -1979,8 +1542,6 @@ export class KodiLocalProvider implements MediaProvider {
         result.errors.push(`Failed to fetch Kodi music genres: ${getErrorMessage(genreError)}`)
       }
 
-      this.closeMusicDatabase()
-
       result.success = result.errors.length === 0
       result.durationMs = Date.now() - startTime
 
@@ -1988,11 +1549,12 @@ export class KodiLocalProvider implements MediaProvider {
 
       return result
     } catch (error: unknown) {
-      this.closeMusicDatabase()
       console.error(`[KodiLocalProvider ${this.sourceId}] Music scan failed:`, error)
       result.errors.push(getErrorMessage(error))
       result.durationMs = Date.now() - startTime
       return result
+    } finally {
+      if (acquired) this.closeMusicDatabase()
     }
   }
 
@@ -2088,8 +1650,7 @@ export class KodiLocalProvider implements MediaProvider {
     }
 
     try {
-      const initSqlJs = (await import('sql.js')).default
-      const SQL = await initSqlJs()
+      const SQL = await loadSqlJs()
       const buffer = fs.readFileSync(this.musicDatabasePath)
       const db = new SQL.Database(buffer)
 

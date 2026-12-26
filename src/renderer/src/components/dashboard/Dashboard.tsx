@@ -5,6 +5,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { useScopedRequests } from '../library/hooks/useScopedRequests'
 import { useToast } from '../../contexts/ToastContext'
 import { List, useListRef } from 'react-window'
 import { Sparkles, Library, ListChecks, Tv, Film, Music, Disc3, CircleFadingArrowUp, ChevronDown, Plus, EyeOff, HardDrive, BarChart3, Users, Search, Loader2, X, ArrowUpDown, Star } from 'lucide-react'
@@ -19,6 +20,7 @@ import {
 } from '../../utils/dismissEvents'
 import { applyCollectionFilters, applySeriesFilters, applyArtistFilters, parseAutoRules, filterMissingMoviesByRules, filterMissingEpisodesByRules } from '../../utils/completenessFilters'
 import { AnimatedNumber } from '../ui/AnimatedNumber'
+import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 
 // Music album with quality info from the upgrade query
 interface MusicAlbumUpgrade extends MusicAlbum {
@@ -93,11 +95,6 @@ export function Dashboard({
   const [artists, setArtists] = useState<ArtistCompletenessData[]>([])
   const [duplicateCount, setDuplicateCount] = useState(0)
   const [wishlistCounts, setWishlistCounts] = useState<{ missing: number; upgrade: number; active: number; completed: number; total: number }>({ missing: 0, upgrade: 0, active: 0, completed: 0, total: 0 })
-  const [_recentlyUpgraded, setRecentlyUpgraded] = useState<Array<{
-    id: number; title: string; year: number | null; type: string
-    poster_url: string | null; quality_tier: string
-    previous_quality_tier: string; upgraded_at: string
-  }>>([])
   const [storageAnalytics, setStorageAnalytics] = useState<{
     totalSize: number; totalItems: number
     byCodec: Array<{ codec: string; count: number; size: number }>
@@ -131,8 +128,6 @@ export function Dashboard({
     byQuality: { low: number; medium: number; high: number }
     coverage: { rated: number; total: number; unknown: number }
   } | null>(null)
-  const [_collectionStatsData, setCollectionStatsData] = useState<{ total: number; complete: number; incomplete: number; avgCompleteness: number } | null>(null)
-  const [_seriesStatsData, setSeriesStatsData] = useState<{ totalSeries: number; completeSeries: number; incompleteSeries: number; averageCompleteness: number } | null>(null)
   const [includeEps, setIncludeEps] = useState(true)
   const [includeSingles, setIncludeSingles] = useState(true)
   // Default to first available library type
@@ -185,15 +180,14 @@ export function Dashboard({
     return () => resizeObserver.disconnect()
   }, [hasMovies, hasTV, hasMusic, isLoading, completenessTab])
 
-  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const dashboardRequestIdRef = useRef(0)
-
+  const beginDashboardRequest = useScopedRequests<'dashboard'>(activeSourceId)
 
   const loadDashboardData = useCallback(async () => {
+    const isCurrent = beginDashboardRequest('dashboard')
+    if (!isCurrent()) return
     // Only show loading skeleton on initial load — subsequent refreshes update in-place
     if (!hasLoadedOnce.current) setIsLoading(true)
     setError(null)
-    const requestId = ++dashboardRequestIdRef.current
     try {
       // Filter by active source if one is selected
       const sourceId = activeSourceId || undefined
@@ -202,57 +196,62 @@ export function Dashboard({
       const val = <T,>(r: PromiseSettledResult<T>, fallback: T): T =>
         r.status === 'fulfilled' ? r.value : fallback
 
-      const allResults = await Promise.allSettled([
-        // Settings (0-5)
+      const [
+        epsSettingResult, singlesSettingResult, upgradeSortResult, collectionSortResult, seriesSortResult, artistSortResult,
+        movieUpgradesResult, tvUpgradesResult, musicUpgradesResult, collectionsResult, seriesResult, artistsResult,
+        collectionExclusionsResult, seriesExclusionsResult, artistExclusionsResult, upgradeExclusionsResult, personMovieExclusionsResult,
+        duplicatesResult, storageResult, peopleResult, autoRulesResult, personSortResult,
+        libraryStatsResult, musicStatsResult, qualityDistributionResult, wishlistCountsResult,
+      ] = await Promise.allSettled([
         window.electronAPI.getSetting(SETTING_KEYS.completeness_include_eps),
         window.electronAPI.getSetting(SETTING_KEYS.completeness_include_singles),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_upgrade_sort),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_collection_sort),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_series_sort),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_artist_sort),
-        // Data (6-11)
         window.electronAPI.getMediaItems({ needsUpgrade: true, type: 'movie', sortBy: 'title', sortOrder: 'asc', sourceId }),
         window.electronAPI.getMediaItems({ needsUpgrade: true, type: 'episode', sortBy: 'title', sortOrder: 'asc', sourceId }),
         window.electronAPI.musicGetAlbumsNeedingUpgrade({ sourceId }),
-        window.electronAPI.collectionsGetIncomplete(sourceId),
-        window.electronAPI.seriesGetIncomplete(sourceId),
+        window.electronAPI.collectionsListCompleteness('incomplete', sourceId),
+        window.electronAPI.seriesListCompleteness('incomplete', sourceId),
         window.electronAPI.musicGetAllArtistCompleteness(sourceId),
-        // Exclusions (12-15)
         window.electronAPI.getExclusions('collection_movie'),
         window.electronAPI.getExclusions('series_episode'),
         window.electronAPI.getExclusions('artist_album'),
         window.electronAPI.getExclusions('media_upgrade'),
         window.electronAPI.getExclusions('person_movie'),
-        // Dashboard features (17-21)
         window.electronAPI.getDuplicateMedia(),
-        window.electronAPI.getRecentlyUpgraded(30),
         window.electronAPI.getStorageAnalytics(),
         window.electronAPI.personGetCompleteness(),
         window.electronAPI.getSetting(SETTING_KEYS.auto_dismiss_rules),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_person_sort),
-        // Bento cards (22-26)
         window.electronAPI.getLibraryStats(sourceId),
         window.electronAPI.musicGetStats(sourceId),
-        window.electronAPI.collectionsGetStats(),
-        window.electronAPI.seriesGetStats(),
         window.electronAPI.qualityGetDistribution(),
         window.electronAPI.wishlistGetCountsByReason(),
       ])
 
-      if (requestId !== dashboardRequestIdRef.current) return
+      if (!isCurrent()) return
 
-      const failures = allResults.filter(r => r.status === 'rejected')
+      const results = {
+        epsSettingResult, singlesSettingResult, upgradeSortResult, collectionSortResult, seriesSortResult, artistSortResult,
+        movieUpgradesResult, tvUpgradesResult, musicUpgradesResult, collectionsResult, seriesResult, artistsResult,
+        collectionExclusionsResult, seriesExclusionsResult, artistExclusionsResult, upgradeExclusionsResult, personMovieExclusionsResult,
+        duplicatesResult, storageResult, peopleResult, autoRulesResult, personSortResult,
+        libraryStatsResult, musicStatsResult, qualityDistributionResult, wishlistCountsResult,
+      }
+      const failures = Object.entries(results).flatMap(([name, result]) =>
+        result.status === 'rejected' ? [{ name, reason: result.reason }] : [])
       if (failures.length > 0) {
-        console.warn(`[Dashboard] ${failures.length}/${allResults.length} IPC calls failed:`,
-          failures.map(f => (f as PromiseRejectedResult).reason))
+        console.warn(`[Dashboard] ${failures.length}/${Object.keys(results).length} IPC calls failed:`, failures)
       }
 
-      const epsSettingVal = val(allResults[0], null)
-      const singlesSettingVal = val(allResults[1], null)
-      const upgSort = val(allResults[2], null)
-      const collSort = val(allResults[3], null)
-      const serSort = val(allResults[4], null)
-      const artSort = val(allResults[5], null)
+      const epsSettingVal = val(epsSettingResult, null)
+      const singlesSettingVal = val(singlesSettingResult, null)
+      const upgSort = val(upgradeSortResult, null)
+      const collSort = val(collectionSortResult, null)
+      const serSort = val(seriesSortResult, null)
+      const artSort = val(artistSortResult, null)
 
       const epsEnabled = epsSettingVal !== 'false'
       const singlesEnabled = singlesSettingVal !== 'false'
@@ -269,17 +268,17 @@ export function Dashboard({
       setSeriesSortBy(effectiveSerSort)
       setArtistSortBy(effectiveArtSort)
 
-      const movieUpgradeData = val(allResults[6], []) as MediaItem[]
-      const tvUpgradeData = val(allResults[7], []) as MediaItem[]
-      const musicUpgradeData = val(allResults[8], []) as MusicAlbumUpgrade[]
-      const collectionsData = val(allResults[9], []) as MovieCollectionData[]
-      const seriesData = val(allResults[10], []) as SeriesCompletenessData[]
-      const artistsData = val(allResults[11], []) as ArtistCompletenessData[]
+      const movieUpgradeData = val(movieUpgradesResult, []) as MediaItem[]
+      const tvUpgradeData = val(tvUpgradesResult, []) as MediaItem[]
+      const musicUpgradeData = val(musicUpgradesResult, []) as MusicAlbumUpgrade[]
+      const collectionsData = val(collectionsResult, []) as MovieCollectionData[]
+      const seriesData = val(seriesResult, []) as SeriesCompletenessData[]
+      const artistsData = val(artistsResult, []) as ArtistCompletenessData[]
 
-      const collectionExclusions = val(allResults[12], []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-      const seriesExclusions = val(allResults[13], []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-      const artistExclusions = val(allResults[14], []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-      const upgradeExclusions = val(allResults[15], []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
+      const collectionExclusions = val(collectionExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
+      const seriesExclusions = val(seriesExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
+      const artistExclusions = val(artistExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
+      const upgradeExclusions = val(upgradeExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
 
       // Build exclusion lookup sets
       const excludedCollectionMovies = new Set(collectionExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
@@ -288,32 +287,26 @@ export function Dashboard({
       const excludedUpgradeIds = new Set(upgradeExclusions.map(e => e.reference_id))
 
       // Dashboard features
-      const personMovieExclusions = val(allResults[16], []) as Array<{ parent_key: string | null; reference_key: string | null }>
+      const personMovieExclusions = val(personMovieExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null }>
       const excludedPersonMovies = new Set(personMovieExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
 
-      const dupData = val(allResults[17], []) as Array<{ copies: unknown[] }>
-      const upgradeData = val(allResults[18], []) as typeof _recentlyUpgraded
-      const storData = val(allResults[19], null) as typeof storageAnalytics
-      const personData = val(allResults[20], []) as typeof personCompleteness
-      const autoRulesJson = val(allResults[21], null) as string | null
+      const dupData = val(duplicatesResult, []) as Array<{ copies: unknown[] }>
+      const storData = val(storageResult, null) as typeof storageAnalytics
+      const personData = val(peopleResult, []) as typeof personCompleteness
+      const autoRulesJson = val(autoRulesResult, null) as string | null
       const autoRules = parseAutoRules(autoRulesJson)
-      const personSort = val(allResults[22], null) as string | null
+      const personSort = val(personSortResult, null) as string | null
       const effectivePersonSort = (personSort as 'completeness' | 'name') || 'completeness'
       setPersonSortBy(effectivePersonSort)
-      const statsData = val(allResults[23], null)
-      const mStats = val(allResults[24], null) as typeof musicStats
-      const cStatsData = val(allResults[25], null) as typeof _collectionStatsData
-      const sStatsData = val(allResults[26], null) as typeof _seriesStatsData
-      const qDistribution = val(allResults[27], null) as typeof qualityDistribution
-      const wCounts = val(allResults[28], { missing: 0, upgrade: 0, active: 0, completed: 0, total: 0 }) as typeof wishlistCounts
+      const statsData = val(libraryStatsResult, null)
+      const mStats = val(musicStatsResult, null) as typeof musicStats
+      const qDistribution = val(qualityDistributionResult, null) as typeof qualityDistribution
+      const wCounts = val(wishlistCountsResult, { missing: 0, upgrade: 0, active: 0, completed: 0, total: 0 }) as typeof wishlistCounts
 
       setDuplicateCount(dupData.length)
-      setRecentlyUpgraded(upgradeData)
       setStorageAnalytics(storData)
       setLibraryStats(statsData as typeof libraryStats)
       setMusicStats(mStats)
-      setCollectionStatsData(cStatsData)
-      setSeriesStatsData(sStatsData)
       setQualityDistribution(qDistribution)
       setWishlistCounts(wCounts)
       setExcludedPersonMovieSet(excludedPersonMovies)
@@ -391,61 +384,45 @@ export function Dashboard({
         })
       setArtists(incompleteArtists)
     } catch (err) {
-      if (requestId === dashboardRequestIdRef.current) {
+      if (isCurrent()) {
         console.error('Failed to load dashboard data:', err)
         setError('Failed to load dashboard data. Please try again.')
       }
     } finally {
-      if (requestId === dashboardRequestIdRef.current) {
+      if (isCurrent()) {
         setIsLoading(false)
         hasLoadedOnce.current = true
       }
     }
-  }, [activeSourceId])
-
-  useEffect(() => () => { dashboardRequestIdRef.current++ }, [])
-
-  // Debounced reload coalesces rapid event-driven refreshes (300ms)
-  const debouncedReload = useCallback(() => {
-    if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current)
-    reloadTimerRef.current = setTimeout(() => loadDashboardData(), 300)
-  }, [loadDashboardData])
+  }, [activeSourceId, beginDashboardRequest])
 
   useEffect(() => {
-    loadDashboardData()
-  }, [loadDashboardData])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const reload = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => { void loadDashboardData() }, 300)
+    }
+    void loadDashboardData()
 
-  // Event-driven reloads use debounced version to coalesce rapid events
-  useEffect(() => {
-    const cleanup = window.electronAPI.onSettingsChanged?.((data) => {
-      if (data.key === 'completeness_include_eps' || data.key === 'completeness_include_singles') {
-        debouncedReload()
+    const cleanupSettings = window.electronAPI.onSettingsChanged?.((data) => {
+      if (data.key === SETTING_KEYS.completeness_include_eps || data.key === SETTING_KEYS.completeness_include_singles) {
+        reload()
       }
     })
-    return () => cleanup?.()
-  }, [debouncedReload])
+    const cleanupScan = window.electronAPI.onScanCompleted?.(() => reload())
+    const cleanupLibrary = window.electronAPI.onLibraryUpdated?.(() => reload())
+    window.addEventListener('exclusions-changed', reload)
+    window.addEventListener('wishlist-changed', reload)
 
-  useEffect(() => {
-    const cleanup = window.electronAPI.onScanCompleted?.(() => debouncedReload())
-    return () => cleanup?.()
-  }, [debouncedReload])
-
-  useEffect(() => {
-    const cleanup = window.electronAPI.onLibraryUpdated?.(() => debouncedReload())
-    return () => cleanup?.()
-  }, [debouncedReload])
-
-  useEffect(() => {
-    const handler = () => debouncedReload()
-    window.addEventListener('exclusions-changed', handler)
-    return () => window.removeEventListener('exclusions-changed', handler)
-  }, [debouncedReload])
-
-  useEffect(() => {
-    const handler = () => debouncedReload()
-    window.addEventListener('wishlist-changed', handler)
-    return () => window.removeEventListener('wishlist-changed', handler)
-  }, [debouncedReload])
+    return () => {
+      clearTimeout(timer)
+      cleanupSettings?.()
+      cleanupScan?.()
+      cleanupLibrary?.()
+      window.removeEventListener('exclusions-changed', reload)
+      window.removeEventListener('wishlist-changed', reload)
+    }
+  }, [loadDashboardData])
 
   const parseMissingMovies = useCallback((collection: MovieCollectionData): MissingMovie[] =>
     collection.missing_movies || [], [])
@@ -870,10 +847,7 @@ export function Dashboard({
           )}
         </div>
         <div className="flex-1 min-w-0">
-          <div className="font-medium text-sm truncate">{item.series_title || item.title}</div>
-          <div className="text-xs text-muted-foreground truncate">
-            S{item.season_number}E{item.episode_number} · {item.title}
-          </div>
+          <div className="font-medium text-sm truncate">{formatMediaDisplayName({ ...item, type: 'episode' })}</div>
           <div className="text-xs text-muted-foreground mt-1">
             {item.quality_tier} · {item.tier_quality === 'UNKNOWN' ? 'Quality rating unknown' : `${item.tier_quality} quality rating`}
           </div>

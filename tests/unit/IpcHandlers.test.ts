@@ -81,7 +81,7 @@ vi.mock('fs/promises', () => ({
 
 // Import AFTER mocks
 const { registerDatabaseHandlers } = await import('../../src/main/ipc/database')
-const { createValidatedIpcHandler, createValidatedIpcHandlerWithEvent, createIpcHandler, createIpcHandlerWithEvent, createSyncHandler } = await import('../../src/main/ipc/utils/createHandler')
+const { createValidatedIpcHandler, createValidatedIpcHandlerWithEvent, createIpcHandler, createIpcHandlerWithEvent, createSyncHandler, getRegisteredIpcHandlers, createAuthenticatedWebRpcEvent } = await import('../../src/main/ipc/utils/createHandler')
 
 describe('IPC Handler Registration', () => {
   beforeEach(() => {
@@ -99,8 +99,7 @@ describe('IPC Handler Registration', () => {
         'db:getMediaItems',
         'db:countMediaItems',
         'db:getTVShows',
-        'db:countTVShows',
-        'db:countTVEpisodes',
+        'db:countTV',
         'db:getMediaItemById',
         'db:upsertMediaItem',
         'db:deleteMediaItem',
@@ -115,6 +114,21 @@ describe('IPC Handler Registration', () => {
       for (const channel of expectedHandlers) {
         expect(handlers.has(channel), `Handler '${channel}' should be registered`).toBe(true)
       }
+    })
+
+    it('dispatches show and episode counts with the same validated filters', async () => {
+      const handler = handlers.get('db:countTV')!
+      const event = { senderFrame: { url: 'file:///test' } }
+      const filters = { sourceId: 'src-1', libraryId: 'lib-1' }
+      sharedMockDb.countTVShows.mockReturnValueOnce(7)
+      sharedMockDb.countTVEpisodes.mockReturnValueOnce(24)
+      expect(await handler(event, 'shows', filters)).toBe(7)
+      expect(await handler(event, 'episodes', filters)).toBe(24)
+      expect(sharedMockDb.countTVShows).toHaveBeenCalledWith(expect.objectContaining(filters))
+      expect(sharedMockDb.countTVEpisodes).toHaveBeenCalledWith(expect.objectContaining(filters))
+      await expect(handler(event, 'movies', filters)).rejects.toThrow('Validation failed')
+      expect(handlers.has('db:countTVShows')).toBe(false)
+      expect(handlers.has('db:countTVEpisodes')).toBe(false)
     })
 
     it('db:getMediaItemById rejects non-positive integer', async () => {
@@ -156,6 +170,16 @@ describe('IPC Handler Registration', () => {
       const handler = handlers.get('db:getMediaItems')!
       const result = await handler({ senderFrame: { url: 'file:///test' } } as never, undefined)
       expect(Array.isArray(result)).toBe(true)
+    })
+
+    it('db:getMediaItems preserves the slim projection and rejects invalid projections', async () => {
+      const handler = handlers.get('db:getMediaItems')!
+      const event = { senderFrame: { url: 'file:///test' } } as never
+      sharedMockDb.getMediaItems.mockClear()
+      await handler(event, { type: 'movie' }, 'card')
+      expect(sharedMockDb.getMediaItems).toHaveBeenCalledWith(expect.objectContaining({ type: 'movie' }), 'card')
+      await expect(handler(event, undefined, 'invalid')).rejects.toThrow('Validation failed')
+      expect(sharedMockDb.getMediaItems).toHaveBeenCalledTimes(1)
     })
 
     it('db:getTVShows rejects invalid sortBy', async () => {
@@ -238,6 +262,25 @@ describe('Shared IPC handler behavior', () => {
     createSyncHandler('test:sync', (number: number) => number * 2)
     await expect(handlers.get('test:with-event')!(event, 'hello')).resolves.toBe('23:hello')
     expect(handlers.get('test:sync')!(event, 9)).toBe(18)
+  })
+
+  it('shares the same validated handler across Electron and authenticated web RPC', async () => {
+    const call = vi.fn(async (value: string) => value)
+    createValidatedIpcHandler('test:shared-transport', z.string().trim(), call)
+    const handler = getRegisteredIpcHandlers().get('test:shared-transport')!
+    expect(handler).toBe(handlers.get('test:shared-transport'))
+    const webEvent = createAuthenticatedWebRpcEvent({
+      id: -1, once: vi.fn(), removeListener: vi.fn(), send: vi.fn(), isDestroyed: () => false,
+    })
+    await expect(handler(webEvent, ' web ')).resolves.toBe('web')
+    await expect(handler(event, ' desktop ')).resolves.toBe('desktop')
+    await expect(handler(webEvent, 123)).rejects.toThrow('Validation failed')
+    expect(call).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares the exact synchronous handler with the web transport', () => {
+    createSyncHandler('test:shared-sync', () => 'ready')
+    expect(getRegisteredIpcHandlers().get('test:shared-sync')).toBe(handlers.get('test:shared-sync'))
   })
 
   it('rejects missing sender frames before executing the handler', async () => {

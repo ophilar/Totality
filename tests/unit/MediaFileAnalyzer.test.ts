@@ -3,7 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockSpawn = vi.hoisted(() => vi.fn())
 
-vi.mock('child_process', () => ({
+vi.mock('child_process', async importOriginal => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
   spawn: mockSpawn,
 }))
 vi.mock('crypto', () => ({
@@ -88,8 +89,7 @@ describe('MediaFileAnalyzer', () => {
   })
 
   describe('isAvailable', () => {
-    it('checks the WinGet Links install path on Windows', () => {
-      if (process.platform !== 'win32') return
+    it.skipIf(process.platform !== 'win32')('checks the WinGet Links install path on Windows', () => {
       const previousLocalAppData = process.env.LOCALAPPDATA
       process.env.LOCALAPPDATA = 'C:/Users/test/AppData/Local'
       try {
@@ -154,6 +154,25 @@ describe('MediaFileAnalyzer', () => {
 
       expect(result.success).toBe(true)
       expect(measurePacketMetrics).not.toHaveBeenCalled()
+    })
+
+    it('uses measured packet spans and each stream time base without borrowing container duration', async () => {
+      vi.spyOn(analyzer, 'analyzeFile').mockResolvedValue({
+        success: true,
+        filePath: 'test.mkv',
+        durationMs: 5000,
+        video: { index: 0, codec: 'h264', width: 640, height: 360, timestampPrecisionMs: 1 },
+        audioTracks: [
+          { index: 1, codec: 'aac', channels: 2, isDefault: true, hasObjectAudio: false, timestampPrecisionMs: 1000 / 48000 },
+          { index: 2, codec: 'aac', channels: 2, isDefault: false, hasObjectAudio: false, timestampPrecisionMs: 1 },
+        ],
+        subtitleTracks: [],
+      })
+      vi.spyOn(analyzer, 'measurePacketMetrics').mockResolvedValue({ streamBytes: { 0: 100, 1: 100 }, streamDurationTicks: { 0: 4000, 1: 192000 } })
+      const result = await analyzer.analyzeCompleteFile('test.mkv')
+      expect(result.video?.durationMs).toBe(4000)
+      expect(result.audioTracks[0].durationMs).toBeCloseTo(4000)
+      expect(result.audioTracks[1].durationMs).toBeUndefined()
     })
 
     it('returns packet-analysis failures instead of a successful partial analysis', async () => {

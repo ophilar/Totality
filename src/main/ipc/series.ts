@@ -4,8 +4,9 @@ import { getSeriesCompletenessService } from '../services/SeriesCompletenessServ
 import { getDatabase } from '../database/getDatabase'
 import { getTMDBService } from '../services/TMDBService'
 import { getWindowFromEvent } from './utils/safeSend'
+import { emitLibraryUpdated } from './utils/libraryEvents'
 import { createProgressUpdater } from './utils/progressUpdater'
-import { validateInput, NonEmptyStringSchema, OptionalSourceIdSchema, PositiveIntSchema, CanonicalSeriesIdentityKeySchema } from '../validation/schemas'
+import { validateInput, CompletenessFilterSchema, NonEmptyStringSchema, OptionalSourceIdSchema, PositiveIntSchema, CanonicalSeriesIdentityKeySchema } from '../validation/schemas'
 import { getTaskQueueService } from '../services/TaskQueueService'
 import { createIpcHandler, createIpcHandlerWithEvent } from './utils/createHandler'
 
@@ -67,17 +68,6 @@ export function registerSeriesHandlers() {
   /**
    * Analyze a single series by canonical identity key
    */
-  createIpcHandler(IPC_CHANNELS.seriesAnalyzeByIdentity, async (seriesIdentityKey: unknown, sourceId?: unknown, libraryId?: unknown) => {
-    const validIdentityKey = validateInput(NonEmptyStringSchema, seriesIdentityKey, 'series:analyzeByIdentity.seriesIdentityKey')
-    const validSourceId = sourceId !== undefined ? validateInput(NonEmptyStringSchema, sourceId, 'series:analyzeByIdentity.sourceId') : undefined
-    const validLibraryId = libraryId !== undefined ? validateInput(NonEmptyStringSchema, libraryId, 'series:analyzeByIdentity.libraryId') : undefined
-    const service = getSeriesCompletenessService()
-    return service.analyzeSeries(validIdentityKey, validSourceId, validLibraryId)
-  })
-
-  /**
-   * Analyze a single series by canonical identity key
-   */
   createIpcHandler(IPC_CHANNELS.seriesAnalyze, async (seriesIdentityKey: unknown, sourceId?: unknown, libraryId?: unknown) => {
     const validKey = validateInput(NonEmptyStringSchema, seriesIdentityKey, 'series:analyze.seriesIdentityKey')
     const validSourceId = sourceId !== undefined ? validateInput(NonEmptyStringSchema, sourceId, 'series:analyze.sourceId') : undefined
@@ -90,33 +80,12 @@ export function registerSeriesHandlers() {
   // SERIES COMPLETENESS DATA
   // ============================================================================
 
-  /**
-   * Get all series completeness records
-   */
-  createIpcHandler(IPC_CHANNELS.seriesGetAll, async (sourceId?: unknown) => {
-    const validSourceId = sourceId !== undefined ? validateInput(OptionalSourceIdSchema, sourceId, 'series:getAll.sourceId') : undefined
-    try {
-      const db = getDatabase()
-      return db.getSeriesCompleteness(validSourceId)
-    } catch (error) {
-      console.error('Error getting series completeness:', error)
-      throw error
-    }
-  })
-
-  /**
-   * Get incomplete series only
-   * @param sourceId Optional source ID to filter by
-   */
-  createIpcHandler(IPC_CHANNELS.seriesGetIncomplete, async (sourceId?: unknown) => {
-    const validSourceId = sourceId !== undefined ? validateInput(OptionalSourceIdSchema, sourceId, 'series:getIncomplete.sourceId') : undefined
-    try {
-      const db = getDatabase()
-      return db.getIncompleteSeries(validSourceId)
-    } catch (error) {
-      console.error('Error getting incomplete series:', error)
-      throw error
-    }
+  /** List completeness using the existing source scope and explicit filter. */
+  createIpcHandler(IPC_CHANNELS.seriesListCompleteness, async (filter: unknown, sourceId?: unknown) => {
+    const mode = validateInput(CompletenessFilterSchema, filter, 'series:listCompleteness.filter')
+    const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'series:listCompleteness.sourceId')
+    const db = getDatabase()
+    return mode === 'incomplete' ? db.getIncompleteSeries(validSourceId) : db.getSeriesCompleteness(validSourceId)
   })
 
   /**
@@ -136,40 +105,14 @@ export function registerSeriesHandlers() {
   /**
    * Get episodes for a specific series by canonical identity key
    */
-  createIpcHandler(IPC_CHANNELS.seriesGetEpisodes, async (seriesIdentityKey: unknown, sourceId?: unknown, explicitKey?: unknown, libraryId?: unknown) => {
-    const rawKey = (explicitKey || seriesIdentityKey) as string
-    const validKey = validateInput(NonEmptyStringSchema, rawKey, 'series:getEpisodes.seriesIdentityKey')
-    const validSourceId = sourceId !== undefined ? validateInput(NonEmptyStringSchema, sourceId, 'series:getEpisodes.sourceId') : undefined
-    const validLibraryId = libraryId !== undefined ? validateInput(NonEmptyStringSchema, libraryId, 'series:getEpisodes.libraryId') : undefined
-
-    if (!validKey.startsWith('tmdb:') && !validKey.startsWith('tvdb:') && !validKey.startsWith('unresolved:')) {
-      throw new Error(`series:getEpisodes requires a canonical series identity key (received: "${validKey}"). Title-based queries are not permitted.`)
-    }
-
-    try {
-      const db = getDatabase()
-      return db.getEpisodes('', validSourceId || '', validKey, validLibraryId || '')
-    } catch (error) {
-      console.error(`Error getting episodes for identity "${validKey}":`, error)
-      throw error
-    }
-  })
-
-  /**
-   * Get episodes for a series scoped by identity
-   */
-  createIpcHandler(IPC_CHANNELS.seriesGetEpisodesByIdentity, async (seriesTitle: unknown, sourceId: unknown, seriesIdentityKey: unknown, libraryId: unknown) => {
-    const validTitle = validateInput(NonEmptyStringSchema, seriesTitle, 'series:getEpisodesByIdentity.seriesTitle')
-    const validSourceId = validateInput(NonEmptyStringSchema, sourceId, 'series:getEpisodesByIdentity.sourceId')
-    const validIdentityKey = validateInput(NonEmptyStringSchema, seriesIdentityKey, 'series:getEpisodesByIdentity.seriesIdentityKey')
-    const validLibraryId = validateInput(NonEmptyStringSchema, libraryId, 'series:getEpisodesByIdentity.libraryId')
-    try {
-      const db = getDatabase()
-      return db.getEpisodes(validTitle, validSourceId, validIdentityKey, validLibraryId)
-    } catch (error) {
-      console.error(`Error getting episodes for identity "${validIdentityKey}":`, error)
-      throw error
-    }
+  createIpcHandler(IPC_CHANNELS.seriesGetEpisodes, async (identityOrTitle: unknown, sourceId?: unknown, explicitKey?: unknown, libraryId?: unknown) => {
+    const scoped = explicitKey !== undefined
+    const validKey = validateInput(NonEmptyStringSchema, scoped ? explicitKey : identityOrTitle, 'series:getEpisodes.seriesIdentityKey')
+    const validTitle = scoped ? validateInput(NonEmptyStringSchema, identityOrTitle, 'series:getEpisodes.seriesTitle') : ''
+    const validSourceId = scoped || sourceId !== undefined ? validateInput(NonEmptyStringSchema, sourceId, 'series:getEpisodes.sourceId') : undefined
+    const validLibraryId = scoped || libraryId !== undefined ? validateInput(NonEmptyStringSchema, libraryId, 'series:getEpisodes.libraryId') : undefined
+    validateInput(CanonicalSeriesIdentityKeySchema, validKey, 'series:getEpisodes.seriesIdentityKey')
+    return getDatabase().getEpisodes(validTitle, validSourceId || '', validKey, validLibraryId || '')
   })
 
   /**
@@ -380,12 +323,15 @@ export function registerSeriesHandlers() {
 
         // Re-analyze the series with the canonical identity key and library scope
         const newIdentityKey = `tmdb:${validTmdbId}`
+        // The match is already persisted even if follow-up analysis fails.
         const completeness = await service.analyzeSeries(
           newIdentityKey,
           validSourceId,
           validLibraryId,
           validTmdbId.toString()
-        )
+        ).finally(() => {
+          emitLibraryUpdated({ type: 'media', sourceId: validSourceId, libraryId: validLibraryId })
+        })
 
         return {
           success: true,

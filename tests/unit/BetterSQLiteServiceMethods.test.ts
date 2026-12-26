@@ -197,31 +197,49 @@ describe('BetterSQLiteService — Settings', () => {
     insertSource(service)
   })
 
-  it('setSetting and getSetting round-trip', () => {
-    service.setSetting('test_key', 'test_value')
-    expect(service.getSetting('test_key')).toBe('test_value')
+  it('setSetting and getSetting round-trip', async () => {
+    await service.setSetting('test_key', 'test_value')
+    await expect(service.getSetting('test_key')).resolves.toBe('test_value')
   })
 
-  it('setSetting overwrites existing', () => {
-    service.setSetting('key1', 'value1')
-    service.setSetting('key1', 'value2')
-    expect(service.getSetting('key1')).toBe('value2')
+  it('setSetting overwrites existing', async () => {
+    await service.setSetting('key1', 'value1')
+    await service.setSetting('key1', 'value2')
+    await expect(service.getSetting('key1')).resolves.toBe('value2')
   })
 
-  it('getSetting returns null for missing key', () => {
-    expect(service.getSetting('nonexistent')).toBeNull()
+  it('getSetting returns null for missing key', async () => {
+    await expect(service.getSetting('nonexistent')).resolves.toBeNull()
   })
 
-  it('deleteSetting removes entry', () => {
-    service.setSetting('to_delete', 'val')
-    service.deleteSetting('to_delete')
-    expect(service.getSetting('to_delete')).toBeNull()
+  it('deleteSetting removes entry', async () => {
+    await service.setSetting('to_delete', 'val')
+    await service.deleteSetting('to_delete')
+    await expect(service.getSetting('to_delete')).resolves.toBeNull()
   })
 
-  it('getAllSettings returns all entries', () => {
-    service.setSetting('s1', 'v1')
-    service.setSetting('s2', 'v2')
-    const all = service.getAllSettings()
+  it('retains the newest task histories when timestamps tie', () => {
+    const count = 501
+    for (let i = 0; i < count; i++) {
+      service.saveTaskHistory({ taskId: `task-${i}`, type: 'transcode', label: 'Test', status: 'completed', createdAt: '2026-01-01T00:00:00Z' })
+    }
+    const history = service.getTaskHistory(-1)
+    expect(history).toHaveLength(count - 1)
+    expect(history[0].taskId).toBe(`task-${count - 1}`)
+    expect(history.some(task => task.taskId === 'task-0')).toBe(false)
+  })
+
+  it('matches setting prefixes literally, including case, percent and underscore', async () => {
+    await service.setSetting('prefix_%_a', 'expected')
+    await service.setSetting('prefix_AB_a', 'unrelated')
+    await service.setSetting('PREFIX_%_a', 'different-case')
+    expect(await service.getSettingsByPrefix('prefix_%_')).toEqual({ 'prefix_%_a': 'expected' })
+  })
+
+  it('getAllSettings returns all entries', async () => {
+    await service.setSetting('s1', 'v1')
+    await service.setSetting('s2', 'v2')
+    const all = await service.getAllSettings()
     expect(all['s1']).toBe('v1')
     expect(all['s2']).toBe('v2')
   })
@@ -402,6 +420,74 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getMediaItemVersions(id)).toHaveLength(2)
   })
 
+  it('tracks Dolby Vision evidence by exact edition, including confirmed absence', () => {
+    const id = service.upsertMediaItem(makeMediaItem({ plex_id: 'dv-edition', dolby_vision_profile: 5 }))
+    const version = (filePath: string, height: number, profile: number | null, mtime = 123) => ({
+      media_item_id: id, version_source: 'local_file', file_path: filePath,
+      file_size_bytes: 1234, duration_ms: 7200, resolution: height === 2160 ? '4K' : '1080p',
+      width: 1920, height, video_codec: 'hevc', video_bitrate_kbps: 2000, audio_codec: 'aac',
+      audio_channels: 2, audio_bitrate_kbps: 128, dolby_vision_profile: profile, file_mtime: mtime,
+    })
+    const a = version('/versions/dv.mkv', 1080, 5)
+    const b = version('/versions/sdr.mkv', 2160, 0)
+    service.syncMediaItemVersions(id, [a, b])
+    expect(service.getMediaItem(id)?.dolby_vision_profile).toBe(0)
+    expect(service.getMediaItemVersions(id).find(row => row.file_path === a.file_path)?.dolby_vision_profile).toBe(5)
+    service.syncMediaItemVersions(id, [{ ...b, dolby_vision_profile: null }], 'merge')
+    expect(service.getMediaItem(id)?.dolby_vision_profile).toBe(0)
+    service.syncMediaItemVersions(id, [{ ...b, dolby_vision_profile: null, file_mtime: 124 }], 'merge')
+    expect(service.getMediaItem(id)?.dolby_vision_profile).toBeNull()
+    expect(service.getMediaItemVersions(id)).toHaveLength(2)
+  })
+
+  it('resolves exact version paths within a source and library, without cross-source ownership', () => {
+    const first = service.upsertMediaItem(makeMediaItem({ plex_id: 'scoped-one', library_id: 'one', file_path: '/movies/one.mkv' }))
+    const second = service.upsertMediaItem(makeMediaItem({ plex_id: 'scoped-two', library_id: 'two', file_path: '/movies/shared.mkv' }))
+    const owner = service.getMediaItem(first)!
+    service.upsertMediaItemVersion({
+      media_item_id: first, version_source: 'local_file', file_path: '/movies/shared.mkv',
+      file_size_bytes: 1000, duration_ms: 7200, resolution: '1080p', width: 1920, height: 1080,
+      video_codec: 'hevc', video_bitrate_kbps: 2000, audio_codec: 'aac', audio_channels: 2, audio_bitrate_kbps: 128,
+    })
+    expect(service.getMediaItemByPath('/movies/shared.mkv', { sourceId: owner.source_id!, libraryId: 'one' })?.id).toBe(first)
+    expect(service.getMediaItemByPath('/movies/shared.mkv', { sourceId: owner.source_id!, libraryId: 'two' })?.id).toBe(second)
+    expect(service.getMediaItemByPath('/movies/shared.mkv', { sourceId: owner.source_id!, libraryId: 'missing' })).toBeNull()
+  })
+
+  it('decodes single-parent and bulk version reads through the same stored row contract', () => {
+    const id = service.upsertMediaItem(makeMediaItem())
+    const versionId = service.upsertMediaItemVersion({
+      media_item_id: id, version_source: 'local_file', file_path: '/versions/evidence.mkv',
+      file_size_bytes: 1_000_000, duration_ms: 7200, resolution: '1080p', width: 1920, height: 1080,
+      video_codec: 'hevc', video_bitrate_kbps: 2000, audio_codec: 'aac', audio_channels: 2,
+      audio_bitrate_kbps: 128, has_object_audio: false, is_best: true,
+    })
+    service.updateMediaItemVersionQuality(versionId, {
+      quality_tier: '1080p', tier_quality: 'HIGH', tier_score: 90, bitrate_tier_score: 91, audio_tier_score: 92,
+    })
+    const single = service.getMediaItemVersions(id)[0]
+    const bulk = service.getItemVersionsForMediaIds([id]).get(id)?.[0]
+    expect(single).toEqual(bulk)
+    expect(single).toMatchObject({ has_object_audio: false, is_best: true, bitrate_tier_score: 91, audio_tier_score: 92 })
+  })
+
+  it('persists split quality evidence on edition insertion and rescans without retaining stale scores', () => {
+    const id = service.upsertMediaItem(makeMediaItem())
+    const version = {
+      media_item_id: id, version_source: 'local_file', file_path: '/versions/quality.mkv',
+      file_size_bytes: 1_000_000, duration_ms: 7200, resolution: '1080p', width: 1920, height: 1080,
+      video_codec: 'hevc', video_bitrate_kbps: 2000, audio_codec: 'aac', audio_channels: 2,
+      audio_bitrate_kbps: 128, quality_tier: '1080p', tier_quality: 'HIGH' as const,
+      tier_score: 85, bitrate_tier_score: 86, audio_tier_score: 82,
+    }
+    const versionId = service.upsertMediaItemVersion(version)
+    expect(service.getMediaItemVersions(id)[0]).toMatchObject({ id: versionId, bitrate_tier_score: 86, audio_tier_score: 82 })
+    service.syncMediaItemVersions(id, [{ ...version, tier_score: 72, bitrate_tier_score: 73, audio_tier_score: 71 }], 'merge')
+    expect(service.getMediaItemVersions(id)[0]).toMatchObject({ id: versionId, tier_score: 72, bitrate_tier_score: 73, audio_tier_score: 71 })
+    service.upsertMediaItemVersion({ ...version, tier_score: null, bitrate_tier_score: null, audio_tier_score: null })
+    expect(service.getMediaItemVersions(id)[0]).toMatchObject({ id: versionId, tier_score: null, bitrate_tier_score: null, audio_tier_score: null })
+  })
+
   it('maps SQLite integer flags to booleans when loading versions in batches', () => {
     const mediaItemId = service.upsertMediaItem(makeMediaItem())
     const versionId = service.upsertMediaItemVersion({
@@ -462,7 +548,7 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getMediaItem(mediaItemId)?.file_path).toBe('/movies/primary.mkv')
   })
 
-  it('preserves quality ratings when savings semantics change', () => {
+  it('preserves quality ratings when savings semantics change', async () => {
     const id = service.upsertMediaItem(makeMediaItem())
     service.upsertQualityScore({ ...makeQualityScore(id, 300), video_savings_bytes: 125 })
     const versionId = service.upsertMediaItemVersion({
@@ -486,7 +572,7 @@ describe('BetterSQLiteService — Media Items', () => {
     testDb.prepare("UPDATE settings SET value = '1' WHERE key = 'optimization.savings_semantics_version'").run()
 
     const migratedService = new BetterSQLiteService()
-    migratedService.initialize()
+    await migratedService.initialize()
     expect(migratedService.getQualityScore(id)?.estimated_savings_bytes).toBeNull()
     expect(migratedService.getQualityScore(id)?.video_savings_bytes).toBeNull()
     expect(migratedService.getQualityScore(id)?.tier_quality).toBe('LOW')
@@ -494,26 +580,26 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(migratedService.getQualityScore(id)?.overall_score).toBe(0)
     expect(migratedService.getQualityScore(id)?.quality_tier).toBe('1080p')
     expect(migratedService.getMediaItemVersions(id).find(version => version.id === versionId)?.tier_score).toBeNull()
-    expect(migratedService.getSetting('optimization.savings_reanalysis_pending')).toBe('true')
+    await expect(migratedService.getSetting('optimization.savings_reanalysis_pending')).resolves.toBe('true')
 
     migratedService.upsertQualityScore({ ...makeQualityScore(id, 450), video_savings_bytes: 125 })
     new BetterSQLiteService().initialize()
     expect(migratedService.getQualityScore(id)?.estimated_savings_bytes).toBe(450)
   })
 
-  it('invalidates version 5 savings without clearing existing quality ratings', () => {
+  it('invalidates version 5 savings without clearing existing quality ratings', async () => {
     const id = service.upsertMediaItem(makeMediaItem())
     const score = { ...makeQualityScore(id, 300), tier_quality: 'HIGH', tier_score: 87, video_savings_bytes: 125 }
     service.upsertQualityScore(score)
     testDb.prepare("UPDATE settings SET value = '5' WHERE key = 'optimization.savings_semantics_version'").run()
 
     const migratedService = new BetterSQLiteService()
-    migratedService.initialize()
+    await migratedService.initialize()
     expect(migratedService.getQualityScore(id)?.estimated_savings_bytes).toBeNull()
     expect(migratedService.getQualityScore(id)?.video_savings_bytes).toBeNull()
     expect(migratedService.getQualityScore(id)?.tier_quality).toBe('HIGH')
     expect(migratedService.getQualityScore(id)?.tier_score).toBe(87)
-    expect(migratedService.getSetting('optimization.savings_reanalysis_pending')).toBe('true')
+    await expect(migratedService.getSetting('optimization.savings_reanalysis_pending')).resolves.toBe('true')
   })
 
   it('updates savings without changing saved quality ratings', () => {
@@ -539,7 +625,7 @@ describe('BetterSQLiteService — Media Items', () => {
     })
   })
 
-  it('queues quality recovery for scores cleared by the previous 0.5 migration', () => {
+  it('queues quality recovery for scores cleared by the previous 0.5 migration', async () => {
     const id = service.upsertMediaItem(makeMediaItem())
     service.upsertQualityScore(makeQualityScore(id, null))
     testDb.prepare(`UPDATE quality_scores SET tier_quality = 'UNKNOWN', tier_score = NULL,
@@ -549,9 +635,9 @@ describe('BetterSQLiteService — Media Items', () => {
     testDb.prepare("DELETE FROM settings WHERE key = 'optimization.quality_recovery_version'").run()
 
     const migratedService = new BetterSQLiteService()
-    migratedService.initialize()
+    await migratedService.initialize()
 
-    expect(migratedService.getSetting('optimization.quality_reanalysis_pending')).toBe('true')
+    await expect(migratedService.getSetting('optimization.quality_reanalysis_pending')).resolves.toBe('true')
   })
 
   it('preserves media quality values when migrating legacy column names', () => {
@@ -627,10 +713,12 @@ describe('BetterSQLiteService — Media Items', () => {
   })
 
   it('getMediaItems filters by type', () => {
-    service.upsertMediaItem(makeMediaItem({ plex_id: 'm1', type: 'movie' }))
-    service.upsertMediaItem(makeMediaItem({ plex_id: 'e1', type: 'episode', series_title: 'Show' }))
+    const movieId = service.upsertMediaItem(makeMediaItem({ plex_id: 'm1', title: 'Filter target', type: 'movie' }))
+    const episodeId = service.upsertMediaItem(makeMediaItem({ plex_id: 'e1', type: 'episode', series_title: 'Show' }))
     const movies = service.getMediaItems({ type: 'movie' })
-    expect(movies.every((m: any) => m.type === 'movie')).toBe(true)
+    expect(movies).toContainEqual(expect.objectContaining({ id: movieId, title: 'Filter target' }))
+    expect(movies.some(movie => movie.id === episodeId)).toBe(false)
+    expect(movies.every(movie => movie.type === 'movie')).toBe(true)
   })
 
   it('sorts movies by numeric estimated savings with missing estimates last', () => {
@@ -661,6 +749,32 @@ describe('BetterSQLiteService — Media Items', () => {
 
     expect(service.getOptimizationMetrics(filters)).toEqual({ estimatedSavingsBytes: 640_000_000, coverage: 'complete' })
     expect(service.getOptimizationMetrics({ ...filters, sourceId: 'missing-source' })).toEqual({ estimatedSavingsBytes: null, coverage: 'insufficient' })
+  })
+
+  it('counts and navigates the same scoped show groups returned by pagination', () => {
+    for (const [id, library, identity, title] of [
+      ['a1', 'one', 'tmdb:1001', 'Alpha'],
+      ['a2', 'one', 'tmdb:1001', 'Alpha'],
+      ['a3', 'two', 'tmdb:1001', 'Alpha'],
+      ['a4', 'one', 'tmdb:1002', 'Alpha'],
+      ['z1', 'one', 'tmdb:1003', 'Zulu'],
+    ]) {
+      service.upsertMediaItem(makeMediaItem({
+        plex_id: id, library_id: library, type: 'episode',
+        series_identity_key: identity, series_title: title, sort_title: title,
+      }))
+    }
+    const filters = { sourceId: 'src-1' }
+    const shows = service.getTVShows(filters)
+    expect(shows).toHaveLength(4)
+    expect(service.countTVShows(filters)).toBe(shows.length)
+    expect(service.countTVEpisodes(filters)).toBe(5)
+    expect(service.getLetterOffset('tvshows', 'Z', filters)).toBe(3)
+    expect(service.getTVShows({ ...filters, limit: 1, offset: 3 })[0].series_title).toBe('Zulu')
+    expect(service.countTVShows({ ...filters, libraryId: 'one' })).toBe(3)
+    expect(service.getLetterOffset('tvshows', 'Z', { ...filters, libraryId: 'one' })).toBe(2)
+    expect(service.countTVShows({ ...filters, alphabetFilter: 'A' })).toBe(3)
+    expect(service.countTVEpisodes({ ...filters, alphabetFilter: 'A' })).toBe(4)
   })
 
   it('sorts shows by their aggregate numeric estimated savings', () => {
@@ -761,6 +875,36 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getMediaItemVersions(id).map(v => v.file_path)).toEqual(['/movies/theatrical.mkv'])
     expect(service.getMediaItem(id)?.file_path).toBe('/movies/theatrical.mkv')
     expect(service.getMediaItem(id)?.version_count).toBe(1)
+  })
+
+  it('preserves collection ownership while another copy remains in the same library', () => {
+    const first = service.upsertMediaItem(makeMediaItem({ plex_id: 'first', tmdb_id: '42', library_id: 'movies' }))
+    const second = service.upsertMediaItem(makeMediaItem({ plex_id: 'second', tmdb_id: '42', library_id: 'movies', file_path: '/movies/second.mkv' }))
+    service.upsertMovieCollection({ tmdb_collection_id: '10', collection_name: 'Collection', source_id: 'src-1', library_id: 'movies', total_movies: 2, owned_movies: 1, owned_movie_ids: ['42'], missing_movies: [], completeness_percentage: 50 })
+    service.deleteMediaItem(first)
+    expect(service.getMovieCollectionByTmdbId('10')?.owned_movies).toBe(1)
+    service.deleteMediaItem(second)
+    expect(service.getMovieCollectionByTmdbId('10')).toBeNull()
+  })
+
+  it('does not count movies in other libraries as scoped collection ownership', () => {
+    service.upsertMediaItem(makeMediaItem({ plex_id: 'other', tmdb_id: '42', library_id: 'other' }))
+    service.upsertMovieCollection({ tmdb_collection_id: '11', collection_name: 'Collection', source_id: 'src-1', library_id: 'movies', total_movies: 2, owned_movies: 1, owned_movie_ids: ['42'], missing_movies: [], completeness_percentage: 50 })
+    service.cleanupOrphanedMediaData()
+    expect(service.getMovieCollectionByTmdbId('11')).toBeNull()
+  })
+
+  it('deletes a source within its existing transaction and rolls back on failure', () => {
+    const id = service.upsertMediaItem(makeMediaItem())
+    const db = (service as any).db
+    db.exec(`CREATE TRIGGER reject_source_delete BEFORE DELETE ON media_sources
+      BEGIN SELECT RAISE(ABORT, 'source deletion failed'); END`)
+    expect(() => service.deleteMediaSource('src-1')).toThrow('source deletion failed')
+    expect(service.getMediaItem(id)).not.toBeNull()
+    db.exec('DROP TRIGGER reject_source_delete')
+    service.deleteMediaSource('src-1')
+    expect(service.getMediaItem(id)).toBeNull()
+    expect(db.inTransaction).toBe(false)
   })
 
   it('deleteMediaItem removes item and cascades', () => {
@@ -1257,6 +1401,34 @@ describe('BetterSQLiteService — Music', () => {
     expect(albums.length).toBeGreaterThanOrEqual(2)
   })
 
+  it('uses identical scoped music predicates for lists and counts', () => {
+    for (const [id, library, sourceType] of [['one', 'music', 'plex'], ['two', 'other', 'plex'], ['three', 'music', 'jellyfin']]) {
+      service.upsertMusicArtist(makeMusicArtist({ provider_id: id, library_id: library, source_type: sourceType }))
+      service.upsertMusicAlbum(makeMusicAlbum({ provider_id: id, library_id: library, source_type: sourceType, album_type: 'album' }))
+      service.upsertMusicTrack(makeMusicTrack({ provider_id: id, library_id: library, source_type: sourceType, genres: '["Rock"]' }))
+    }
+    service.upsertMusicAlbum(makeMusicAlbum({ provider_id: 'single', library_id: 'music', album_type: 'single' }))
+    service.upsertMusicTrack(makeMusicTrack({ provider_id: 'untagged', library_id: 'music', genres: '[]' }))
+    const scope = { sourceId: 'src-1', sourceType: 'plex' as const, libraryId: 'music' }
+    const albums = { ...scope, excludeAlbumTypes: ['single'] }
+    const tracks = { ...scope, hasTagField: 'genre' as const }
+    expect(service.getMusicArtists(scope).map(item => item.provider_id)).toEqual(['one'])
+    expect(service.countMusicArtists(scope)).toBe(1)
+    expect(service.getMusicAlbums(albums).map(item => item.provider_id)).toEqual(['one'])
+    expect(service.countMusicAlbums(albums)).toBe(1)
+    expect(service.getMusicTracks(tracks).map(item => item.provider_id)).toEqual(['one'])
+    expect(service.countMusicTracks(tracks)).toBe(1)
+  })
+
+  it('removes newly orphaned artist completeness in the same scoped cleanup', () => {
+    service.upsertMusicArtist(makeMusicArtist())
+    const db = (service as any).db
+    db.prepare("INSERT INTO artist_completeness (artist_name) VALUES ('Test Artist')").run()
+    expect(service.cleanupOrphanedMusicData('src-1')).toBeGreaterThan(0)
+    expect(service.getArtistCompleteness('Test Artist')).toBeNull()
+    expect(service.cleanupOrphanedMusicData('src-1')).toBe(0)
+  })
+
   it('getMusicStats returns correct counts', () => {
     service.upsertMusicArtist(makeMusicArtist())
     service.upsertMusicAlbum(makeMusicAlbum())
@@ -1336,6 +1508,20 @@ describe('BetterSQLiteService — Wishlist', () => {
     expect(items.some((i: any) => i.title === 'Wanted Movie' && i.status === 'active')).toBe(true)
   })
 
+  it('deduplicates media upgrades across single and bulk insertion paths', () => {
+    const mediaId = service.upsertMediaItem(makeMediaItem())
+    const item = { title: 'Upgrade', media_type: 'movie' as const, reason: 'upgrade' as const, media_item_id: mediaId }
+    expect(service.addWishlistItemsBulk([item, item])).toBe(1)
+    expect(service.addWishlistItem(item)).toBe(-1)
+    expect(service.getWishlistItems({}).filter(row => row.media_item_id === mediaId)).toHaveLength(1)
+  })
+
+  it('preserves bulk poster backfill on an existing TMDB wishlist item', () => {
+    const id = service.addWishlistItem({ title: 'Wanted', tmdb_id: '42' })
+    expect(service.addWishlistItemsBulk([{ title: 'Wanted', tmdb_id: '42', poster_url: 'poster.jpg' }])).toBe(0)
+    expect(service.getWishlistItemById(id)?.poster_url).toBe('poster.jpg')
+  })
+
   it('getWishlistItems filters by status', () => {
     service.addWishlistItem({ title: 'Active', media_type: 'movie' } as any)
     const items = service.getWishlistItems({ status: 'active' })
@@ -1361,7 +1547,9 @@ describe('BetterSQLiteService — Notifications', () => {
       message: 'Something happened',
     })
     const notifications = service.getNotifications({})
-    expect(notifications.some((n: any) => n.title === 'Test Alert')).toBe(true)
+    expect(notifications).toContainEqual(expect.objectContaining({
+      type: 'info', title: 'Test Alert', message: 'Something happened',
+    }))
   })
 
   it('markNotificationsRead updates is_read', () => {
@@ -1452,22 +1640,108 @@ describe('BetterSQLiteService — resetLibraryData', () => {
     insertSource(service)
   })
 
-  it('clears media data but preserves settings, sources, exclusions', () => {
+  it('clears media data but preserves settings, sources, exclusions', async () => {
     // Add data across categories
-    service.setSetting('keep_me', 'yes')
+    await service.setSetting('keep_me', 'yes')
     service.upsertMediaItem(makeMediaItem())
     service.addExclusion('media_upgrade', '1', 'ref', 'parent', 'Title')
 
     service.resetLibraryData()
 
     // Settings preserved
-    expect(service.getSetting('keep_me')).toBe('yes')
+    await expect(service.getSetting('keep_me')).resolves.toBe('yes')
     // Source preserved
-    const sources = service.getMediaSources()
+    const sources = await service.getMediaSources()
     expect(sources.length).toBe(1)
     // Exclusions preserved
     expect(service.isExcluded('media_upgrade', '1', 'ref', 'parent')).toBe(true)
     // Media items cleared
     expect(service.countMediaItems({})).toBe(0)
+  })
+})
+
+describe('canonical library configuration writes', () => {
+  it('preserves metadata, scan checkpoints and upgrade targets across toggles and bulk setup', async () => {
+    const service = await createService()
+    insertSource(service)
+    service.setLibraryEnabled('src-1', 'lib-1', 'Movies', 'movie', true)
+    service.updateLibraryScanTime('src-1', 'lib-1', 'Movies', 'movie', 42)
+    service.setLibraryUpgradeTier('src-1', 'lib-1', '4K')
+    const before = service.getSourceLibraries('src-1')[0]
+    service.toggleLibrary('src-1', 'lib-1', false)
+    expect(service.getSourceLibraries('src-1')[0]).toEqual({ ...before, isEnabled: false })
+    service.setLibrariesEnabled('src-1', [
+      { id: 'lib-1', name: 'Renamed', type: 'movie', enabled: true },
+      { id: 'lib-2', name: 'Music', type: 'music', enabled: false },
+    ])
+    const libraries = service.getSourceLibraries('src-1')
+    expect(libraries.find(lib => lib.libraryId === 'lib-1')).toEqual({ ...before, libraryName: 'Renamed', isEnabled: true })
+    expect(libraries.find(lib => lib.libraryId === 'lib-2')).toMatchObject({ libraryName: 'Music', libraryType: 'music', isEnabled: false, itemsScanned: 0 })
+    service.toggleLibrary('src-1', 'lib-3', true)
+    expect(service.getSourceLibraries('src-1').find(lib => lib.libraryId === 'lib-3')).toMatchObject({ libraryName: '', libraryType: 'unknown', isEnabled: true })
+  })
+})
+
+describe('confirmed library inventory checkpoints', () => {
+  it('separates configuration from completed scans, including empty inventories', async () => {
+    const service = await createService()
+    insertSource(service)
+    service.setLibraryEnabled('src-1', 'configured', 'Movies', 'movie', true)
+    service.toggleLibrary('src-1', 'toggled', false)
+    service.setLibraryUpgradeTier('src-1', 'tier', '4K')
+    service.setLibrariesEnabled('src-1', [{ id: 'bulk', name: 'Music', type: 'music', enabled: true }])
+    for (const id of ['configured', 'toggled', 'tier', 'bulk']) {
+      expect(service.getLibraryScanTime('src-1', id)).toBeNull()
+      expect(service.getSourceLibraries('src-1').find(lib => lib.libraryId === id)?.lastScanAt).toBeNull()
+    }
+    expect(service.getLibraryScanTimes('src-1').size).toBe(0)
+    service.updateLibraryScanTime('src-1', 'configured', 'Movies', 'movie', 0)
+    const checkpoint = service.getLibraryScanTime('src-1', 'configured')
+    expect(checkpoint).toBeTruthy()
+    service.toggleLibrary('src-1', 'configured', false)
+    service.setLibraryUpgradeTier('src-1', 'configured', '1080p')
+    expect(service.getLibraryScanTime('src-1', 'configured')).toBe(checkpoint)
+    expect(service.getLibraryScanTimes('src-1').get('configured')).toEqual({ lastScanAt: checkpoint, itemsScanned: 0 })
+  })
+})
+
+describe('canonical completeness query scopes', () => {
+  it('ranks distinct series identities and excludes disabled libraries consistently from lists and statistics', async () => {
+    const service = await createService()
+    insertSource(service)
+    service.setLibraryEnabled('src-1', 'disabled', 'Disabled', 'show', false)
+    const insert = testDb.prepare(`INSERT INTO series_completeness
+      (series_identity_key, series_title, source_id, library_id, tmdb_id,
+       total_seasons, total_episodes, owned_seasons, owned_episodes,
+       completeness_percentage, missing_episodes)
+      VALUES (?, ?, ?, ?, ?, 1, 4, 1, ?, ?, ?)`)
+    insert.run('tmdb:101', 'Same Title', 'src-1', 'active', '101', 2, 50, '[1,2]')
+    insert.run('tmdb:101', 'Renamed Title', 'src-1', 'disabled', '101', 4, 100, '[]')
+    insert.run('tmdb:102', 'Same Title', 'src-1', 'active', '102', 4, 100, '[]')
+    insert.run('tmdb:101', 'Alternative Title', 'src-2', 'active', '101', 3, 75, '[1]')
+    expect(service.getSeriesCompleteness().map(row => row.tmdb_id).sort()).toEqual(['101', '102'])
+    expect(service.getIncompleteSeries().map(row => row.completeness_percentage)).toEqual([75])
+    expect(service.getSeriesCompletenessStats()).toEqual({
+      totalSeries: 2, completeSeries: 1, incompleteSeries: 1, totalMissingEpisodes: 1, averageCompleteness: 88,
+    })
+    expect(service.getIncompleteSeries('src-1').map(row => row.completeness_percentage)).toEqual([50])
+    expect(service.getSeriesCompletenessStats('src-1')).toMatchObject({ totalSeries: 2, totalMissingEpisodes: 2, averageCompleteness: 75 })
+  })
+
+  it('uses the same enabled-library scope for collection lists and one aggregate query', async () => {
+    const service = await createService()
+    insertSource(service)
+    service.setLibraryEnabled('src-1', 'disabled', 'Disabled', 'movie', false)
+    const insert = testDb.prepare(`INSERT INTO movie_collections
+      (tmdb_collection_id, collection_name, source_id, library_id, total_movies,
+       owned_movies, completeness_percentage, missing_movies)
+      VALUES (?, ?, ?, ?, 4, ?, ?, ?)`)
+    insert.run('1', 'Partial', 'src-1', 'active', 2, 50, '[1,2]')
+    insert.run('2', 'Complete', 'src-1', 'active', 4, 100, '[]')
+    insert.run('3', 'Excluded', 'src-1', 'disabled', 1, 25, '[1,2,3]')
+    expect(service.getMovieCollections('src-1').map(row => row.collection_name)).toEqual(['Complete', 'Partial'])
+    expect(service.getIncompleteMovieCollections('src-1').map(row => row.collection_name)).toEqual(['Partial'])
+    expect(service.getMovieCollectionStats('src-1')).toEqual({ total: 2, complete: 1, incomplete: 1, totalMissing: 2, avgCompleteness: 75 })
+    expect(service.getMovieCollectionStats('missing')).toEqual({ total: 0, complete: 0, incomplete: 0, totalMissing: 0, avgCompleteness: 0 })
   })
 })

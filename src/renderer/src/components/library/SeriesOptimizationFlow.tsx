@@ -23,6 +23,7 @@ import type { QueuedTask } from '@main/types/taskQueue'
 import { getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetProfile } from '@main/types/playbackTarget'
 import type { OptimizationQualityProfile } from '@main/services/MeasuredOptimizationPolicy'
 import { getHardwareEncoder } from '@main/services/TranscodingCapabilities'
+import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 import { TaskType } from '@main/types/database'
 import { SETTING_KEYS } from '@shared/settingKeys'
 import { normalizeVideoCodec } from '@main/services/MediaNormalizer'
@@ -42,6 +43,7 @@ import { OptimizationSettingsLayout } from './transcoding/OptimizationSettingsLa
 import type { OptimizationScope } from './transcoding/OptimizationScope'
 import { OptimizationEncodingProgress } from './transcoding/OptimizationEncodingProgress'
 import { optimizationDecisionLabel } from './transcoding/optimizationStatus'
+import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
 import { OptimizationReviewItem } from './transcoding/OptimizationReviewItem'
 import { SubtitleLanguageSelection } from './transcoding/SubtitleLanguageSelection'
 import { AudioTrackPolicySelection, type AudioLanguageOption } from './transcoding/AudioTrackPolicySelection'
@@ -175,7 +177,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
   const { configuration, updateConfiguration, restoreConfiguration } = useOptimizationConfiguration(createInitialOptimizationConfiguration('smart', { audioTrackPolicy: 'original-and-protected' }))
   const { optimizationMode, targetProfileId, targetContainer, targetContainerSelection, outputMode, audioTrackPolicy, originalAudioLanguage: language, subtitleLanguages: subtitleWhitelist, audioTranscodeEnabled, removeUnnecessaryStreams, playbackPolicy } = configuration
   const qualityProfile = configuration.qualityProfile as OptimizationQualityProfile | ''
-  const encoderPolicy = configuration.encoderPolicy as 'automatic' | 'hardware' | 'software' | 'compare' | ''
+  const encoderPolicy = configuration.encoderPolicy
   const codec = configuration.targetCodec as OptimizationVideoCodec | ''
   const targetAudioCodec = configuration.targetAudioCodec as 'aac' | 'ac3' | 'eac3' | ''
   const targetHdrFormat = configuration.targetHdrFormat as 'SDR' | 'HDR10' | ''
@@ -432,12 +434,17 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
   }
 
   const purgeQuarantine = async () => {
-    if (quarantineFiles.length === 0 || !window.confirm(`Permanently delete ${quarantineFiles.length} original backup${quarantineFiles.length === 1 ? '' : 's'} for this show?`)) return
+    if (loadingBackups || quarantineFiles.length === 0 || !window.confirm(`Permanently delete ${quarantineFiles.length} original backup${quarantineFiles.length === 1 ? '' : 's'} for this show?`)) return
+    setLoadingBackups(true)
     try {
-      const result = await window.electronAPI.purgeShowQuarantine(show.series_title, sourceId, seriesIdentityKey, libraryId)
+      const confirmed = quarantineFiles.map(({ mediaItemId, path, size, modifiedAt }) => ({ mediaItemId, path, size, modifiedAt }))
+      const result = await window.electronAPI.purgeShowQuarantine(show.series_title, sourceId, seriesIdentityKey, libraryId, confirmed)
       setQuarantineFiles([])
       addToast({ type: 'success', title: 'Backups deleted', message: `Deleted ${result.purged} original backup${result.purged === 1 ? '' : 's'}.` })
-    } catch (error) { addToast({ type: 'error', title: 'Could not delete backups', message: String(error) }) }
+    } catch (error) {
+      setQuarantineFiles([])
+      addToast({ type: 'error', title: 'Could not delete backups', message: String(error) })
+    } finally { setLoadingBackups(false) }
   }
 
   // Auto-detect available audio languages and provider original language from series metadata / episodes
@@ -542,6 +549,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
       targetCodec: (overrides.targetCodec ?? codec) || undefined,
       playbackPolicy,
       qualityProfile: qualityProfile || undefined,
+      ...(shouldAdjustToTarget && configuration.grainPolicy === 'remove' ? { grainPolicy: 'remove' as const } : {}),
       encoderPolicy: encoderPolicy || undefined,
       targetContainer: shouldAdjustToTarget ? targetContainer || undefined : undefined,
       targetContainerSelection: shouldAdjustToTarget ? targetContainerSelection || 'automatic' : 'automatic',
@@ -628,7 +636,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
     backgroundPreflight.current = false
     activePreflightRequestId.current = requestId
     setPreflightTermination(null)
-    setPreflightProgress({ phase: 'Starting review preparation', currentItem: episode ? `Loading ${episode.title}` : seasonNumber === undefined ? 'Loading series episodes' : `Loading season ${seasonNumber} episodes` })
+    setPreflightProgress({ phase: 'Starting review preparation', currentItem: episode ? `Loading ${formatMediaDisplayName(episode, show.series_title)}` : seasonNumber === undefined ? 'Loading series episodes' : `Loading season ${seasonNumber} episodes` })
     setPreflightOperationState('running')
     startedPreflightHere.current = true
     let preflight: ShowTranscodePreflight | undefined
@@ -927,9 +935,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
       })])
   ) as Partial<Record<OptimizationVideoCodec, string>>
   const missingSettings = getMissingSettings()
-  const queueableEpisodeCount = preflightData?.episodes.filter(episode =>
-    episode.compatible && (episode.decisionStatus === 'actionable' || episode.decisionStatus === 'sample_required'),
-  ).length ?? 0
+  const queueableEpisodeCount = preflightData?.episodes.filter(isOptimizationReviewQueueable).length ?? 0
   const unreviewedSampleGroup = sampleApprovalGroups.some(group => !reviewedSampleGroups.includes(group.id))
   const queueDisabledReason = !preflightData?.compatible
     ? 'No episodes are compatible with the selected optimization plan.'
@@ -958,7 +964,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
   const preflightProgressPanel = busy && preflightProgress ? (
     <div role="status" aria-live="polite" className="rounded-xl border border-primary/30 bg-primary/5 p-3 space-y-2">
       <div className="flex items-center justify-between gap-3 text-xs">
-        <span className="font-semibold">{preflightOperationState === 'paused' ? 'Review preparation paused' : preflightProgress.phase || (seasonNumber === undefined ? 'Preparing series review' : `Preparing Season ${seasonNumber} review`)}</span>
+        <span className="font-semibold" role="status">{preflightTermination === 'cancelling' ? 'Cancelling review…' : preflightOperationState === 'paused' ? 'Review preparation paused' : preflightProgress.phase || (seasonNumber === undefined ? 'Preparing series review' : `Preparing Season ${seasonNumber} review`)}</span>
         <div className="flex items-center gap-2">
           <span className="text-muted-foreground tabular-nums">Elapsed {preparationElapsedSeconds}s</span>
           {typeof preflightProgress.percentage === 'number' && <span className="text-muted-foreground tabular-nums">{preflightProgress.percentage}%</span>}
@@ -970,7 +976,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
               if (!requestId) return
               const shouldPause = preflightOperationState !== 'paused'
               setPreflightOperationState(shouldPause ? 'pausing' : 'running')
-              void (shouldPause ? window.electronAPI.taskQueuePause() : window.electronAPI.taskQueueResume()).then(() => {
+              void window.electronAPI.taskQueueSetPaused(shouldPause).then(() => {
                 logOptimizationDiagnostic('TVOptimizationUI', 'info', shouldPause ? 'preflight.pause.requested' : 'preflight.resume.requested', { requestId, taskId: activePreflightTaskId.current })
               }).catch(error => {
                 logOptimizationDiagnostic('TVOptimizationUI', 'error', 'preflight.pause-control.failed', { requestId, error: describeDiagnosticError(error) })
@@ -1030,7 +1036,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
       else if (next === 'Results' && (batchSummary || queueState.currentTask || mode === 'monitoring')) setMode('monitoring')
     }}
     title={episode ? 'Optimize episode' : seasonNumber === undefined ? 'Optimize show' : `Optimize season ${seasonNumber}`}
-    subtitle={`${show.series_title}${episode ? ` · S${String(episode.season_number ?? '?').padStart(2, '0')}E${String(episode.episode_number ?? '?').padStart(2, '0')}` : `${seasonNumber === undefined ? '' : ` · Season ${seasonNumber}`}${preflightData ? ` · ${preflightData.episodeCount} items` : ''}`}`}
+    subtitle={episode ? formatMediaDisplayName(episode, show.series_title) : `${show.series_title}${seasonNumber === undefined ? '' : ` · Season ${seasonNumber}`}${preflightData ? ` · ${preflightData.episodeCount} items` : ''}`}
     leading={mode === 'monitoring' ? <Activity className="h-5 w-5 animate-pulse" /> : <Zap className="h-5 w-5 fill-current" />}
     onClose={() => void handleClose()}
     closeText={busy ? 'Continue in background' : undefined}
@@ -1094,10 +1100,10 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
               <button type="button" onClick={() => void loadQuarantine()} disabled={loadingBackups} className="text-xs text-primary underline disabled:opacity-50">{loadingBackups ? 'Loading backups…' : 'View backups'}</button>
             </div>
             {quarantineFiles.length > 0 && <section className="space-y-3 rounded-xl border border-border/40 bg-muted/20 p-3" aria-label="Original backups">
-              <div className="flex items-center justify-between gap-3"><div className="min-w-0"><div className="text-xs font-bold">Original backups</div><div className="text-[11px] text-muted-foreground">{quarantineFiles.length} file{quarantineFiles.length === 1 ? '' : 's'} · {formatBytes(quarantineFiles.reduce((total, file) => total + file.size, 0))}</div></div><button type="button" onClick={() => void purgeQuarantine()} disabled={quarantineFiles.some(file => !file.owned)} className="shrink-0 rounded-lg border border-red-500/40 px-2.5 py-1.5 text-xs text-red-300 disabled:opacity-40">Delete backups</button></div>
+              <div className="flex items-center justify-between gap-3"><div className="min-w-0"><div className="text-xs font-bold">Original backups</div><div className="text-[11px] text-muted-foreground">{quarantineFiles.length} file{quarantineFiles.length === 1 ? '' : 's'} · {formatBytes(quarantineFiles.reduce((total, file) => total + file.size, 0))}</div></div><button type="button" onClick={() => void purgeQuarantine()} disabled={loadingBackups || quarantineFiles.some(file => !file.owned)} className="shrink-0 rounded-lg border border-red-500/40 px-2.5 py-1.5 text-xs text-red-300 disabled:opacity-40">Delete backups</button></div>
               <ul className="divide-y divide-border/40 text-xs">{quarantineFiles.map(file => <li key={`${file.mediaItemId}:${file.path}`} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2 first:pt-0 last:pb-0"><span className="min-w-0 break-all">{file.label}</span><span className="shrink-0 text-muted-foreground">{formatBytes(file.size)} · {new Date(file.modifiedAt).toLocaleString()}</span></li>)}</ul>
             </section>}
-            <OptimizationSettingsLayout profiles={targetProfiles} targetProfileId={targetProfileId} targetError={targetProfileError} qualityProfile={qualityProfile} targetCodec={codec} supportedTargetCodecs={supportedTargetCodecs} unsupportedTargetCodecReasons={unsupportedTargetCodecReasons} videoRequired={optimizationMode !== 'remux_only'} playbackPolicy={playbackPolicy} onPlaybackPolicyChange={value => { logOptimizationDiagnostic('TVOptimizationUI', 'info', 'playback.policy.selected', { playbackPolicy: value }); updateConfiguration({ playbackPolicy: value }) }} trackSummary={optimizationTrackSummary(configuration)} trackSettingsOpen={trackSettingsOpen} onTrackSettingsOpenChange={setTrackSettingsOpen} encodingSummary={`${encoderPolicy === 'software' ? 'Software' : gpus.find(gpu => gpu.id === gpuId)?.name ?? 'Automatic encoder'} · ${codec === 'hevc' ? 'H.265' : codec.toUpperCase()} · ${targetContainer?.toUpperCase() || 'Automatic container'}`} onQualityProfileChange={value => { logOptimizationDiagnostic('TVOptimizationUI', 'info', 'quality.preference.selected', { qualityProfile: value }); setQualityProfile(value) }} onTargetCodecChange={value => { if (value) logOptimizationDiagnostic('TVOptimizationUI', 'info', 'video.codec.selected', { targetCodec: value }); setCodec(value) }} audioConversion={{ enabled: audioTranscodeEnabled, codec: targetAudioCodec, sourceCodec: episode?.audio_codec, options: optimizationAudioCodecOptions(targetProfile?.definition.audio.codecs), onEnabledChange: enabled => { if (!enabled) setTargetAudioCodec(''); else updateConfiguration({ audioTranscodeEnabled: true }) }, onCodecChange: value => { const selectedCodec = value as typeof targetAudioCodec; logOptimizationDiagnostic('TVOptimizationUI', 'info', 'audio.conversion.selected', { targetAudioCodec: selectedCodec }); setTargetAudioCodec(selectedCodec) } }} loadingTargets={targetProfilesLoading} disabled={busy} onTargetProfileChange={profileId => {
+            <OptimizationSettingsLayout profiles={targetProfiles} targetProfileId={targetProfileId} targetError={targetProfileError} qualityProfile={qualityProfile} grainPolicy={configuration.grainPolicy} onGrainPolicyChange={grainPolicy => updateConfiguration({ grainPolicy })} targetCodec={codec} supportedTargetCodecs={supportedTargetCodecs} unsupportedTargetCodecReasons={unsupportedTargetCodecReasons} videoRequired={optimizationMode !== 'remux_only'} playbackPolicy={playbackPolicy} onPlaybackPolicyChange={value => { logOptimizationDiagnostic('TVOptimizationUI', 'info', 'playback.policy.selected', { playbackPolicy: value }); updateConfiguration({ playbackPolicy: value }) }} trackSummary={optimizationTrackSummary(configuration)} trackSettingsOpen={trackSettingsOpen} onTrackSettingsOpenChange={setTrackSettingsOpen} encodingSummary={`${encoderPolicy === 'software' ? 'Software' : gpus.find(gpu => gpu.id === gpuId)?.name ?? 'Automatic encoder'} · ${codec === 'hevc' ? 'H.265' : codec.toUpperCase()} · ${targetContainer?.toUpperCase() || 'Automatic container'}`} onQualityProfileChange={value => { logOptimizationDiagnostic('TVOptimizationUI', 'info', 'quality.preference.selected', { qualityProfile: value }); setQualityProfile(value) }} onTargetCodecChange={value => { if (value) logOptimizationDiagnostic('TVOptimizationUI', 'info', 'video.codec.selected', { targetCodec: value }); setCodec(value) }} audioConversion={{ enabled: audioTranscodeEnabled, codec: targetAudioCodec, sourceCodec: episode?.audio_codec, options: optimizationAudioCodecOptions(targetProfile?.definition.audio.codecs), onEnabledChange: enabled => { if (!enabled) setTargetAudioCodec(''); else updateConfiguration({ audioTranscodeEnabled: true }) }, onCodecChange: value => { const selectedCodec = value as typeof targetAudioCodec; logOptimizationDiagnostic('TVOptimizationUI', 'info', 'audio.conversion.selected', { targetAudioCodec: selectedCodec }); setTargetAudioCodec(selectedCodec) } }} loadingTargets={targetProfilesLoading} disabled={busy} onTargetProfileChange={profileId => {
                 logOptimizationDiagnostic('TVOptimizationUI', 'info', 'playback.target.selected', { targetProfileId: profileId || null })
                 updateConfiguration({ targetProfileId: profileId })
               const profile = targetProfiles.find(candidate => candidate.id === profileId)
@@ -1243,6 +1249,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
                   <OptimizationReviewItem
                     key={ep.mediaItemId}
                     item={ep}
+                    onSelectRecommendation={candidateKey => { void window.electronAPI.selectRecommendation(preflightData.preflightId, ep.mediaItemId, candidateKey).then(async () => { const saved = await window.electronAPI.getShowPreflight(preflightData.preflightId); if (saved) replaceReview(saved.result, saved.request.options) }).catch(error => addToast({ title: 'Could not select recommendation', message: String(error), type: 'error' })) }}
                     targetSelected={Boolean(targetProfileId)}
                     badges={<>{getSourceTierBadge(ep.sourceTier)}{getAdvisoryBadges(ep.operations, ep.compatible, ep.decisionStatus)}</>}
                   >

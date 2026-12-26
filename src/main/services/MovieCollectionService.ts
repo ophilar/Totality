@@ -1,16 +1,17 @@
 
 import { getDatabase } from '../database/getDatabase'
 import { getTMDBService } from './TMDBService'
+import { lookupCollectionCompleteness } from './MovieCollectionCompleteness'
 import { getLoggingService } from './LoggingService'
-import { fetchJSON } from './utils/httpClient'
+import { getSourceManager } from './SourceManager'
 import {
   CancellableOperation,
   wasRecentlyAnalyzed,
   type AnalysisProgress,
   type AnalysisOptions,
 } from './utils/ProgressTracker'
-import type { MovieCollection, MissingMovie, MediaItem } from '../types/database'
-import type { TMDBCollection, TMDBMovieDetails } from '../types/tmdb'
+import type { MovieCollection, MediaItem } from '../types/database'
+import type { TMDBMovieDetails } from '../types/tmdb'
 
 /** Progress phases for collection analysis */
 export type CollectionAnalysisPhase = 'scanning' | 'fetching' | 'complete'
@@ -158,51 +159,20 @@ export class MovieCollectionService extends CancellableOperation {
     sourceId: string,
     libraryId?: string
   ): Promise<Map<string, string>> {
-    const posterMap = new Map<string, string>()
-    const db = getDatabase()
-
+    const source = await getDatabase().getMediaSourceById(sourceId)
+    if (!source || source.source_type !== 'plex') return new Map()
     try {
-      const source = db.getMediaSourceById(sourceId)
-      if (!source || source.source_type !== 'plex') return posterMap
-
-      const config = JSON.parse(source.connection_config)
-      if (!config.serverUrl || !config.token) return posterMap
-
-      // Fetch all libraries to find movie libraries
-      const libraryIds: string[] = []
-      if (libraryId) {
-        libraryIds.push(libraryId)
-      } else {
-        const sectionsData = await fetchJSON<{ MediaContainer?: { Directory?: Array<{ key: string; type: string }> } }>(
-          `${config.serverUrl}/library/sections`,
-          { headers: { Accept: 'application/json', 'X-Plex-Token': config.token }, timeoutMs: 10_000 }
-        )
-        for (const dir of sectionsData?.MediaContainer?.Directory || []) {
-          if (dir.type === 'movie') libraryIds.push(dir.key)
-        }
-      }
-
-      for (const libId of libraryIds) {
-        const data = await fetchJSON<{ MediaContainer?: { Metadata?: Array<{ title: string; thumb?: string }> } }>(
-          `${config.serverUrl}/library/sections/${libId}/collections`,
-          { headers: { Accept: 'application/json', 'X-Plex-Token': config.token }, timeoutMs: 30_000 }
-        )
-        for (const coll of data?.MediaContainer?.Metadata || []) {
-          if (coll.thumb) {
-            posterMap.set(
-              coll.title.toLowerCase(),
-              `${config.serverUrl}${coll.thumb}?X-Plex-Token=${config.token}`
-            )
-          }
-        }
-      }
-
-      console.log(`[MovieCollectionService] Fetched ${posterMap.size} Plex collection posters`)
+      const manager = getSourceManager()
+      await manager.initialize()
+      const provider = manager.getPlexProvider(sourceId)
+      if (!provider) throw new Error('Plex provider is not initialized for this source')
+      return await provider.getCollectionPosters(libraryId)
     } catch (error) {
+      // Artwork enrichment is optional; collection membership is still derived
+      // from TMDB, never from an incomplete Plex inventory.
       console.warn('[MovieCollectionService] Failed to fetch Plex collection posters:', error)
+      return new Map()
     }
-
-    return posterMap
   }
 
   /**
@@ -246,7 +216,7 @@ export class MovieCollectionService extends CancellableOperation {
     console.log(`[MovieCollectionService] Cross-provider deduplication: ${allMovies.length} total movies`)
 
     // For any source that's local, we need TMDB IDs first
-    const sources = db.getMediaSources() as Array<{ id: number; source_type: string }>
+    const sources = await db.getMediaSources()
     const localSourceIds = new Set(
       sources
         .filter((s: typeof sources[0]) => s.source_type === 'kodi-local' || s.source_type === 'local')
@@ -290,71 +260,6 @@ export class MovieCollectionService extends CancellableOperation {
   }
 
   /**
-   * Look up a TMDB collection's full membership and calculate completeness.
-   * Used by both analyzeAllCollections() and BoxSet scanning.
-   */
-  async lookupCollectionCompleteness(
-    tmdbCollectionId: string,
-    ownedTmdbIds: string[],
-  ): Promise<{
-    totalMovies: number
-    ownedMovies: number
-    missingMovies: MissingMovie[]
-    completenessPercentage: number
-    posterUrl?: string
-    backdropUrl?: string
-    collectionName: string
-  } | null> {
-    const tmdb = getTMDBService()
-
-    const tmdbCollection: TMDBCollection = await tmdb.getCollectionDetails(tmdbCollectionId)
-
-    // Filter to only include released movies
-    const today = new Date().toISOString().split('T')[0]
-    const releasedParts = tmdbCollection.parts.filter(part => {
-      if (!part.release_date) return false
-      return part.release_date <= today
-    })
-
-    // Skip collections with only 1 movie
-    if (releasedParts.length <= 1) {
-      return null
-    }
-
-    const allOwnedIdsSet = new Set(ownedTmdbIds)
-
-    const missingMovies: MissingMovie[] = releasedParts
-      .filter(part => !allOwnedIdsSet.has(part.id.toString()))
-      .map(part => ({
-        tmdb_id: part.id.toString(),
-        title: part.title,
-        year: part.release_date ? parseInt(part.release_date.split('-')[0], 10) : undefined,
-        poster_path: part.poster_path ? tmdb.buildImageUrl(part.poster_path, 'w300') || undefined : undefined,
-        release_date: part.release_date || undefined,
-      }))
-
-    const totalMovies = releasedParts.length
-    const ownedCount = ownedTmdbIds.length
-    const completenessPercentage = totalMovies > 0
-      ? Math.round((ownedCount / totalMovies) * 100)
-      : 100
-
-    return {
-      totalMovies,
-      ownedMovies: ownedCount,
-      missingMovies,
-      completenessPercentage,
-      posterUrl: tmdbCollection.poster_path
-        ? tmdb.buildImageUrl(tmdbCollection.poster_path, 'w500') || undefined
-        : undefined,
-      backdropUrl: tmdbCollection.backdrop_path
-        ? tmdb.buildImageUrl(tmdbCollection.backdrop_path, 'original') || undefined
-        : undefined,
-      collectionName: tmdbCollection.name,
-    }
-  }
-
-  /**
    * Analyze collections using TMDB API
    * 1. For each movie with TMDB ID, lookup which collection it belongs to
    * 2. Group movies by TMDB collection ID
@@ -387,14 +292,14 @@ export class MovieCollectionService extends CancellableOperation {
     const tmdb = getTMDBService()
 
     // If previous analysis was cancelled (incomplete), force full re-analysis
-    if (skipRecentlyAnalyzed && db.getSetting('collection_analysis_incomplete') === 'true') {
+    if (skipRecentlyAnalyzed && await db.getSetting('collection_analysis_incomplete') === 'true') {
       console.log('[MovieCollectionService] Previous analysis was incomplete, forcing full re-analysis')
       skipRecentlyAnalyzed = false
       db.deleteSetting('collection_analysis_incomplete')
     }
 
     // Check if TMDB API key is configured
-    const tmdbApiKey = db.getSetting('tmdb_api_key')
+    const tmdbApiKey = await db.getSetting('tmdb_api_key')
     if (!tmdbApiKey) {
       console.log('[MovieCollectionService] TMDB API key not configured, cannot analyze collections')
       throw new Error('TMDB API key not configured. Please add your API key in Settings.')
@@ -407,7 +312,7 @@ export class MovieCollectionService extends CancellableOperation {
     let isLocalSource = false
     let isPlexSource = false
     if (sourceId) {
-      const source = db.getMediaSourceById(sourceId)
+      const source = await db.getMediaSourceById(sourceId)
       if (source && (source.source_type === 'kodi-local' || source.source_type === 'local')) {
         isLocalSource = true
         console.log('[MovieCollectionService] Local source detected, will lookup missing TMDB IDs and update artwork')
@@ -640,7 +545,7 @@ export class MovieCollectionService extends CancellableOperation {
           continue
         }
 
-        const result = await this.lookupCollectionCompleteness(
+        const result = await lookupCollectionCompleteness(
           collectionInfo.tmdbCollectionId.toString(),
           ownedTmdbIds,
         )

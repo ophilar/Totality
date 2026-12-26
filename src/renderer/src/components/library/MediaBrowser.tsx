@@ -1,4 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { useScopedRequests } from './hooks/useScopedRequests'
+import { findSelectedTVShow, getTVShowIdentityKey } from './tv/showIdentity'
 import { createPortal } from 'react-dom'
 import { SETTING_KEYS } from '../../../../shared/settingKeys'
 import { MediaDetails } from './MediaDetails'
@@ -18,6 +20,7 @@ import { useNavigation } from '../../contexts/NavigationContext'
 import { useWishlist } from '../../contexts/WishlistContext'
 import { useToast } from '../../contexts/ToastContext'
 import logoImage from '../../assets/totality_header_logo.png'
+import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 import { MoviePlaceholder, TvPlaceholder, EpisodePlaceholder } from '../ui/MediaPlaceholders'
 
 // Import extracted hooks (more hooks available in ./hooks for gradual migration)
@@ -38,7 +41,7 @@ import { LIBRARY_PAGE_SIZE, usePagination } from './hooks/usePagination'
 import {
   emitDismissUpgrade,
 } from '../../utils/dismissEvents'
-import { applyCollectionFilters, applySeriesFilters, buildTheatricalCutoff } from '../../utils/completenessFilters'
+import { applyCollectionFilters, applySeriesFilters, buildTheatricalCutoff, summarizeCollections, summarizeSeries, applyArtistFilters, summarizeMusic } from '../../utils/completenessFilters'
 
 // Import types from shared types file
 import type {
@@ -52,9 +55,6 @@ import type {
   LibraryStats,
   SeriesCompletenessData,
   MovieCollectionData,
-  SeriesStats,
-  CollectionStats,
-  MusicCompletenessStats,
   ArtistCompletenessData,
   AlbumCompletenessData,
   MediaBrowserProps,
@@ -80,7 +80,8 @@ export function MediaBrowser({
   isMobile = false,
   isTablet = false,
 }: MediaBrowserProps) {
-  const { sources, activeSourceId, scanProgress, setActiveSource, markLibraryAsNew } = useSources()
+  const { sources, activeSourceId, setActiveSource, markLibraryAsNew } = useSources()
+  const beginLibraryLoad = useScopedRequests<'libraries' | 'stats' | 'completeness' | 'music' | 'musicCompleteness'>(activeSourceId)
   const { addToast } = useToast()
   const reportViewPreferenceError = useCallback((error: unknown) => {
     addToast({ type: 'error', title: 'View preference failed', message: error instanceof Error ? error.message : String(error) })
@@ -118,7 +119,6 @@ export function MediaBrowser({
   const [selectedArtist, setSelectedArtist] = useState<MusicArtist | null>(null)
   const [selectedAlbum, setSelectedAlbum] = useState<MusicAlbum | null>(null)
   const [albumTracks, setAlbumTracks] = useState<MusicTrack[]>([])
-  const [selectedAlbumCompleteness, setSelectedAlbumCompleteness] = useState<AlbumCompletenessData | null>(null)
   const [musicViewMode, setMusicViewMode] = useState<'artists' | 'albums' | 'tracks'>('artists')
   const [trackSortColumn, setTrackSortColumn] = useState<'title' | 'artist' | 'album' | 'codec' | 'duration'>('title')
   const [trackSortDirection, setTrackSortDirection] = useState<'asc' | 'desc'>('asc')
@@ -196,6 +196,8 @@ export function MediaBrowser({
   // Library filter within current view (declared early — needed by pagination hooks)
   const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null)
 
+  const [selectedShow, setSelectedShow] = useState<string | null>(null)
+
   // Movie and TV show pagination (extracted hooks)
   const {
     paginatedMovies, setPaginatedMovies, totalMovieCount, moviesLoading, optimizationSummary, refreshOptimizationSummary,
@@ -214,7 +216,7 @@ export function MediaBrowser({
     tvSortBy, setTvSortBy,
     selectedShowEpisodes, setSelectedShowEpisodes, selectedShowEpisodesLoading,
     loadPaginatedShows, loadMoreShows, loadSelectedShowEpisodes,
-  } = useTVShowPagination({ activeSourceId, activeLibraryId, searchQuery })
+  } = useTVShowPagination({ activeSourceId, activeLibraryId, searchQuery, selectedShow })
 
   // Music pagination (artists, tracks, albums via generic hook)
   const {
@@ -275,26 +277,30 @@ export function MediaBrowser({
       }
       return f
     },
-    deps: [activeSourceId, activeLibraryId, searchQuery, albumSortColumn, albumSortDirection, selectedArtist],
+    deps: [activeSourceId, activeLibraryId, searchQuery, albumSortColumn, albumSortDirection, selectedArtist?.id ?? null, selectedArtist?.name ?? null],
   })
 
   const [collectionsOnly, setCollectionsOnly] = useState(false)
 
   // TV Show navigation
-  const [selectedShow, setSelectedShow] = useState<string | null>(null)
   const [selectedSeason, setSelectedSeason] = useState<number | null>(null)
 
   // Completeness state
   const [seriesCompleteness, setSeriesCompleteness] = useState<Map<string, SeriesCompletenessData>>(new Map())
   const [movieCollections, setMovieCollections] = useState<MovieCollectionData[]>([])
-  const [seriesStats, setSeriesStats] = useState<SeriesStats | null>(null)
-  const [collectionStats, setCollectionStats] = useState<CollectionStats | null>(null)
-  const [musicCompletenessStats, setMusicCompletenessStats] = useState<MusicCompletenessStats | null>(null)
+  const [completenessLoaded, setCompletenessLoaded] = useState(false)
+  const seriesStats = useMemo(() => completenessLoaded ? summarizeSeries(seriesCompleteness.values()) : null, [completenessLoaded, seriesCompleteness])
+  const collectionStats = useMemo(() => completenessLoaded ? summarizeCollections(movieCollections) : null, [completenessLoaded, movieCollections])
+  const [musicCompletenessLoaded, setMusicCompletenessLoaded] = useState(false)
   const [artistCompleteness, setArtistCompleteness] = useState<Map<string, ArtistCompletenessData>>(new Map())
   const [allAlbumCompleteness, setAllAlbumCompleteness] = useState<Map<number, AlbumCompletenessData>>(new Map())
+  const selectedAlbumCompleteness = selectedAlbum ? allAlbumCompleteness.get(selectedAlbum.id) ?? null : null
   // EP/Singles inclusion settings (for real-time filtering)
   const [includeEps, setIncludeEps] = useState(true)
   const [includeSingles, setIncludeSingles] = useState(true)
+  const musicCompletenessStats = useMemo(() => musicCompletenessLoaded
+    ? summarizeMusic(artistCompleteness.values(), musicStats?.totalArtists, includeEps, includeSingles)
+    : null, [musicCompletenessLoaded, artistCompleteness, musicStats, includeEps, includeSingles])
   // isAnalyzing, analysisProgress, analysisType, tmdbApiKeySet, analysis handlers: see useAnalysisManager hook below
 
   // Collection modal state + helpers (extracted hook)
@@ -371,13 +377,8 @@ export function MediaBrowser({
       if (state.selectedAlbum?.id) {
         const album = musicAlbums.find((a: { id?: number }) => a.id === state.selectedAlbum.id)
         setSelectedAlbum(album || null)
-        if (album?.id) {
-          window.electronAPI.musicGetTracksByAlbum(album.id).then((tracks: unknown[]) => setAlbumTracks(tracks as never[]))
-        }
       } else {
         setSelectedAlbum(null)
-        setAlbumTracks([])
-        setSelectedAlbumCompleteness(null)
       }
     }
     window.addEventListener('navigate-restore', handleRestore)
@@ -410,25 +411,27 @@ export function MediaBrowser({
   // Load libraries for active source - only include enabled libraries
   // This ensures unchecked libraries don't appear in the top menu bar
   const loadActiveSourceLibraries = useCallback(async () => {
+    const isCurrent = beginLibraryLoad('libraries')
+    if (!isCurrent()) return
     if (activeSourceId) {
       setLibrariesLoading(true)
       try {
-        // Use getLibrariesWithStatus to get enabled status, then filter
-        const libsWithStatus = await window.electronAPI.sourcesGetLibrariesWithStatus(activeSourceId)
+        // Filter the canonical library response by enabled status
+        const libsWithStatus = await window.electronAPI.sourcesGetLibraries(activeSourceId)
         const enabledLibs = libsWithStatus.filter(lib => lib.isEnabled)
-        setActiveSourceLibraries(enabledLibs)
+        if (isCurrent()) setActiveSourceLibraries(enabledLibs)
       } catch (err) {
         console.error('Failed to load active source libraries:', err)
         // Don't reset to empty on error - keep previous libraries visible
         // This prevents buttons from disappearing when a connection check fails
       } finally {
-        setLibrariesLoading(false)
+        if (isCurrent()) setLibrariesLoading(false)
       }
     } else {
       setActiveSourceLibraries([])
       setLibrariesLoading(false)
     }
-  }, [activeSourceId])
+  }, [activeSourceId, beginLibraryLoad])
 
   useEffect(() => {
     loadActiveSourceLibraries()
@@ -472,29 +475,33 @@ export function MediaBrowser({
   }, [hasMovies, hasTV, hasMusic, view, loading, switchView])
 
   const loadStats = async (sourceId?: string) => {
+    const isCurrent = beginLibraryLoad('stats')
+    if (!isCurrent()) return
     try {
       const libraryStats = await window.electronAPI.getLibraryStats(sourceId || undefined)
+      if (!isCurrent()) return
       setStats(libraryStats)
       setLoadError(null)
     } catch (err) {
       console.warn('Failed to load library stats:', err)
-      setLoadError('Failed to load library data. Check your source connection.')
+      if (isCurrent()) setLoadError('Failed to load library data. Check your source connection.')
     }
   }
 
   // Load completeness data (non-blocking background load)
   const loadCompletenessData = async () => {
+    const isCurrent = beginLibraryLoad('completeness')
+    if (!isCurrent()) return
     try {
-      const [seriesData, collectionsData, , , collectionExclusions, seriesExclusions, emptySeasonsSetting, theatricalLagSetting] = await Promise.all([
-        window.electronAPI.seriesGetAll(activeSourceId || undefined),
-        window.electronAPI.collectionsGetAll(activeSourceId || undefined),
-        window.electronAPI.seriesGetStats(),
-        window.electronAPI.collectionsGetStats(),
+      const [seriesData, collectionsData, collectionExclusions, seriesExclusions, emptySeasonsSetting, theatricalLagSetting] = await Promise.all([
+        window.electronAPI.seriesListCompleteness('all', activeSourceId || undefined),
+        window.electronAPI.collectionsListCompleteness('all', activeSourceId || undefined),
         window.electronAPI.getExclusions('collection_movie'),
         window.electronAPI.getExclusions('series_episode'),
         window.electronAPI.getSetting(SETTING_KEYS.exclude_empty_seasons),
         window.electronAPI.getSetting(SETTING_KEYS.collection_theatrical_lag_days),
       ])
+      if (!isCurrent()) return
       const excludeEmptySeasons = emptySeasonsSetting === 'true'
       const theatricalLagDays = parseInt((theatricalLagSetting as string) || '0', 10) || 0
 
@@ -516,26 +523,7 @@ export function MediaBrowser({
       })
       setSeriesCompleteness(seriesMap)
 
-      // Compute stats from filtered data so dismissed items are excluded
-      const seriesEntries = Array.from(seriesMap.values())
-      setSeriesStats({
-        totalSeries: seriesEntries.length,
-        completeSeries: seriesEntries.filter(s => (s.missing_episodes || []).length === 0).length,
-        incompleteSeries: seriesEntries.filter(s => (s.missing_episodes || []).length > 0).length,
-        totalMissingEpisodes: seriesEntries.reduce((sum, s) => sum + (s.missing_episodes || []).length, 0),
-        averageCompleteness: seriesEntries.length > 0
-          ? Math.round(seriesEntries.reduce((sum, s) => sum + (s.completeness_percentage || 0), 0) / seriesEntries.length)
-          : 0,
-      })
-      setCollectionStats({
-        total: filteredCollections.length,
-        complete: filteredCollections.filter(c => c.completeness_percentage >= 100).length,
-        incomplete: filteredCollections.filter(c => c.completeness_percentage < 100).length,
-        totalMissing: filteredCollections.reduce((sum, c) => sum + (c.missing_movies || []).length, 0),
-        avgCompleteness: filteredCollections.length > 0
-          ? Math.round(filteredCollections.reduce((sum, c) => sum + c.completeness_percentage, 0) / filteredCollections.length)
-          : 0,
-      })
+      setCompletenessLoaded(true)
     } catch (err) {
       console.warn('Failed to load completeness data:', err)
     }
@@ -553,12 +541,15 @@ export function MediaBrowser({
 
   // Load music stats (non-blocking background load)
   const loadMusicData = async () => {
+    const isCurrent = beginLibraryLoad('music')
+    if (!isCurrent()) return
     try {
       const mStats = await window.electronAPI.musicGetStats(activeSourceId || undefined)
-      setMusicStats(mStats as MusicStats)
+      if (isCurrent()) setMusicStats(mStats as MusicStats)
     } catch (err) {
       console.warn('Failed to load music stats:', err)
     }
+    if (!isCurrent()) return
     // Reload paginated artists and albums when music data refreshes
     loadPaginatedArtists(true)
     loadPaginatedAlbums(true)
@@ -568,7 +559,7 @@ export function MediaBrowser({
       try {
         const artists = await window.electronAPI.musicGetArtists({ sourceId: activeSourceId || undefined })
         const fresh = (artists as MusicArtist[]).find(a => a.id === selectedArtist.id)
-        if (fresh) setSelectedArtist(fresh)
+        if (fresh && isCurrent()) setSelectedArtist(current => current?.id === fresh.id ? fresh : current)
       } catch (error) {
         console.warn('Failed to refresh selected artist after music update:', error)
       }
@@ -605,7 +596,7 @@ export function MediaBrowser({
       loadPaginatedMovies(true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, activeSourceId, activeLibraryId, debouncedTierFilter, debouncedQualityFilter, searchQuery])
+  }, [view, activeSourceId, activeLibraryId, debouncedTierFilter, debouncedQualityFilter, searchQuery, movieSortBy])
 
   // Trigger server-side TV show loading when TV view is active and filters change
   useEffect(() => {
@@ -613,44 +604,24 @@ export function MediaBrowser({
       loadPaginatedShows(true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, activeSourceId, activeLibraryId, searchQuery])
-
-  // Load episodes when a show is selected
-  useEffect(() => {
-    if (selectedShow) {
-      const summary = paginatedShows.find(s => s.series_title === selectedShow || s.series_identity_key === selectedShow)
-      if (summary) {
-        loadSelectedShowEpisodes(summary)
-      }
-    } else {
-      setSelectedShowEpisodes([])
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedShow, paginatedShows, loadSelectedShowEpisodes])
+  }, [view, activeSourceId, activeLibraryId, searchQuery, tvSortBy])
 
   // Event listeners and initial data load placed after loadMusicCompletenessData (see below)
 
-  // Load tracks for a specific album
-  const loadAlbumTracks = async (albumId: number) => {
-    try {
-      const tracks = await window.electronAPI.musicGetTracksByAlbum(albumId)
-      setAlbumTracks(tracks as MusicTrack[])
-    } catch (err) {
-      console.warn('Failed to load album tracks:', err)
-      setAlbumTracks([])
-    }
-  }
-
-  // Load album completeness data
-  const loadAlbumCompleteness = async (albumId: number) => {
-    try {
-      const completeness = await window.electronAPI.musicGetAlbumCompleteness(albumId)
-      setSelectedAlbumCompleteness(completeness as AlbumCompletenessData | null)
-    } catch (err) {
-      console.warn('Failed to load album completeness:', err)
-      setSelectedAlbumCompleteness(null)
-    }
-  }
+  // Track requests follow the selected album, including navigation restoration.
+  const selectedAlbumId = selectedAlbum?.id
+  const albumTrackScope = useMemo(() => ({ activeSourceId, selectedAlbumId, view }), [activeSourceId, selectedAlbumId, view])
+  const beginAlbumTrackRequest = useScopedRequests<'tracks'>(albumTrackScope)
+  useEffect(() => {
+    setAlbumTracks([])
+    if (view !== 'music' || selectedAlbumId == null) return
+    const isCurrent = beginAlbumTrackRequest('tracks')
+    void window.electronAPI.musicGetTracksByAlbum(selectedAlbumId).then(tracks => {
+      if (isCurrent()) setAlbumTracks(tracks as MusicTrack[])
+    }).catch(error => {
+      console.warn('Failed to load album tracks:', error)
+    })
+  }, [view, selectedAlbumId, beginAlbumTrackRequest])
 
   // Analyze a single album for missing tracks
   const analyzeAlbumCompleteness = async (albumId: number) => {
@@ -659,16 +630,7 @@ export function MediaBrowser({
       const result = await window.electronAPI.musicAnalyzeAlbumTrackCompleteness(albumId)
       console.log(`[MediaBrowser] Analysis result:`, result)
 
-      // Reload selected album completeness if this is the selected album
-      await loadAlbumCompleteness(albumId)
-
-      // Also reload the all album completeness map for the grid view badges
-      const albumCompletenessData = await window.electronAPI.musicGetAllAlbumCompleteness() as AlbumCompletenessData[]
-      const albumCompletenessMap = new Map<number, AlbumCompletenessData>()
-      albumCompletenessData.forEach(c => {
-        albumCompletenessMap.set(c.album_id, c)
-      })
-      setAllAlbumCompleteness(albumCompletenessMap)
+      // The committed analysis publishes a music library update to all clients.
     } catch (err) {
       console.error('Failed to analyze album completeness:', err)
     }
@@ -691,20 +653,15 @@ export function MediaBrowser({
   }
 
   // Media actions (match fix modal, missing item popup, rescan) — extracted hook
-  const reloadAfterRescan = useCallback(async () => {
-    loadPaginatedMovies(true)
-    loadPaginatedShows(true)
-    if (selectedShow) {
-      const matched = paginatedShows.find(s => s.series_title === selectedShow || s.series_identity_key === selectedShow)
-      if (matched) await loadSelectedShowEpisodes(matched)
-    }
-  }, [loadPaginatedMovies, loadPaginatedShows, paginatedShows, selectedShow, loadSelectedShowEpisodes])
+  const reloadMediaForEvents = useCallback(async () => {
+    await Promise.all([loadPaginatedMovies(true), loadPaginatedShows(true), loadSelectedShowEpisodes()])
+  }, [loadPaginatedMovies, loadPaginatedShows, loadSelectedShowEpisodes])
 
   const {
     matchFixModal, setMatchFixModal,
     selectedMissingItem, setSelectedMissingItem,
     handleRescanItem,
-  } = useMediaActions({ selectedMediaId, loadMedia: reloadAfterRescan, setDetailRefreshKey })
+  } = useMediaActions({ selectedMediaId, loadMedia: reloadMediaForEvents, setDetailRefreshKey })
 
   // Dismiss handlers (extracted hook)
   const {
@@ -723,119 +680,53 @@ export function MediaBrowser({
     selectedMissingItem, setSelectedMissingItem, addToast,
   })
 
-  // Load music completeness data
-  // Optional overrides allow callers to pass fresh EP/Singles values to avoid stale state
-  const loadMusicCompletenessData = async (overrideEps?: boolean, overrideSingles?: boolean) => {
+  // Load source-scoped artist completeness and the existing album inventory.
+  const loadMusicCompletenessData = async () => {
+    const isCurrent = beginLibraryLoad('musicCompleteness')
+    if (!isCurrent()) return
     try {
-      const [completenessData, albumExclusions] = await Promise.all([
-        window.electronAPI.musicGetAllArtistCompleteness() as Promise<ArtistCompletenessData[]>,
+      const [completenessData, albumExclusions, albumCompletenessData] = await Promise.all([
+        window.electronAPI.musicGetAllArtistCompleteness(activeSourceId || undefined) as Promise<ArtistCompletenessData[]>,
         window.electronAPI.getExclusions('artist_album'),
+        window.electronAPI.musicListAlbumCompleteness('all') as Promise<AlbumCompletenessData[]>,
       ])
+      if (!isCurrent()) return
 
-      // Build exclusion lookup set (by musicbrainz_id stored as ref_key)
-      const excludedAlbumIds = new Set(albumExclusions.map((e: { reference_key: string | null }) => e.reference_key ?? null))
-
-      // Filter excluded albums from missing lists
-      const filterMissingJson = (json: string | undefined): string => {
+      const exclusions = new Set(albumExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
+      const completenessMap = new Map<string, ArtistCompletenessData>()
+      for (const artist of completenessData) {
         try {
-          const parsed = JSON.parse(json || '[]') as Array<{ musicbrainz_id?: string }>
-          return JSON.stringify(parsed.filter(item => !excludedAlbumIds.has(item.musicbrainz_id ?? null)))
+          completenessMap.set(artist.artist_name, applyArtistFilters(artist, exclusions, true, true))
         } catch (error) {
           console.error('[MediaBrowser] Invalid artist completeness data:', error)
-          return json || '[]'
+          completenessMap.set(artist.artist_name, artist)
         }
       }
-
-      // Index by artist name, filtering exclusions
-      const completenessMap = new Map<string, ArtistCompletenessData>()
-      completenessData.forEach(c => {
-        completenessMap.set(c.artist_name, {
-          ...c,
-          missing_albums: filterMissingJson(c.missing_albums),
-          missing_eps: filterMissingJson(c.missing_eps),
-          missing_singles: filterMissingJson(c.missing_singles),
-        })
-      })
       setArtistCompleteness(completenessMap)
-
-      // Load album completeness data
-      const albumCompletenessData = await window.electronAPI.musicGetAllAlbumCompleteness() as AlbumCompletenessData[]
-      const albumCompletenessMap = new Map<number, AlbumCompletenessData>()
-      albumCompletenessData.forEach(c => {
-        albumCompletenessMap.set(c.album_id, c)
-      })
-      setAllAlbumCompleteness(albumCompletenessMap)
-
-      // Calculate stats with real-time EP/Singles filtering
-      const effectiveEps = overrideEps ?? includeEps
-      const effectiveSingles = overrideSingles ?? includeSingles
-      const freshStats = await window.electronAPI.musicGetStats(activeSourceId || undefined) as MusicStats | null
-      const totalArtists = freshStats?.totalArtists ?? completenessData.length
-      const analyzedArtists = completenessData.length
-
-      // Recalculate completeness from raw counts using current settings
-      let completeArtists = 0
-      let totalMissingAlbums = 0
-      let totalPctSum = 0
-      for (const c of completenessData) {
-        const totalItems = (c.total_albums || 0) * 3
-          + (effectiveEps ? (c.total_eps || 0) * 2 : 0)
-          + (effectiveSingles ? (c.total_singles || 0) : 0)
-        const ownedItems = (c.owned_albums || 0) * 3
-          + (effectiveEps ? (c.owned_eps || 0) * 2 : 0)
-          + (effectiveSingles ? (c.owned_singles || 0) : 0)
-        const pct = totalItems > 0 ? Math.round((ownedItems / totalItems) * 100) : 100
-        totalPctSum += pct
-        if (pct >= 100) completeArtists++
-
-        const missingAlbumCount = Math.max(0, (c.total_albums || 0) - (c.owned_albums || 0))
-        const missingEpCount = effectiveEps ? Math.max(0, (c.total_eps || 0) - (c.owned_eps || 0)) : 0
-        const missingSingleCount = effectiveSingles ? Math.max(0, (c.total_singles || 0) - (c.owned_singles || 0)) : 0
-        totalMissingAlbums += missingAlbumCount + missingEpCount + missingSingleCount
-      }
-      const incompleteArtists = analyzedArtists - completeArtists
-
-      const avgCompleteness = analyzedArtists > 0
-        ? Math.round(totalPctSum / analyzedArtists)
-        : 0
-
-      setMusicCompletenessStats({
-        totalArtists,
-        analyzedArtists,
-        completeArtists,
-        incompleteArtists,
-        totalMissingAlbums,
-        averageCompleteness: avgCompleteness,
-      })
+      setAllAlbumCompleteness(new Map(albumCompletenessData.map(c => [c.album_id, c])))
+      setMusicCompletenessLoaded(true)
     } catch (err) {
       console.warn('Failed to load music completeness data:', err)
     }
   }
 
-  // Reload media callback for event-driven updates
-  const reloadMediaForEvents = useCallback(async () => {
-    loadPaginatedMovies(true)
-    loadPaginatedShows(true)
-    if (selectedShow) {
-      const matched = paginatedShows.find(s => s.series_title === selectedShow || s.series_identity_key === selectedShow)
-      if (matched) loadSelectedShowEpisodes(matched)
-    }
-  }, [loadPaginatedMovies, loadPaginatedShows, paginatedShows, selectedShow, loadSelectedShowEpisodes])
-
   // Load EP/Singles inclusion settings
+  const beginSettingsRequest = useScopedRequests<'musicSettings'>(null)
   const loadEpSingleSettings = useCallback(async () => {
+    const isCurrent = beginSettingsRequest('musicSettings')
+    if (!isCurrent()) return
     const [epsVal, singlesVal] = await Promise.all([
       window.electronAPI.getSetting(SETTING_KEYS.completeness_include_eps),
       window.electronAPI.getSetting(SETTING_KEYS.completeness_include_singles),
     ])
+    if (!isCurrent()) return
     setIncludeEps((epsVal as string) !== 'false')
     setIncludeSingles((singlesVal as string) !== 'false')
-  }, [])
+  }, [beginSettingsRequest])
 
   // Event listeners: analysis progress, library updates, auto-refresh, task queue, scan completion (extracted hook)
   useLibraryEventListeners({
     activeSourceId,
-    scanProgressSize: scanProgress.size,
     loadMedia: reloadMediaForEvents,
     loadStats,
     loadCompletenessData,
@@ -850,10 +741,12 @@ export function MediaBrowser({
 
   // Initial data load + reload on source change
   useEffect(() => {
-    loadStats(activeSourceId || undefined).then(() => {
-      hasInitialLoadRef.current = true
-    }).catch(() => { /* error already set in loadStats */ }).finally(() => {
-      setLoading(false)
+    let active = true
+    void loadStats(activeSourceId || undefined).finally(() => {
+      if (active) {
+        hasInitialLoadRef.current = true
+        setLoading(false)
+      }
     })
     loadCompletenessData()
     loadMusicData()
@@ -864,6 +757,7 @@ export function MediaBrowser({
     if (!viewPrefsLoadedRef.current) {
       void loadViewPrefs(view).catch(reportViewPreferenceError)
     }
+    return () => { active = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSourceId])
 
@@ -903,11 +797,11 @@ export function MediaBrowser({
     })
 
     return {
-      title: selectedShow,
+      title: selectedShowEpisodes[0]?.series_title || findSelectedTVShow(paginatedShows, selectedShow)?.series_title || selectedShow,
       poster_url: selectedShowEpisodes[0]?.poster_url,
       seasons
     }
-  }, [selectedShow, selectedShowEpisodes])
+  }, [selectedShow, selectedShowEpisodes, paginatedShows])
 
   const filterItem = useCallback((item: MediaItem): boolean => {
     // Search filter
@@ -1152,7 +1046,6 @@ export function MediaBrowser({
       const album = musicAlbums.find(a => a.id === id)
       if (album) {
         setSelectedAlbum(album)
-        loadAlbumTracks(album.id)
       }
     } else if (type === 'track') {
       switchView('music')
@@ -1162,7 +1055,6 @@ export function MediaBrowser({
         const album = musicAlbums.find(a => a.id === extra.album_id)
         if (album) {
           setSelectedAlbum(album)
-          loadAlbumTracks(album.id)
         }
       }
     }
@@ -1214,7 +1106,6 @@ export function MediaBrowser({
       const album = musicAlbums.find(a => a.id === numId)
       if (album) {
         setSelectedAlbum(album)
-        loadAlbumTracks(album.id)
       }
     } else if (type === 'track') {
       switchView('music')
@@ -1228,7 +1119,6 @@ export function MediaBrowser({
           const album = musicAlbums.find(a => a.id === track.album_id)
           if (album) {
             setSelectedAlbum(album)
-            loadAlbumTracks(album.id)
           }
         }
       }).catch(err => console.error('Failed to find track for navigation:', err))
@@ -1430,9 +1320,9 @@ export function MediaBrowser({
                             </div>
                           )}
                           <div className="flex-1 min-w-0">
-                            <div className="text-sm font-medium truncate" style={{ color: 'hsl(var(--foreground))' }}>{episode.title}</div>
+                            <div className="text-sm font-medium truncate" style={{ color: 'hsl(var(--foreground))' }}>{formatMediaDisplayName({ ...episode, type: 'episode' })}</div>
                             <div className="text-xs text-muted-foreground truncate">
-                              {episode.series_title} • S{episode.season_number}E{episode.episode_number}
+                              {episode.series_title}
                             </div>
                           </div>
                         </div>
@@ -1800,7 +1690,6 @@ export function MediaBrowser({
                             setMusicViewMode(mode)
                             setSelectedArtist(null)
                             setSelectedAlbum(null)
-                            setAlbumTracks([])
                           }}
                           className={`px-2.5 py-1.5 rounded-md text-xs transition-colors ${
                             musicViewMode === mode
@@ -1994,11 +1883,7 @@ export function MediaBrowser({
               onOptimizeMovie={setOptimizingMovieId}
               moviesLoading={moviesLoading}
               movieSortBy={movieSortBy}
-              onMovieSortChange={(sort) => {
-                setMovieSortBy(sort)
-                // Trigger reload on next tick (after ref is updated)
-                setTimeout(() => loadPaginatedMovies(true), 0)
-              }}
+              onMovieSortChange={setMovieSortBy}
               onLoadMoreMovies={loadMoreMovies}
               collectionsOnly={collectionsOnly}
               isMobile={isMobile}
@@ -2018,10 +1903,9 @@ export function MediaBrowser({
                 pushNavState({ view: 'library', tab: 'tv', selectedShow: null })
                 setSelectedShow(null)
               } else {
-                const title = typeof show === 'string' ? show : show.series_title
-                pushNavState({ view: 'library', tab: 'tv', selectedShow: title })
-                setSelectedShow(title)
-                loadSelectedShowEpisodes(show)
+                const selection = typeof show === 'string' ? show : getTVShowIdentityKey(show)
+                pushNavState({ view: 'library', tab: 'tv', selectedShow: selection })
+                setSelectedShow(selection)
               }
             }}
             onSelectSeason={(season) => {
@@ -2060,10 +1944,7 @@ export function MediaBrowser({
             showsLoading={showsLoading}
             onLoadMoreShows={loadMoreShows}
             tvSortBy={tvSortBy}
-            onTvSortChange={(sort) => {
-              setTvSortBy(sort)
-              setTimeout(() => loadPaginatedShows(true), 0)
-            }}
+            onTvSortChange={setTvSortBy}
             isMobile={isMobile}
             isTablet={isTablet}
           />
@@ -2101,8 +1982,6 @@ export function MediaBrowser({
               pushNavState({ view: 'library', tab: 'music', selectedArtist: artist ? { id: artist.id!, name: artist.name } : null })
               setSelectedArtist(artist)
               setSelectedAlbum(null)
-              setAlbumTracks([])
-              setSelectedAlbumCompleteness(null)
             }}
             onSelectAlbum={(album) => {
               pushNavState({
@@ -2111,15 +1990,11 @@ export function MediaBrowser({
                 selectedAlbum: album ? { id: album.id!, title: album.title } : null,
               })
               setSelectedAlbum(album)
-              loadAlbumTracks(album.id)
-              loadAlbumCompleteness(album.id)
             }}
             onBack={() => {
               if (selectedAlbum) {
                 pushNavState({ view: 'library', tab: 'music', selectedArtist: selectedArtist ? { id: selectedArtist.id!, name: selectedArtist.name } : null })
                 setSelectedAlbum(null)
-                setAlbumTracks([])
-                setSelectedAlbumCompleteness(null)
               } else if (selectedArtist) {
                 pushNavState({ view: 'library', tab: 'music' })
                 setSelectedArtist(null)
@@ -2341,12 +2216,7 @@ export function MediaBrowser({
             if (matchFixModal.type === 'artist' || matchFixModal.type === 'album') {
               loadMusicData()
             } else {
-              loadPaginatedMovies(true)
-              loadPaginatedShows(true)
-              if (selectedShow) {
-                const matched = paginatedShows.find(s => s.series_title === selectedShow || s.series_identity_key === selectedShow)
-                if (matched) loadSelectedShowEpisodes(matched)
-              }
+              void reloadMediaForEvents()
             }
           }}
         />

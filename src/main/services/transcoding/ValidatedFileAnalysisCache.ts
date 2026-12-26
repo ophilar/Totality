@@ -17,9 +17,15 @@ export class ValidatedFileAnalysisCache<T extends { success: boolean }> {
     while (this.entries.size > this.maximumEntries) this.entries.delete(this.entries.keys().next().value!)
   }
 
-  async get(filePath: string, load: () => Promise<T>): Promise<T> {
+  async get(filePath: string, load: () => Promise<T>, reviewed?: { identity: Partial<FileIdentity> | undefined; value: T }): Promise<T> {
     const before = await statFile(filePath)
     const identity = fileIdentity(before)
+    if (reviewed) {
+      if (!reviewed.value.success || !matchesFileIdentity(reviewed.identity, identity)) {
+        throw new Error('Reviewed source analysis is stale; inspect the file again')
+      }
+      return reviewed.value
+    }
     const cached = this.entries.get(filePath)
     if (cached && matchesFileIdentity(cached.identity, identity)) {
       this.entries.delete(filePath)

@@ -56,9 +56,7 @@ export function JellyfinAuthFlow({ onSuccess, onBack, isEmby = false }: Jellyfin
     setError(null)
     try {
       // Use the appropriate discovery service based on provider type
-      const servers = isEmby
-        ? await window.electronAPI.embyDiscoverServers()
-        : await window.electronAPI.jellyfinDiscoverServers()
+      const servers = await window.electronAPI.mediaServerDiscover(isEmby ? 'emby' : 'jellyfin')
       setDiscoveredServers(servers)
       if (servers.length === 1) {
         handleSelectServer(servers[0].address, servers[0].name)
@@ -82,9 +80,7 @@ export function JellyfinAuthFlow({ onSuccess, onBack, isEmby = false }: Jellyfin
     try {
       const url = manualUrl.trim().replace(/\/$/, '')
       // Use the appropriate test endpoint based on provider type
-      const result = isEmby
-        ? await window.electronAPI.embyTestServerUrl(url)
-        : await window.electronAPI.jellyfinTestServerUrl(url)
+      const result = await window.electronAPI.mediaServerTestUrl(isEmby ? 'emby' : 'jellyfin', url)
       if (result.success) {
         handleSelectServer(url, result.serverName || providerName)
       } else {
@@ -114,17 +110,12 @@ export function JellyfinAuthFlow({ onSuccess, onBack, isEmby = false }: Jellyfin
     setIsConnecting(true)
     try {
       // Use the appropriate API key auth endpoint based on provider type
-      const result = isEmby
-        ? await window.electronAPI.embyAuthenticateApiKey(
-            selectedServer.url,
-            apiKey.trim(),
-            displayName.trim() || selectedServer.name
-          )
-        : await window.electronAPI.jellyfinAuthenticateApiKey(
-            selectedServer.url,
-            apiKey.trim(),
-            displayName.trim() || selectedServer.name
-          )
+      const result = await window.electronAPI.mediaServerAuthenticateApiKey(
+        isEmby ? 'emby' : 'jellyfin',
+        selectedServer.url,
+        apiKey.trim(),
+        displayName.trim() || selectedServer.name
+      )
       if (!result.success || !result.source) {
         throw new Error(result.error || 'Authentication failed')
       }

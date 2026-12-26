@@ -1,3 +1,4 @@
+import { resolveSourceId } from '../utils/SourceIdentity'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 /**
  * LocalFolderProvider
@@ -34,11 +35,12 @@ import type {
   AudioStreamInfo,
 } from '../base/MediaProvider'
 import type { MediaItem, MediaItemVersion, AudioTrack } from '../../types/database'
-import { extractVersionNames } from '../utils/VersionNaming'
-import { getMediaGroupingKey, groupByMediaIdentity, scoreVersion } from '../utils/ProviderUtils'
+import { buildVersionLabel, classifyVersionSource, extractVersionNames } from '../utils/VersionNaming'
+import { groupByMediaIdentity, selectPrimaryVersionIndex } from '../utils/ProviderUtils'
+import { MovieParentIndex } from '../utils/MovieParentIndex'
 import { AudioCodecRanker } from '../../services/AudioCodecRanker'
 import { APP_CONFIG } from '../../config'
-import { reconcileLocalInventory } from './reconcileLocalInventory'
+import { reconcileLocalInventory, isUnchangedVideoFile } from './reconcileLocalInventory'
 
 /** Reject invalid batch settings rather than enter a non-advancing scan loop. */
 export function readFfprobeBatchSize(setting: string | null | undefined, defaultSize: number): number {
@@ -128,7 +130,7 @@ export class LocalFolderProvider implements MediaProvider {
   private customLibraries: LocalFolderConfig['customLibraries'] = undefined
 
   constructor(config: SourceConfig) {
-    this.sourceId = config.sourceId || this.generateSourceId()
+    this.sourceId = resolveSourceId('local', config.sourceId)
 
     // Load from connection config if provided
     if (config.connectionConfig) {
@@ -140,9 +142,6 @@ export class LocalFolderProvider implements MediaProvider {
     }
   }
 
-  private generateSourceId(): string {
-    return `local_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-  }
 
   // ============================================================================
   // AUTHENTICATION
@@ -470,13 +469,13 @@ export class LocalFolderProvider implements MediaProvider {
       await analyzer.loadThresholdsFromDatabase()
 
       // Check both FFprobe availability AND user setting (default to enabled if not set)
-      const ffprobeEnabled = db.getSetting('ffprobe_enabled') !== 'false'
+      const ffprobeEnabled = (await db.getSetting('ffprobe_enabled')) !== 'false'
       const ffprobeAvailable = ffprobeEnabled && await fileAnalyzer.isAvailable()
       const tmdbConfigured = await this.isTMDBConfigured()
 
       // Parallel FFprobe settings
-      const ffprobeParallelEnabled = db.getSetting('ffprobe_parallel_enabled') !== 'false'
-      const ffprobeBatchSize = readFfprobeBatchSize(db.getSetting('ffprobe_batch_size'), APP_CONFIG.workers.ffprobe.defaultVideoBatchSize)
+      const ffprobeParallelEnabled = (await db.getSetting('ffprobe_parallel_enabled')) !== 'false'
+      const ffprobeBatchSize = readFfprobeBatchSize(await db.getSetting('ffprobe_batch_size'), APP_CONFIG.workers.ffprobe.defaultVideoBatchSize)
 
       const scannedFilePaths = new Set<string>()
       const scanType = libraryType === 'movies' ? 'movie' : 'episode'
@@ -507,6 +506,7 @@ export class LocalFolderProvider implements MediaProvider {
       }
 
       // Phase 2: Process each file
+      const existingMovieIndex = scanType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
       db.startBatch()
 
       // Cache for series TMDB lookups - avoids searching for same series 50+ times
@@ -531,7 +531,6 @@ export class LocalFolderProvider implements MediaProvider {
         fileMtime: number
         analysis?: import('../../services/MediaFileAnalyzer').FileAnalysisResult
       }
-      const existingMovieIndex = scanType === 'movie' ? this.getMovieParentIndex(db, libraryId) : undefined
 
       try {
         // Process in batches for parallel FFprobe analysis
@@ -566,11 +565,15 @@ export class LocalFolderProvider implements MediaProvider {
               // Check if file is unchanged (skip expensive re-analysis)
               const stat = await fsPromises.stat(filePath)
               const fileMtime = stat.mtime.getTime()
-              const existingItem = db.getMediaItemByPath(filePath)
+              const existingItem = db.getMediaItemByPath(filePath, { sourceId: this.sourceId, libraryId })
 
-              if (existingItem?.file_mtime === fileMtime && existingItem.file_size_bytes === stat.size && (!ffprobeAvailable || Boolean(existingItem.video_codec))) {
+              const existingFile = existingItem?.id !== undefined
+                ? db.getMediaItemVersions(existingItem.id).find(version => version.file_path === filePath)
+                  ?? (existingItem.file_path === filePath ? existingItem : undefined)
+                : undefined
+
+              if (isUnchangedVideoFile(existingFile, fileMtime, stat.size, ffprobeAvailable)) {
                 // File unchanged, mark as present and skip processing
-                scannedFilePaths.add(filePath)
                 result.itemsScanned++
                 continue
               }
@@ -671,8 +674,7 @@ export class LocalFolderProvider implements MediaProvider {
             }
 
             // Pick best version for parent item
-            const bestIdx = versions.reduce((bi, v, i) =>
-              scoreVersion(v) > scoreVersion(versions[bi]) ? i : bi, 0)
+            const bestIdx = selectPrimaryVersionIndex(versions)
             const bestItem = group[bestIdx]
 
             const mediaItem = MediaConverter.toMediaItem(bestItem.metadata, { sourceId: this.sourceId, sourceType: this.providerType, libraryId })
@@ -680,22 +682,10 @@ export class LocalFolderProvider implements MediaProvider {
 
             mediaItem.file_mtime = bestItem.fileMtime
             mediaItem.version_count = versions.length
-            // Reuse the parent of an already-known edition, even when the best file is absent.
-            const parents = versions
-              .map(version => db.getMediaItemByPath(version.file_path))
-              .filter((item): item is MediaItem => !!item && item.source_id === this.sourceId && item.library_id === libraryId)
-            if (parents.some(parent => parent.id !== parents[0].id)) {
-              throw new Error('Conflicting existing movie version parents')
-            }
-            mediaItem.plex_id = parents[0]?.plex_id ?? group[0].metadata.itemId
-
+            const parent = existingMovieIndex?.resolve(group[0].metadata, versions.map(version => version.file_path), group.map(item => item.metadata.itemId))
+              ?? (scanType !== 'movie' ? db.getMediaItemByPath(bestItem.metadata.filePath || '', { sourceId: this.sourceId, libraryId }) : undefined)
+            mediaItem.plex_id = parent?.source_id === this.sourceId && parent.library_id === libraryId ? parent.plex_id : group[0].metadata.itemId
             const id = await db.upsertMediaItem(mediaItem)
-            if (existingMovieIndex) {
-              const key = getMediaGroupingKey(group[0].metadata)
-              if (!existingMovieIndex.has(key) || existingMovieIndex.get(key) !== null) {
-                existingMovieIndex.set(key, { ...mediaItem, id } as MediaItem)
-              }
-            }
 
             // A scan cannot authorize deletion of editions that are temporarily unobserved.
             const scoredVersions = versions.map(version => {
@@ -706,6 +696,7 @@ export class LocalFolderProvider implements MediaProvider {
 
             const canonical = db.getMediaItem(id)
             if (!canonical) throw new Error('Updated local media parent is missing')
+            existingMovieIndex?.remember(canonical, versions.map(version => version.file_path), group.map(item => item.metadata.itemId))
             const qualityScore = await analyzer.analyzeMediaItem(canonical)
             await db.upsertQualityScore(qualityScore)
 
@@ -816,7 +807,7 @@ export class LocalFolderProvider implements MediaProvider {
       await analyzer.loadThresholdsFromDatabase()
 
       // Check both FFprobe availability AND user setting (default to enabled if not set)
-      const ffprobeEnabled = db.getSetting('ffprobe_enabled') !== 'false'
+      const ffprobeEnabled = (await db.getSetting('ffprobe_enabled')) !== 'false'
       const ffprobeAvailable = ffprobeEnabled && await fileAnalyzer.isAvailable()
       const tmdbConfigured = await this.isTMDBConfigured()
       const scanType = libraryType === 'movies' ? 'movie' : 'episode'
@@ -835,7 +826,7 @@ export class LocalFolderProvider implements MediaProvider {
       // successful full scan is authorized to reconcile missing media.
       const deletedFiles = filePaths.filter(filePath => !fs.existsSync(filePath))
       for (const filePath of deletedFiles) {
-        if (db.getMediaItemByPath(filePath)) {
+        if (db.getMediaItemByPath(filePath, { sourceId: this.sourceId, libraryId })) {
           result.errors.push(`Cannot verify deletion of ${path.basename(filePath)} from a targeted event. Stored media retained; run a full library scan to reconcile.`)
         }
       }
@@ -848,6 +839,7 @@ export class LocalFolderProvider implements MediaProvider {
 
       console.log(`[LocalFolderProvider ${this.sourceId}] Scanning ${validFiles.length} targeted files`)
 
+      const existingMovieIndex = scanType === 'movie' ? MovieParentIndex.load(db, this.sourceId, libraryId) : undefined
       db.startBatch()
 
       // Cache for series TMDB lookups - avoids searching for same series multiple times
@@ -855,7 +847,6 @@ export class LocalFolderProvider implements MediaProvider {
 
       // Cache for movie TMDB lookups - avoids redundant searches for same movie
       const movieTmdbCache: MovieMetadataCache = new Map()
-      const existingMovieIndex = scanType === 'movie' ? this.getMovieParentIndex(db, libraryId) : undefined
 
       try {
         for (let i = 0; i < validFiles.length; i++) {
@@ -876,7 +867,7 @@ export class LocalFolderProvider implements MediaProvider {
             const fileMtime = stat.mtime.getTime()
 
             // Check if this is a new file or existing
-            const existingItem = db.getMediaItemByPath(filePath)
+            const existingItem = db.getMediaItemByPath(filePath, { sourceId: this.sourceId, libraryId })
             const isNew = !existingItem
 
             const prepared = await this.prepareVideoMetadata(filePath, relativePath, stat.size, scanType, tmdbConfigured, tmdb, movieTmdbCache, seriesTmdbCache)
@@ -911,17 +902,12 @@ export class LocalFolderProvider implements MediaProvider {
 
               mediaItem.file_mtime = fileMtime
 
-              const existingParent = db.getMediaItemByPath(filePath)
+              const existingParent = existingMovieIndex?.resolve(metadata, [filePath], [metadata.itemId])
+                ?? (scanType !== 'movie' ? db.getMediaItemByPath(filePath, { sourceId: this.sourceId, libraryId }) : undefined)
               if (existingParent?.source_id === this.sourceId && existingParent.library_id === libraryId) {
                 mediaItem.plex_id = existingParent.plex_id
               }
               const id = await db.upsertMediaItem(mediaItem)
-              if (existingMovieIndex) {
-                const key = getMediaGroupingKey(metadata)
-                if (!existingMovieIndex.has(key) || existingMovieIndex.get(key) !== null) {
-                  existingMovieIndex.set(key, { ...mediaItem, id } as MediaItem)
-                }
-              }
 
               // Targeted inventories are partial; retain sibling editions.
               const version = this.convertMetadataToVersion(metadata, parsed as ParsedMovieInfo | ParsedEpisodeInfo, fileMtime)
@@ -931,6 +917,7 @@ export class LocalFolderProvider implements MediaProvider {
               // Analyze the canonical parent, not the last updated lower-quality edition.
               const canonical = db.getMediaItem(id)
               if (!canonical) throw new Error('Updated local media parent is missing')
+              existingMovieIndex?.remember(canonical, [filePath], [metadata.itemId])
               const qualityScore = await analyzer.analyzeMediaItem(canonical)
               await db.upsertQualityScore(qualityScore)
 
@@ -1006,7 +993,7 @@ export class LocalFolderProvider implements MediaProvider {
       await getQualityAnalyzer().loadThresholdsFromDatabase()
 
       // Check both FFprobe availability AND user setting (default to enabled if not set)
-      const ffprobeEnabled = db.getSetting('ffprobe_enabled') !== 'false'
+      const ffprobeEnabled = (await db.getSetting('ffprobe_enabled')) !== 'false'
       const ffprobeAvailable = ffprobeEnabled && await fileAnalyzer.isAvailable()
 
       // Filter to only valid audio files that exist
@@ -1322,7 +1309,7 @@ export class LocalFolderProvider implements MediaProvider {
    */
   private async isMusicBrainzNameCorrectionEnabled(): Promise<boolean> {
     const db = getDatabase()
-    const setting = db.getSetting('musicbrainz_name_correction')
+    const setting = await db.getSetting('musicbrainz_name_correction')
     // Default to true if not set
     return setting !== 'false'
   }
@@ -1813,18 +1800,6 @@ export class LocalFolderProvider implements MediaProvider {
     return enhanced
   }
 
-  /** One authoritative lookup for local movie parents, including secondary version files.
-   * Ambiguous existing identity groups are deliberately not selected by title alone.
-   */
-  private getMovieParentIndex(db: ReturnType<typeof getDatabase>, libraryId: string): Map<string, MediaItem | null> {
-    const index = new Map<string, MediaItem | null>()
-    for (const item of db.getMediaItems({ sourceId: this.sourceId, libraryId, type: 'movie' })) {
-      const key = getMediaGroupingKey({ tmdbId: item.tmdb_id, imdbId: item.imdb_id, title: item.title, year: item.year })
-      index.set(key, index.has(key) ? null : item)
-    }
-    return index
-  }
-
   private generateItemId(filePath: string): string {
     // Create a stable ID based on the file path
     const hash = this.simpleHash(filePath)
@@ -1841,7 +1816,6 @@ export class LocalFolderProvider implements MediaProvider {
     return Math.abs(hash).toString(36)
   }
 
-  // scoreVersion extracted to ProviderUtils.scoreVersion
 
   private convertMetadataToVersion(metadata: MediaMetadata, parsed: ParsedMovieInfo | ParsedEpisodeInfo, fileMtime: number): Omit<MediaItemVersion, 'id' | 'media_item_id'> {
     const audioTracks: AudioTrack[] = []
@@ -1868,20 +1842,15 @@ export class LocalFolderProvider implements MediaProvider {
     const hdrFormat = metadata.hdrFormat || 'None'
     const edition = (parsed.type === 'movie' ? (parsed as ParsedMovieInfo).edition : undefined) || undefined
     const source = parsed.source
-    const sourceType = source && /remux/i.test(source) ? 'REMUX'
-      : source && /web-dl|webdl/i.test(source) ? 'WEB-DL'
-      : undefined
+    const sourceType = classifyVersionSource(source)
 
-    const labelParts = [resolution]
-    if (hdrFormat !== 'None') labelParts.push(hdrFormat)
-    if (sourceType) labelParts.push(sourceType)
-    if (edition) labelParts.push(edition)
+    const label = buildVersionLabel({ resolution, hdr_format: hdrFormat, source_type: sourceType, edition })
 
     return {
       version_source: `local_file_${this.simpleHash(metadata.filePath || '')}`,
       edition,
       source_type: sourceType,
-      label: labelParts.join(' '),
+      label,
       file_path: metadata.filePath || '',
       file_size_bytes: metadata.fileSize || 0,
       duration_ms: metadata.duration || 0,
@@ -1898,6 +1867,7 @@ export class LocalFolderProvider implements MediaProvider {
       hdr_format: hdrFormat === 'None' ? undefined : hdrFormat,
       color_space: metadata.colorSpace,
       video_profile: metadata.videoProfile,
+      dolby_vision_profile: metadata.dolbyVisionProfile,
       audio_profile: metadata.audioProfile,
       audio_sample_rate: metadata.audioSampleRate,
       has_object_audio: metadata.hasObjectAudio,
@@ -1973,6 +1943,7 @@ export class LocalFolderProvider implements MediaProvider {
       hdrFormat: item.hdr_format,
       colorSpace: item.color_space,
       videoProfile: item.video_profile,
+      dolbyVisionProfile: item.dolby_vision_profile ?? undefined,
 
       // Audio quality (primary track)
       audioCodec: item.audio_codec,
@@ -2021,15 +1992,15 @@ export class LocalFolderProvider implements MediaProvider {
       await getQualityAnalyzer().loadThresholdsFromDatabase()
 
       // Check both FFprobe availability AND user setting (default to enabled if not set)
-      const ffprobeEnabled = db.getSetting('ffprobe_enabled') !== 'false'
+      const ffprobeEnabled = (await db.getSetting('ffprobe_enabled')) !== 'false'
       const ffprobeAvailable = ffprobeEnabled && await fileAnalyzer.isAvailable()
       const mbNameCorrectionEnabled = await this.isMusicBrainzNameCorrectionEnabled()
       const scannedFilePaths = new Set<string>()
       const mbArtistNameCache = new Map<string, string>() // parsed name -> canonical name
 
       // Parallel FFprobe settings
-      const ffprobeParallelEnabled = db.getSetting('ffprobe_parallel_enabled') !== 'false'
-      const ffprobeBatchSize = readFfprobeBatchSize(db.getSetting('ffprobe_batch_size'), APP_CONFIG.workers.ffprobe.defaultMusicBatchSize)
+      const ffprobeParallelEnabled = (await db.getSetting('ffprobe_parallel_enabled')) !== 'false'
+      const ffprobeBatchSize = readFfprobeBatchSize(await db.getSetting('ffprobe_batch_size'), APP_CONFIG.workers.ffprobe.defaultMusicBatchSize)
 
       if (mbNameCorrectionEnabled) {
         console.log(`[LocalFolderProvider ${this.sourceId}] MusicBrainz name correction enabled`)
@@ -2113,7 +2084,6 @@ export class LocalFolderProvider implements MediaProvider {
               const existingTrack = db.getMusicTrackByPath(filePath)
               if (existingTrack?.file_mtime === fileMtime && existingTrack.file_size === stats.size) {
                 // File unchanged, skip expensive FFprobe analysis
-                scannedFilePaths.add(filePath)
                 result.itemsScanned++
                 continue
               }

@@ -3,8 +3,10 @@ import type { ITranscodeCommandBuilder, TranscodeOptions } from './types'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import { buildHdrMetadataArgs } from './HdrTranscodingPolicy'
 import { appendStreamMappingArgs } from './StreamSelectionPlan'
-import { applyTargetTranscodePlan } from './TargetTranscodePlan'
+import { finalizeVideoTranscodeArgs } from './TargetTranscodePlan'
 import { APP_CONFIG } from '@main/config'
+import { requireHardwareEncoderName, encoderDeviceInitializationArgs } from '../TranscodingCapabilities'
+import { NVENC_HEVC_CONSTQP } from './OptimizationEncoderPolicy'
 import { getEncoderBitDepth } from './EncoderPixelFormat'
 
 export class NvidiaCommandBuilder implements ITranscodeCommandBuilder {
@@ -16,20 +18,24 @@ export class NvidiaCommandBuilder implements ITranscodeCommandBuilder {
     const bitDepth = getEncoderBitDepth(analysis, options)
     const args: string[] = [
       '-y',
-      ...(process.platform === 'win32' ? ['-init_hw_device', `d3d11va=selected:${options.gpuDeviceSelector?.kind === 'directx' ? options.gpuDeviceSelector.index : ''}`, '-filter_hw_device', 'selected'] : []),
+      ...encoderDeviceInitializationArgs('NVIDIA', options.gpuDeviceSelector)!,
       '-i', input,
       '-fps_mode', 'passthrough'
     ]
-    const codec = options.targetCodec === 'av1' ? 'av1_nvenc' : 'hevc_nvenc'
+    const codec = requireHardwareEncoderName('NVIDIA', options.targetCodec === 'av1' ? 'av1' : 'hevc')
     const cq = (options.crf ?? APP_CONFIG.transcoding.defaultCrf).toString()
     const preset = options.preset || APP_CONFIG.transcoding.defaultPreset
+    const constQp = options.measuredRateControlMode === 'nvenc-hevc-constqp'
+    if (constQp && (options.targetCodec !== 'hevc' || options.targetConversion !== undefined ||
+        preset !== NVENC_HEVC_CONSTQP.preset || !NVENC_HEVC_CONSTQP.qualities.some(quality => quality === options.crf))) {
+      throw new Error('Constant QP is limited to the verified HEVC NVENC pilot settings')
+    }
 
     args.push(
       '-c:v', codec,
       ...(process.platform === 'linux' ? ['-gpu', String(options.gpuDeviceSelector?.kind === 'nvenc' ? options.gpuDeviceSelector.index : '')] : []),
       '-preset', preset,
-      '-rc', 'vbr',
-      '-cq', cq,
+      ...constQp ? ['-rc', 'constqp', '-qp', cq] : ['-rc', 'vbr', '-cq', cq],
       '-b:v', '0',
       '-b_ref_mode', 'middle',
       '-temporal-aq', '1',
@@ -50,11 +56,6 @@ export class NvidiaCommandBuilder implements ITranscodeCommandBuilder {
 
     appendStreamMappingArgs(args, analysis, options)
     args.push(...hdrArgs)
-    if (!options.targetConversion && output.toLowerCase().endsWith('.mp4')) {
-      args.push('-movflags', '+faststart')
-    }
-    args.push(output)
-    applyTargetTranscodePlan(args, options)
-    return args
+    return finalizeVideoTranscodeArgs(args, output, options)
   }
 }

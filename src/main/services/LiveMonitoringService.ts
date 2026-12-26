@@ -1,3 +1,4 @@
+import { SETTING_KEYS } from '@shared/settingKeys'
 
 import { getErrorMessage } from './utils/errorUtils'
 /**
@@ -27,12 +28,11 @@ import { getTaskQueueService } from './TaskQueueService'
 import { getWishlistCompletionService } from './WishlistCompletionService'
 import { analyzeAlbumQuality } from './MusicQualityAnalyzer'
 import { PlexProvider } from '../providers/plex/PlexProvider'
-import { JellyfinEmbyBase } from '../providers/jellyfin-emby/JellyfinEmbyBase'
-import { KodiProvider } from '../providers/kodi/KodiProvider'
-import { KodiLocalProvider } from '../providers/kodi/KodiLocalProvider'
+import { scanProviderMusic } from '../providers/utils/scanProviderMusic'
 import { getSupportedProviders } from '../providers/ProviderFactory'
 import type { ScanResult } from '../providers/base/MediaProvider'
 import { safeSend } from '../ipc/utils/safeSend'
+import { emitLibraryUpdated } from '../ipc/utils/libraryEvents'
 import { emitNotificationCreated } from '../ipc/utils/notificationEmitter'
 import {
   MonitoringConfig,
@@ -107,11 +107,14 @@ export function isNetworkPath(filePath: string): boolean {
 export class LiveMonitoringService {
   private config: MonitoringConfig = { ...DEFAULT_MONITORING_CONFIG }
   private isActive = false
+  private startupGeneration: symbol | undefined
   private isPausedByTaskQueue = false // Track if paused by task queue (vs user manually stopping)
   private mainWindow: BrowserWindow | null = null
 
   // Polling state (for remote sources)
   private pollingTimers: Map<string, NodeJS.Timeout> = new Map()
+  private readonly monitoringGenerations = new Map<string, symbol>()
+  private readonly pollingInFlight = new Set<string>()
   private lastCheckTimes: Map<string, Date> = new Map()
 
   // File watching state (for local sources)
@@ -139,18 +142,18 @@ export class LiveMonitoringService {
     await detectWindowsNetworkDrivesAsync()
 
     const db = getDatabase()
-    const enabled = db.getSetting('monitoring_enabled')
+    const enabled = await db.getSetting(SETTING_KEYS.monitoring_enabled)
     this.config.enabled = enabled === 'true'
 
-    const startOnLaunch = db.getSetting('monitoring_start_on_launch')
+    const startOnLaunch = await db.getSetting(SETTING_KEYS.monitoring_start_on_launch)
     this.config.startOnLaunch = startOnLaunch !== 'false' // Default true
 
-    const pauseDuringManualScan = db.getSetting('monitoring_pause_during_scan')
+    const pauseDuringManualScan = await db.getSetting(SETTING_KEYS.monitoring_pause_during_scan)
     this.config.pauseDuringManualScan = pauseDuringManualScan !== 'false' // Default true
 
     // Load per-provider intervals
     for (const provider of getSupportedProviders()) {
-      const interval = db.getSetting(`monitoring_interval_${provider}`)
+      const interval = await db.getSetting(`monitoring_interval_${provider}`)
       if (interval) {
         const parsed = parseInt(interval, 10)
         if (!Number.isNaN(parsed)) {
@@ -167,7 +170,7 @@ export class LiveMonitoringService {
       // Delay start to allow app initialization
       this.startupTimer = setTimeout(() => {
         this.startupTimer = null
-        this.start()
+        void this.start().catch(error => console.error('[LiveMonitoring] Failed to start monitoring:', error))
       }, LiveMonitoringService.STARTUP_DELAY_MS)
     }
   }
@@ -199,13 +202,13 @@ export class LiveMonitoringService {
     // Persist to database
     const db = getDatabase()
     if (config.enabled !== undefined) {
-      await db.setSetting('monitoring_enabled', config.enabled.toString())
+      await db.setSetting(SETTING_KEYS.monitoring_enabled, config.enabled.toString())
     }
     if (config.startOnLaunch !== undefined) {
-      await db.setSetting('monitoring_start_on_launch', config.startOnLaunch.toString())
+      await db.setSetting(SETTING_KEYS.monitoring_start_on_launch, config.startOnLaunch.toString())
     }
     if (config.pauseDuringManualScan !== undefined) {
-      await db.setSetting('monitoring_pause_during_scan', config.pauseDuringManualScan.toString())
+      await db.setSetting(SETTING_KEYS.monitoring_pause_during_scan, config.pauseDuringManualScan.toString())
     }
     if (config.pollingIntervals) {
       for (const [provider, interval] of Object.entries(config.pollingIntervals)) {
@@ -217,11 +220,11 @@ export class LiveMonitoringService {
     if (wasEnabled && !this.config.enabled && wasActive) {
       this.stop()
     } else if (!wasEnabled && this.config.enabled) {
-      this.start()
+      await this.start()
     } else if (wasActive && config.pollingIntervals) {
       // Restart with new intervals
       this.stop()
-      this.start()
+      await this.start()
     }
   }
 
@@ -235,7 +238,7 @@ export class LiveMonitoringService {
   /**
    * Start monitoring all enabled sources
    */
-  start(): void {
+  async start(): Promise<void> {
     if (this.isActive) {
       console.log('[LiveMonitoring] Already active')
       return
@@ -248,14 +251,15 @@ export class LiveMonitoringService {
 
     console.log('[LiveMonitoring] Starting...')
     this.isActive = true
+    const generation = Symbol('monitoring-start')
+    this.startupGeneration = generation
 
     // Get all enabled sources
     const db = getDatabase()
-    const sources = db.getEnabledMediaSources()
+    const sources = await db.getEnabledMediaSources()
+    if (this.startupGeneration !== generation || !this.isActive) return
 
-    for (const source of sources) {
-      this.startMonitoringSource(source.source_id, source.source_type as ProviderType, source.connection_config)
-    }
+    await Promise.all(sources.map(source => this.startMonitoringSource(source.source_id, source.source_type as ProviderType, source.connection_config)))
 
     this.sendStatusUpdate()
   }
@@ -264,6 +268,7 @@ export class LiveMonitoringService {
    * Stop all monitoring
    */
   stop(): void {
+    this.startupGeneration = undefined
     if (this.startupTimer) {
       clearTimeout(this.startupTimer)
       this.startupTimer = null
@@ -281,6 +286,7 @@ export class LiveMonitoringService {
       console.log(`[LiveMonitoring] Stopped polling for ${sourceId}`)
     }
     this.pollingTimers.clear()
+    this.monitoringGenerations.clear()
 
     // Close all file watchers (fire-and-forget, but log errors)
     for (const [sourceId, watcher] of this.fileWatchers) {
@@ -369,13 +375,17 @@ export class LiveMonitoringService {
   /**
    * Start monitoring a specific source
    */
-  private startMonitoringSource(sourceId: string, sourceType: ProviderType, connectionConfig: string): void {
+  private async startMonitoringSource(sourceId: string, sourceType: ProviderType, connectionConfig: string): Promise<void> {
+    if (!this.isActive) return
+    this.removeSource(sourceId)
+    const generation = Symbol(sourceId)
+    this.monitoringGenerations.set(sourceId, generation)
     const isLocalSource = sourceType === 'local' || sourceType === 'kodi-local'
 
     if (isLocalSource) {
-      this.startFileWatcher(sourceId, sourceType, connectionConfig)
+      await this.startFileWatcher(sourceId, sourceType, connectionConfig, generation)
     } else {
-      this.startPolling(sourceId, sourceType)
+      this.startPolling(sourceId, sourceType, generation)
     }
   }
 
@@ -383,7 +393,7 @@ export class LiveMonitoringService {
    * Start file system watching for a local source using chokidar
    * Uses polling for network paths to ensure reliability
    */
-  private startFileWatcher(sourceId: string, sourceType: ProviderType, connectionConfig: string): void {
+  private async startFileWatcher(sourceId: string, sourceType: ProviderType, connectionConfig: string, generation: symbol): Promise<void> {
     try {
       const config = JSON.parse(connectionConfig)
       let watchPath: string | undefined
@@ -402,7 +412,8 @@ export class LiveMonitoringService {
 
       // Get source display name for debug output
       const db = getDatabase()
-      const source = db.getMediaSourceById(sourceId)
+      const source = await db.getMediaSourceById(sourceId)
+      if (!this.isCurrentMonitoring(sourceId, generation)) return
       const sourceName = source?.display_name || config.name || sourceId
 
       // Determine if we should use polling (for network paths)
@@ -425,9 +436,10 @@ export class LiveMonitoringService {
       })
 
       watcher.on('add', (filePath) => {
+        if (!this.isCurrentMonitoring(sourceId, generation) || this.fileWatchers.get(sourceId) !== watcher) return
         try {
           if (this.isMediaFile(filePath)) {
-            this.handleFileChange(sourceId, 'add', filePath)
+            void this.handleFileChange(sourceId, 'add', filePath, generation).catch(error => console.error(`[LiveMonitoring] Error handling file add for ${sourceName}:`, error))
           }
         } catch (error) {
           console.error(`[LiveMonitoring] Error handling file add for ${sourceName}:`, error)
@@ -435,9 +447,10 @@ export class LiveMonitoringService {
       })
 
       watcher.on('change', (filePath) => {
+        if (!this.isCurrentMonitoring(sourceId, generation) || this.fileWatchers.get(sourceId) !== watcher) return
         try {
           if (this.isMediaFile(filePath)) {
-            this.handleFileChange(sourceId, 'change', filePath)
+            void this.handleFileChange(sourceId, 'change', filePath, generation).catch(error => console.error(`[LiveMonitoring] Error handling file change for ${sourceName}:`, error))
           }
         } catch (error) {
           console.error(`[LiveMonitoring] Error handling file change for ${sourceName}:`, error)
@@ -445,9 +458,10 @@ export class LiveMonitoringService {
       })
 
       watcher.on('unlink', (filePath) => {
+        if (!this.isCurrentMonitoring(sourceId, generation) || this.fileWatchers.get(sourceId) !== watcher) return
         try {
           if (this.isMediaFile(filePath)) {
-            this.handleFileChange(sourceId, 'unlink', filePath)
+            void this.handleFileChange(sourceId, 'unlink', filePath, generation).catch(error => console.error(`[LiveMonitoring] Error handling file unlink for ${sourceName}:`, error))
           }
         } catch (error) {
           console.error(`[LiveMonitoring] Error handling file unlink for ${sourceName}:`, error)
@@ -455,16 +469,18 @@ export class LiveMonitoringService {
       })
 
       watcher.on('error', (error) => {
+        if (!this.isCurrentMonitoring(sourceId, generation) || this.fileWatchers.get(sourceId) !== watcher) return
         console.error(`[LiveMonitoring] Watcher error for ${sourceName}:`, error)
         this.emitDebugEvent('error', `[${sourceName}] Watcher error: ${getErrorMessage(error) || error}`)
         try {
-          this.handleWatcherError(sourceId, sourceType, watchPath!)
+          this.handleWatcherError(sourceId, sourceType, watchPath!, generation)
         } catch (handlerError) {
           console.error(`[LiveMonitoring] Error in watcher error handler for ${sourceName}:`, handlerError)
         }
       })
 
       watcher.on('ready', () => {
+        if (!this.isCurrentMonitoring(sourceId, generation) || this.fileWatchers.get(sourceId) !== watcher) return
         console.log(`[LiveMonitoring] Watcher ready for ${sourceName}`)
         this.emitDebugEvent('info', `[${sourceName}] File watcher ready`)
       })
@@ -486,7 +502,7 @@ export class LiveMonitoringService {
   /**
    * Handle watcher error by falling back to polling
    */
-  private handleWatcherError(sourceId: string, sourceType: ProviderType, _watchPath: string): void {
+  private handleWatcherError(sourceId: string, sourceType: ProviderType, _watchPath: string, generation: symbol): void {
     // Close the failed watcher (fire-and-forget with error logging)
     const watcher = this.fileWatchers.get(sourceId)
     if (watcher) {
@@ -507,13 +523,13 @@ export class LiveMonitoringService {
     console.log(`[LiveMonitoring] Watcher failed for ${sourceId}, falling back to polling`)
 
     // Fall back to polling for this source
-    this.startPolling(sourceId, sourceType)
+    this.startPolling(sourceId, sourceType, generation)
   }
 
   /**
    * Handle a file system change event
    */
-  private handleFileChange(sourceId: string, event: 'add' | 'change' | 'unlink', filePath: string): void {
+  private async handleFileChange(sourceId: string, event: 'add' | 'change' | 'unlink', filePath: string, generation: symbol): Promise<void> {
     // Skip all file changes during manual scan to avoid interference
     if (this.shouldPause()) {
       return
@@ -521,7 +537,8 @@ export class LiveMonitoringService {
 
     // Get source name for debug output
     const db = getDatabase()
-    const source = db.getMediaSourceById(sourceId)
+    const source = await db.getMediaSourceById(sourceId)
+    if (!this.isCurrentMonitoring(sourceId, generation)) return
     const sourceName = source?.display_name || sourceId
 
     console.log(`[LiveMonitoring] File ${event}: ${path.basename(filePath)}`)
@@ -541,7 +558,7 @@ export class LiveMonitoringService {
 
     this.fileChangeDebounce.set(
       sourceId,
-      setTimeout(() => this.processFileChanges(sourceId), LiveMonitoringService.FILE_CHANGE_DEBOUNCE_MS)
+      setTimeout(() => { if (this.isCurrentMonitoring(sourceId, generation)) void this.processFileChanges(sourceId) }, LiveMonitoringService.FILE_CHANGE_DEBOUNCE_MS)
     )
   }
 
@@ -587,12 +604,16 @@ export class LiveMonitoringService {
    * Check a source using targeted file scanning (for file watcher changes)
    */
   private async checkSourceWithTargetedFiles(sourceId: string, filePaths: string[]): Promise<SourceChangeEvent[]> {
+    return getSourceManager().withSourceOperation(sourceId, () => this.checkSourceWithTargetedFilesImpl(sourceId, filePaths))
+  }
+
+  private async checkSourceWithTargetedFilesImpl(sourceId: string, filePaths: string[]): Promise<SourceChangeEvent[]> {
     const scanStartedAt = new Date().toISOString()
     const sourceManager = getSourceManager()
     const db = getDatabase()
 
     // Get source info
-    const source = db.getMediaSourceById(sourceId)
+    const source = await db.getMediaSourceById(sourceId)
     if (!source) {
       console.log(`[LiveMonitoring] Source ${sourceId} not found`)
       return []
@@ -758,10 +779,10 @@ export class LiveMonitoringService {
         return libType !== 'music'
       })
       if (hasMediaChanges) {
-        this.sendToRenderer('library:updated', { type: 'media' })
+        emitLibraryUpdated({ type: 'media' })
       }
       if (hasMusicChanges) {
-        this.sendToRenderer('library:updated', { type: 'music' })
+        emitLibraryUpdated({ type: 'music' })
       }
     }
 
@@ -775,14 +796,14 @@ export class LiveMonitoringService {
 
     // Check wishlist for auto-completion after items were added or updated
     if (events.some((e) => e.changeType === 'added' || e.changeType === 'updated' || e.changeType === 'mixed')) {
-      getWishlistCompletionService().checkAndComplete().catch((err) => {
+      await getWishlistCompletionService().checkAndComplete().catch((err) => {
         console.error('[LiveMonitoring] Wishlist completion check failed:', getErrorMessage(err))
       })
     }
 
     // Auto-analyze affected series/collections after changes detected
     if (events.length > 0) {
-      this.autoAnalyzeCompleteness(sourceId, events)
+      await this.autoAnalyzeCompleteness(sourceId, events)
     }
 
     return events
@@ -815,25 +836,36 @@ export class LiveMonitoringService {
     emitNotificationCreated()
   }
 
-  private startPolling(sourceId: string, sourceType: ProviderType): void {
+  private isCurrentMonitoring(sourceId: string, generation: symbol): boolean {
+    return this.isActive && this.monitoringGenerations.get(sourceId) === generation
+  }
+
+  private startPolling(sourceId: string, sourceType: ProviderType, generation: symbol): void {
+    if (!this.isCurrentMonitoring(sourceId, generation)) return
     const interval = this.config.pollingIntervals[sourceType] || DEFAULT_MONITORING_CONFIG.pollingIntervals[sourceType] || 300000
 
     console.log(`[LiveMonitoring] Starting polling for ${sourceId} (${sourceType}) every ${interval / 1000}s`)
 
     // Schedule first check after a short delay
-    const timer = setTimeout(() => this.pollSource(sourceId, sourceType), LiveMonitoringService.FIRST_POLL_DELAY_MS)
+    const timer = setTimeout(() => this.pollSource(sourceId, sourceType, generation), LiveMonitoringService.FIRST_POLL_DELAY_MS)
     this.pollingTimers.set(sourceId, timer)
   }
 
   /**
    * Poll a source for changes
    */
-  private async pollSource(sourceId: string, sourceType: ProviderType): Promise<void> {
+  private async pollSource(sourceId: string, sourceType: ProviderType, generation: symbol): Promise<void> {
+    if (!this.isCurrentMonitoring(sourceId, generation)) return
+    if (this.pollingInFlight.has(sourceId)) {
+      this.scheduleNextPoll(sourceId, sourceType, generation)
+      return
+    }
+    this.pollingInFlight.add(sourceId)
+    let timeout: ReturnType<typeof setTimeout> | undefined
     try {
       // Check if we should pause
       if (this.shouldPause()) {
         console.log(`[LiveMonitoring] Manual scan in progress, skipping poll for ${sourceId}`)
-        this.scheduleNextPoll(sourceId, sourceType)
         return
       }
 
@@ -841,7 +873,7 @@ export class LiveMonitoringService {
 
       // Get source name for debug output
       const db = getDatabase()
-      const source = db.getMediaSourceById(sourceId)
+      const source = await db.getMediaSourceById(sourceId)
       const sourceName = source?.display_name || sourceId
 
       console.log(`[LiveMonitoring] Polling ${sourceName}...`)
@@ -849,21 +881,24 @@ export class LiveMonitoringService {
       this.lastCheckTimes.set(sourceId, new Date())
 
       const pollStart = Date.now()
-      await Promise.race([
-        this.checkSource(sourceId),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Poll timed out for ${sourceName}`)), LiveMonitoringService.POLL_TIMEOUT_MS)
-        ),
-      ])
+      if (!this.isCurrentMonitoring(sourceId, generation)) return
+      // A timeout is diagnostic, not completion: the underlying scan still owns
+      // its operation until it settles. Never start overlapping polls.
+      timeout = setTimeout(() => {
+        console.error(`[LiveMonitoring] Poll exceeded timeout for ${sourceName}`)
+        this.emitDebugEvent('error', `Polling timeout: ${sourceId}`)
+      }, LiveMonitoringService.POLL_TIMEOUT_MS)
+      await this.checkSource(sourceId)
       getLoggingService().verbose('[LiveMonitoring]',
         `Poll complete: "${sourceName}" in ${((Date.now() - pollStart) / 1000).toFixed(1)}s`)
     } catch (error) {
       console.error(`[LiveMonitoring] Error polling ${sourceId}:`, error)
       this.emitDebugEvent('error', `Polling error: ${sourceId}`)
     } finally {
-      // Always schedule next poll, even if this one failed
-      if (this.isActive) {
-        this.scheduleNextPoll(sourceId, sourceType)
+      if (timeout !== undefined) clearTimeout(timeout)
+      this.pollingInFlight.delete(sourceId)
+      if (this.isCurrentMonitoring(sourceId, generation)) {
+        this.scheduleNextPoll(sourceId, sourceType, generation)
       }
     }
   }
@@ -871,8 +906,8 @@ export class LiveMonitoringService {
   /**
    * Schedule the next poll for a source
    */
-  private scheduleNextPoll(sourceId: string, sourceType: ProviderType): void {
-    if (!this.isActive) return
+  private scheduleNextPoll(sourceId: string, sourceType: ProviderType, generation: symbol): void {
+    if (!this.isCurrentMonitoring(sourceId, generation)) return
 
     // Clear any existing timer to prevent accumulation
     const existingTimer = this.pollingTimers.get(sourceId)
@@ -881,7 +916,7 @@ export class LiveMonitoringService {
     }
 
     const interval = this.config.pollingIntervals[sourceType] || DEFAULT_MONITORING_CONFIG.pollingIntervals[sourceType] || 300000
-    const timer = setTimeout(() => this.pollSource(sourceId, sourceType), interval)
+    const timer = setTimeout(() => this.pollSource(sourceId, sourceType, generation), interval)
     this.pollingTimers.set(sourceId, timer)
   }
 
@@ -889,12 +924,16 @@ export class LiveMonitoringService {
    * Check a source for changes using incremental scan
    */
   private async checkSource(sourceId: string): Promise<SourceChangeEvent[]> {
+    return getSourceManager().withSourceOperation(sourceId, () => this.checkSourceImpl(sourceId))
+  }
+
+  private async checkSourceImpl(sourceId: string): Promise<SourceChangeEvent[]> {
     const scanStartedAt = new Date().toISOString()
     const sourceManager = getSourceManager()
     const db = getDatabase()
 
     // Get source info
-    const source = db.getMediaSourceById(sourceId)
+    const source = await db.getMediaSourceById(sourceId)
     if (!source) {
       console.log(`[LiveMonitoring] Source ${sourceId} not found`)
       return []
@@ -1060,14 +1099,14 @@ export class LiveMonitoringService {
           .map(l => l.libraryType)
       )
       if (libraryTypes.has('movie') || libraryTypes.has('show')) {
-        this.sendToRenderer('library:updated', { type: 'media' })
+        emitLibraryUpdated({ type: 'media' })
       }
       if (libraryTypes.has('music')) {
-        this.sendToRenderer('library:updated', { type: 'music' })
+        emitLibraryUpdated({ type: 'music' })
       }
       // Fallback: if we can't determine type, emit media
       if (!libraryTypes.has('movie') && !libraryTypes.has('show') && !libraryTypes.has('music')) {
-        this.sendToRenderer('library:updated', { type: 'media' })
+        emitLibraryUpdated({ type: 'media' })
       }
     }
 
@@ -1081,14 +1120,14 @@ export class LiveMonitoringService {
 
     // Check wishlist for auto-completion after items were added or updated
     if (events.some((e) => e.changeType === 'added' || e.changeType === 'updated' || e.changeType === 'mixed')) {
-      getWishlistCompletionService().checkAndComplete().catch((err) => {
+      await getWishlistCompletionService().checkAndComplete().catch((err) => {
         console.error('[LiveMonitoring] Wishlist completion check failed:', getErrorMessage(err))
       })
     }
 
     // Auto-analyze affected series/collections after changes detected
     if (events.length > 0) {
-      this.autoAnalyzeCompleteness(sourceId, events)
+      await this.autoAnalyzeCompleteness(sourceId, events)
     }
 
     return events
@@ -1153,33 +1192,10 @@ export class LiveMonitoringService {
    * Routes to the correct scan method based on provider type.
    */
   private async scanMusicLibrary(sourceId: string, libraryId: string, sourceType: ProviderType): Promise<ScanResult> {
-    const sourceManager = getSourceManager()
-    const provider = sourceManager.getProvider(sourceId)
-    if (!provider) {
-      return { success: false, itemsScanned: 0, itemsAdded: 0, itemsUpdated: 0, itemsRemoved: 0, errors: ['Provider not found'], durationMs: 0 }
-    }
-
-    if (sourceType === 'plex') {
-      if (provider instanceof PlexProvider) {
-        return provider.scanMusicLibrary(libraryId)
-      }
-    } else if (sourceType === 'jellyfin' || sourceType === 'emby') {
-      if (provider instanceof JellyfinEmbyBase) {
-        return provider.scanMusicLibrary(libraryId)
-      }
-    } else if (sourceType === 'kodi') {
-      if (provider instanceof KodiProvider) {
-        return provider.scanMusicLibrary()
-      }
-    } else if (sourceType === 'kodi-local') {
-      if (provider instanceof KodiLocalProvider) {
-        return provider.scanMusicLibrary()
-      }
-    } else if (sourceType === 'local' || sourceType === 'mediamonkey') {
-      return provider.scanLibrary(libraryId)
-    }
-
-    return { success: false, itemsScanned: 0, itemsAdded: 0, itemsUpdated: 0, itemsRemoved: 0, errors: [`Music scanning not supported for ${sourceType}`], durationMs: 0 }
+    return getSourceManager().withSourceScan(sourceId, async provider => {
+      if (provider.providerType !== sourceType) throw new Error('Media source changed before music scan')
+      return scanProviderMusic(provider, libraryId)
+    })
   }
 
   /**
@@ -1188,9 +1204,9 @@ export class LiveMonitoringService {
    * For 'movie' libraries: queues a scoped collection-completeness task (requires TMDB).
    * For 'music' libraries: runs music quality analysis.
    */
-  private autoAnalyzeCompleteness(sourceId: string, events: SourceChangeEvent[]): void {
+  private async autoAnalyzeCompleteness(sourceId: string, events: SourceChangeEvent[]): Promise<void> {
     const db = getDatabase()
-    const tmdbApiKey = db.getSetting('tmdb_api_key')
+    const tmdbApiKey = await db.getSetting(SETTING_KEYS.tmdb_api_key)
 
     const libraries = db.getSourceLibraries(sourceId) as Array<{
       libraryId: string; libraryName: string; libraryType: string; isEnabled: boolean
@@ -1234,7 +1250,7 @@ export class LiveMonitoringService {
       }
 
       console.log(`[LiveMonitoring] Music quality analysis complete for ${libraryName}`)
-      this.sendToRenderer('library:updated', { type: 'music' })
+      emitLibraryUpdated({ type: 'music' })
     }
 
     doAnalysis().catch(err => {
@@ -1304,7 +1320,7 @@ export class LiveMonitoringService {
       }
 
       // Emit library updated so dashboard refreshes
-      this.sendToRenderer('library:updated', { type: 'media' })
+      emitLibraryUpdated({ type: 'media' })
     }
 
     doAnalysis().catch(err => {
@@ -1313,9 +1329,7 @@ export class LiveMonitoringService {
   }
 
   private sendToRenderer(channel: string, data: unknown): void {
-    if (this.mainWindow) {
-      safeSend(this.mainWindow, channel, data)
-    }
+    safeSend(this.mainWindow, channel, data)
   }
 
   /**
@@ -1351,13 +1365,14 @@ export class LiveMonitoringService {
   addSource(sourceId: string, sourceType: ProviderType, connectionConfig: string): void {
     if (!this.isActive) return
 
-    this.startMonitoringSource(sourceId, sourceType, connectionConfig)
+    void this.startMonitoringSource(sourceId, sourceType, connectionConfig).catch(error => console.error(`[LiveMonitoring] Failed to add source ${sourceId}:`, error))
   }
 
   /**
    * Remove a source from monitoring (when source is removed)
    */
   removeSource(sourceId: string): void {
+    this.monitoringGenerations.delete(sourceId)
     console.log(`[LiveMonitoring] Removing source ${sourceId} from monitoring`)
 
     // Stop polling timer

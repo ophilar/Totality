@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS media_item_versions (
   color_space TEXT,
   video_profile TEXT,
   video_level INTEGER,
+  dolby_vision_profile INTEGER,
 
   -- Enhanced audio quality metadata
   audio_profile TEXT,
@@ -614,7 +615,8 @@ CREATE TABLE IF NOT EXISTS library_scans (
   library_id TEXT NOT NULL,
   library_name TEXT NOT NULL,
   library_type TEXT NOT NULL,
-  last_scan_at TEXT NOT NULL,
+  last_scan_at TEXT NOT NULL DEFAULT '',
+  scan_checkpoint_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(scan_checkpoint_confirmed IN (0, 1)),
   items_scanned INTEGER DEFAULT 0,
   is_enabled INTEGER NOT NULL DEFAULT 1,
 
@@ -686,7 +688,7 @@ CREATE INDEX IF NOT EXISTS idx_exclusions_type_key ON exclusions(exclusion_type,
 -- TASK QUEUE HISTORY
 -- ============================================================================
 
--- Pending queue snapshot: written on shutdown, read and cleared on next startup
+-- Pending queue snapshot: persisted with its paused state throughout execution
 CREATE TABLE IF NOT EXISTS pending_tasks (
   position   INTEGER PRIMARY KEY,  -- preserves original queue order
   task_id    TEXT    NOT NULL,
@@ -706,6 +708,8 @@ CREATE TABLE IF NOT EXISTS task_history (
   label TEXT NOT NULL,
   source_id TEXT,
   library_id TEXT,
+  media_item_id INTEGER,
+  batch_id TEXT,
   status TEXT NOT NULL CHECK(status IN ('completed', 'partial', 'failed', 'cancelled', 'interrupted')),
   error TEXT,
   result TEXT,

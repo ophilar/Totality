@@ -1,11 +1,13 @@
 
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
-import type { TranscodeOptions } from '../TranscodingService'
+import type { TranscodeOptions } from './types'
 import type { PlaybackTargetProfile } from '@main/types/playbackTarget'
 import { getPlaybackTargetContainers } from '@main/types/playbackTarget'
 import { buildStreamSelectionPlan } from './StreamSelectionPlan'
 import { APP_CONFIG } from '@main/config'
 import { normalizeAudioCodec, normalizeSubtitleFormat, normalizeVideoCodec } from '../MediaNormalizer'
+import { assertVideoCodecConversion } from './OptimizationCodecPolicy'
+import { assertDolbyVisionVideoEncodingAllowed } from './HdrTranscodingPolicy'
 
 // Main-tier bitrate limits in bits/s: ITU-T H.265 Annex A and AV1 Annex A.
 const MAIN_TIER_BITRATE_LIMITS: Record<string, Record<number, number>> = {
@@ -36,6 +38,8 @@ export function validateTargetTranscodeBitrate(plan: TargetTranscodePlan, analys
 
 export function buildTargetTranscodePlan(analysis: FileAnalysisResult, profile: PlaybackTargetProfile, options: TranscodeOptions): TargetTranscodePlan {
   const video = analysis.video!
+  assertDolbyVisionVideoEncodingAllowed(analysis)
+  assertVideoCodecConversion(video?.codec, options.targetCodec)
   const definition = profile.definition
   const streams = buildStreamSelectionPlan(analysis, options)
   if (!definition.video.codecs.some(codec => normalizeVideoCodec(codec) === normalizeVideoCodec(options.targetCodec))) throw new Error(`Select a video codec supported by ${profile.name}`)
@@ -95,8 +99,8 @@ export function buildTargetTranscodePlan(analysis: FileAnalysisResult, profile: 
   return { container, width, height, bitDepth, profile: outputProfile, level, hdrFormat, videoFilter, inputArgs: convertHdr ? ['-init_hw_device', 'vulkan=target', '-filter_hw_device', 'target'] : [], maximumVideoBitrate, audio, changes }
 }
 
-export function applyTargetTranscodePlan(args: string[], options: { targetConversion?: unknown; targetCodec?: 'av1' | 'hevc'; encoder?: string }): void {
-  const plan = options.targetConversion as TargetTranscodePlan | undefined
+export function applyTargetTranscodePlan(args: string[], options: Pick<TranscodeOptions, 'targetConversion' | 'targetCodec' | 'encoder'>): void {
+  const plan = options.targetConversion
   if (!plan) return
   // Target conversion uses software decoding before explicit filter/encoder transfers.
   for (const flag of ['-hwaccel', '-hwaccel_output_format', '-hwaccel_device', '-extra_hw_frames', ...(options.encoder?.startsWith('qsv') ? [] : ['-init_hw_device']), '-filter_hw_device', '-vf', '-maxrate', '-bufsize', '-pix_fmt']) {
@@ -113,4 +117,14 @@ export function applyTargetTranscodePlan(args: string[], options: { targetConver
     if (track.bitrateKbps !== undefined) args.splice(args.length - 1, 0, `-c:a:${index}`, track.codec, `-b:a:${index}`, `${track.bitrateKbps}k`)
   }
   if (plan.container === 'mp4') args.splice(args.length - 1, 0, '-movflags', '+faststart')
+}
+
+/** Finish a video encode command after encoder-specific options and stream mapping. */
+export function finalizeVideoTranscodeArgs(args: string[], output: string, options: TranscodeOptions): string[] {
+  if (!options.targetConversion && output.toLowerCase().endsWith('.mp4')) {
+    args.push('-movflags', '+faststart')
+  }
+  args.push(output)
+  applyTargetTranscodePlan(args, options)
+  return args
 }

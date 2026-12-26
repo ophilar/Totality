@@ -38,7 +38,7 @@ export function normalizeOptimizationPreferences({
 export async function loadOptimizationPreferences(): Promise<OptimizationPreferences> {
   const [targetProfiles, targetProfileId, subtitleWhitelist, outputMode] = await Promise.all([
     window.electronAPI.listPlaybackTargetProfiles(),
-    window.electronAPI.getSetting('optimization_default_target_profile_id'),
+    window.electronAPI.getSetting(SETTING_KEYS.optimization_default_target_profile_id),
     window.electronAPI.getSetting(SETTING_KEYS.subtitle_preferred_languages),
     window.electronAPI.getSetting(SETTING_KEYS.transcoding_default_output_mode),
   ])

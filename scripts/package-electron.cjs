@@ -4,7 +4,7 @@ const { build } = require('electron-builder')
 
 async function packageApplication() {
   try {
-    const artifacts = await build()
+    const artifacts = await build({ publish: 'never' })
     for (const artifact of artifacts ?? []) console.info(`[Packaging] Created artifact: ${artifact}`)
   } catch (error) {
   let current = error

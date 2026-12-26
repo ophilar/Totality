@@ -1,7 +1,9 @@
 import { IPC_CHANNELS } from '../shared/ipcChannels'
+import type { UpdateState } from '../shared/autoUpdateState'
+import { RPC_ARGUMENTS } from '../shared/ipcArguments'
 import { contextBridge, ipcRenderer } from 'electron'
 // Import shared types from main process (type-only, no runtime code)
-import type { ConnectionTestResult } from '@main/types/ipc'
+import type { ConnectionTestResult, LibraryUpdateEvent } from '@main/types/ipc'
 import type { TimelineRecipeSummary } from '@main/services/timelines/ITimelineRecipeProvider'
 import type { TimelineResolutionOperationResult } from '@main/services/timelines/TimelineResolutionEngine'
 import type { TimelineParserPlugin, TimelineParserPluginInput } from '@main/services/timelines/TimelineParserPlugin'
@@ -10,9 +12,11 @@ import type { PlexPlaylistSummary, PlexPlaylistSyncResult } from '@main/services
 import type { TimelinePlaylistPublishResult, TimelinePlaylistSummary } from '@main/services/timelines/TimelinePlaylistPublisher'
 import type { TranscodingCapabilities } from '@main/services/TranscodingCapabilities'
 import type { TranscodeOptions, TranscodeProgress, TranscodingParams } from '@main/services/TranscodingService'
-import type { ShowTranscodeRequest, ShowTranscodePreflight, ShowOptimizationDiscovery } from '@main/services/TranscodingService'
+import type { ShowTranscodeRequest, ShowTranscodePreflight, ShowOptimizationDiscovery, QuarantinedShowFile, QuarantinePurgeSelection } from '@main/services/TranscodingService'
 import type { OptimizationCandidateScanSummary } from '@main/services/TranscodingService'
-import type { MediaDuplicate, MediaSource as DatabaseMediaSource, WishlistFilters, WishlistItem } from '@main/types/database'
+import type { MediaDuplicate, MediaItem, SeriesCompleteness, MediaSource as DatabaseMediaSource, WishlistFilters, WishlistItem } from '@main/types/database'
+import type { OptimizationDecision } from '@main/services/OptimizationDecisionService'
+import type { PendingOptimizationRecord } from '@main/ipc/optimization'
 import type { ActivityLogEntry, QueueState, QueuedTask, TaskDefinition, TaskQueueHistory } from '@main/types/taskQueue'
 import type { DuplicateResolutionOutcome } from '@shared/duplicateResolution'
 import type { ActivityOperation } from '@main/ipc/utils/OperationRequestRegistry'
@@ -49,7 +53,7 @@ const electronAPI = {
   sourcesRemove: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.sourcesRemove, sourceId),
   sourcesList: (type?: string) => ipcRenderer.invoke(IPC_CHANNELS.sourcesList, type),
   sourcesGet: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.sourcesGet, sourceId),
-  sourcesGetEnabled: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesGetEnabled),
+  sourcesGetEnabled: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesList, ...RPC_ARGUMENTS.sourcesGetEnabled()),
   sourcesToggle: (sourceId: string, enabled: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.sourcesToggle, sourceId, enabled),
 
@@ -70,8 +74,6 @@ const electronAPI = {
   // Library Operations
   sourcesGetLibraries: (sourceId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.sourcesGetLibraries, sourceId),
-  sourcesGetLibrariesWithStatus: (sourceId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.sourcesGetLibrariesWithStatus, sourceId),
   sourcesToggleLibrary: (sourceId: string, libraryId: string, enabled: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.sourcesToggleLibrary, sourceId, libraryId, enabled),
   sourcesSetLibraryUpgradeTier: (sourceId: string, libraryId: string, minTier: string | null) =>
@@ -84,15 +86,10 @@ const electronAPI = {
   }>) => ipcRenderer.invoke(IPC_CHANNELS.sourcesSetLibrariesEnabled, sourceId, libraries),
   sourcesGetEnabledLibraryIds: (sourceId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.sourcesGetEnabledLibraryIds, sourceId),
-  sourcesScanLibrary: (sourceId: string, libraryId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.sourcesScanLibrary, sourceId, libraryId),
-  sourcesScanAll: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesScanAll),
+  sourcesScanLibrary: (mode: 'full' | 'incremental', sourceId: string, libraryId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.sourcesScanLibrary, mode, sourceId, libraryId),
+  sourcesScanAll: (mode: 'full' | 'incremental') => ipcRenderer.invoke(IPC_CHANNELS.sourcesScanAll, mode),
   sourcesStopScan: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesStopScan),
-
-  // Incremental Scanning (only new/changed items since last scan)
-  sourcesScanLibraryIncremental: (sourceId: string, libraryId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.sourcesScanLibraryIncremental, sourceId, libraryId),
-  sourcesScanAllIncremental: () => ipcRenderer.invoke(IPC_CHANNELS.sourcesScanAllIncremental),
 
   // Single Item Scan (rescan a specific file)
   sourcesScanItem: (sourceId: string, libraryId: string | null, filePath: string) =>
@@ -110,8 +107,8 @@ const electronAPI = {
   },
 
   // Library Update Events - fired when media items are updated during scans/analysis
-  onLibraryUpdated: (callback: (data: { type: 'media' | 'music'; count?: number }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: { type: 'media' | 'music'; count?: number }) => callback(data)
+  onLibraryUpdated: (callback: (data: LibraryUpdateEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: LibraryUpdateEvent) => callback(data)
     ipcRenderer.on(IPC_CHANNELS.libraryUpdated, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.libraryUpdated, handler)
   },
@@ -271,12 +268,12 @@ const electronAPI = {
   // ============================================================================
 
   // Server Discovery
-  jellyfinDiscoverServers: () => ipcRenderer.invoke(IPC_CHANNELS.jellyfinDiscoverServers),
-  jellyfinTestServerUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.jellyfinTestServerUrl, url),
+  mediaServerDiscover: (provider: 'jellyfin' | 'emby') => ipcRenderer.invoke(IPC_CHANNELS.mediaServerDiscover, provider),
+  mediaServerTestUrl: (provider: 'jellyfin' | 'emby', url: string) => ipcRenderer.invoke(IPC_CHANNELS.mediaServerTestUrl, provider, url),
 
   // API Key Authentication
-  jellyfinAuthenticateApiKey: (serverUrl: string, apiKey: string, displayName: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.jellyfinAuthenticateApiKey, serverUrl, apiKey, displayName),
+  mediaServerAuthenticateApiKey: (provider: 'jellyfin' | 'emby', serverUrl: string, apiKey: string, displayName: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.mediaServerAuthenticateApiKey, provider, serverUrl, apiKey, displayName),
 
   // Quick Connect
   jellyfinIsQuickConnectEnabled: (serverUrl: string) =>
@@ -296,18 +293,6 @@ const electronAPI = {
   ) =>
     ipcRenderer.invoke(IPC_CHANNELS.jellyfinAuthenticateCredentials, serverUrl, username, password, displayName, isEmby),
 
-  // ============================================================================
-  // EMBY (Discovery)
-  // ============================================================================
-
-  // Server Discovery
-  embyDiscoverServers: () => ipcRenderer.invoke(IPC_CHANNELS.embyDiscoverServers),
-  embyTestServerUrl: (url: string) => ipcRenderer.invoke(IPC_CHANNELS.embyTestServerUrl, url),
-
-  // API Key Authentication
-  embyAuthenticateApiKey: (serverUrl: string, apiKey: string, displayName: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.embyAuthenticateApiKey, serverUrl, apiKey, displayName),
-
   // Quality Analysis
   qualityAnalyzeAll: () => ipcRenderer.invoke(IPC_CHANNELS.qualityAnalyzeAll),
   qualityGetDistribution: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.qualityGetDistribution, sourceId),
@@ -321,12 +306,11 @@ const electronAPI = {
 
   // Database - Media Items
   getMediaItems: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItems, filters),
-  getMediaItemsSlim: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItemsSlim, filters),
+  getMediaItemsSlim: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItems, ...RPC_ARGUMENTS.getMediaItemsSlim(filters)),
   countMediaItems: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbCountMediaItems, filters),
   getOptimizationMetrics: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetOptimizationMetrics, filters),
   getTVShows: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbGetTVShows, filters),
-  countTVShows: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbCountTVShows, filters),
-  countTVEpisodes: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbCountTVEpisodes, filters),
+  countTV: (kind: 'shows' | 'episodes', filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.dbCountTV, kind, filters),
   getLetterOffset: (params: { table: 'movies' | 'tvshows' | 'artists' | 'albums'; letter: string; sourceId?: string; libraryId?: string }) =>
     ipcRenderer.invoke(IPC_CHANNELS.dbGetLetterOffset, params),
   getMediaItemById: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItemById, id),
@@ -375,11 +359,11 @@ const electronAPI = {
   // Series Completeness
   seriesAnalyzeAll: (sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesAnalyzeAll, sourceId, libraryId),
   seriesAnalyze: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesAnalyze, seriesIdentityKey, sourceId, libraryId),
-  seriesGetAll: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetAll, sourceId),
-  seriesGetIncomplete: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetIncomplete, sourceId),
+  seriesListCompleteness: (filter: 'all' | 'incomplete', sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesListCompleteness, filter, sourceId),
   seriesGetStats: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetStats, sourceId),
-  seriesGetEpisodes: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodes, seriesIdentityKey, sourceId, undefined, libraryId),
+  seriesGetEpisodes: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodes, ...RPC_ARGUMENTS.seriesGetEpisodes(seriesIdentityKey, sourceId, libraryId)),
   seriesDelete: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.seriesDelete, id),
+  tmdbTestApiKey: (apiKey: string): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.tmdbTestApiKey, apiKey),
   tmdbGetMovieDetails: (tmdbId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.tmdbGetMovieDetails, tmdbId) as Promise<{ overview: string | null; releaseDate: string | null; runtime: number | null } | null>,
   tmdbGetTVShowDetails: (tmdbId: string) =>
@@ -409,8 +393,7 @@ const electronAPI = {
 
   // Movie Collections
   collectionsAnalyzeAll: (sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsAnalyzeAll, sourceId, libraryId),
-  collectionsGetAll: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsGetAll, sourceId),
-  collectionsGetIncomplete: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsGetIncomplete, sourceId),
+  collectionsListCompleteness: (filter: 'all' | 'incomplete', sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsListCompleteness, filter, sourceId),
   collectionsGetStats: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.collectionsGetStats, sourceId),
   collectionsDelete: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.collectionsDelete, id),
   collectionsCancelAnalysis: () => ipcRenderer.invoke(IPC_CHANNELS.collectionsCancelAnalysis),
@@ -437,11 +420,11 @@ const electronAPI = {
   musicGetArtists: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.musicGetArtists, filters),
   musicGetArtistById: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.musicGetArtistById, id),
   musicGetAlbums: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.musicGetAlbums, filters),
-  musicGetAlbumsByArtist: (artistId: number) => ipcRenderer.invoke(IPC_CHANNELS.musicGetAlbumsByArtist, artistId),
+  musicGetAlbumsByArtist: (artistId: number) => ipcRenderer.invoke(IPC_CHANNELS.musicGetAlbums, ...RPC_ARGUMENTS.musicGetAlbumsByArtist(artistId)),
   musicGetAlbumById: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.musicGetAlbumById, id),
   musicGetTracks: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.musicGetTracks, filters),
   musicGetTrackById: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.musicGetTrackById, id),
-  musicGetTracksByAlbum: (albumId: number) => ipcRenderer.invoke(IPC_CHANNELS.musicGetTracksByAlbum, albumId),
+  musicGetTracksByAlbum: (albumId: number) => ipcRenderer.invoke(IPC_CHANNELS.musicGetTracks, ...RPC_ARGUMENTS.musicGetTracksByAlbum(albumId)),
   musicGetStats: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.musicGetStats, sourceId),
   musicCountArtists: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.musicCountArtists, filters),
   musicCountAlbums: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.musicCountAlbums, filters),
@@ -478,8 +461,7 @@ const electronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.musicAnalyzeAlbumTrackCompleteness, albumId),
   musicGetAlbumCompleteness: (albumId: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.musicGetAlbumCompleteness, albumId),
-  musicGetAllAlbumCompleteness: () => ipcRenderer.invoke(IPC_CHANNELS.musicGetAllAlbumCompleteness),
-  musicGetIncompleteAlbums: () => ipcRenderer.invoke(IPC_CHANNELS.musicGetIncompleteAlbums),
+  musicListAlbumCompleteness: (filter: 'all' | 'incomplete') => ipcRenderer.invoke(IPC_CHANNELS.musicListAlbumCompleteness, filter),
 
   // Music - Match Fixing
   musicFixArtistMatch: (artistId: number, musicbrainzId: string) =>
@@ -567,8 +549,7 @@ const electronAPI = {
     pauseDuringManualScan?: boolean
     pollingIntervals?: Record<string, number>
   }) => ipcRenderer.invoke(IPC_CHANNELS.monitoringSetConfig, config),
-  monitoringStart: () => ipcRenderer.invoke(IPC_CHANNELS.monitoringStart),
-  monitoringStop: () => ipcRenderer.invoke(IPC_CHANNELS.monitoringStop),
+  monitoringSetActive: (active: boolean) => ipcRenderer.invoke(IPC_CHANNELS.monitoringSetActive, active),
   monitoringIsActive: () => ipcRenderer.invoke(IPC_CHANNELS.monitoringIsActive),
   monitoringForceCheck: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.monitoringForceCheck, sourceId),
 
@@ -626,15 +607,14 @@ const electronAPI = {
   taskQueueClearQueue: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearQueue),
 
   // Queue Control
-  taskQueuePause: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueuePause),
-  taskQueueResume: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueResume),
+  taskQueueSetPaused: (paused: boolean) => ipcRenderer.invoke(IPC_CHANNELS.taskQueueSetPaused, paused),
   taskQueueCancelCurrent: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueCancelCurrent),
 
   // History
-  taskQueueGetTaskHistory: (): Promise<ActivityLogEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.taskQueueGetTaskHistory),
-  taskQueueGetMonitoringHistory: (): Promise<ActivityLogEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.taskQueueGetMonitoringHistory),
-  taskQueueClearTaskHistory: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearTaskHistory),
-  taskQueueClearMonitoringHistory: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearMonitoringHistory),
+  taskQueueGetTaskHistory: (): Promise<ActivityLogEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.taskQueueGetHistory, ...RPC_ARGUMENTS.taskQueueGetTaskHistory()),
+  taskQueueGetMonitoringHistory: (): Promise<ActivityLogEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.taskQueueGetHistory, ...RPC_ARGUMENTS.taskQueueGetMonitoringHistory()),
+  taskQueueClearTaskHistory: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearHistory, ...RPC_ARGUMENTS.taskQueueClearTaskHistory()),
+  taskQueueClearMonitoringHistory: () => ipcRenderer.invoke(IPC_CHANNELS.taskQueueClearHistory, ...RPC_ARGUMENTS.taskQueueClearMonitoringHistory()),
 
   // Task Queue Events
   onTaskQueueUpdated: (callback: (state: QueueState) => void) => {
@@ -702,22 +682,8 @@ const electronAPI = {
   autoUpdateCheckForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.autoUpdateCheckForUpdates),
   autoUpdateDownloadUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.autoUpdateDownloadUpdate),
   autoUpdateInstallUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.autoUpdateInstallUpdate),
-  onAutoUpdateStateChanged: (callback: (state: {
-    status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-    version?: string
-    releaseNotes?: string
-    downloadProgress?: { percent: number; bytesPerSecond: number; transferred: number; total: number }
-    error?: string
-    lastChecked?: string
-  }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, state: {
-      status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-      version?: string
-      releaseNotes?: string
-      downloadProgress?: { percent: number; bytesPerSecond: number; transferred: number; total: number }
-      error?: string
-      lastChecked?: string
-    }) => callback(state)
+  onAutoUpdateStateChanged: (callback: (state: UpdateState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: UpdateState) => callback(state)
     ipcRenderer.on(IPC_CHANNELS.autoUpdateStateChanged, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.autoUpdateStateChanged, handler)
   },
@@ -733,7 +699,7 @@ const electronAPI = {
   setVerboseLogging: (enabled: boolean) => ipcRenderer.invoke(IPC_CHANNELS.logsSetVerbose, enabled),
   isVerboseLogging: () => ipcRenderer.invoke(IPC_CHANNELS.logsIsVerbose),
   clientLog: (level: 'info' | 'warn' | 'error', source: string, message: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.logsClientLog, { level, source, message }),
+    ipcRenderer.invoke(IPC_CHANNELS.logsClientLog, ...RPC_ARGUMENTS.clientLog(level, source, message)),
   getFileLoggingSettings: () => ipcRenderer.invoke(IPC_CHANNELS.logsGetFileLoggingSettings),
   setFileLoggingSettings: (settings: { enabled?: boolean; retentionDays?: number }) =>
     ipcRenderer.invoke(IPC_CHANNELS.logsSetFileLoggingSettings, settings),
@@ -755,7 +721,6 @@ const electronAPI = {
   timelinesGetPlaylists: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.timelinesGetPlaylists, sourceId),
   transcodingGetCapabilities: (refresh = false) => ipcRenderer.invoke(IPC_CHANNELS.transcodingGetCapabilities, refresh),
   transcodingPreflightRemux: (mediaItemId: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPreflightRemux, mediaItemId),
-  transcodingTranscode: (mediaItemId: number, options: TranscodeOptions, requestId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingTranscode, mediaItemId, options, requestId),
   transcodingCancel: (mediaItemId?: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingCancel, mediaItemId),
   onTranscodingProgress: (callback: (data: { requestId: string; mediaItemId: number; progress: number }) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, data: { requestId: string; mediaItemId: number; progress: number }) => callback(data)
@@ -772,8 +737,7 @@ const electronAPI = {
   // WEB ACCESS
   // ============================================================================
   webAccessGetStatus: () => ipcRenderer.invoke(IPC_CHANNELS.webAccessGetStatus),
-  webAccessStart: () => ipcRenderer.invoke(IPC_CHANNELS.webAccessStart),
-  webAccessStop: () => ipcRenderer.invoke(IPC_CHANNELS.webAccessStop),
+  webAccessSetRunning: (running: boolean) => ipcRenderer.invoke(IPC_CHANNELS.webAccessSetRunning, running),
 
   // Operations
   dbCancelOperation: (requestId: string) => ipcRenderer.invoke(IPC_CHANNELS.dbCancelOperation, requestId),
@@ -791,18 +755,20 @@ const electronAPI = {
   listPlaybackTargetProfiles: () => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesList),
   createPlaybackTargetProfile: (input: { name: string; definition: PlaybackTargetDefinition }) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesCreate, input),
   updatePlaybackTargetProfile: (input: { id: string; name: string; definition: PlaybackTargetDefinition }) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesUpdate, input),
-  duplicatePlaybackTargetProfile: (sourceId: string, name: string) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesDuplicate, { sourceId, name }),
+  duplicatePlaybackTargetProfile: (sourceId: string, name: string) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesDuplicate, ...RPC_ARGUMENTS.duplicatePlaybackTargetProfile(sourceId, name)),
   deletePlaybackTargetProfile: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackTargetProfilesDelete, id),
   evaluatePlaybackCompatibility: (input: { mediaItemId: number; profileId: string }) => ipcRenderer.invoke(IPC_CHANNELS.dbPlaybackCompatibilityEvaluate, input),
 
   // Optimization
   optimizationGetPending: () => ipcRenderer.invoke(IPC_CHANNELS.optimizationGetPending),
   optimizationGetDecision: (mediaItemId: number) => ipcRenderer.invoke(IPC_CHANNELS.optimizationGetDecision, mediaItemId),
+  startOptimizationCalibration: (requestId: string, includeAv1: boolean) => ipcRenderer.invoke(IPC_CHANNELS.transcodingStartCalibration, ...RPC_ARGUMENTS.startOptimizationCalibration(requestId, includeAv1)),
+  cleanupOptimizationArtifacts: () => ipcRenderer.invoke(IPC_CHANNELS.transcodingCleanupArtifacts),
 
   // TV Show Optimization & Preflight
-  seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodesByIdentity, seriesTitle, sourceId, seriesIdentityKey, libraryId),
+  seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodes, ...RPC_ARGUMENTS.seriesGetEpisodesByIdentity(seriesTitle, sourceId, seriesIdentityKey, libraryId)),
   seriesGetAudioLanguagesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetAudioLanguagesByIdentity, seriesTitle, sourceId, seriesIdentityKey, libraryId),
-  seriesAnalyzeByIdentity: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesAnalyzeByIdentity, seriesIdentityKey, sourceId, libraryId),
+  seriesAnalyzeByIdentity: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesAnalyze, seriesIdentityKey, sourceId, libraryId),
   preflightShow: (request: ShowTranscodeRequest & { requestId: string }) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPreflightShow, request),
   discoverShowOptimization: (request: ShowTranscodeRequest & { requestId: string }) => ipcRenderer.invoke(IPC_CHANNELS.transcodingDiscoverShow, request),
   startPreflightShow: (request: ShowTranscodeRequest & { requestId: string }) => ipcRenderer.invoke(IPC_CHANNELS.transcodingStartPreflightShow, request),
@@ -810,16 +776,17 @@ const electronAPI = {
   findShowPreflight: (seriesIdentityKey: string, sourceId: string, libraryId: string, seriesTitle: string, mediaItemId?: number, seasonNumber?: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingFindShowPreflight, seriesIdentityKey, sourceId, libraryId, seriesTitle, mediaItemId, seasonNumber),
   setShowSampleApproval: (preflightId: string, groupId: string, approved: boolean) => ipcRenderer.invoke(IPC_CHANNELS.transcodingSetShowSampleApproval, preflightId, groupId, approved),
   queueShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingQueueShow, preflightId),
+  selectRecommendation: (preflightId: string, mediaItemId: number, candidateKey: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingSelectRecommendation, preflightId, mediaItemId, candidateKey),
   approveShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingApproveShow, preflightId),
   discardShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingDiscardShow, preflightId),
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingOpenShowSample, preflightId, mediaItemId, index),
   listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingListShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId),
-  purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPurgeShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId),
+  purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPurgeShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId, confirmed),
 
   // Single-Item Optimization & Transcoding Aliases
   getMediaItem: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.dbGetMediaItemById, id),
   getCapabilities: () => ipcRenderer.invoke(IPC_CHANNELS.transcodingGetCapabilities),
-  refreshCapabilities: () => ipcRenderer.invoke(IPC_CHANNELS.transcodingRefreshCapabilities),
+  refreshCapabilities: () => ipcRenderer.invoke(IPC_CHANNELS.transcodingGetCapabilities, ...RPC_ARGUMENTS.refreshCapabilities()),
   checkAvailability: () => ipcRenderer.invoke(IPC_CHANNELS.transcodingCheckAvailability),
   setSelectedGpu: (gpuId: string | null) => ipcRenderer.invoke(IPC_CHANNELS.transcodingSetSelectedGpu, gpuId),
   getParameters: (mediaItemId: number, options?: TranscodeOptions) => ipcRenderer.invoke(IPC_CHANNELS.transcodingGetParameters, mediaItemId, options),
@@ -922,8 +889,7 @@ interface ExistingElectronAPI {
   plexGetServersForSource: (sourceId: string) => Promise<ServerInstanceResponse[]>
 
   // Library Operations
-  sourcesGetLibraries: (sourceId: string) => Promise<MediaLibraryResponse[]>
-  sourcesGetLibrariesWithStatus: (sourceId: string) => Promise<Array<MediaLibraryResponse & {
+  sourcesGetLibraries: (sourceId: string) => Promise<Array<MediaLibraryResponse & {
     isEnabled: boolean
     lastScanAt: string | null
     itemsScanned: number
@@ -938,13 +904,9 @@ interface ExistingElectronAPI {
     enabled: boolean
   }>) => Promise<{ success: boolean }>
   sourcesGetEnabledLibraryIds: (sourceId: string) => Promise<string[]>
-  sourcesScanLibrary: (sourceId: string, libraryId: string) => Promise<ScanResultResponse>
-  sourcesScanAll: () => Promise<Array<{ key: string } & ScanResultResponse>>
+  sourcesScanLibrary: (mode: 'full' | 'incremental', sourceId: string, libraryId: string) => Promise<ScanResultResponse>
+  sourcesScanAll: (mode: 'full' | 'incremental') => Promise<Array<{ key: string } & ScanResultResponse>>
   sourcesStopScan: () => Promise<{ success: boolean; error?: string }>
-
-  // Incremental Scanning
-  sourcesScanLibraryIncremental: (sourceId: string, libraryId: string) => Promise<ScanResultResponse>
-  sourcesScanAllIncremental: () => Promise<Array<{ key: string } & ScanResultResponse>>
 
   // Single Item Scan
   sourcesScanItem: (sourceId: string, libraryId: string | null, filePath: string) => Promise<ScanResultResponse>
@@ -968,7 +930,7 @@ interface ExistingElectronAPI {
   onSourcesScanProgress: (callback: (progress: unknown) => void) => () => void
 
   // Library Update Events
-  onLibraryUpdated: (callback: (data: { type: 'media' | 'music'; count?: number }) => void) => () => void
+  onLibraryUpdated: (callback: (data: LibraryUpdateEvent) => void) => () => void
 
   // Auto-refresh Events
   onAutoRefreshStarted: (callback: () => void) => () => void
@@ -1238,8 +1200,8 @@ interface ExistingElectronAPI {
   // ============================================================================
 
   // Server Discovery
-  jellyfinDiscoverServers: () => Promise<DiscoveredServerResponse[]>
-  jellyfinTestServerUrl: (url: string) => Promise<{
+  mediaServerDiscover: (provider: 'jellyfin' | 'emby') => Promise<DiscoveredServerResponse[]>
+  mediaServerTestUrl: (provider: 'jellyfin' | 'emby', url: string) => Promise<{
     success: boolean
     serverName?: string
     serverId?: string
@@ -1248,7 +1210,7 @@ interface ExistingElectronAPI {
   }>
 
   // API Key Authentication
-  jellyfinAuthenticateApiKey: (serverUrl: string, apiKey: string, displayName: string) => Promise<{
+  mediaServerAuthenticateApiKey: (provider: 'jellyfin' | 'emby', serverUrl: string, apiKey: string, displayName: string) => Promise<{
     success: boolean
     source?: MediaSourceResponse
     serverName?: string
@@ -1283,28 +1245,6 @@ interface ExistingElectronAPI {
     error?: string
   }>
 
-  // ============================================================================
-  // EMBY (Discovery)
-  // ============================================================================
-
-  // Server Discovery
-  embyDiscoverServers: () => Promise<DiscoveredServerResponse[]>
-  embyTestServerUrl: (url: string) => Promise<{
-    success: boolean
-    serverName?: string
-    serverId?: string
-    version?: string
-    error?: string
-  }>
-
-  // API Key Authentication
-  embyAuthenticateApiKey: (serverUrl: string, apiKey: string, displayName: string) => Promise<{
-    success: boolean
-    source?: MediaSourceResponse
-    serverName?: string
-    error?: string
-  }>
-
   // Quality Analysis
   qualityAnalyzeAll: () => Promise<number>
   qualityGetDistribution: (sourceId?: string) => Promise<{
@@ -1327,10 +1267,9 @@ interface ExistingElectronAPI {
   countMediaItems: (filters?: unknown) => Promise<number>
   getOptimizationMetrics: (filters?: unknown) => Promise<{ estimatedSavingsBytes: number | null }>
   getTVShows: (filters?: unknown) => Promise<unknown[]>
-  countTVShows: (filters?: unknown) => Promise<number>
-  countTVEpisodes: (filters?: unknown) => Promise<number>
+  countTV: (kind: 'shows' | 'episodes', filters?: unknown) => Promise<number>
   getLetterOffset: (params: { table: 'movies' | 'tvshows' | 'artists' | 'albums'; letter: string; sourceId?: string; libraryId?: string }) => Promise<number>
-  getMediaItemById: (id: number) => Promise<unknown | null>
+  getMediaItemById: (id: number) => Promise<MediaItem | null>
   upsertMediaItem: (item: unknown) => Promise<number>
   deleteMediaItem: (id: number) => Promise<boolean>
   getMediaItemVersions: (mediaItemId: number) => Promise<unknown[]>
@@ -1338,7 +1277,7 @@ interface ExistingElectronAPI {
   // Database - Quality Scores
   getQualityScores: () => Promise<unknown[]>
   getQualityScoreByMediaId: (mediaItemId: number) => Promise<unknown | null>
-  upsertQualityScore: (score: unknown) => Promise<number>
+  upsertQualityScore: (score: unknown) => Promise<void>
 
   // Database - Settings
   getSetting: (key: string) => Promise<string | null>
@@ -1377,8 +1316,7 @@ interface ExistingElectronAPI {
   // Series Completeness
   seriesAnalyzeAll: (sourceId?: string, libraryId?: string) => Promise<{ completed: boolean; analyzed: number }>
   seriesAnalyze: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => Promise<unknown | null>
-  seriesGetAll: (sourceId?: string) => Promise<unknown[]>
-  seriesGetIncomplete: (sourceId?: string) => Promise<unknown[]>
+  seriesListCompleteness: (filter: 'all' | 'incomplete', sourceId?: string) => Promise<unknown[]>
   seriesGetStats: (sourceId?: string) => Promise<{
     totalSeries: number
     completeSeries: number
@@ -1431,8 +1369,7 @@ interface ExistingElectronAPI {
 
   // Movie Collections
   collectionsAnalyzeAll: (sourceId?: string, libraryId?: string) => Promise<{ success: boolean; completed: boolean; analyzed: number }>
-  collectionsGetAll: (sourceId?: string) => Promise<unknown[]>
-  collectionsGetIncomplete: (sourceId?: string) => Promise<unknown[]>
+  collectionsListCompleteness: (filter: 'all' | 'incomplete', sourceId?: string) => Promise<unknown[]>
   collectionsGetStats: (sourceId?: string) => Promise<{
     total: number
     complete: number
@@ -1499,8 +1436,7 @@ interface ExistingElectronAPI {
   // Album Track Completeness
   musicAnalyzeAlbumTrackCompleteness: (albumId: number) => Promise<unknown | null>
   musicGetAlbumCompleteness: (albumId: number) => Promise<unknown | null>
-  musicGetAllAlbumCompleteness: () => Promise<unknown[]>
-  musicGetIncompleteAlbums: () => Promise<unknown[]>
+  musicListAlbumCompleteness: (filter: 'all' | 'incomplete') => Promise<unknown[]>
 
   // Music - Match Fixing
   musicFixArtistMatch: (artistId: number, musicbrainzId: string) => Promise<{
@@ -1709,8 +1645,7 @@ interface ExistingElectronAPI {
     pauseDuringManualScan?: boolean
     pollingIntervals?: Record<string, number>
   }) => Promise<{ success: boolean }>
-  monitoringStart: () => Promise<{ success: boolean }>
-  monitoringStop: () => Promise<{ success: boolean }>
+  monitoringSetActive: (active: boolean) => Promise<{ success: boolean }>
   monitoringIsActive: () => Promise<boolean>
   monitoringForceCheck: (sourceId: string) => Promise<Array<{
     sourceId: string
@@ -1782,8 +1717,7 @@ interface ExistingElectronAPI {
   taskQueueClearQueue: () => Promise<{ success: boolean }>
 
   // Queue Control
-  taskQueuePause: () => Promise<{ success: boolean }>
-  taskQueueResume: () => Promise<{ success: boolean }>
+  taskQueueSetPaused: (paused: boolean) => Promise<{ success: boolean }>
   taskQueueCancelCurrent: () => Promise<{ success: boolean }>
 
   // History
@@ -1816,25 +1750,11 @@ interface ExistingElectronAPI {
   // ============================================================================
   // AUTO UPDATE
   // ============================================================================
-  autoUpdateGetState: () => Promise<{
-    status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-    version?: string
-    releaseNotes?: string
-    downloadProgress?: { percent: number; bytesPerSecond: number; transferred: number; total: number }
-    error?: string
-    lastChecked?: string
-  }>
+  autoUpdateGetState: () => Promise<UpdateState>
   autoUpdateCheckForUpdates: () => Promise<{ success: boolean }>
   autoUpdateDownloadUpdate: () => Promise<{ success: boolean }>
   autoUpdateInstallUpdate: () => Promise<{ success: boolean }>
-  onAutoUpdateStateChanged: (callback: (state: {
-    status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-    version?: string
-    releaseNotes?: string
-    downloadProgress?: { percent: number; bytesPerSecond: number; transferred: number; total: number }
-    error?: string
-    lastChecked?: string
-  }) => void) => () => void
+  onAutoUpdateStateChanged: (callback: (state: UpdateState) => void) => () => void
 
   // ============================================================================
   // LOGGING
@@ -1862,8 +1782,7 @@ interface ExistingElectronAPI {
     connectedClients: number
     localUrl: string | null
   }>
-  webAccessStart: () => Promise<{ success: boolean; message?: string }>
-  webAccessStop: () => Promise<{ success: boolean }>
+  webAccessSetRunning: (running: boolean) => Promise<{ success: boolean; message?: string }>
 
   // Timelines & Transcoding
   timelinesListRecipes: () => Promise<TimelineRecipeSummary[]>
@@ -1876,15 +1795,13 @@ interface ExistingElectronAPI {
   timelinesGetPlexPlaylists: (sourceId: string) => Promise<PlexPlaylistSummary[]>
   timelinesGetPlaylists: (sourceId: string) => Promise<readonly TimelinePlaylistSummary[]>
   timelinesPublishPlaylist: (payload: { sourceId: string; recipeId: string; playlistTitle: string; snapshotId: string; playlistRatingKey?: string; allowStale?: boolean }, requestId: string) => Promise<TimelinePlaylistPublishResult | { cancelled: true }>
-  timelinesCancel: (requestId: string) => Promise<void>
   transcodingGetCapabilities: (refresh?: boolean) => Promise<TranscodingCapabilities>
-  transcodingPreflightRemux: (mediaItemId: number) => Promise<unknown>
-  transcodingTranscode: (mediaItemId: number, options: TranscodeOptions, requestId: string) => Promise<{ outputPath: string; outputSize: number }>
+  transcodingPreflightRemux: (mediaItemId: number) => Promise<ShowTranscodePreflight>
   transcodingCancel: (mediaItemId?: number) => Promise<boolean>
   onTranscodingProgress: (callback: (data: { requestId: string; mediaItemId: number; progress: number }) => void) => () => void
   duplicatesGetPending: (sourceId?: string) => Promise<MediaDuplicate[]>
   duplicatesScan: (sourceId: string | undefined, requestId: string) => Promise<number | { cancelled: true }>
-  duplicatesGetRecommendation: (mediaItemIds: number[]) => Promise<any>
+  duplicatesGetRecommendation: (mediaItemIds: number[]) => ReturnType<import('@main/services/DeduplicationService').DeduplicationService['recommendRetention']>
   duplicatesResolve: (duplicateId: number, keepItemId: number, deleteOthers: boolean) => Promise<DuplicateResolutionOutcome>
   dbCancelOperation: (requestId: string) => Promise<{ status: string }>
   operationsGetActivity: () => Promise<{ revision: number; operations: ActivityOperation[] }>
@@ -1898,27 +1815,30 @@ interface ExistingElectronAPI {
   duplicatePlaybackTargetProfile: (sourceId: string, name: string) => Promise<PlaybackTargetProfile>
   deletePlaybackTargetProfile: (id: string) => Promise<boolean>
   evaluatePlaybackCompatibility: (input: { mediaItemId: number; profileId: string }) => Promise<PlaybackCompatibilityResult>
-  optimizationGetPending: () => Promise<any>
-  optimizationGetDecision: (mediaItemId: number) => Promise<any>
-  seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<any[]>
+  optimizationGetPending: () => Promise<PendingOptimizationRecord[]>
+  optimizationGetDecision: (mediaItemId: number) => Promise<OptimizationDecision>
+  seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<MediaItem[]>
   seriesGetAudioLanguagesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<string[]>
-  seriesAnalyzeByIdentity: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => Promise<any>
+  seriesAnalyzeByIdentity: (seriesIdentityKey: string, sourceId?: string, libraryId?: string) => Promise<SeriesCompleteness | null>
   preflightShow: (request: ShowTranscodeRequest & { requestId: string }) => Promise<ShowTranscodePreflight>
   discoverShowOptimization: (request: ShowTranscodeRequest & { requestId: string }) => Promise<ShowOptimizationDiscovery>
   startPreflightShow: (request: ShowTranscodeRequest & { requestId: string }) => Promise<{ requestId: string; taskId: string }>
+  startOptimizationCalibration: (requestId: string, includeAv1: boolean) => Promise<{ requestId: string; taskId: string }>
+  cleanupOptimizationArtifacts: () => Promise<{ cleaned: true }>
   getShowPreflight: (preflightId: string) => Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight } | undefined>
   findShowPreflight: (seriesIdentityKey: string, sourceId: string, libraryId: string, seriesTitle: string, mediaItemId?: number, seasonNumber?: number) => Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight } | undefined>
   setShowSampleApproval: (preflightId: string, groupId: string, approved: boolean) => Promise<string[]>
   queueShow: (preflightId: string) => Promise<{ batchId: string; queuedMediaItemIds: number[]; queuedTaskIds: string[] }>
+  selectRecommendation: (preflightId: string, mediaItemId: number, candidateKey: string) => Promise<ShowTranscodePreflight>
   approveShow: (preflightId: string) => Promise<ShowTranscodePreflight>
-  discardShow: (preflightId: string) => Promise<any>
+  discardShow: (preflightId: string) => Promise<void>
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => Promise<void>
-  listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<any[]>
-  purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<{ purged: number }>
-  getMediaItem: (id: number) => Promise<any>
+  listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<QuarantinedShowFile[]>
+  purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => Promise<{ purged: number }>
+  getMediaItem: (id: number) => Promise<MediaItem | null>
   getCapabilities: () => Promise<TranscodingCapabilities>
   refreshCapabilities: () => Promise<TranscodingCapabilities>
-  checkAvailability: () => Promise<any>
+  checkAvailability: () => Promise<{ ffmpeg: boolean }>
   setSelectedGpu: (gpuId: string | null) => Promise<TranscodingCapabilities>
   getParameters: (mediaItemId: number, options?: TranscodeOptions) => Promise<TranscodingParams>
   cancel: (mediaItemId?: number) => Promise<boolean>

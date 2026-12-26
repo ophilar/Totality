@@ -1,0 +1,111 @@
+name: Totality visual comparison
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/renderer/**'
+      - 'src/main/**'
+      - 'src/preload/**'
+      - 'scripts/visual-regression.mjs'
+      - 'data/timelines/**'
+      - 'scripts/benchmark-*.mjs'
+      - 'scripts/calibration-output-evaluation*.mjs'
+      - '.node-version'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/visual-regression.yml'
+
+concurrency:
+  group: visual-comparison-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  visual-comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout 0.4.4 reference
+        uses: actions/checkout@v5
+        with:
+          repository: bbidwell85/Totality
+          ref: fe33666e8e6a1df99ef91c5177f386599ac74e98 # upstream v0.4.4
+          path: baseline
+      - name: Checkout candidate
+        uses: actions/checkout@v5
+        with:
+          path: candidate
+      - name: Install system media, display and secure-keyring tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg xvfb dbus-x11 gnome-keyring libsecret-1-0
+      - name: Set up reference Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: baseline/package-lock.json
+      - name: Install and build historical reference
+        run: |
+          npm ci --prefix baseline
+          (cd baseline && npx vite build)
+      - name: Set up candidate Node
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: candidate/.node-version
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Install candidate dependencies
+        run: npm ci --prefix candidate
+      - name: Install Playwright runner without changing the application lockfile
+        run: |
+          npm install --prefix candidate --no-save --package-lock=false --ignore-scripts playwright@1.64.1
+          cd candidate
+          npx playwright install --with-deps chromium
+      - name: Build candidate Electron application
+        run: npm run renderer:build --prefix candidate
+      - name: Generate real local-media regression fixtures
+        run: node candidate/scripts/visual-regression.mjs fixtures "$RUNNER_TEMP/visual-media"
+      - name: Capture both versions with an ephemeral Linux secret service
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/keyring-runtime"
+          chmod 700 "$RUNNER_TEMP/keyring-runtime"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/keyring-runtime"
+          dbus-run-session -- bash -euo pipefail <<'SESSION'
+          export XDG_CURRENT_DESKTOP=GNOME
+          keyring_password="$(openssl rand -hex 32)"
+          eval "$(printf '%s\n' "$keyring_password" | gnome-keyring-daemon --unlock --components=secrets)"
+          unset keyring_password
+          xvfb-run -a node candidate/scripts/visual-regression.mjs capture \
+            "$GITHUB_WORKSPACE/baseline" "$RUNNER_TEMP/visual-media" \
+            "$GITHUB_WORKSPACE/visual-report" 0.4.4 -
+          DB=$(node -e "process.stdout.write(require('./visual-report/0.4.4.json').dbPath)")
+          xvfb-run -a node candidate/scripts/visual-regression.mjs capture \
+            "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/visual-media" \
+            "$GITHUB_WORKSPACE/visual-report" candidate "$DB"
+          xvfb-run -a node candidate/scripts/visual-regression.mjs timeline-acceptance \
+            "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/visual-timeline"
+          SESSION
+      - name: Generate visual difference report
+        run: node candidate/scripts/visual-regression.mjs report "$GITHUB_WORKSPACE/visual-report"
+      - name: Sanitize artifact text
+        if: always()
+        run: node candidate/scripts/sanitize-artifact-text.mjs
+      - name: Upload inspectable HTML comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          include-hidden-files: false
+          name: totality-visual-comparison
+          if-no-files-found: warn
+          retention-days: 1
+          path: |
+            visual-report/index.html
+            visual-report/*.json
+            visual-report/0.4.4/**/*.png
+            visual-report/candidate/**/*.png
+            visual-report/diffs/**/*.png

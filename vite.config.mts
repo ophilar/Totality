@@ -1,22 +1,19 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 import electron from 'vite-plugin-electron'
 import renderer from 'vite-plugin-electron-renderer'
 import path from 'node:path'
-import { buildAliases } from './buildAliases'
+import { buildAliases } from './buildAliases.mts'
+import { productionMinify } from './buildMinify.mts'
+import { ffprobeWorkerBuild, ffprobeWorkerEntry } from './buildFFprobeWorker.mts'
 
-const productionMinify = {
-  compress: {
-    dropDebugger: true,
-    treeshake: { manualPureFunctions: ['console.log', 'console.debug', 'console.info'] }
-  },
-  mangle: true
-}
 
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [
     react(),
+    tailwindcss(),
     electron([
       {
         // Main process entry file
@@ -54,30 +51,10 @@ export default defineConfig({
         }
       },
       {
-        // FFprobe worker thread
-        entry: path.resolve(import.meta.dirname, 'src/main/workers/ffprobe-worker.ts'),
-        vite: {
-          resolve: {
-            alias: buildAliases
-          },
-          build: {
-            outDir: path.resolve(import.meta.dirname, 'dist-electron/main'),
-            minify: true,
-            lib: {
-              entry: path.resolve(import.meta.dirname, 'src/main/workers/ffprobe-worker.ts'),
-              formats: ['cjs'],
-              fileName: () => 'ffprobe-worker.cjs'
-            },
-            rolldownOptions: {
-              external: ['worker_threads', 'child_process', 'fs', 'node:path'],
-              output: {
-                minify: productionMinify,
-                format: 'cjs',
-                entryFileNames: 'ffprobe-worker.cjs'
-              }
-            }
-          }
-        }
+        // FFprobe worker thread. Independent output prevents concurrent Vite
+        // builds from clearing the main process or worker bundle.
+        entry: ffprobeWorkerEntry,
+        vite: ffprobeWorkerBuild(path.resolve(import.meta.dirname, 'dist-electron/workers'))
       },
       {
         // Preload scripts
@@ -123,11 +100,13 @@ export default defineConfig({
     emptyOutDir: true,
     minify: true,
     sourcemap: false,
+    cssMinify: 'lightningcss',
     rolldownOptions: {
       output: {
         minify: productionMinify,
         codeSplitting: {
           groups: [{
+            debugName: 'application-vendors',
             name(id) {
               const sourceId = id.replaceAll('\\', '/')
               if (sourceId.includes('/node_modules/react-window/')) return 'ui'
