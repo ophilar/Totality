@@ -59,7 +59,7 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
           let event
           try { event = JSON.parse(pending) } catch { /* diagnostics are not progress events */ }
           if (event?.event === 'optimization-progress' && typeof event.phase === 'string') {
-            lastProgressPhase = event.phase.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 160)
+            lastProgressPhase = event.phase.replace(/\p{Cc}/gu, ' ').slice(0, 160)
             try { await onProgress?.(event.phase) } catch (error) { progressFailure ??= error; cancel() }
           }
         }
