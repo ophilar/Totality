@@ -709,7 +709,7 @@ export class TranscodingService {
     signal: AbortSignal
     beginCommit: () => void
     waitUntilRunning: () => Promise<void>
-    update: (update: { phase?: string; progress?: { percentage?: number; current?: number; total?: number; currentItem?: string } }) => void
+    update: (update: { phase?: string; progress?: { percentage?: number; current?: number; total?: number; currentItem?: string; optimStreamSealedEvidence?: import('./transcoding/OptimStreamVerificationProcess.mjs').OptimStreamSealedEvidence } }) => void
     preflightId?: string
     batchId?: string
     loadEpisodeCheckpoint?: (mediaItemId: number) => Promise<ShowTranscodeEpisodeCheckpoint | undefined>
@@ -779,7 +779,7 @@ export class TranscodingService {
       phase: `Inspecting ${completedInspections} of ${episodes.length} episodes`,
       progress: { current: completedInspections, total: episodes.length, currentItem: getActiveEpisodeSummary() },
     })
-    const publishPreflightProgress = (episode: typeof episodes[number], phase: string) => {
+    const publishPreflightProgress = (episode: typeof episodes[number], phase: string, optimStreamSealedEvidence?: import('./transcoding/OptimStreamVerificationProcess.mjs').OptimStreamSealedEvidence) => {
       activeEpisodeSteps.set(episode.id ?? 0, `${formatMediaDisplayName(episode, request.seriesTitle)}: ${phase}`)
       operation?.update({
         phase: `Episode ${Math.min(completedEpisodes + 1, episodes.length)} of ${episodes.length}`,
@@ -787,6 +787,7 @@ export class TranscodingService {
         current: completedEpisodes,
         total: episodes.length,
           currentItem: getActiveEpisodeSummary(),
+          ...(optimStreamSealedEvidence ? { optimStreamSealedEvidence } : {}),
         },
       })
     }
@@ -1020,7 +1021,7 @@ export class TranscodingService {
               targetCodec: options.targetCodec, encoderPolicy: options.encoderPolicy, qualityProfile: options.qualityProfile,
               ...(options.encoderPolicy === 'hardware' && options.gpuId ? { gpuId: options.gpuId } : {}),
               grainPolicy: grainPolicy(options), outputContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv',
-            }, directory, { signal: operation?.signal, onProgress: phase => { publishPreflightProgress(episode, phase) } })
+            }, directory, { signal: operation?.signal, onProgress: event => { publishPreflightProgress(episode, event.phase, event.sealedEvidence) } })
             if (receipt.error) throw new Error(receipt.error.message)
             if (!receipt.report) throw new Error('OptimStream discovery returned no report')
             await resolveFilesystemIdentity(sourcePath, { expectedSourceKey: identity.key, signal: operation?.signal })
@@ -2331,7 +2332,7 @@ export class TranscodingService {
           const receipt = await runOptimStreamSelectedExecution(process.env.OPTIMSTREAM_EXECUTABLE!, {
             protocolVersion: 2, operation: 'encode-selection', sourcePath: inputPath, outputPath: tempPath,
             expectedSourceKey: selection.sourceKey, selection,
-          }, selectedExecutionDirectory!, { signal: controller.signal, onProgress: phase => onProgress?.({ percent: 0, status: 'encoding', phase }) })
+          }, selectedExecutionDirectory!, { signal: controller.signal, onProgress: event => onProgress?.({ percent: 0, status: 'encoding', phase: event.phase }) })
           if (receipt.error) throw new Error(receipt.error.message)
           if (receipt.report?.encoding?.status !== 'verified-output') throw new Error('OptimStream did not qualify the selected output')
           selectedExecutionReport = receipt.report

@@ -7,6 +7,7 @@ import type {
 } from './database'
 
 import type { PlaybackTargetEvaluation } from './playbackTarget'
+import type { OptimStreamSealedEvidence } from '../services/transcoding/OptimStreamVerificationProcess.mjs'
 
 export type TaskType = `${DatabaseTaskType}`
 
@@ -21,6 +22,7 @@ export interface TaskProgress {
   fps?: number
   eta?: string
   speed?: string
+  optimStreamSealedEvidenceBySource?: OptimStreamSealedEvidence[]
 }
 
 export interface TaskResult {

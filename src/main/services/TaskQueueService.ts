@@ -36,6 +36,7 @@ import { buildValidatedCalibrationEntries, isCompleteCalibrationObservation, can
 import type { OptimizationCandidateScanSummary, ShowTranscodeRequest, ShowTranscodePreflight, ShowTranscodeEpisodeCheckpoint } from './TranscodingService'
 import { getQualityAnalyzer } from './QualityAnalyzer'
 import { normalizeVideoCodec } from './MediaNormalizer'
+import { mergeOptimStreamSealedEvidenceBySource } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { calibrationCodecStages, calibrationStagesForSource, playbackProfileSupportsOptimizationCodec } from './transcoding/OptimizationCodecPolicy'
 import { analyzeAlbumQuality } from './MusicQualityAnalyzer'
 import { getArtistAlbumsCombined } from './utils/musicUtils'
@@ -45,6 +46,7 @@ import type {
   QueueState,
   QueuedTask,
   TaskDefinition,
+  TaskProgress,
   TaskStatus,
   TaskType,
 } from '../types/taskQueue'
@@ -913,8 +915,8 @@ export class TaskQueueService {
     let lastLibraryUpdateTime = 0
     const LIBRARY_UPDATE_INTERVAL = 3000
 
-    const progressCallback = (progress: { current?: number; total?: number; percentage?: number; phase?: string; currentItem?: string }) => {
-      if (this.cancelRequested) {
+    const progressCallback = (progress: { current?: number; total?: number; percentage?: number; phase?: string; currentItem?: string; optimStreamSealedEvidence?: NonNullable<TaskProgress['optimStreamSealedEvidenceBySource']>[number] }) => {
+      if (this.cancelRequested && !progress.optimStreamSealedEvidence) {
         throw new Error('Task cancelled')
       }
 
@@ -922,6 +924,10 @@ export class TaskQueueService {
       const total = progress.total ?? 0
       // Calculate percentage if not provided
       const percentage = progress.percentage ?? (task.type === 'optimization-preflight' ? undefined : total > 0 ? Math.round((current / total) * 100) : 0)
+      const previousSealedEvidence = task.progress?.optimStreamSealedEvidenceBySource
+      const optimStreamSealedEvidenceBySource = progress.optimStreamSealedEvidence
+        ? mergeOptimStreamSealedEvidenceBySource(previousSealedEvidence ?? [], progress.optimStreamSealedEvidence)
+        : previousSealedEvidence
 
       task.progress = {
         current,
@@ -929,8 +935,10 @@ export class TaskQueueService {
         ...(percentage === undefined ? {} : { percentage }),
         phase: progress.phase ?? 'processing',
         currentItem: progress.currentItem,
+        ...(optimStreamSealedEvidenceBySource ? { optimStreamSealedEvidenceBySource } : {}),
       }
       this.emitProgressUpdate()
+      if (this.cancelRequested) throw new Error('Task cancelled')
 
       // Periodically tell the renderer to reload data so items appear during scans
       const now = Date.now()
@@ -1051,7 +1059,7 @@ export class TaskQueueService {
 
   private async executeOptimizationPreflight(
     task: QueuedTask,
-    onProgress: (progress: { current?: number; total?: number; percentage?: number; phase?: string; currentItem?: string }) => void,
+    onProgress: (progress: { current?: number; total?: number; percentage?: number; phase?: string; currentItem?: string; optimStreamSealedEvidence?: NonNullable<TaskProgress['optimStreamSealedEvidenceBySource']>[number] }) => void,
   ): Promise<void> {
     const payload = task.options as { requestId: string; request: ShowTranscodeRequest; preflightId: string; batchId: string; mediaType?: string }
     const checkpointPrefix = `${PREFLIGHT_CHECKPOINT_SETTING_PREFIX}${payload.requestId}.`
@@ -1066,6 +1074,7 @@ export class TaskQueueService {
         percentage: update.progress?.percentage,
         phase: update.phase,
         currentItem: update.progress?.currentItem,
+        optimStreamSealedEvidence: update.progress?.optimStreamSealedEvidence,
       }),
       preflightId: payload.preflightId,
       batchId: payload.batchId,

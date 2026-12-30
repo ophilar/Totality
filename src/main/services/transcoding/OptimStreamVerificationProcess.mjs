@@ -15,7 +15,7 @@ let terminationFailure
 
 const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 
-async function runRequest(executable, request, requestDirectory, { signal, onProgress, validateReceipt, supervised = true, maximumReceiptBytes = MAX_RECEIPT_BYTES }) {
+async function runRequest(executable, request, requestDirectory, { signal, onProgress, validateReceipt, expectedSourceKey, supervised = true, maximumReceiptBytes = MAX_RECEIPT_BYTES }) {
   if (terminationFailure) throw terminationFailure
   signal?.throwIfAborted()
   if (!path.isAbsolute(executable) || /\.(?:cmd|bat)$/i.test(executable)) {
@@ -60,7 +60,29 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
           try { event = JSON.parse(pending) } catch { /* diagnostics are not progress events */ }
           if (event?.event === 'optimization-progress' && typeof event.phase === 'string') {
             lastProgressPhase = event.phase.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 160)
-            try { await onProgress?.(event.phase) } catch (error) { progressFailure ??= error; cancel() }
+            const sealedEvidence = event.phase === 'qualified-panel-sealed' ? {
+              qualification: event.qualification,
+              selectionReceipts: event.selectionReceipts,
+              optimalityCertified: event.optimalityCertified,
+              publicationQualified: event.publicationQualified,
+            } : undefined
+            if (event.phase !== 'qualified-panel-sealed' || (
+              sealedEvidence.qualification === 'audited-staging-recommendation' &&
+              sealedEvidence.optimalityCertified === false && sealedEvidence.publicationQualified === false &&
+              Array.isArray(sealedEvidence.selectionReceipts) && sealedEvidence.selectionReceipts.length > 0 &&
+              sealedEvidence.selectionReceipts.length <= 3 && sealedEvidence.selectionReceipts.every(receipt =>
+                receipt?.version === 1 && isDigest(receipt.sourceKey) && typeof receipt.candidateKey === 'string' &&
+                receipt.candidateKey.length > 0 && receipt.qualification === sealedEvidence.qualification &&
+                isDigest(expectedSourceKey) && receipt.sourceKey === expectedSourceKey) &&
+              new Set(sealedEvidence.selectionReceipts.map(receipt => receipt.candidateKey)).size === sealedEvidence.selectionReceipts.length &&
+              sealedEvidence.selectionReceipts.every(receipt => receipt.sourceKey === sealedEvidence.selectionReceipts[0].sourceKey)
+            )) {
+              try { await onProgress?.({ phase: event.phase, ...(sealedEvidence ? { sealedEvidence } : {}) }) }
+              catch (error) { progressFailure ??= error; cancel() }
+            } else {
+              progressFailure ??= new Error('OptimStream sealed progress evidence is invalid')
+              cancel()
+            }
           }
         }
         pending = ''; discardLine = false
@@ -138,6 +160,7 @@ export function runOptimStreamDiscovery(executable, request, requestDirectory, o
     throw new Error('OptimStream discovery requires an ordinary protocol-2 source request')
   return runRequest(executable, request, requestDirectory, {
     ...options, maximumReceiptBytes: MAX_PROTOCOL2_RECEIPT_BYTES,
+    expectedSourceKey: request.expectedSourceKey,
     validateReceipt: (value, code) => validDiscovery(value, code, request),
   })
 }
@@ -147,7 +170,7 @@ export async function runOptimStreamSelectedExecution(executable, request, reque
       !isDigest(request.expectedSourceKey) || request.selection?.sourceKey !== request.expectedSourceKey)
     throw new Error('OptimStream selected execution requires an engine-issued source-bound receipt')
   const receipt = await runRequest(executable, request, requestDirectory, {
-    ...options, maximumReceiptBytes: MAX_PROTOCOL2_RECEIPT_BYTES,
+    ...options, expectedSourceKey: request.expectedSourceKey, maximumReceiptBytes: MAX_PROTOCOL2_RECEIPT_BYTES,
     validateReceipt(value, code) {
       if (validProtocol2Error(value, code, 'encode-selection')) return true
       const report = value?.report
@@ -184,4 +207,16 @@ export function runOptimStreamCapabilities(executable, request, requestDirectory
         !Array.isArray(value.report.deviceEncoders)
     },
   })
+}
+
+export function mergeOptimStreamSealedEvidenceBySource(existing, incoming) {
+  const sourceKey = incoming.selectionReceipts[0]?.sourceKey
+  if (!isDigest(sourceKey) || incoming.selectionReceipts.some(receipt => receipt.sourceKey !== sourceKey))
+    throw new Error('OptimStream sealed evidence must identify one source')
+  const previous = existing.find(evidence => evidence.selectionReceipts[0]?.sourceKey === sourceKey)
+  if (previous) {
+    if (isDeepStrictEqual(previous, incoming)) return [...existing]
+    throw new Error('OptimStream issued conflicting sealed evidence for one source')
+  }
+  return [...existing, incoming]
 }

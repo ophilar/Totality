@@ -7,6 +7,20 @@ export type OptimStreamSelectionReceipt = Readonly<Record<string, unknown> & {
   candidateKey: string
   qualification: 'audited-staging-recommendation' | 'calibrated-full-file-recommendation'
 }>
+export type OptimStreamSealedEvidence = Readonly<{
+  qualification: 'audited-staging-recommendation'
+  selectionReceipts: OptimStreamSelectionReceipt[]
+  optimalityCertified: false
+  publicationQualified: false
+}>
+export type OptimStreamProgressEvent = Readonly<{
+  phase: string
+  sealedEvidence?: OptimStreamSealedEvidence
+}>
+export function mergeOptimStreamSealedEvidenceBySource(
+  existing: readonly OptimStreamSealedEvidence[],
+  incoming: OptimStreamSealedEvidence,
+): OptimStreamSealedEvidence[]
 export interface OptimStreamDiscoveryRequest {
   protocolVersion: 2
   sourcePath: string
@@ -62,7 +76,7 @@ export interface OptimStreamCapabilitiesReport {
   deviceEncoders: Record<string, string[]>
 }
 type Protocol2Result<Report> = { protocolVersion: 2; operation?: 'encode-selection' | 'capabilities'; report: Report; error?: never } | OptimStreamProtocol2Error
-type Protocol2Options = { signal?: AbortSignal; onProgress?: (phase: string) => void | Promise<void> }
+type Protocol2Options = { signal?: AbortSignal; onProgress?: (event: OptimStreamProgressEvent) => void | Promise<void> }
 export function runOptimStreamDiscovery(executable: string, request: OptimStreamDiscoveryRequest, requestDirectory: string,
   options?: Protocol2Options): Promise<Protocol2Result<OptimStreamDiscoveryReport>>
 export function runOptimStreamSelectedExecution(executable: string, request: OptimStreamSelectedExecutionRequest, requestDirectory: string,
