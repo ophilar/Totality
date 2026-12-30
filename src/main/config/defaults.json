@@ -168,6 +168,7 @@
     "encoderProbeHeight": 360,
     "sampleDurationSeconds": 30,
     "searchSampleDurationSeconds": 1,
+    "optimStreamSearchTimeoutSeconds": 300,
     "encodeProgressWatchdogMs": 120000,
     "calibrationRepresentativesPerGroup": 4,
     "calibrationRepresentativeConcurrency": 2,

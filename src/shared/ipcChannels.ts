@@ -304,6 +304,7 @@ export const IPC_CHANNELS = {
   transcodingGetParameters: 'transcoding:getParameters',
   transcodingListShowQuarantine: 'transcoding:listShowQuarantine',
   transcodingOpenShowSample: 'transcoding:openShowSample',
+  transcodingOpenOptimStreamPreview: 'transcoding:openOptimStreamPreview',
   transcodingPreflightRemux: 'transcoding:preflightRemux',
   transcodingPreflightShow: 'transcoding:preflightShow',
   transcodingDiscoverShow: 'transcoding:discoverShow',

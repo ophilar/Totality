@@ -35,6 +35,39 @@ export interface OptimStreamDiscoveryRequest {
   ffprobePath?: string
   timeoutSeconds?: number
 }
+export interface OptimStreamPreviewSelection extends OptimStreamSelectionReceipt {
+  outputContainer: 'mkv' | 'mp4'
+  commandFingerprint: string
+  measurementScope: string
+  auditScope: string
+  auditResponseFingerprint: string
+  auditPlan: { independent: true; windows: ReadonlyArray<{ startSeconds: number; durationSeconds: number }> }
+}
+export interface OptimStreamSelectedPreviewRequest {
+  protocolVersion: 2
+  operation: 'preview-selection'
+  sourcePath: string
+  outputPath: string
+  expectedSourceKey: string
+  selection: OptimStreamPreviewSelection
+  sampleIndex: number
+  timeoutSeconds: number
+}
+export interface OptimStreamSelectedPreviewReport {
+  evidenceKind: 'selection-preview-v1'
+  sourceIdentity: OptimStreamDiscoveryReport['sourceIdentity']
+  preview: {
+    status: 'decoded-sample'; output: string; outputBytes: number; sha256: string
+    candidateKey: string; sampleIndex: number; window: { startSeconds: number; durationSeconds: number }
+    measurementScope: string; auditScope: string; auditResponseFingerprint: string; commandFingerprint: string
+    encodingDurationMs: number; publicationQualified: false; qualityMeasured: false
+  }
+}
+export function resolveOptimStreamPreviewSelection(report: OptimStreamDiscoveryReport, candidateKey: string, sampleIndex: number):
+  { selection: OptimStreamPreviewSelection; window: { startSeconds: number; durationSeconds: number } }
+export function validOptimStreamPreviewReport(report: unknown, request: OptimStreamSelectedPreviewRequest): report is OptimStreamSelectedPreviewReport
+export function runOptimStreamSelectedPreview(executable: string, request: OptimStreamSelectedPreviewRequest, requestDirectory: string,
+  options?: Protocol2Options): Promise<Protocol2Result<OptimStreamSelectedPreviewReport>>
 export interface OptimStreamSelectedExecutionRequest {
   protocolVersion: 2
   operation: 'encode-selection'
@@ -54,7 +87,7 @@ export interface OptimStreamCapabilitiesRequest {
 }
 export type OptimStreamProtocol2Error = {
   protocolVersion: 2
-  operation: 'request' | 'discover' | 'encode-selection' | 'capabilities'
+  operation: 'request' | 'discover' | 'encode-selection' | 'preview-selection' | 'capabilities'
   error: { kind: 'invalid-request' | 'request-failed' | 'verification-failed' | 'quality-regression' | 'cancelled' | 'termination-unconfirmed'; message: string }
   report?: never
 }
@@ -75,8 +108,11 @@ export interface OptimStreamCapabilitiesReport {
   detectedAt: string
   deviceEncoders: Record<string, string[]>
 }
-type Protocol2Result<Report> = { protocolVersion: 2; operation?: 'encode-selection' | 'capabilities'; report: Report; error?: never } | OptimStreamProtocol2Error
+type Protocol2Result<Report> = { protocolVersion: 2; operation?: 'encode-selection' | 'preview-selection' | 'capabilities'; report: Report; error?: never } | OptimStreamProtocol2Error
 type Protocol2Options = { signal?: AbortSignal; onProgress?: (event: OptimStreamProgressEvent) => void | Promise<void> }
+export function boundedOptimStreamDiscoveryRequest(
+  request: Omit<OptimStreamDiscoveryRequest, 'timeoutSeconds'>, timeoutSeconds: number,
+): OptimStreamDiscoveryRequest
 export function runOptimStreamDiscovery(executable: string, request: OptimStreamDiscoveryRequest, requestDirectory: string,
   options?: Protocol2Options): Promise<Protocol2Result<OptimStreamDiscoveryReport>>
 export function runOptimStreamSelectedExecution(executable: string, request: OptimStreamSelectedExecutionRequest, requestDirectory: string,

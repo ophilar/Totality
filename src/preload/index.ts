@@ -780,6 +780,7 @@ const electronAPI = {
   approveShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingApproveShow, preflightId),
   discardShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingDiscardShow, preflightId),
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingOpenShowSample, preflightId, mediaItemId, index),
+  openOptimStreamPreview: (preflightId: string, mediaItemId: number, candidateKey: string, sampleIndex: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingOpenOptimStreamPreview, preflightId, mediaItemId, candidateKey, sampleIndex),
   listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingListShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId),
   purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPurgeShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId, confirmed),
 
@@ -1833,6 +1834,7 @@ interface ExistingElectronAPI {
   approveShow: (preflightId: string) => Promise<ShowTranscodePreflight>
   discardShow: (preflightId: string) => Promise<void>
   openShowSample: (preflightId: string, mediaItemId: number, index: number) => Promise<void>
+  openOptimStreamPreview: (preflightId: string, mediaItemId: number, candidateKey: string, sampleIndex: number) => Promise<void>
   listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<QuarantinedShowFile[]>
   purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => Promise<{ purged: number }>
   getMediaItem: (id: number) => Promise<MediaItem | null>

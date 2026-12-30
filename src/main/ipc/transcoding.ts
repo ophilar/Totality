@@ -186,6 +186,11 @@ export function registerTranscodingHandlers(): void {
     if (error) throw new Error(error)
   })
 
+  createValidatedIpcHandler(IPC_CHANNELS.transcodingOpenOptimStreamPreview,
+    z.tuple([NonEmptyStringSchema,z.number().int().positive(),NonEmptyStringSchema,z.number().int().nonnegative()]),
+    async (preflightId,mediaItemId,candidateKey,sampleIndex) =>
+      getTranscodingService().openOptimStreamPreview(preflightId,mediaItemId,candidateKey,sampleIndex))
+
   createValidatedIpcHandler(IPC_CHANNELS.transcodingQueueShow, QueueShowTranscodeSchema, async (preflightId) => {
     return await getTranscodingService().queueShowTranscode(preflightId)
   })

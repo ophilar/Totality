@@ -154,6 +154,14 @@ function validDiscovery(value, code, request) {
   return isDeepStrictEqual(report.selectionReceipts ?? [], selections)
 }
 
+/** Build the desktop request with its explicit configured budget. No timeout
+ * omission can accidentally turn the producer's discovery into an unbounded search. */
+export function boundedOptimStreamDiscoveryRequest(request, timeoutSeconds) {
+  if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400)
+    throw new Error('OptimStream discovery timeout must be an integer from 1 to 86400 seconds')
+  return { ...request, timeoutSeconds }
+}
+
 export function runOptimStreamDiscovery(executable, request, requestDirectory, options = {}) {
   if (request.protocolVersion !== 2 || request.operation !== undefined || request.outputPath !== undefined ||
       request.reviewDirectory !== undefined || request.solverKind !== undefined)
@@ -163,6 +171,74 @@ export function runOptimStreamDiscovery(executable, request, requestDirectory, o
     expectedSourceKey: request.expectedSourceKey,
     validateReceipt: (value, code) => validDiscovery(value, code, request),
   })
+}
+
+/** Choose an issued candidate and one common frozen audit window from the
+ * saved discovery. No renderer-provided command, timestamp or output path is
+ * used to resolve the selected coordinate. */
+export function resolveOptimStreamPreviewSelection(report, candidateKey, sampleIndex) {
+  if (!isDigest(report?.sourceIdentity?.key) || !Number.isSafeInteger(sampleIndex) || sampleIndex < 0 ||
+      !Array.isArray(report.recommendations) || !Array.isArray(report.selectionReceipts))
+    throw new Error('Preview requires a saved source-bound discovery and audit window index')
+  const admitted = report.recommendations.flatMap(row => {
+    const receipt = row.selectionReceipt
+    if (!receipt || !['audited-staging-recommendation','calibrated-full-file-recommendation'].includes(receipt.qualification))
+      return []
+    if (receipt.version !== 1 || receipt.sourceKey !== report.sourceIdentity.key || receipt.candidateKey !== row.candidateKey ||
+        !report.selectionReceipts.some(saved => isDeepStrictEqual(saved, receipt)) ||
+        !['mkv','mp4'].includes(receipt.outputContainer) || !isDigest(receipt.commandFingerprint) ||
+        !isDigest(receipt.measurementScope) || !isDigest(receipt.auditScope) || !isDigest(receipt.auditResponseFingerprint) ||
+        receipt.auditPlan?.independent !== true || !Array.isArray(receipt.auditPlan.windows))
+      throw new Error('Preview selection does not match the saved source and independent audit')
+    return [receipt]
+  })
+  const selection = admitted.find(receipt => receipt.candidateKey === candidateKey)
+  const window = selection?.auditPlan.windows[sampleIndex]
+  if (!selection || !window || !Number.isFinite(window.startSeconds) || window.startSeconds < 0 ||
+      !Number.isFinite(window.durationSeconds) || window.durationSeconds <= 0)
+    throw new Error('No qualified preview exists at the requested audit window')
+  // Comparable examples must cover identical source time, never independently
+  // picked scenes. A missing shared window is an explicit unavailable result.
+  if (admitted.some(receipt=>!isDeepStrictEqual(receipt.auditPlan.windows[sampleIndex],window)))
+    throw new Error('Qualified recommendations do not share this audit window')
+  return {selection,window}
+}
+
+export function validOptimStreamPreviewReport(report, request) {
+  const preview = report?.preview
+  return report?.evidenceKind === 'selection-preview-v1' && matchesSource(report.sourceIdentity, request.expectedSourceKey) &&
+    preview?.status === 'decoded-sample' && preview.output === request.outputPath &&
+    Number.isSafeInteger(preview.outputBytes) && preview.outputBytes > 0 && isDigest(preview.sha256) &&
+    preview.candidateKey === request.selection.candidateKey && preview.sampleIndex === request.sampleIndex &&
+    isDeepStrictEqual(preview.window,request.selection.auditPlan.windows[request.sampleIndex]) &&
+    preview.measurementScope === request.selection.measurementScope &&
+    preview.auditScope === request.selection.auditScope && preview.auditResponseFingerprint === request.selection.auditResponseFingerprint &&
+    preview.commandFingerprint === request.selection.commandFingerprint &&
+    Number.isFinite(preview.encodingDurationMs) && preview.encodingDurationMs >= 0 &&
+    preview.publicationQualified === false && preview.qualityMeasured === false &&
+    report.encoding === undefined && report.selectionReceipts === undefined
+}
+
+export async function runOptimStreamSelectedPreview(executable, request, requestDirectory, options = {}) {
+  if (request.protocolVersion !== 2 || request.operation !== 'preview-selection' ||
+      !isDigest(request.expectedSourceKey) || request.selection?.sourceKey !== request.expectedSourceKey ||
+      !Number.isSafeInteger(request.sampleIndex) || request.sampleIndex < 0 ||
+      !request.selection.auditPlan?.windows?.[request.sampleIndex])
+    throw new Error('OptimStream preview requires an exact source-bound selection and audit window')
+  const receipt=await runRequest(executable,request,requestDirectory,{
+    ...options, expectedSourceKey:request.expectedSourceKey,
+    validateReceipt(value,code){
+      if (validProtocol2Error(value,code,'preview-selection')) return true
+      return code===0&&value?.protocolVersion===2&&value.operation==='preview-selection'&&!value.error&&
+        validOptimStreamPreviewReport(value.report,request)
+    },
+  })
+  if (receipt.report) {
+    const staged=await lstat(request.outputPath,{bigint:true})
+    if (!staged.isFile()||staged.size!==BigInt(receipt.report.preview.outputBytes))
+      throw new Error('Preview artifact differs from its confirmed receipt')
+  }
+  return receipt
 }
 
 export async function runOptimStreamSelectedExecution(executable, request, requestDirectory, options = {}) {

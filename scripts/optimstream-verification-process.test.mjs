@@ -1,9 +1,64 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { OptimStreamProcessUnconfirmedError, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamCapabilities } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
+import defaults from '../src/main/config/defaults.json' with { type: 'json' }
+import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, OptimStreamProcessUnconfirmedError, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamCapabilities } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
+
+test('configured desktop discovery budget is explicit and preserves the requested source and settings', () => {
+  const request = Object.freeze({
+    protocolVersion: 2, sourcePath: path.resolve('source.mkv'), expectedSourceKey: 'a'.repeat(64),
+    targetCodec: 'av1', encoderPolicy: 'hardware', gpuId: 'gpu-identity',
+    qualityProfile: 'balanced', grainPolicy: 'preserve', outputContainer: 'mkv',
+  })
+  const result = boundedOptimStreamDiscoveryRequest(request, defaults.transcoding.optimStreamSearchTimeoutSeconds)
+  assert.deepEqual(result, { ...request, timeoutSeconds: 300 })
+  assert.deepEqual(boundedOptimStreamDiscoveryRequest(request, 42), { ...request, timeoutSeconds: 42 })
+  for (const invalid of [undefined, 0, -1, NaN, Infinity, 1.5, 86401])
+    assert.throws(() => boundedOptimStreamDiscoveryRequest(request, invalid), /timeout/)
+  assert.equal(Object.hasOwn(request, 'timeoutSeconds'), false)
+})
+
+test('presentation preview binds the actual SEARCH142 common audit window and rejects changed evidence or publication', () => {
+  const digest = character => character.repeat(64)
+  const report=JSON.parse(readFileSync(new URL('../tests/fixtures/optimstream-preview-search142.json',import.meta.url),'utf8'))
+  const {sourceIdentity,selectionReceipts:selections,recommendationRoles:roles}=report
+  const quality=roles.quality.candidateKey, balanced=roles.balanced.candidateKey
+  const selection=selections.find(receipt=>receipt.candidateKey===quality)
+  const window=selection.auditPlan.windows[0]
+  assert.deepEqual(window,{startSeconds:1716.4152,durationSeconds:1})
+  for(const {candidateKey} of Object.values(roles)){
+    const admitted=selections.find(receipt=>receipt.candidateKey===candidateKey)
+    assert.deepEqual(resolveOptimStreamPreviewSelection(report,candidateKey,0),{selection:admitted,window})
+  }
+  assert.throws(()=>resolveOptimStreamPreviewSelection(report,'unknown',0),/No qualified preview/)
+  assert.throws(()=>resolveOptimStreamPreviewSelection(report,quality,3),/No qualified preview/)
+  const prior=selections.find(receipt=>receipt.candidateKey===balanced)
+  const changed={...prior,auditPlan:{...prior.auditPlan,windows:[{...window,startSeconds:window.startSeconds+1},...prior.auditPlan.windows.slice(1)]}}
+  const unmatched={...report,recommendations:report.recommendations.map(row=>row.candidateKey===balanced?{...row,selectionReceipt:changed}:row),
+    selectionReceipts:selections.map(receipt=>receipt.candidateKey===balanced?changed:receipt)}
+  assert.throws(()=>resolveOptimStreamPreviewSelection(unmatched,quality,0),/do not share/)
+  assert.throws(()=>resolveOptimStreamPreviewSelection({...report,selectionReceipts:[]},quality,0),/does not match/)
+  const request={protocolVersion:2,operation:'preview-selection',sourcePath:path.resolve('input.mkv'),
+    expectedSourceKey:sourceIdentity.key,outputPath:path.resolve('preview.mkv'),selection,sampleIndex:0,timeoutSeconds:300}
+  // Validate the response schema only: no encoded media is asserted by these
+  // illustrative byte/hash/timing values.
+  const preview={status:'decoded-sample',output:request.outputPath,outputBytes:500,sha256:digest('2'),candidateKey:quality,
+    sampleIndex:0,window,measurementScope:selection.measurementScope,auditScope:selection.auditScope,
+    auditResponseFingerprint:selection.auditResponseFingerprint,commandFingerprint:selection.commandFingerprint,
+    encodingDurationMs:42,qualityMeasured:false,publicationQualified:false}
+  const artifact={evidenceKind:'selection-preview-v1',sourceIdentity,preview}
+  assert.equal(validOptimStreamPreviewReport(artifact,request),true)
+  for(const invalid of [{...artifact,sourceIdentity:{...sourceIdentity,key:digest('b')}},
+      {...artifact,encoding:{status:'verified-output'}},
+      ...[{candidateKey:balanced},{window:{...window,startSeconds:window.startSeconds-1}},{sampleIndex:1},
+        {auditScope:digest('b')},{commandFingerprint:digest('c')},{sha256:'invalid'},
+        {publicationQualified:true},{qualityMeasured:true},{output:path.resolve('elsewhere.mkv')}]
+        .map(change=>({...artifact,preview:{...preview,...change}}))])
+    assert.equal(validOptimStreamPreviewReport(invalid,request),false)
+})
 
 const emit = receipt => 'console.log(' + JSON.stringify(JSON.stringify(receipt)) + ')\n'
 
