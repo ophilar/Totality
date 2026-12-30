@@ -158,3 +158,43 @@ test('protocol-2 exit without receipt preserves exit and last phase, and prevent
     await assert.rejects(run(), error => error === captured)
   })
 })
+
+
+test('terminal receipt transport accepts split valid UTF-8 and rejects malformed UTF-8 without clearing termination latch', async () => {
+  const transport = await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?strict-utf8')
+  const receipt = { protocolVersion: 2, operation: 'discover', error: { kind: 'cancelled', message: 'DÃ©couverte' } }
+  const worker = "const bytes=Buffer.from(" + JSON.stringify(JSON.stringify(receipt)) + ")\n" +
+    "const start=bytes.indexOf(0xc3)\nprocess.stdout.write(bytes.subarray(0,start+1))\n" +
+    "await new Promise(resolve=>setImmediate(resolve))\nprocess.stdout.write(bytes.subarray(start+1))\nprocess.exitCode=1"
+  await fixture(worker, async (executable, request) => {
+    const result=await transport.runOptimStreamDiscovery(executable,{protocolVersion:2,sourcePath:path.join(request.outputDirectory,'source.mkv')},request.outputDirectory)
+    assert.deepEqual(result,receipt)
+  })
+  const malformedWorker = worker.replace('process.stdout.write(bytes.subarray(start+1))','process.stdout.write(Buffer.concat([Buffer.from([0xff]),bytes.subarray(start+2)]))')
+  await fixture(malformedWorker, async (executable, request) => {
+    const run=()=>transport.runOptimStreamDiscovery(executable,{protocolVersion:2,sourcePath:path.join(request.outputDirectory,'source.mkv')},request.outputDirectory)
+    const error=await run().catch(error=>error)
+    assert.ok(error instanceof transport.OptimStreamProcessUnconfirmedError)
+    assert.match(String(error.cause),/not valid for encoding utf-8/i)
+    await assert.rejects(run(),next=>next===error)
+  })
+})
+
+test('oversized terminal receipt drains actual child stdout and preserves the first terminal failure', async () => {
+  const transport=await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?oversized-receipt')
+  await fixture("for(let i=0;i<18;i++){if(!process.stdout.write(Buffer.alloc(64*1024,0x20)))await new Promise(resolve=>process.stdout.once('drain',resolve))}\n", async (executable, request) => {
+    const run=()=>transport.runOptimStreamCapabilities(executable,{protocolVersion:2,operation:'capabilities'},request.outputDirectory)
+    const error=await run().catch(error=>error)
+    assert.ok(error instanceof transport.OptimStreamProcessUnconfirmedError)
+    assert.match(String(error.cause),/receipt exceeds 1 MiB/)
+    await assert.rejects(run(),next=>next===error)
+  })
+})
+
+test('terminal UTF-8 BOM remains an invalid JSON wire receipt', async () => {
+  const transport=await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?receipt-bom')
+  const producer="process.stdout.write(Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from("+JSON.stringify(JSON.stringify(discovery2))+")]))"
+  await fixture(producer,async (executable,request)=>{
+    await assert.rejects(transport.runOptimStreamDiscovery(executable,{protocolVersion:2,sourcePath:path.join(request.outputDirectory,'source.mkv')},request.outputDirectory),{name:'Error',message:/could not be confirmed/})
+  })
+})

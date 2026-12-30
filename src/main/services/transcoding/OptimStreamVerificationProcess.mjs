@@ -43,8 +43,10 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
     child.once('error', error => { spawnError = error })
     child.stdout.on('data', chunk => {
       bytes += chunk.length
+      if (invalid) return
       if (bytes > maximumReceiptBytes) {
         invalid = new Error('OptimStream receipt exceeds ' + maximumReceiptBytes / MAX_RECEIPT_BYTES + ' MiB')
+        stdout.length = 0
         cancel()
       } else stdout.push(chunk)
     })
@@ -95,7 +97,11 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
       if (spawnError && !child.pid) { reject(spawnError); return }
       let receipt
       if (bytes && !invalid) {
-        try { receipt = JSON.parse(Buffer.concat(stdout).toString('utf8')) } catch (error) { invalid = error }
+        try {
+          // No lossy replacement characters may turn corrupt wire bytes into an
+          // otherwise admissible JSON receipt. Preserve the existing BOM policy.
+          receipt = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(stdout, bytes)))
+        } catch (error) { invalid = error }
       }
       if (invalid || spawnError || exitSignal || !validateReceipt(receipt, code) || receipt.error?.kind === 'termination-unconfirmed') {
         const processOutcome = exitSignal ? 'signal ' + exitSignal : code !== null ? 'exit ' + code : 'exit status unavailable'
