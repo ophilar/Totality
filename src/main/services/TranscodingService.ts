@@ -71,7 +71,7 @@ import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
 import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, createIndependentFinalistPanel } from './OptimizationFinalistValidation.mjs'
-import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
+import { applyOptimStreamReviewSelection, isOptimizationReviewQueueable, sameOptimStreamReviewSelection } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
 export type { TranscodeOptions } from './transcoding/types'
@@ -1764,7 +1764,7 @@ export class TranscodingService {
     const issued = recommendation?.selectionReceipt ?? report?.selectionReceipts?.find(row => row.candidateKey === selection?.candidateKey)
     if (!selection || !report || !recommendation || !issued ||
         selection.sourceKey !== report.sourceIdentity.key ||
-        JSON.stringify(selection) !== JSON.stringify(issued) ||
+        !sameOptimStreamReviewSelection(selection, issued) ||
         !['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(selection.qualification))
       throw new Error('Selected recommendation does not match the saved OptimStream evidence')
   }
@@ -3299,9 +3299,8 @@ export class TranscodingService {
     if (!matchesOptimizationScope(item, saved.request))
       throw new Error('Media item no longer belongs to the reviewed optimization scope')
     await resolveFilesystemIdentity(PathUtils.sanitizeAbsolutePath(item.file_path!), { expectedSourceKey: selection.sourceKey })
-    const result: ShowTranscodePreflight = { ...saved.result, userApproved: false, approvedAt: undefined,
-      approvalFingerprint: undefined, episodes: saved.result.episodes.map(plan => plan.mediaItemId === mediaItemId
-        ? { ...plan, optimStreamSelection: selection, compatible: true, decisionStatus: 'sample_required', reason: undefined } : plan) }
+    const result=applyOptimStreamReviewSelection(saved.result,mediaItemId,selection)
+    if (result === saved.result) return result
     getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`,
       expected: JSON.stringify(saved), value: JSON.stringify({ ...saved, result }) })
     return result

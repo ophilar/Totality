@@ -124,3 +124,13 @@ describe('canonical source library response', () => {
     expect(Object.keys(IPC_CHANNELS)).not.toContain('sourcesGetLibrariesWithStatus')
   })
 })
+
+describe('targeted single-item scan error presentation contract', () => {
+  it('routes rejected and unsuccessful targeted scans through the existing renderer toast owner', () => {
+    const source = readFileSync(new URL('../../src/renderer/src/components/library/hooks/useMediaActions.ts', import.meta.url), 'utf8')
+    expect(source).toMatch(/const \{ addToast \} = useToast\(\)/)
+    expect(source).toMatch(/const result = await window\.electronAPI\.sourcesScanItem\(sourceId, libraryId, filePath\)\s*if \(!result\.success\) \{[\s\S]*?failure = result\.errors\.join\('\\n'\)\s*\}[\s\S]*?await loadMedia\(\)/)
+    expect(source).toMatch(/catch \(err\) \{[\s\S]*?const message = err instanceof Error \? err\.message : String\(err\)[\s\S]*?failure = failure \? \x60\$\{failure\}\\n\$\{message\}\x60 : message\s*\}\s*if \(failure !== undefined\)\s*addToast\(\{ type: 'error', title: 'Rescan failed', message: failure \}\)/)
+    expect(source.match(/addToast\(\{/g)).toHaveLength(1)
+  })
+})

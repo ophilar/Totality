@@ -2,3 +2,38 @@
 export function isOptimizationReviewQueueable(item: { compatible: boolean; decisionStatus?: string } | null | undefined): boolean {
   return item?.compatible === true && (item.decisionStatus === 'actionable' || item.decisionStatus === 'sample_required')
 }
+
+/** Saved producer receipts use the exact persisted identity, not just a
+ * candidate key that could have been issued with different evidence. */
+export function sameOptimStreamReviewSelection(left: unknown, right: unknown): boolean {
+  return left != null && right != null && JSON.stringify(left) === JSON.stringify(right)
+}
+
+type SelectionState = {
+  compatible: boolean
+  decisionStatus?: string
+  reason?: string | null
+  optimStreamSelection?: unknown
+}
+
+export function isAppliedOptimStreamReviewSelection(item: SelectionState, selection: unknown): boolean {
+  return item.compatible === true && item.decisionStatus === 'sample_required' && item.reason === undefined &&
+    sameOptimStreamReviewSelection(item.optimStreamSelection, selection)
+}
+
+/** The main process validates the authoritative receipt/source before calling
+ * this transition. Preserve review identity and approval only on an exact
+ * no-op; a changed coordinate, receipt or execution disposition invalidates it. */
+export function applyOptimStreamReviewSelection<Result extends {
+  episodes: readonly (SelectionState & { mediaItemId: number })[]
+  userApproved?: boolean
+  approvedAt?: string
+  approvalFingerprint?: string
+}>(result: Result, mediaItemId: number, selection: NonNullable<Result['episodes'][number]['optimStreamSelection']>): Result {
+  const episode = result.episodes.find(plan => plan.mediaItemId === mediaItemId)
+  if (!episode) throw new Error('Select a recommendation from the saved source review')
+  if (isAppliedOptimStreamReviewSelection(episode, selection)) return result
+  return { ...result, userApproved: false, approvedAt: undefined, approvalFingerprint: undefined,
+    episodes: result.episodes.map(plan => plan.mediaItemId === mediaItemId
+      ? { ...plan, optimStreamSelection: selection, compatible: true, decisionStatus: 'sample_required', reason: undefined } : plan) }
+}

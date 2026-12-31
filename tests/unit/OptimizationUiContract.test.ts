@@ -1,4 +1,5 @@
-import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
+import { applyOptimStreamReviewSelection, isAppliedOptimStreamReviewSelection, isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
+import { createTestDatabase } from '../helpers/testDatabase'
 import { describe, expect, it } from 'vitest'
 import { OUTPUT_HANDLING_CHOICES } from '../../src/renderer/src/components/library/transcoding/OutputHandlingSelection'
 import { OPTIMIZATION_METHODS } from '../../src/renderer/src/components/library/transcoding/OptimizationMethodSelection'
@@ -300,6 +301,57 @@ describe('optimization UI contract', () => {
     expect(markup).toContain('Open Space Saver example')
     expect(markup).not.toContain('Preview unavailable:')
     expect(markup).not.toContain('file://')
+  })
+
+  it('keeps an exact saved SEARCH142 selection and approval on repeat and invalidates only a changed receipt', async () => {
+    const discovery = search142Review as unknown as NonNullable<OptimizationReviewItemModel['optimStreamDiscovery']>
+    const selected = discovery.recommendations[1].selectionReceipt!, other = discovery.recommendations[0].selectionReceipt!
+    const item = { mediaItemId: 12, label: 'Recorded search', compatible: true, decisionStatus: 'sample_required',
+      optimStreamDiscovery: discovery, optimStreamSelection: selected }
+    const review = { result: { episodes: [item], userApproved: true, approvedAt: '2026-12-30T22:56:00Z',
+      approvalFingerprint: 'existing-review-approval' } }
+    const db = await createTestDatabase()
+    try {
+      const key = 'transcoding.preflight.selection-repeat'
+      const raw = JSON.stringify(review)
+      db.prepare('INSERT INTO settings (key,value) VALUES (?,?)').run(key, raw)
+      const read = () => db.prepare('SELECT value FROM settings WHERE key=?').get(key)!.value as string
+      const saved = JSON.parse(read()) as typeof review
+      const repeat = applyOptimStreamReviewSelection(saved.result, 12, selected)
+      expect(repeat).toBe(saved.result)
+      // Use the same exact compare-and-set boundary as review persistence, not
+      // a fake database: there is no write when the transition is a no-op.
+      const persist = (next: typeof saved.result) => {
+        if (next !== saved.result)
+          expect(db.prepare('UPDATE settings SET value=? WHERE key=? AND value=?')
+            .run(JSON.stringify({ ...saved, result: next }), key, raw).changes).toBe(1)
+      }
+      persist(repeat)
+      expect(read()).toBe(raw)
+      const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
+        item: saved.result.episodes[0], targetSelected: true, onSelectRecommendation: () => undefined,
+      }))
+      expect(markup.match(/<button[^>]*aria-pressed="true"[^>]*>Select Space Saver<\/button>/)?.[0]).toContain('disabled=""')
+      const stale = { ...selected, auditScope: 'f'.repeat(64) }
+      expect(isAppliedOptimStreamReviewSelection({ ...item, optimStreamSelection: stale }, selected)).toBe(false)
+      const staleMarkup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
+        item: { ...item, optimStreamSelection: stale }, targetSelected: true, onSelectRecommendation: () => undefined,
+      }))
+      const staleButton = staleMarkup.match(/<button[^>]*aria-pressed="false"[^>]*>Select Space Saver<\/button>/)?.[0]
+      expect(staleButton).toBeDefined()
+      expect(staleButton).not.toContain('disabled=""')
+      const changed = applyOptimStreamReviewSelection(saved.result, 12, other)
+      expect(changed).not.toBe(saved.result)
+      expect(changed.userApproved).toBe(false)
+      expect(changed.approvedAt).toBeUndefined()
+      expect(changed.approvalFingerprint).toBeUndefined()
+      persist(changed)
+      expect(JSON.parse(read()).result).toMatchObject({ userApproved: false,
+        episodes: [{ optimStreamSelection: other, compatible: true, decisionStatus: 'sample_required' }] })
+      // Same candidate key alone is not enough to preserve approvals.
+      expect(applyOptimStreamReviewSelection({ ...saved.result,
+        episodes: [{ ...item, optimStreamSelection: stale }] }, 12, selected).userApproved).toBe(false)
+    } finally { db.close() }
   })
 
   it('reports missing roles and does not assign an old report by position', () => {

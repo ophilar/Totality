@@ -6,7 +6,7 @@ import type { PlannedAudioStream } from '@main/services/transcoding/StreamSelect
 import { PlaybackCompatibilityFindings } from '../PlaybackCompatibilityPanel'
 import { EstimatedSavingsDisplay } from '../EstimatedSavingsDisplay'
 import { optimizationDecisionLabel } from './optimizationStatus'
-import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
+import { isAppliedOptimStreamReviewSelection, isOptimizationReviewQueueable, sameOptimStreamReviewSelection } from '@shared/optimizationReviewEligibility'
 
 const recommendationRoles = [
   ['quality', 'Quality'], ['balanced', 'Balanced'], ['spaceSaver', 'Space Saver'],
@@ -49,8 +49,12 @@ export function recommendationReviewRoles(report: DiscoveryReport) {
   })
 }
 
+function recommendationReceipt(report: DiscoveryReport, row: RecommendationRow) {
+  return row.selectionReceipt ?? report.selectionReceipts?.find(value => value.candidateKey === row.candidateKey)
+}
+
 function validSelection(report: DiscoveryReport, row: RecommendationRow) {
-  const receipt = row.selectionReceipt ?? report.selectionReceipts?.find(value => value.candidateKey === row.candidateKey)
+  const receipt = recommendationReceipt(report, row)
   return receipt?.candidateKey === row.candidateKey && receipt.sourceKey === report.sourceIdentity.key &&
     receipt.qualification === row.qualification &&
     ['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(receipt.qualification)
@@ -181,7 +185,9 @@ export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ 
         <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
           {roles.map(({ role, label, candidate, unavailableReason }) => {
             const qualified = candidate && validSelection(report, candidate)
-            const selected = candidate && item.optimStreamSelection?.candidateKey === candidate.candidateKey
+            const receipt = candidate && recommendationReceipt(report, candidate)
+            const selected = sameOptimStreamReviewSelection(item.optimStreamSelection, receipt)
+            const alreadyApplied = isAppliedOptimStreamReviewSelection(item, receipt)
             const previewWindow = qualified && candidate?.selectionReceipt && onOpenRecommendationPreview ? commonWindow : undefined
             const status = candidate && commonWindow && previewState?.sourceKey === report.sourceIdentity.key &&
               previewState.candidateKey === candidate.candidateKey && previewState.sampleIndex === commonWindow.index ? previewState : undefined
@@ -198,7 +204,7 @@ export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ 
                   {status?.status === 'opened' && <p className="text-xs text-muted-foreground" role="status">Preview opened in your media player.</p>}
                   {status?.status === 'error' && <p className="text-xs text-destructive" role="alert">Preview could not be opened: {status.error}</p>}
                 </> : <p className="text-xs text-muted-foreground">Preview unavailable: {!qualified || !candidate.selectionReceipt ? 'No qualified source-bound audit receipt.' : !commonWindow ? 'No shared frozen audit window.' : 'Preview access is not available in this review.'}</p>}
-                <button type="button" disabled={!qualified || !onSelectRecommendation} aria-pressed={Boolean(selected)}
+                <button type="button" disabled={!qualified || !onSelectRecommendation || alreadyApplied} aria-pressed={selected}
                   className="w-full rounded border border-border/50 p-2 text-left text-xs disabled:opacity-50"
                   onClick={() => onSelectRecommendation?.(candidate.candidateKey)}>Select {label}</button>
               </> : <p className="text-xs text-muted-foreground">Unavailable: {unavailableReason}</p>}
@@ -209,8 +215,9 @@ export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ 
           <summary className="cursor-pointer text-muted-foreground">Other recommendations (role not reported)</summary>
           {report.recommendations.filter(row => !assigned.has(row.candidateKey)).map(row => <section key={row.candidateKey} className="space-y-1 border-t border-border/30 py-2">
             <RecommendationMetrics row={row} />
-            <button type="button" disabled={!validSelection(report, row) || !onSelectRecommendation}
-              aria-pressed={item.optimStreamSelection?.candidateKey === row.candidateKey}
+            <button type="button" disabled={!validSelection(report, row) || !onSelectRecommendation ||
+                isAppliedOptimStreamReviewSelection(item, recommendationReceipt(report, row))}
+              aria-pressed={sameOptimStreamReviewSelection(item.optimStreamSelection, recommendationReceipt(report, row))}
               onClick={() => onSelectRecommendation?.(row.candidateKey)} className="rounded border border-border/50 p-2">Select recommendation</button>
           </section>)}
         </details>}

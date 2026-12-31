@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'react'
+import { useToast } from '@/contexts/ToastContext'
 
 interface MatchFixModalState {
   isOpen: boolean
@@ -63,6 +64,7 @@ export function useMediaActions({
   loadMedia,
   setDetailRefreshKey,
 }: UseMediaActionsOptions): UseMediaActionsReturn {
+  const { addToast } = useToast()
   // Match fix modal state
   const [matchFixModal, setMatchFixModal] = useState<MatchFixModalState | null>(null)
 
@@ -77,9 +79,14 @@ export function useMediaActions({
       libraryId: string | null,
       filePath: string
     ) => {
+      let failure: string | undefined
       try {
         console.log(`[useMediaActions] Rescanning item: ${filePath}`)
-        await window.electronAPI.sourcesScanItem(sourceId, libraryId, filePath)
+        const result = await window.electronAPI.sourcesScanItem(sourceId, libraryId, filePath)
+        if (!result.success) {
+          console.error('Rescan failed:', result.errors)
+          failure = result.errors.join('\n')
+        }
         // Reload media items to show updated data
         await loadMedia()
         // If the detail view is open for this item, force it to refresh
@@ -88,9 +95,13 @@ export function useMediaActions({
         }
       } catch (err) {
         console.error('Rescan failed:', err)
+        const message = err instanceof Error ? err.message : String(err)
+        failure = failure ? `${failure}\n${message}` : message
       }
+      if (failure !== undefined)
+        addToast({ type: 'error', title: 'Rescan failed', message: failure })
     },
-    [selectedMediaId, loadMedia, setDetailRefreshKey]
+    [selectedMediaId, loadMedia, setDetailRefreshKey, addToast]
   )
 
   return {
