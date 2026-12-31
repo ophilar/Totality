@@ -100,7 +100,7 @@ export type OptimStreamDiscoveryReport = Record<string, unknown> & {
 }
 export type OptimStreamSelectedExecutionReport = Record<string, unknown> & {
   sourceIdentity: OptimStreamDiscoveryReport['sourceIdentity']
-  encoding?: ({ status: 'verified-output'; output: string; outputBytes: number; bytesSaved: number } |
+  encoding?: ({ status: 'verified-output'; output: string; outputBytes: number; outputSha256: string; bytesSaved: number } |
     { status: 'not-qualified' | 'encoding-incomplete' | 'verification-incomplete' | 'no-verified-output'; reason?: string })
 }
 export interface OptimStreamCapabilitiesReport {

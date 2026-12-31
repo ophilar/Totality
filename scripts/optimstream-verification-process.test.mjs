@@ -90,10 +90,10 @@ test('protocol-2 ordinary discovery preserves engine-issued selection receipts, 
 })
 
 test('protocol-2 selected execution admits only the producer-confirmed staged bytes', async () => {
-  const worker = "import { writeFile } from 'node:fs/promises'\n" +
+  const worker = "import { writeFile } from 'node:fs/promises'\nimport { createHash } from 'node:crypto'\n" +
     "if(request.operation!=='encode-selection'||request.selection.candidateKey!=='coordinate')throw Error('wrong selection')\n" +
     "await writeFile(request.outputPath,'output')\n" +
-    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,bytesSaved:94}}}))\n"
+    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,outputSha256:createHash('sha256').update('output').digest('hex'),bytesSaved:94}}}))\n"
   await fixture(worker, async (executable, request) => {
     const outputPath = path.join(request.outputDirectory, 'selected.mkv')
     const result = await runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
@@ -104,14 +104,26 @@ test('protocol-2 selected execution admits only the producer-confirmed staged by
 })
 
 test('protocol-2 selected execution rejects a staged byte count that differs from the terminal receipt', async () => {
-  const worker = "import { writeFile } from 'node:fs/promises'\n" +
+  const worker = "import { writeFile } from 'node:fs/promises'\nimport { createHash } from 'node:crypto'\n" +
     "await writeFile(request.outputPath,'different output')\n" +
-    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,bytesSaved:94}}}))\n"
+    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,outputSha256:createHash('sha256').update('output').digest('hex'),bytesSaved:94}}}))\n"
   await fixture(worker, async (executable, request) => {
     const outputPath = path.join(request.outputDirectory, 'selected.mkv')
     await assert.rejects(runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
       sourcePath: path.join(request.outputDirectory, 'source.mkv'), outputPath, expectedSourceKey: sourceIdentity2.key, selection: selection2 }, request.outputDirectory),
     /Staged output differs from the OptimStream execution receipt/)
+  })
+})
+
+test('protocol-2 selected execution rejects a producer receipt without a verified output digest', async () => {
+  const worker = "import { writeFile } from 'node:fs/promises'\n" +
+    "await writeFile(request.outputPath,'output')\n" +
+    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,bytesSaved:94}}}))\n"
+  await fixture(worker, async (executable, request) => {
+    const outputPath = path.join(request.outputDirectory, 'selected.mkv')
+    await assert.rejects(runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
+      sourcePath: path.join(request.outputDirectory, 'source.mkv'), outputPath, expectedSourceKey: sourceIdentity2.key, selection: selection2 }, request.outputDirectory),
+    OptimStreamProcessUnconfirmedError)
   })
 })
 

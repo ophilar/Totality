@@ -269,7 +269,7 @@ export async function runOptimStreamSelectedExecution(executable, request, reque
       return code === 0 && report.selectedExecution?.candidateKey === request.selection.candidateKey &&
         report.selectedExecution.discoveryRepeated === false && report.selectedExecution.qualificationReused === true &&
         encoding?.status === 'verified-output' && encoding.output === request.outputPath &&
-        Number.isSafeInteger(encoding.outputBytes) && encoding.outputBytes > 0 &&
+        Number.isSafeInteger(encoding.outputBytes) && encoding.outputBytes > 0 && isDigest(encoding.outputSha256) &&
         Number.isSafeInteger(encoding.bytesSaved) && encoding.bytesSaved > 0 &&
         BigInt(encoding.outputBytes) + BigInt(encoding.bytesSaved) === BigInt(report.sourceIdentity.bytes)
     },

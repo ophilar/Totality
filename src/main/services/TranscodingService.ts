@@ -2,7 +2,7 @@ import { availableOptimStreamEntry, requireOptimStreamEntry, optimStreamProcessO
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
-import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamSelectedPreview, OptimStreamProcessUnconfirmedError, type OptimStreamSelectedPreviewRequest } from './transcoding/OptimStreamVerificationProcess.mjs'
+import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamSelectedPreview, OptimStreamProcessUnconfirmedError, type OptimStreamSelectedPreviewRequest, type OptimStreamSelectedExecutionReport } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
 export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -68,6 +68,7 @@ import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsServi
 import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '@shared/settingKeys'
 import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
 import { MediaPublicationService } from './transcoding/MediaPublicationService'
+import { assertSelectedExecutionOutputFingerprint } from './transcoding/PublicationEvidence'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
@@ -2332,7 +2333,7 @@ export class TranscodingService {
       } else tempPath = await reserveTranscodeOutput(tempBaseDir, outputExt)
 
       getLoggingService().info('[TranscodingService]', `Starting FFmpeg transcode: ${inputPath} -> ${tempPath}`)
-      let selectedExecutionReport: unknown
+      let selectedExecutionReport: OptimStreamSelectedExecutionReport | undefined
       let success: boolean
       if (selection) {
         try {
@@ -2386,6 +2387,7 @@ export class TranscodingService {
         throw new Error(`Transcoded output verification failed: ${outputAnalysis.error || 'video stream not detected'}`)
       }
       outputAnalysis.sourceFingerprint = { size: stats.size, mtimeMs: stats.mtimeMs, sha256: await sha256File(tempPath) }
+      if (selection) assertSelectedExecutionOutputFingerprint(selectedExecutionReport?.encoding, outputAnalysis.sourceFingerprint)
       const playbackVerification = queuePayload?.targetProfile ? evaluatePlaybackTarget(queuePayload.targetProfile, outputAnalysis) : undefined
       if (playbackVerification && !isCompatibleWithPlaybackPolicy(options.playbackPolicy ?? 'direct-play', playbackVerification)) throw new Error('Verified output is incompatible with the approved playback policy')
       controller.signal.throwIfAborted()
