@@ -15,11 +15,16 @@ let terminationFailure
 
 const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 
-async function runRequest(executable, request, requestDirectory, { signal, onProgress, validateReceipt, expectedSourceKey, supervised = true, maximumReceiptBytes = MAX_RECEIPT_BYTES }) {
+async function runRequest(executable, request, requestDirectory, { signal, onProgress, validateReceipt, expectedSourceKey, supervised = true, maximumReceiptBytes = MAX_RECEIPT_BYTES, runtimeBinding }) {
   if (terminationFailure) throw terminationFailure
   signal?.throwIfAborted()
   if (!path.isAbsolute(executable) || /\.(?:cmd|bat)$/i.test(executable)) {
     throw new Error('OPTIMSTREAM_EXECUTABLE must identify an absolute executable or .mjs entry point; shell wrappers are unsupported')
+  }
+  if(runtimeBinding){
+    if(executable!==runtimeBinding.entry || request.ffmpegPath && request.ffmpegPath!==runtimeBinding.ffmpegPath || request.ffprobePath && request.ffprobePath!==runtimeBinding.ffprobePath)
+      throw new Error('OptimStream request conflicts with its confirmed runtime binding')
+    request={...request,ffmpegPath:runtimeBinding.ffmpegPath,ffprobePath:runtimeBinding.ffprobePath}
   }
   const serialized = JSON.stringify(request)
   if (Buffer.byteLength(serialized) > MAX_RECEIPT_BYTES) throw new Error('OptimStream request exceeds ' + MAX_RECEIPT_BYTES / (1024 * 1024) + ' MiB')
@@ -28,8 +33,9 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
   signal?.throwIfAborted()
   const script = /\.mjs$/i.test(executable)
   return new Promise((resolve, reject) => {
-    const child = spawn(script ? 'node' : executable, [...(script ? [executable] : []), '--request', requestPath, ...(supervised ? ['--supervised'] : [])], {
+    const child = spawn(script ? (runtimeBinding ? runtimeBinding.nodeExecutable : 'node') : executable, [...(script ? [executable] : []), '--request', requestPath, ...(supervised ? ['--supervised'] : [])], {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
+      ...(runtimeBinding ? {env:{...process.env,...runtimeBinding.childEnv}} : {}),
     })
     const stdout = []
     let bytes = 0, invalid, spawnError, progressFailure, lastProgressPhase

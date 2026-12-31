@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -86,7 +86,7 @@ test('protocol-2 ordinary discovery preserves engine-issued selection receipts, 
       { onProgress: phase => progress.push(phase) })
     assert.deepEqual(result, discovery2)
   })
-  assert.deepEqual(progress, ['audit'])
+  assert.deepEqual(progress, [{ phase: 'audit' }])
 })
 
 test('protocol-2 selected execution admits only the producer-confirmed staged bytes', async () => {
@@ -162,7 +162,7 @@ test('protocol-2 exit without receipt preserves exit and last phase, and prevent
 
 test('terminal receipt transport accepts split valid UTF-8 and rejects malformed UTF-8 without clearing termination latch', async () => {
   const transport = await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?strict-utf8')
-  const receipt = { protocolVersion: 2, operation: 'discover', error: { kind: 'cancelled', message: 'DÃ©couverte' } }
+  const receipt = { protocolVersion: 2, operation: 'discover', error: { kind: 'cancelled', message: 'DÃƒÂ©couverte' } }
   const worker = "const bytes=Buffer.from(" + JSON.stringify(JSON.stringify(receipt)) + ")\n" +
     "const start=bytes.indexOf(0xc3)\nprocess.stdout.write(bytes.subarray(0,start+1))\n" +
     "await new Promise(resolve=>setImmediate(resolve))\nprocess.stdout.write(bytes.subarray(start+1))\nprocess.exitCode=1"
@@ -196,5 +196,27 @@ test('terminal UTF-8 BOM remains an invalid JSON wire receipt', async () => {
   const producer="process.stdout.write(Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from("+JSON.stringify(JSON.stringify(discovery2))+")]))"
   await fixture(producer,async (executable,request)=>{
     await assert.rejects(transport.runOptimStreamDiscovery(executable,{protocolVersion:2,sourcePath:path.join(request.outputDirectory,'source.mkv')},request.outputDirectory),{name:'Error',message:/could not be confirmed/})
+  })
+})
+
+
+test('confirmed OptimStream binding uses exact paths and process-local environment', async () => {
+  const {validateOptimStreamRuntimeBinding,runtimeChildEnvironment,legacyRuntimeConflict}=await import('../src/main/services/transcoding/OptimStreamRuntimeBinding.mjs')
+  const parentData=process.env.OPTIMSTREAM_DATA_DIR
+  const worker="if(process.execPath!==request.ffmpegPath||request.ffmpegPath!==request.ffprobePath)throw Error('unexpected executable pair')\n"+
+    "if(process.env.OPTIMSTREAM_DATA_DIR!==process.env.TOTALITY_OPTIMSTREAM_DATA_DIR||process.env.OPTIMSTREAM_VMAFX_BACKEND!=='cpu'||process.env.OPTIMSTREAM_VMAFX_FFMPEG!==process.execPath)throw Error('unexpected runtime environment')\n"+emit(discovery2)
+  await fixture(worker, async (entry, request) => {
+    await mkdir(path.join(request.outputDirectory,'scratch'))
+    const input={entry,nodeExecutable:process.execPath,ffmpegPath:process.execPath,ffprobePath:process.execPath,scorerExecutable:process.execPath,scorerBackend:'cpu',dataDirectory:request.outputDirectory}
+    const binding=await validateOptimStreamRuntimeBinding(input)
+    assert.equal(legacyRuntimeConflict(binding,{}),false)
+    assert.equal(legacyRuntimeConflict(binding,{OPTIMSTREAM_DATA_DIR:path.resolve('another-root')}),true)
+    for(const invalid of [{...input,entry:'relative.mjs'},{...input,nodeExecutable:null},{...input,dataDirectory:entry},{...input,ffprobePath:path.join(request.outputDirectory,'missing')},{...input,scorerBackend:'unknown'}])
+      await assert.rejects(validateOptimStreamRuntimeBinding(invalid))
+    const runtimeBinding={entry,nodeExecutable:binding.nodeExecutable,ffmpegPath:binding.ffmpegPath,ffprobePath:binding.ffprobePath,childEnv:runtimeChildEnvironment(binding)}
+    const req={protocolVersion:2,sourcePath:path.join(request.outputDirectory,'source.mkv'),expectedSourceKey:sourceIdentity2.key,timeoutSeconds:300}
+    assert.deepEqual(await runOptimStreamDiscovery(entry,req,request.outputDirectory,{runtimeBinding}),discovery2)
+    await assert.rejects(runOptimStreamDiscovery(entry,{...req,ffprobePath:path.join(request.outputDirectory,'other')},request.outputDirectory,{runtimeBinding}),/conflicts/)
+    assert.equal(process.env.OPTIMSTREAM_DATA_DIR,parentData)
   })
 })

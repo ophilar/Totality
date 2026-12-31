@@ -24,6 +24,7 @@ export const SETTING_KEYS = {
   dashboard_series_sort: 'dashboard_series_sort',
   dashboard_artist_sort: 'dashboard_artist_sort',
   dashboard_person_sort: 'dashboard_person_sort',
+  optimstream_runtime_binding: 'optimstream_runtime_binding',
   optimization_quality_preferences: 'optimization_quality_preferences',
   optimization_calibration: 'optimization_calibration',
   optimization_quality_reanalysis_pending: 'optimization.quality_reanalysis_pending',

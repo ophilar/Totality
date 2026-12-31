@@ -1,3 +1,4 @@
+import { availableOptimStreamEntry, requireOptimStreamEntry, optimStreamProcessOptions } from './OptimStreamRuntimeService'
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
@@ -977,7 +978,7 @@ export class TranscodingService {
           : undefined
         const playbackCompatible = isCompatibleWithPlaybackPolicy(request.options.playbackPolicy ?? 'allow-transcoding', sourceCompatibility)
         const preserveDynamicHdr = ['Dolby Vision', 'HDR10+'].includes(analysis.video.hdrFormat ?? '')
-        const externalOptimizer = process.env.OPTIMSTREAM_EXECUTABLE
+        const externalOptimizer = availableOptimStreamEntry()
         const needsTargetConversion = Boolean(targetProfile && request.options.playbackPolicy !== 'allow-transcoding' && request.options.targetProfileMode !== 'advisory')
         const protocol2Eligible = Boolean(request.options.targetCodec && normalizeVideoCodec(analysis.video.codec) && !operation?.calibration && !streamsChanged &&
           !plannedAudioConversions.length && !needsTargetConversion && !request.options.customArgs?.trim())
@@ -1002,7 +1003,7 @@ export class TranscodingService {
         if (shouldEncode) {
           if (!operation?.calibration) {
             if (!protocol2Eligible) throw new Error('OptimStream protocol 2 does not support this requested video transformation; combined stream, audio, target-profile or custom video transformations require explicit OptimStream support')
-            if (!externalOptimizer) throw new Error('OptimStream is required for ordinary eligible video encoding')
+            if (!externalOptimizer) requireOptimStreamEntry()
           } else {
             assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
             if (targetProfile && needsTargetConversion) options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
@@ -1020,7 +1021,7 @@ export class TranscodingService {
               targetCodec: options.targetCodec, encoderPolicy: options.encoderPolicy, qualityProfile: options.qualityProfile,
               ...(options.encoderPolicy === 'hardware' && options.gpuId ? { gpuId: options.gpuId } : {}),
               grainPolicy: grainPolicy(options), outputContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv',
-            }, APP_CONFIG.transcoding.optimStreamSearchTimeoutSeconds), directory, { signal: operation?.signal, onProgress: event => { publishPreflightProgress(episode, event.phase, event.sealedEvidence) } })
+            }, APP_CONFIG.transcoding.optimStreamSearchTimeoutSeconds), directory, { ...optimStreamProcessOptions(), signal: operation?.signal, onProgress: event => { publishPreflightProgress(episode, event.phase, event.sealedEvidence) } })
             if (receipt.error) throw new Error(receipt.error.message)
             if (!receipt.report) throw new Error('OptimStream discovery returned no report')
             await resolveFilesystemIdentity(sourcePath, { expectedSourceKey: identity.key, signal: operation?.signal })
@@ -2227,7 +2228,10 @@ export class TranscodingService {
           this.assertSampleApprovals(review.result)
         }
       } else if (options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') throw new Error('Optimization execution requires a reviewed library preflight')
-      if (selection && (!process.env.OPTIMSTREAM_EXECUTABLE || !queuePayload?.preflightId)) throw new Error('Selected execution requires the installed OptimStream and saved review')
+      if (selection) {
+        requireOptimStreamEntry()
+        if(!queuePayload?.preflightId) throw new Error('Selected execution requires a saved review')
+      }
       const sourceAnalysis = queuePayload?.sourceAnalysis ?? await getMediaFileAnalyzer().analyzeCompleteFile(inputPath, { signal: controller.signal })
       // Publication metadata only: the engine receipt, not a local FFmpeg
       // command or measured candidate, determines selected execution.
@@ -2332,10 +2336,10 @@ export class TranscodingService {
       let success: boolean
       if (selection) {
         try {
-          const receipt = await runOptimStreamSelectedExecution(process.env.OPTIMSTREAM_EXECUTABLE!, {
+          const receipt = await runOptimStreamSelectedExecution(requireOptimStreamEntry(), {
             protocolVersion: 2, operation: 'encode-selection', sourcePath: inputPath, outputPath: tempPath,
             expectedSourceKey: selection.sourceKey, selection,
-          }, selectedExecutionDirectory!, { signal: controller.signal, onProgress: event => onProgress?.({ percent: 0, status: 'encoding', phase: event.phase }) })
+          }, selectedExecutionDirectory!, { ...optimStreamProcessOptions(), signal: controller.signal, onProgress: event => onProgress?.({ percent: 0, status: 'encoding', phase: event.phase }) })
           if (receipt.error) throw new Error(receipt.error.message)
           if (receipt.report?.encoding?.status !== 'verified-output') throw new Error('OptimStream did not qualify the selected output')
           selectedExecutionReport = receipt.report
@@ -3264,13 +3268,12 @@ export class TranscodingService {
         if (!outputStat?.isFile() || !receiptStat?.isFile()) throw new Error('Incomplete or invalid preview artifact; discard the review to clear it')
         previewReport=JSON.parse(await fs.readFile(receiptPath,'utf8'))
       } else {
-        const executable=process.env.OPTIMSTREAM_EXECUTABLE
-        if(!executable) throw new Error('OptimStream is required to render a review preview')
+        const executable=requireOptimStreamEntry()
         const scratch=await createOptimStreamScratch({candidateRoots:[app.getPath('userData'),directory]})
         let terminationUnconfirmed=false
         try {
           const result=await this.optimizationDeviceScheduler.run(undefined,undefined,
-            ()=>runOptimStreamSelectedPreview(executable,request,scratch))
+            ()=>runOptimStreamSelectedPreview(executable,request,scratch,optimStreamProcessOptions()))
           if(result.error) throw new Error(result.error.message)
           previewReport=result.report
         } catch(error) {

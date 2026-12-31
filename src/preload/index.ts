@@ -722,6 +722,8 @@ const electronAPI = {
   timelinesGetPlexPlaylists: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.timelinesGetPlexPlaylists, sourceId),
   timelinesPublishPlaylist: (payload: { sourceId: string; recipeId: string; playlistTitle: string; snapshotId: string; playlistRatingKey?: string; allowStale?: boolean }, requestId: string) => ipcRenderer.invoke(IPC_CHANNELS.timelinesPublishPlaylist, payload, requestId),
   timelinesGetPlaylists: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.timelinesGetPlaylists, sourceId),
+  optimStreamRuntimeStatus: () => ipcRenderer.invoke(IPC_CHANNELS.optimStreamRuntimeStatus),
+  configureOptimStreamRuntime: () => ipcRenderer.invoke(IPC_CHANNELS.configureOptimStreamRuntime),
   transcodingGetCapabilities: (refresh = false) => ipcRenderer.invoke(IPC_CHANNELS.transcodingGetCapabilities, refresh),
   transcodingPreflightRemux: (mediaItemId: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPreflightRemux, mediaItemId),
   transcodingCancel: (mediaItemId?: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingCancel, mediaItemId),
@@ -1801,6 +1803,8 @@ interface ExistingElectronAPI {
   timelinesGetPlexPlaylists: (sourceId: string) => Promise<PlexPlaylistSummary[]>
   timelinesGetPlaylists: (sourceId: string) => Promise<readonly TimelinePlaylistSummary[]>
   timelinesPublishPlaylist: (payload: { sourceId: string; recipeId: string; playlistTitle: string; snapshotId: string; playlistRatingKey?: string; allowStale?: boolean }, requestId: string) => Promise<TimelinePlaylistPublishResult | { cancelled: true }>
+  optimStreamRuntimeStatus: () => Promise<ReturnType<typeof import('@main/services/OptimStreamRuntimeService').optimStreamRuntimeStatus>>
+  configureOptimStreamRuntime: () => Promise<{saved:boolean;restartRequired?:boolean}>
   transcodingGetCapabilities: (refresh?: boolean) => Promise<TranscodingCapabilities>
   transcodingPreflightRemux: (mediaItemId: number) => Promise<ShowTranscodePreflight>
   transcodingCancel: (mediaItemId?: number) => Promise<boolean>

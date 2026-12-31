@@ -1,3 +1,4 @@
+import { activeOptimStreamBinding } from './OptimStreamRuntimeService'
 
 import { getErrorMessage } from './utils/errorUtils'
 import { getLoggingService } from './LoggingService'
@@ -167,7 +168,8 @@ export class MediaFileAnalyzer {
 
   private async checkAvailability(): Promise<boolean> {
     // Try common FFprobe locations
-    const possiblePaths = this.getPossibleFFprobePaths()
+    const binding = activeOptimStreamBinding()
+    const possiblePaths = binding ? [binding.ffprobePath] : this.getPossibleFFprobePaths()
 
     for (const probePath of possiblePaths) {
       try {
@@ -411,6 +413,7 @@ export class MediaFileAnalyzer {
   async installFFprobe(
     onProgress?: (progress: { stage: string; percent: number }) => void
   ): Promise<{ success: boolean; error?: string; path?: string }> {
+    if(activeOptimStreamBinding())throw new Error('FFprobe is bound to the confirmed OptimStream runtime; configure the runtime instead')
     const downloadInfo = this.getDownloadInfo()
 
     if (!downloadInfo) {
@@ -708,11 +711,13 @@ export class MediaFileAnalyzer {
   async isFFmpegAvailable(): Promise<boolean> {
     if (!this.ffprobePath) await this.isAvailable()
     const ffmpegPath = this.getFFmpegPath()
+    if(activeOptimStreamBinding()) return fs.existsSync(ffmpegPath)
     if (ffmpegPath !== 'ffmpeg' && fs.existsSync(ffmpegPath)) return true
     return this.isFFmpegInPath()
   }
 
   async uninstallFFprobe(): Promise<boolean> {
+    if(activeOptimStreamBinding())throw new Error('FFprobe is bound to the confirmed OptimStream runtime; configure the runtime instead')
     const bundledPath = this.getBundledFFprobePath()
 
     try {
@@ -935,6 +940,8 @@ export class MediaFileAnalyzer {
    * Get the current FFmpeg executable path
    */
   getFFmpegPath(): string {
+    const binding=activeOptimStreamBinding()
+    if(binding)return binding.ffmpegPath
     if (this.ffprobePath) {
       const ffmpegPath = this.ffprobePath.replace(/ffprobe(\.exe)?$/i, (match) =>
         match.toLowerCase().endsWith('.exe') ? 'ffmpeg.exe' : 'ffmpeg'

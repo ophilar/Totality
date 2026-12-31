@@ -1,3 +1,4 @@
+import { isWebMode } from '../../../services/webTransport'
 import { useState, useEffect, useId, useRef } from 'react'
 import {
   Eye,
@@ -391,6 +392,7 @@ export function ServicesTab() {
   return (
     <div className="p-6 space-y-5 overflow-y-auto">
       <TranscodingHardwareCard />
+      {!isWebMode() && <OptimStreamRuntimeCard />}
       {/* Header */}
       <div className="mb-4">
         <p className="text-xs text-muted-foreground">
@@ -695,4 +697,13 @@ export function ServicesTab() {
       )}
     </div>
   )
+}
+
+function OptimStreamRuntimeCard(){
+  const [status,setStatus]=useState<Awaited<ReturnType<typeof window.electronAPI.optimStreamRuntimeStatus>>>()
+  const [message,setMessage]=useState('')
+  const [busy,setBusy]=useState(false)
+  useEffect(()=>{void window.electronAPI.optimStreamRuntimeStatus().then(setStatus,error=>setMessage(String(error)))},[])
+  async function configure(){setBusy(true);setMessage('');try{const result=await window.electronAPI.configureOptimStreamRuntime();if(result.saved)setMessage('Saved. Restart Totality to activate the confirmed runtime.')}catch(error){setMessage(String(error))}finally{setBusy(false)}}
+  return <div className="border border-border/40 rounded-lg p-4 space-y-2"><h3 className="font-medium">OptimStream runtime</h3><p className="text-sm text-muted-foreground">{status?.mode==='configured'?status.binding.entry:status?.mode==='legacy'?`Legacy launcher: ${status.entry}`:status&&'error' in status?status.error:'Checking configuration'}</p><button type="button" disabled={busy} onClick={()=>void configure()} className="px-3 py-2 rounded border border-border">Configure OptimStream</button>{message&&<p role="status" className="text-sm">{message}</p>}</div>
 }

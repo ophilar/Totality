@@ -197,6 +197,7 @@ export function registerDatabaseHandlers() {
   createIpcHandler(IPC_CHANNELS.dbGetSetting, async (key: unknown) => {
     try {
       const validKey = validateInput(SettingKeySchema, key, 'db:getSetting')
+      if(validKey===SETTING_KEYS.optimstream_runtime_binding) throw new Error('Use desktop OptimStream settings')
       return db.getSetting(validKey)
     } catch (error) {
       console.error('Error getting setting:', error)
@@ -207,6 +208,7 @@ export function registerDatabaseHandlers() {
   createIpcHandlerWithEvent(IPC_CHANNELS.dbSetSetting, async (event, key: unknown, value: unknown) => {
     try {
       const validKey = validateInput(SettingKeySchema, key, 'db:setSetting')
+      if(validKey===SETTING_KEYS.optimstream_runtime_binding) throw new Error('Use desktop OptimStream settings')
       const validValue = validateInput(SettingValueSchema, value, 'db:setSetting')
       console.log('[IPC db:setSetting]', validKey, CREDENTIAL_SETTING_KEYS.has(validKey) || validKey === SETTING_KEYS.web_sessions ? '(redacted)' : validValue)
       const webAccessPolicyChanged = validKey === SETTING_KEYS.web_access_pin || validKey === SETTING_KEYS.web_access_ip_allowlist
@@ -257,7 +259,9 @@ export function registerDatabaseHandlers() {
 
   createIpcHandler(IPC_CHANNELS.dbGetAllSettings, async () => {
     try {
-      return db.getAllSettings()
+      const settings=await db.getAllSettings()
+      delete settings[SETTING_KEYS.optimstream_runtime_binding]
+      return settings
     } catch (error) {
       console.error('Error getting all settings:', error)
       throw error

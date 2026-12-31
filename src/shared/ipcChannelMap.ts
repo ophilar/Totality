@@ -153,6 +153,8 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   openOptimStreamPreview: IPC_CHANNELS.transcodingOpenOptimStreamPreview,
   listShowQuarantine: IPC_CHANNELS.transcodingListShowQuarantine,
   purgeShowQuarantine: IPC_CHANNELS.transcodingPurgeShowQuarantine,
+  optimStreamRuntimeStatus: IPC_CHANNELS.optimStreamRuntimeStatus,
+  configureOptimStreamRuntime: IPC_CHANNELS.configureOptimStreamRuntime,
   transcodingGetCapabilities: IPC_CHANNELS.transcodingGetCapabilities,
   transcodingPreflightRemux: IPC_CHANNELS.transcodingPreflightRemux,
   transcodingCancel: IPC_CHANNELS.transcodingCancel,
@@ -406,6 +408,8 @@ export const WEB_DENIED_CHANNELS = new Set<string>([
   IPC_CHANNELS.appOpenExternal,
   IPC_CHANNELS.transcodingOpenShowSample,
   IPC_CHANNELS.transcodingOpenOptimStreamPreview,
+  IPC_CHANNELS.optimStreamRuntimeStatus,
+  IPC_CHANNELS.configureOptimStreamRuntime,
   IPC_CHANNELS.dbOpenFolder,
   IPC_CHANNELS.dbExport,
   IPC_CHANNELS.dbExportCSV,
@@ -439,6 +443,7 @@ export const WEB_DENIED_CHANNELS = new Set<string>([
 /** Settings keys that web clients must NOT read via db:getSetting */
 export const WEB_SENSITIVE_SETTINGS: ReadonlySet<string> = new Set([
   ...CREDENTIAL_SETTING_KEYS,
+  SETTING_KEYS.optimstream_runtime_binding,
   SETTING_KEYS.web_access_enabled,
   SETTING_KEYS.web_access_port,
   SETTING_KEYS.web_access_session_timeout,

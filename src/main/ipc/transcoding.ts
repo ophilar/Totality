@@ -1,10 +1,13 @@
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { z } from 'zod'
-import { shell } from 'electron'
+import { shell, dialog } from 'electron'
+import { getWindowFromEvent } from './utils/safeSend'
+import { optimStreamRuntimeStatus, saveConfirmedOptimStreamRuntime } from '@main/services/OptimStreamRuntimeService'
+import { OPTIMSTREAM_SCORER_BACKENDS, validateOptimStreamRuntimeBinding } from '@main/services/transcoding/OptimStreamRuntimeBinding.mjs'
 import { getTranscodingService } from '@main/services/TranscodingService'
 import { GetTranscodeParamsByMediaItemSchema, CancelTranscodeSchema, SetSelectedGpuSchema, PreflightShowTranscodeSchema, QueueShowTranscodeSchema, NonEmptyStringSchema, SourceIdSchema, LibraryIdSchema } from '@main/validation/schemas'
 import { getLoggingService } from '@main/services/LoggingService'
-import { createIpcHandler, createValidatedIpcHandler, createValidatedIpcHandlerWithEvent } from '@main/ipc/utils/createHandler'
+import { createIpcHandler, createValidatedIpcHandler, createValidatedIpcHandlerWithEvent, createIpcHandlerWithEvent, isAuthenticatedWebRpcEvent } from '@main/ipc/utils/createHandler'
 import type { ShowTranscodeRequest, TranscodeOptions } from '@main/services/TranscodingService'
 import { getDatabase } from '@main/database/getDatabase'
 import { MediaPathAuthorization } from '@main/services/MediaPathAuthorization'
@@ -118,6 +121,34 @@ export async function resumeBackgroundPreflights(): Promise<void> {
 }
 
 export function registerTranscodingHandlers(): void {
+  createIpcHandlerWithEvent(IPC_CHANNELS.optimStreamRuntimeStatus, async event => {
+    if(isAuthenticatedWebRpcEvent(event)) throw new Error('Desktop-only OptimStream configuration')
+    return optimStreamRuntimeStatus()
+  })
+  createIpcHandlerWithEvent(IPC_CHANNELS.configureOptimStreamRuntime, async (event, ...args:unknown[]) => {
+    if(isAuthenticatedWebRpcEvent(event)||args.length) throw new Error('Desktop-only native OptimStream configuration')
+    const win=getWindowFromEvent(event)
+    if(!win) throw new Error('Native desktop window required')
+    const choose=async(title:string,directory=false)=>{
+      const result=await dialog.showOpenDialog(win,{title,properties:[directory?'openDirectory':'openFile']})
+      return result.canceled?undefined:result.filePaths[0]
+    }
+    const entry=await choose('Select OptimStream executable or .mjs entry'); if(!entry)return {saved:false}
+    const nodeExecutable=/\.mjs$/i.test(entry)?await choose('Select Node executable'):null
+    if(nodeExecutable===undefined)return {saved:false}
+    const ffmpegPath=await choose('Select FFmpeg executable');if(!ffmpegPath)return {saved:false}
+    const ffprobePath=await choose('Select FFprobe executable');if(!ffprobePath)return {saved:false}
+    const scorerExecutable=await choose('Select VMAFx scorer executable');if(!scorerExecutable)return {saved:false}
+    const dataDirectory=await choose('Select existing OptimStream data directory',true);if(!dataDirectory)return {saved:false}
+    const backends=[...OPTIMSTREAM_SCORER_BACKENDS]
+    const answer=await dialog.showMessageBox(win,{type:'question',title:'VMAFx backend',message:'Select the qualified scoring backend',buttons:[...backends,'Cancel'],cancelId:backends.length})
+    const scorerBackend=backends[answer.response];if(!scorerBackend)return {saved:false}
+    const binding=await validateOptimStreamRuntimeBinding({entry,nodeExecutable,ffmpegPath,ffprobePath,scorerExecutable,scorerBackend,dataDirectory})
+    const confirm=await dialog.showMessageBox(win,{type:'warning',title:'Confirm OptimStream runtime',message:'Authorize these local programs for Totality optimization after restart?',detail:Object.entries(binding).map(([key,value])=>`${key}: ${value??'not required'}`).join('\n'),buttons:['Cancel','Authorize'],cancelId:0,defaultId:0})
+    if(confirm.response!==1)return {saved:false}
+    await saveConfirmedOptimStreamRuntime(binding)
+    return {saved:true,restartRequired:true}
+  })
   createValidatedIpcHandler(IPC_CHANNELS.transcodingStartCalibration, z.object({ requestId: z.string().min(1).max(100), includeAv1: z.boolean() }), async ({ requestId, includeAv1 }) => {
     const taskId = getTaskQueueService().addTask({
       type: 'optimization-calibration',

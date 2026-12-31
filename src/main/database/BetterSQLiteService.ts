@@ -5876,6 +5876,7 @@ export class BetterSQLiteService {
         const rows = data[table] as Record<string, unknown>[]
 
         for (const row of rows) {
+          if(table==='settings' && row.key===SETTING_KEYS.optimstream_runtime_binding) continue // imported backups cannot authorize local executable paths
           try {
             const columns = Object.keys(row).filter(k => row[k] !== undefined)
             const values = columns.map(k => row[k])

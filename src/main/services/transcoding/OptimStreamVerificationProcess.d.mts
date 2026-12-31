@@ -109,7 +109,7 @@ export interface OptimStreamCapabilitiesReport {
   deviceEncoders: Record<string, string[]>
 }
 type Protocol2Result<Report> = { protocolVersion: 2; operation?: 'encode-selection' | 'preview-selection' | 'capabilities'; report: Report; error?: never } | OptimStreamProtocol2Error
-type Protocol2Options = { signal?: AbortSignal; onProgress?: (event: OptimStreamProgressEvent) => void | Promise<void> }
+type Protocol2Options = { runtimeBinding?: { entry:string; nodeExecutable:string|null; ffmpegPath:string; ffprobePath:string; childEnv:Record<string,string> }; signal?: AbortSignal; onProgress?: (event: OptimStreamProgressEvent) => void | Promise<void> }
 export function boundedOptimStreamDiscoveryRequest(
   request: Omit<OptimStreamDiscoveryRequest, 'timeoutSeconds'>, timeoutSeconds: number,
 ): OptimStreamDiscoveryRequest
