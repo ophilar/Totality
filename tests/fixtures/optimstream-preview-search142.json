@@ -1,0 +1,383 @@
+{
+  "sourceReportSha256": "4c8a8c85975078c80a107e92afba9515dad49d1dd08916fcab08984adec61642",
+  "sourceIdentity": {
+    "kind": "filesystem-v1",
+    "key": "a490e913fcfd685869d93877371cf385390fa8ce00115453ce2551a737daf03d",
+    "bytes": "5240006698"
+  },
+  "recommendationRoles": {
+    "quality": {
+      "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",17.5,10,\"b-frames-3\"]"
+    },
+    "balanced": {
+      "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",18.5,10,\"b-frames-3\"]"
+    },
+    "spaceSaver": {
+      "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",20,10,\"b-frames-3\"]"
+    }
+  },
+  "recommendations": [
+    {
+      "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",17.5,10,\"b-frames-3\"]",
+      "qualification": "audited-staging-recommendation",
+      "selectionReceipt": {
+        "version": 1,
+        "qualification": "audited-staging-recommendation",
+        "qualificationScope": "6707ab0f893add280aff24d5b8762dfbcb4f1ca92f75de568d922396fb9fa5b1",
+        "qualificationObservationFingerprint": "f88d6b1d9a2516516dbfb884412bb64e1adcdc42854ad5a1c2dcb4da6caae698",
+        "samplingPlanKey": "628809c13c717cad2a1e8d44093bd3dd0dbda03340db68e3c50d6efab6eb8d18",
+        "qualificationTimingMode": "parallel-source-adaptive-pipeline-v1",
+        "sourceKey": "a490e913fcfd685869d93877371cf385390fa8ce00115453ce2551a737daf03d",
+        "measurementScope": "0b1989f721050105319ead53b67b0eb5d9e4b4200f67beabb8d07192a7ecc7de",
+        "auditScope": "5e7a912c7d01a21372878075d33a8496980e72425c0c81a05414bace6592a17c",
+        "measurementVersion": 39,
+        "searchVersion": 142,
+        "capabilityFingerprint": "842a024016441ab239fad4860ec78da8492760b9feadb73574120e992e1ef3c6",
+        "measurementFingerprint": "7b5e7e161731262132ecfba13df707a049c33f59d1326b0c853cf20e615db5fc",
+        "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",17.5,10,\"b-frames-3\"]",
+        "commandFingerprint": "1b3821e880bc42efa4e13c9831cc568a4f82262b48acff4ecac1a4b47f184114",
+        "tuningResponseFingerprint": "2bd5c915807bd9b78edaacbf7ecfa2f9f84f88f0a65aacde8c16826a13b625b3",
+        "auditResponseFingerprint": "8304df24cd04c24f5ce962790c98d7b8ca04aac10ccb3d6f16e30c9dcf55a9ba",
+        "qualityProfile": "balanced",
+        "grainPolicy": "remove",
+        "outputContainer": "mkv",
+        "encoderPolicy": "automatic",
+        "samplePositions": [
+          0.1,
+          0.5,
+          0.9
+        ],
+        "sampleDurationSeconds": 1,
+        "auditPlan": {
+          "positions": [
+            0.65,
+            0.25,
+            0.75
+          ],
+          "windows": [
+            {
+              "startSeconds": 1716.4152,
+              "durationSeconds": 1
+            },
+            {
+              "startSeconds": 659.852,
+              "durationSeconds": 1
+            },
+            {
+              "startSeconds": 1980.556,
+              "durationSeconds": 1
+            }
+          ],
+          "overlaps": [],
+          "independent": true
+        }
+      },
+      "recommendationQuality": {
+        "mean": 95.85853819444448,
+        "p5": 93.187604,
+        "basis": "primary-reference"
+      },
+      "estimatedSavingsBytes": 211123031,
+      "estimatedSavingsPercent": 4.029060326975941,
+      "encoder": "nvenc_av1",
+      "preset": "p1",
+      "quality": 17.5
+    },
+    {
+      "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",20,10,\"b-frames-3\"]",
+      "qualification": "audited-staging-recommendation",
+      "selectionReceipt": {
+        "version": 1,
+        "recommendationTier": "space-saver",
+        "minimumSavingsFraction": 0.1,
+        "qualification": "audited-staging-recommendation",
+        "qualificationScope": "6707ab0f893add280aff24d5b8762dfbcb4f1ca92f75de568d922396fb9fa5b1",
+        "qualificationObservationFingerprint": "bdc6655af441e2d67823bea29c3a39d28e072364f7ad0f7ef1546523f9b2802a",
+        "samplingPlanKey": "628809c13c717cad2a1e8d44093bd3dd0dbda03340db68e3c50d6efab6eb8d18",
+        "qualificationTimingMode": "parallel-source-adaptive-pipeline-v1",
+        "sourceKey": "a490e913fcfd685869d93877371cf385390fa8ce00115453ce2551a737daf03d",
+        "measurementScope": "0b1989f721050105319ead53b67b0eb5d9e4b4200f67beabb8d07192a7ecc7de",
+        "auditScope": "033aa383db46e311d76afa7f18ead643d7dece1916a7bde9030617da7e5f73de",
+        "measurementVersion": 39,
+        "searchVersion": 142,
+        "capabilityFingerprint": "842a024016441ab239fad4860ec78da8492760b9feadb73574120e992e1ef3c6",
+        "measurementFingerprint": "7b5e7e161731262132ecfba13df707a049c33f59d1326b0c853cf20e615db5fc",
+        "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",20,10,\"b-frames-3\"]",
+        "commandFingerprint": "a3560fc455180870e764cefd2a5d0a260644c43920d50e258e865373104e8c3c",
+        "tuningResponseFingerprint": "c027a485e29420ec1ad1caaf58112c93dd9f50cb71111d3d13d54d6d29928d02",
+        "auditResponseFingerprint": "6ae692b33062e8a403c60ccb890b971aaac67a1678ff6bd30f5f4861c79e38ff",
+        "qualityProfile": "balanced",
+        "grainPolicy": "remove",
+        "outputContainer": "mkv",
+        "encoderPolicy": "automatic",
+        "samplePositions": [
+          0.1,
+          0.5,
+          0.9
+        ],
+        "sampleDurationSeconds": 1,
+        "auditPlan": {
+          "positions": [
+            0.65,
+            0.25,
+            0.75
+          ],
+          "windows": [
+            {
+              "startSeconds": 1716.4152,
+              "durationSeconds": 1
+            },
+            {
+              "startSeconds": 659.852,
+              "durationSeconds": 1
+            },
+            {
+              "startSeconds": 1980.556,
+              "durationSeconds": 1
+            }
+          ],
+          "overlaps": [],
+          "independent": true
+        }
+      },
+      "recommendationQuality": {
+        "mean": 95.05813881944447,
+        "p5": 91.960243,
+        "basis": "primary-reference"
+      },
+      "estimatedSavingsBytes": 1223992611,
+      "estimatedSavingsPercent": 23.358607756497186,
+      "encoder": "nvenc_av1",
+      "preset": "p1",
+      "quality": 20
+    },
+    {
+      "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",18.5,10,\"b-frames-3\"]",
+      "qualification": "audited-staging-recommendation",
+      "selectionReceipt": {
+        "version": 1,
+        "qualification": "audited-staging-recommendation",
+        "qualificationScope": "6707ab0f893add280aff24d5b8762dfbcb4f1ca92f75de568d922396fb9fa5b1",
+        "qualificationObservationFingerprint": "953051bc5bcae6a5a31b2c1558ce74a8bb30883869e5391a83576de5ad1d0323",
+        "samplingPlanKey": "628809c13c717cad2a1e8d44093bd3dd0dbda03340db68e3c50d6efab6eb8d18",
+        "qualificationTimingMode": "parallel-source-adaptive-pipeline-v1",
+        "sourceKey": "a490e913fcfd685869d93877371cf385390fa8ce00115453ce2551a737daf03d",
+        "measurementScope": "0b1989f721050105319ead53b67b0eb5d9e4b4200f67beabb8d07192a7ecc7de",
+        "auditScope": "2c9ed6586a7be5f0586043e5c77753015ab32531ba590277382b7bea917c4f7e",
+        "measurementVersion": 39,
+        "searchVersion": 142,
+        "capabilityFingerprint": "842a024016441ab239fad4860ec78da8492760b9feadb73574120e992e1ef3c6",
+        "measurementFingerprint": "7b5e7e161731262132ecfba13df707a049c33f59d1326b0c853cf20e615db5fc",
+        "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",18.5,10,\"b-frames-3\"]",
+        "commandFingerprint": "128ce73eacdcc40e5a68c7cc14e11cdb2600c9fa4dbf0da307cd6f69287b9265",
+        "tuningResponseFingerprint": "bdb2db605b27fca8d6b14fe58c5fef61eb714b49d67071021167276be600e8c4",
+        "auditResponseFingerprint": "cd51fb004da466f520684ef7d22cb00da223c368aa356824a764e7eb4c8d83b8",
+        "qualityProfile": "balanced",
+        "grainPolicy": "remove",
+        "outputContainer": "mkv",
+        "encoderPolicy": "automatic",
+        "samplePositions": [
+          0.1,
+          0.5,
+          0.9
+        ],
+        "sampleDurationSeconds": 1,
+        "auditPlan": {
+          "positions": [
+            0.65,
+            0.25,
+            0.75
+          ],
+          "windows": [
+            {
+              "startSeconds": 1716.4152,
+              "durationSeconds": 1
+            },
+            {
+              "startSeconds": 659.852,
+              "durationSeconds": 1
+            },
+            {
+              "startSeconds": 1980.556,
+              "durationSeconds": 1
+            }
+          ],
+          "overlaps": [],
+          "independent": true
+        }
+      },
+      "recommendationQuality": {
+        "mean": 95.52023044444442,
+        "p5": 92.71093,
+        "basis": "primary-reference"
+      },
+      "estimatedSavingsBytes": 643000716,
+      "estimatedSavingsPercent": 12.270990345211196,
+      "encoder": "nvenc_av1",
+      "preset": "p1",
+      "quality": 18.5
+    }
+  ],
+  "selectionReceipts": [
+    {
+      "version": 1,
+      "qualification": "audited-staging-recommendation",
+      "qualificationScope": "6707ab0f893add280aff24d5b8762dfbcb4f1ca92f75de568d922396fb9fa5b1",
+      "qualificationObservationFingerprint": "f88d6b1d9a2516516dbfb884412bb64e1adcdc42854ad5a1c2dcb4da6caae698",
+      "samplingPlanKey": "628809c13c717cad2a1e8d44093bd3dd0dbda03340db68e3c50d6efab6eb8d18",
+      "qualificationTimingMode": "parallel-source-adaptive-pipeline-v1",
+      "sourceKey": "a490e913fcfd685869d93877371cf385390fa8ce00115453ce2551a737daf03d",
+      "measurementScope": "0b1989f721050105319ead53b67b0eb5d9e4b4200f67beabb8d07192a7ecc7de",
+      "auditScope": "5e7a912c7d01a21372878075d33a8496980e72425c0c81a05414bace6592a17c",
+      "measurementVersion": 39,
+      "searchVersion": 142,
+      "capabilityFingerprint": "842a024016441ab239fad4860ec78da8492760b9feadb73574120e992e1ef3c6",
+      "measurementFingerprint": "7b5e7e161731262132ecfba13df707a049c33f59d1326b0c853cf20e615db5fc",
+      "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",17.5,10,\"b-frames-3\"]",
+      "commandFingerprint": "1b3821e880bc42efa4e13c9831cc568a4f82262b48acff4ecac1a4b47f184114",
+      "tuningResponseFingerprint": "2bd5c915807bd9b78edaacbf7ecfa2f9f84f88f0a65aacde8c16826a13b625b3",
+      "auditResponseFingerprint": "8304df24cd04c24f5ce962790c98d7b8ca04aac10ccb3d6f16e30c9dcf55a9ba",
+      "qualityProfile": "balanced",
+      "grainPolicy": "remove",
+      "outputContainer": "mkv",
+      "encoderPolicy": "automatic",
+      "samplePositions": [
+        0.1,
+        0.5,
+        0.9
+      ],
+      "sampleDurationSeconds": 1,
+      "auditPlan": {
+        "positions": [
+          0.65,
+          0.25,
+          0.75
+        ],
+        "windows": [
+          {
+            "startSeconds": 1716.4152,
+            "durationSeconds": 1
+          },
+          {
+            "startSeconds": 659.852,
+            "durationSeconds": 1
+          },
+          {
+            "startSeconds": 1980.556,
+            "durationSeconds": 1
+          }
+        ],
+        "overlaps": [],
+        "independent": true
+      }
+    },
+    {
+      "version": 1,
+      "recommendationTier": "space-saver",
+      "minimumSavingsFraction": 0.1,
+      "qualification": "audited-staging-recommendation",
+      "qualificationScope": "6707ab0f893add280aff24d5b8762dfbcb4f1ca92f75de568d922396fb9fa5b1",
+      "qualificationObservationFingerprint": "bdc6655af441e2d67823bea29c3a39d28e072364f7ad0f7ef1546523f9b2802a",
+      "samplingPlanKey": "628809c13c717cad2a1e8d44093bd3dd0dbda03340db68e3c50d6efab6eb8d18",
+      "qualificationTimingMode": "parallel-source-adaptive-pipeline-v1",
+      "sourceKey": "a490e913fcfd685869d93877371cf385390fa8ce00115453ce2551a737daf03d",
+      "measurementScope": "0b1989f721050105319ead53b67b0eb5d9e4b4200f67beabb8d07192a7ecc7de",
+      "auditScope": "033aa383db46e311d76afa7f18ead643d7dece1916a7bde9030617da7e5f73de",
+      "measurementVersion": 39,
+      "searchVersion": 142,
+      "capabilityFingerprint": "842a024016441ab239fad4860ec78da8492760b9feadb73574120e992e1ef3c6",
+      "measurementFingerprint": "7b5e7e161731262132ecfba13df707a049c33f59d1326b0c853cf20e615db5fc",
+      "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",20,10,\"b-frames-3\"]",
+      "commandFingerprint": "a3560fc455180870e764cefd2a5d0a260644c43920d50e258e865373104e8c3c",
+      "tuningResponseFingerprint": "c027a485e29420ec1ad1caaf58112c93dd9f50cb71111d3d13d54d6d29928d02",
+      "auditResponseFingerprint": "6ae692b33062e8a403c60ccb890b971aaac67a1678ff6bd30f5f4861c79e38ff",
+      "qualityProfile": "balanced",
+      "grainPolicy": "remove",
+      "outputContainer": "mkv",
+      "encoderPolicy": "automatic",
+      "samplePositions": [
+        0.1,
+        0.5,
+        0.9
+      ],
+      "sampleDurationSeconds": 1,
+      "auditPlan": {
+        "positions": [
+          0.65,
+          0.25,
+          0.75
+        ],
+        "windows": [
+          {
+            "startSeconds": 1716.4152,
+            "durationSeconds": 1
+          },
+          {
+            "startSeconds": 659.852,
+            "durationSeconds": 1
+          },
+          {
+            "startSeconds": 1980.556,
+            "durationSeconds": 1
+          }
+        ],
+        "overlaps": [],
+        "independent": true
+      }
+    },
+    {
+      "version": 1,
+      "qualification": "audited-staging-recommendation",
+      "qualificationScope": "6707ab0f893add280aff24d5b8762dfbcb4f1ca92f75de568d922396fb9fa5b1",
+      "qualificationObservationFingerprint": "953051bc5bcae6a5a31b2c1558ce74a8bb30883869e5391a83576de5ad1d0323",
+      "samplingPlanKey": "628809c13c717cad2a1e8d44093bd3dd0dbda03340db68e3c50d6efab6eb8d18",
+      "qualificationTimingMode": "parallel-source-adaptive-pipeline-v1",
+      "sourceKey": "a490e913fcfd685869d93877371cf385390fa8ce00115453ce2551a737daf03d",
+      "measurementScope": "0b1989f721050105319ead53b67b0eb5d9e4b4200f67beabb8d07192a7ecc7de",
+      "auditScope": "2c9ed6586a7be5f0586043e5c77753015ab32531ba590277382b7bea917c4f7e",
+      "measurementVersion": 39,
+      "searchVersion": 142,
+      "capabilityFingerprint": "842a024016441ab239fad4860ec78da8492760b9feadb73574120e992e1ef3c6",
+      "measurementFingerprint": "7b5e7e161731262132ecfba13df707a049c33f59d1326b0c853cf20e615db5fc",
+      "candidateKey": "[\"nvenc_av1\",\"win-d3d11-10de-2c05\",\"p1\",18.5,10,\"b-frames-3\"]",
+      "commandFingerprint": "128ce73eacdcc40e5a68c7cc14e11cdb2600c9fa4dbf0da307cd6f69287b9265",
+      "tuningResponseFingerprint": "bdb2db605b27fca8d6b14fe58c5fef61eb714b49d67071021167276be600e8c4",
+      "auditResponseFingerprint": "cd51fb004da466f520684ef7d22cb00da223c368aa356824a764e7eb4c8d83b8",
+      "qualityProfile": "balanced",
+      "grainPolicy": "remove",
+      "outputContainer": "mkv",
+      "encoderPolicy": "automatic",
+      "samplePositions": [
+        0.1,
+        0.5,
+        0.9
+      ],
+      "sampleDurationSeconds": 1,
+      "auditPlan": {
+        "positions": [
+          0.65,
+          0.25,
+          0.75
+        ],
+        "windows": [
+          {
+            "startSeconds": 1716.4152,
+            "durationSeconds": 1
+          },
+          {
+            "startSeconds": 659.852,
+            "durationSeconds": 1
+          },
+          {
+            "startSeconds": 1980.556,
+            "durationSeconds": 1
+          }
+        ],
+        "overlaps": [],
+        "independent": true
+      }
+    }
+  ],
+  "sourceBytes": 5240006698,
+  "decision": "audited-staging-recommendation"
+}

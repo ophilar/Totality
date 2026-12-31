@@ -21,6 +21,7 @@ import { isSameVideoCodec, preservesVideoForSavings } from './transcoding/Optimi
 import { getVideoResolutionTier } from './VideoResolutionTier'
 import { AudioCodecRanker } from './AudioCodecRanker'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, MEASUREMENT_SETTING_PREFIX, SHOW_PREFLIGHT_SETTING_PREFIX, MeasuredQualityError, selectMeasuredCandidate, matchesCurrentMeasurementCacheScope, type CachedMeasurement } from './MeasuredOptimizationPolicy'
+import { isOptimizationReviewDiscardPending } from '../../shared/optimizationReviewEligibility'
 import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
@@ -397,7 +398,9 @@ export class QualityAnalyzer {
     if (!measurement.preflightId || mediaItem.id === undefined) return undefined
     const raw = await db.getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${measurement.preflightId}`)
     if (!raw) return undefined
-    const { request, result } = parsePersistedJson<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight }>(raw, `optimization review ${measurement.preflightId}`)
+    const review = parsePersistedJson<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight; discardPending?: true }>(raw, `optimization review ${measurement.preflightId}`)
+    if (isOptimizationReviewDiscardPending(review)) return undefined
+    const { request, result } = review
     if (result.preflightId !== measurement.preflightId || result.measurementVersion !== MEASUREMENT_VERSION || result.searchVersion !== OPTIMIZATION_SEARCH_VERSION ||
         request.sourceId !== mediaItem.source_id || request.libraryId !== undefined && request.libraryId !== mediaItem.library_id) return undefined
     const episode = result.episodes.find(plan => plan.mediaItemId === mediaItem.id)

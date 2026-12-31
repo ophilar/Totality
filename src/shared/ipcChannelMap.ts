@@ -79,6 +79,8 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
 
   // Local Folder
   localSelectFolder: IPC_CHANNELS.localSelectFolder,
+  localSelectVideoFile: IPC_CHANNELS.localSelectVideoFile,
+  localAddSingleFileSource: IPC_CHANNELS.localAddSingleFileSource,
   localDetectSubfolders: IPC_CHANNELS.localDetectSubfolders,
   localAddSource: IPC_CHANNELS.localAddSource,
   localAddSourceWithLibraries: IPC_CHANNELS.localAddSourceWithLibraries,
@@ -148,6 +150,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   approveShow: IPC_CHANNELS.transcodingApproveShow,
   discardShow: IPC_CHANNELS.transcodingDiscardShow,
   openShowSample: IPC_CHANNELS.transcodingOpenShowSample,
+  openOptimStreamPreview: IPC_CHANNELS.transcodingOpenOptimStreamPreview,
   listShowQuarantine: IPC_CHANNELS.transcodingListShowQuarantine,
   purgeShowQuarantine: IPC_CHANNELS.transcodingPurgeShowQuarantine,
   transcodingGetCapabilities: IPC_CHANNELS.transcodingGetCapabilities,
@@ -402,6 +405,7 @@ export const WEB_DENIED_CHANNELS = new Set<string>([
   // File system / shell operations
   IPC_CHANNELS.appOpenExternal,
   IPC_CHANNELS.transcodingOpenShowSample,
+  IPC_CHANNELS.transcodingOpenOptimStreamPreview,
   IPC_CHANNELS.dbOpenFolder,
   IPC_CHANNELS.dbExport,
   IPC_CHANNELS.dbExportCSV,
@@ -409,6 +413,8 @@ export const WEB_DENIED_CHANNELS = new Set<string>([
   IPC_CHANNELS.dbGetPath,
   IPC_CHANNELS.sourcesScanItem,
   IPC_CHANNELS.localSelectFolder,
+  IPC_CHANNELS.localSelectVideoFile,
+  IPC_CHANNELS.localAddSingleFileSource,
   IPC_CHANNELS.logsExport,
   IPC_CHANNELS.logsOpenLogFolder,
   IPC_CHANNELS.wishlistOpenStoreLink,

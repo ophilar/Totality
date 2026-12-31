@@ -15,7 +15,7 @@ let terminationFailure
 
 const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 
-async function runRequest(executable, request, requestDirectory, { signal, onProgress, validateReceipt, supervised = true, maximumReceiptBytes = MAX_RECEIPT_BYTES }) {
+async function runRequest(executable, request, requestDirectory, { signal, onProgress, validateReceipt, expectedSourceKey, supervised = true, maximumReceiptBytes = MAX_RECEIPT_BYTES }) {
   if (terminationFailure) throw terminationFailure
   signal?.throwIfAborted()
   if (!path.isAbsolute(executable) || /\.(?:cmd|bat)$/i.test(executable)) {
@@ -43,8 +43,10 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
     child.once('error', error => { spawnError = error })
     child.stdout.on('data', chunk => {
       bytes += chunk.length
+      if (invalid) return
       if (bytes > maximumReceiptBytes) {
         invalid = new Error('OptimStream receipt exceeds ' + maximumReceiptBytes / MAX_RECEIPT_BYTES + ' MiB')
+        stdout.length = 0
         cancel()
       } else stdout.push(chunk)
     })
@@ -60,7 +62,29 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
           try { event = JSON.parse(pending) } catch { /* diagnostics are not progress events */ }
           if (event?.event === 'optimization-progress' && typeof event.phase === 'string') {
             lastProgressPhase = event.phase.replace(/\p{Cc}/gu, ' ').slice(0, 160)
-            try { await onProgress?.(event.phase) } catch (error) { progressFailure ??= error; cancel() }
+            const sealedEvidence = event.phase === 'qualified-panel-sealed' ? {
+              qualification: event.qualification,
+              selectionReceipts: event.selectionReceipts,
+              optimalityCertified: event.optimalityCertified,
+              publicationQualified: event.publicationQualified,
+            } : undefined
+            if (event.phase !== 'qualified-panel-sealed' || (
+              sealedEvidence.qualification === 'audited-staging-recommendation' &&
+              sealedEvidence.optimalityCertified === false && sealedEvidence.publicationQualified === false &&
+              Array.isArray(sealedEvidence.selectionReceipts) && sealedEvidence.selectionReceipts.length > 0 &&
+              sealedEvidence.selectionReceipts.length <= 3 && sealedEvidence.selectionReceipts.every(receipt =>
+                receipt?.version === 1 && isDigest(receipt.sourceKey) && typeof receipt.candidateKey === 'string' &&
+                receipt.candidateKey.length > 0 && receipt.qualification === sealedEvidence.qualification &&
+                isDigest(expectedSourceKey) && receipt.sourceKey === expectedSourceKey) &&
+              new Set(sealedEvidence.selectionReceipts.map(receipt => receipt.candidateKey)).size === sealedEvidence.selectionReceipts.length &&
+              sealedEvidence.selectionReceipts.every(receipt => receipt.sourceKey === sealedEvidence.selectionReceipts[0].sourceKey)
+            )) {
+              try { await onProgress?.({ phase: event.phase, ...(sealedEvidence ? { sealedEvidence } : {}) }) }
+              catch (error) { progressFailure ??= error; cancel() }
+            } else {
+              progressFailure ??= new Error('OptimStream sealed progress evidence is invalid')
+              cancel()
+            }
           }
         }
         pending = ''; discardLine = false
@@ -73,7 +97,11 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
       if (spawnError && !child.pid) { reject(spawnError); return }
       let receipt
       if (bytes && !invalid) {
-        try { receipt = JSON.parse(Buffer.concat(stdout).toString('utf8')) } catch (error) { invalid = error }
+        try {
+          // No lossy replacement characters may turn corrupt wire bytes into an
+          // otherwise admissible JSON receipt. Preserve the existing BOM policy.
+          receipt = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(stdout, bytes)))
+        } catch (error) { invalid = error }
       }
       if (invalid || spawnError || exitSignal || !validateReceipt(receipt, code) || receipt.error?.kind === 'termination-unconfirmed') {
         const processOutcome = exitSignal ? 'signal ' + exitSignal : code !== null ? 'exit ' + code : 'exit status unavailable'
@@ -132,14 +160,91 @@ function validDiscovery(value, code, request) {
   return isDeepStrictEqual(report.selectionReceipts ?? [], selections)
 }
 
+/** Build the desktop request with its explicit configured budget. No timeout
+ * omission can accidentally turn the producer's discovery into an unbounded search. */
+export function boundedOptimStreamDiscoveryRequest(request, timeoutSeconds) {
+  if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400)
+    throw new Error('OptimStream discovery timeout must be an integer from 1 to 86400 seconds')
+  return { ...request, timeoutSeconds }
+}
+
 export function runOptimStreamDiscovery(executable, request, requestDirectory, options = {}) {
   if (request.protocolVersion !== 2 || request.operation !== undefined || request.outputPath !== undefined ||
       request.reviewDirectory !== undefined || request.solverKind !== undefined)
     throw new Error('OptimStream discovery requires an ordinary protocol-2 source request')
   return runRequest(executable, request, requestDirectory, {
     ...options, maximumReceiptBytes: MAX_PROTOCOL2_RECEIPT_BYTES,
+    expectedSourceKey: request.expectedSourceKey,
     validateReceipt: (value, code) => validDiscovery(value, code, request),
   })
+}
+
+/** Choose an issued candidate and one common frozen audit window from the
+ * saved discovery. No renderer-provided command, timestamp or output path is
+ * used to resolve the selected coordinate. */
+export function resolveOptimStreamPreviewSelection(report, candidateKey, sampleIndex) {
+  if (!isDigest(report?.sourceIdentity?.key) || !Number.isSafeInteger(sampleIndex) || sampleIndex < 0 ||
+      !Array.isArray(report.recommendations) || !Array.isArray(report.selectionReceipts))
+    throw new Error('Preview requires a saved source-bound discovery and audit window index')
+  const admitted = report.recommendations.flatMap(row => {
+    const receipt = row.selectionReceipt
+    if (!receipt || !['audited-staging-recommendation','calibrated-full-file-recommendation'].includes(receipt.qualification))
+      return []
+    if (receipt.version !== 1 || receipt.sourceKey !== report.sourceIdentity.key || receipt.candidateKey !== row.candidateKey ||
+        !report.selectionReceipts.some(saved => isDeepStrictEqual(saved, receipt)) ||
+        !['mkv','mp4'].includes(receipt.outputContainer) || !isDigest(receipt.commandFingerprint) ||
+        !isDigest(receipt.measurementScope) || !isDigest(receipt.auditScope) || !isDigest(receipt.auditResponseFingerprint) ||
+        receipt.auditPlan?.independent !== true || !Array.isArray(receipt.auditPlan.windows))
+      throw new Error('Preview selection does not match the saved source and independent audit')
+    return [receipt]
+  })
+  const selection = admitted.find(receipt => receipt.candidateKey === candidateKey)
+  const window = selection?.auditPlan.windows[sampleIndex]
+  if (!selection || !window || !Number.isFinite(window.startSeconds) || window.startSeconds < 0 ||
+      !Number.isFinite(window.durationSeconds) || window.durationSeconds <= 0)
+    throw new Error('No qualified preview exists at the requested audit window')
+  // Comparable examples must cover identical source time, never independently
+  // picked scenes. A missing shared window is an explicit unavailable result.
+  if (admitted.some(receipt=>!isDeepStrictEqual(receipt.auditPlan.windows[sampleIndex],window)))
+    throw new Error('Qualified recommendations do not share this audit window')
+  return {selection,window}
+}
+
+export function validOptimStreamPreviewReport(report, request) {
+  const preview = report?.preview
+  return report?.evidenceKind === 'selection-preview-v1' && matchesSource(report.sourceIdentity, request.expectedSourceKey) &&
+    preview?.status === 'decoded-sample' && preview.output === request.outputPath &&
+    Number.isSafeInteger(preview.outputBytes) && preview.outputBytes > 0 && isDigest(preview.sha256) &&
+    preview.candidateKey === request.selection.candidateKey && preview.sampleIndex === request.sampleIndex &&
+    isDeepStrictEqual(preview.window,request.selection.auditPlan.windows[request.sampleIndex]) &&
+    preview.measurementScope === request.selection.measurementScope &&
+    preview.auditScope === request.selection.auditScope && preview.auditResponseFingerprint === request.selection.auditResponseFingerprint &&
+    preview.commandFingerprint === request.selection.commandFingerprint &&
+    Number.isFinite(preview.encodingDurationMs) && preview.encodingDurationMs >= 0 &&
+    preview.publicationQualified === false && preview.qualityMeasured === false &&
+    report.encoding === undefined && report.selectionReceipts === undefined
+}
+
+export async function runOptimStreamSelectedPreview(executable, request, requestDirectory, options = {}) {
+  if (request.protocolVersion !== 2 || request.operation !== 'preview-selection' ||
+      !isDigest(request.expectedSourceKey) || request.selection?.sourceKey !== request.expectedSourceKey ||
+      !Number.isSafeInteger(request.sampleIndex) || request.sampleIndex < 0 ||
+      !request.selection.auditPlan?.windows?.[request.sampleIndex])
+    throw new Error('OptimStream preview requires an exact source-bound selection and audit window')
+  const receipt=await runRequest(executable,request,requestDirectory,{
+    ...options, expectedSourceKey:request.expectedSourceKey,
+    validateReceipt(value,code){
+      if (validProtocol2Error(value,code,'preview-selection')) return true
+      return code===0&&value?.protocolVersion===2&&value.operation==='preview-selection'&&!value.error&&
+        validOptimStreamPreviewReport(value.report,request)
+    },
+  })
+  if (receipt.report) {
+    const staged=await lstat(request.outputPath,{bigint:true})
+    if (!staged.isFile()||staged.size!==BigInt(receipt.report.preview.outputBytes))
+      throw new Error('Preview artifact differs from its confirmed receipt')
+  }
+  return receipt
 }
 
 export async function runOptimStreamSelectedExecution(executable, request, requestDirectory, options = {}) {
@@ -147,7 +252,7 @@ export async function runOptimStreamSelectedExecution(executable, request, reque
       !isDigest(request.expectedSourceKey) || request.selection?.sourceKey !== request.expectedSourceKey)
     throw new Error('OptimStream selected execution requires an engine-issued source-bound receipt')
   const receipt = await runRequest(executable, request, requestDirectory, {
-    ...options, maximumReceiptBytes: MAX_PROTOCOL2_RECEIPT_BYTES,
+    ...options, expectedSourceKey: request.expectedSourceKey, maximumReceiptBytes: MAX_PROTOCOL2_RECEIPT_BYTES,
     validateReceipt(value, code) {
       if (validProtocol2Error(value, code, 'encode-selection')) return true
       const report = value?.report
@@ -184,4 +289,16 @@ export function runOptimStreamCapabilities(executable, request, requestDirectory
         !Array.isArray(value.report.deviceEncoders)
     },
   })
+}
+
+export function mergeOptimStreamSealedEvidenceBySource(existing, incoming) {
+  const sourceKey = incoming.selectionReceipts[0]?.sourceKey
+  if (!isDigest(sourceKey) || incoming.selectionReceipts.some(receipt => receipt.sourceKey !== sourceKey))
+    throw new Error('OptimStream sealed evidence must identify one source')
+  const previous = existing.find(evidence => evidence.selectionReceipts[0]?.sourceKey === sourceKey)
+  if (previous) {
+    if (isDeepStrictEqual(previous, incoming)) return [...existing]
+    throw new Error('OptimStream issued conflicting sealed evidence for one source')
+  }
+  return [...existing, incoming]
 }

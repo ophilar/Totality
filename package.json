@@ -25,11 +25,12 @@
     "release:patch": "commit-and-tag-version --release-as patch",
     "release:minor": "commit-and-tag-version --release-as minor",
     "release:major": "commit-and-tag-version --release-as major",
-    "package": "npm run renderer:build && electron-builder --publish never",
+    "package": "npm run renderer:build && npm run package:electron",
     "commit-and-tag-version": "^13.5.0",
+    "test:packaging": "node --test scripts/package-electron.test.cjs",
     "test:native": "node scripts/test-native.cjs",
     "test:benchmark": "node --test scripts/filesystem-identity.test.mjs scripts/metric-contract.test.mjs scripts/file-hash.test.mjs scripts/benchmark-resources.test.mjs scripts/benchmark-gpu-resources.test.mjs scripts/calibration-output-evaluation.test.mjs scripts/calibration-benchmark-cleanup.test.mjs scripts/optimization-replay.test.mjs scripts/optimstream-verification-process.test.mjs",
-    "verify": "npm run typecheck && npm run lint && npm run test:run && npm run test:native && npm run test:benchmark"
+    "verify": "npm run typecheck && npm run lint && npm run test:run && npm run test:native && npm run test:benchmark && npm run test:packaging"
   },
   "keywords": [
     "media",

@@ -26,7 +26,7 @@ export { OPTIMIZATION_QUALITY_PROFILES, type OptimizationQualityProfile } from '
 
 export const MEASUREMENT_VERSION = 33
 export const OPTIMIZATION_SEARCH_VERSION = 72
-export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = 5 * 60 * 1000
+export const OPTIMSTREAM_DEFAULT_SEARCH_BUDGET_MS = APP_CONFIG.transcoding.optimStreamSearchTimeoutSeconds * 1000
 /** Hard bound on expensive full-sample evaluations in each encoder/preset domain. */
 export const MAX_MEASURED_CANDIDATES_PER_PRESET = 5
 export const VMAF_LOW_PERCENTILE = 0.05

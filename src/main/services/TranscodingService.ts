@@ -1,14 +1,14 @@
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
-import { runOptimStreamDiscovery, runOptimStreamSelectedExecution, OptimStreamProcessUnconfirmedError } from './transcoding/OptimStreamVerificationProcess.mjs'
+import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamSelectedPreview, OptimStreamProcessUnconfirmedError, type OptimStreamSelectedPreviewRequest } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
 export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
 import { ensureOptimStreamWindowsAffinity } from './transcoding/FfmpegCpuBudget'
 import * as fs from 'fs/promises'
 import { existsSync } from 'fs'
-import { app } from 'electron'
+import { app, shell } from 'electron'
 import { APP_CONFIG } from '@main/config'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Stats } from 'node:fs'
@@ -62,7 +62,7 @@ import { OperationFileHasher } from './transcoding/OperationFileHasher'
 import { assertCurrentMeasurementCacheEvidence, hasQualifiedCachedCandidate } from './transcoding/MeasuredCacheEvidence'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
-import { collectProtectedSampleKeys, pruneAbandonedCalibrationSamples, pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
+import { collectProtectedSampleKeys, discardOwnedReviewSamples, hasOwnedReviewSampleDirectory, pruneAbandonedCalibrationSamples, pruneMeasuredSampleCache, transientReviewSampleDirectory } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
 import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '@shared/settingKeys'
 import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
@@ -71,7 +71,7 @@ import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
 import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, createIndependentFinalistPanel } from './OptimizationFinalistValidation.mjs'
-import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
+import { assertOptimizationReviewAvailable, isOptimizationReviewDiscardPending, applyOptimStreamReviewSelection, isOptimizationReviewQueueable, sameOptimStreamReviewSelection } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
 export type { TranscodeOptions } from './transcoding/types'
@@ -638,8 +638,7 @@ export class TranscodingService {
   }
 
   private transientSampleDirectory(preflightId: string): string {
-    if (!/^[a-zA-Z0-9_-]+$/.test(preflightId) || preflightId.toLowerCase() === 'cache') throw new Error('Invalid preflight sample directory')
-    return path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', preflightId)
+    return transientReviewSampleDirectory(path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples'), preflightId)
   }
 
   async cleanupMeasuredSamples(): Promise<void> {
@@ -709,7 +708,7 @@ export class TranscodingService {
     signal: AbortSignal
     beginCommit: () => void
     waitUntilRunning: () => Promise<void>
-    update: (update: { phase?: string; progress?: { percentage?: number; current?: number; total?: number; currentItem?: string } }) => void
+    update: (update: { phase?: string; progress?: { percentage?: number; current?: number; total?: number; currentItem?: string; optimStreamSealedEvidence?: import('./transcoding/OptimStreamVerificationProcess.mjs').OptimStreamSealedEvidence } }) => void
     preflightId?: string
     batchId?: string
     loadEpisodeCheckpoint?: (mediaItemId: number) => Promise<ShowTranscodeEpisodeCheckpoint | undefined>
@@ -779,7 +778,7 @@ export class TranscodingService {
       phase: `Inspecting ${completedInspections} of ${episodes.length} episodes`,
       progress: { current: completedInspections, total: episodes.length, currentItem: getActiveEpisodeSummary() },
     })
-    const publishPreflightProgress = (episode: typeof episodes[number], phase: string) => {
+    const publishPreflightProgress = (episode: typeof episodes[number], phase: string, optimStreamSealedEvidence?: import('./transcoding/OptimStreamVerificationProcess.mjs').OptimStreamSealedEvidence) => {
       activeEpisodeSteps.set(episode.id ?? 0, `${formatMediaDisplayName(episode, request.seriesTitle)}: ${phase}`)
       operation?.update({
         phase: `Episode ${Math.min(completedEpisodes + 1, episodes.length)} of ${episodes.length}`,
@@ -787,6 +786,7 @@ export class TranscodingService {
         current: completedEpisodes,
         total: episodes.length,
           currentItem: getActiveEpisodeSummary(),
+          ...(optimStreamSealedEvidence ? { optimStreamSealedEvidence } : {}),
         },
       })
     }
@@ -1015,12 +1015,12 @@ export class TranscodingService {
           const directory = await createOptimStreamScratch({ candidateRoots: [app.getPath('userData'), path.dirname(sourcePath)] })
           let terminationUnconfirmed = false
           try {
-            const receipt = await runOptimStreamDiscovery(externalOptimizer, {
+            const receipt = await runOptimStreamDiscovery(externalOptimizer, boundedOptimStreamDiscoveryRequest({
               protocolVersion: 2, sourcePath, expectedSourceKey: identity.key,
               targetCodec: options.targetCodec, encoderPolicy: options.encoderPolicy, qualityProfile: options.qualityProfile,
               ...(options.encoderPolicy === 'hardware' && options.gpuId ? { gpuId: options.gpuId } : {}),
               grainPolicy: grainPolicy(options), outputContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv',
-            }, directory, { signal: operation?.signal, onProgress: phase => { publishPreflightProgress(episode, phase) } })
+            }, APP_CONFIG.transcoding.optimStreamSearchTimeoutSeconds), directory, { signal: operation?.signal, onProgress: event => { publishPreflightProgress(episode, event.phase, event.sealedEvidence) } })
             if (receipt.error) throw new Error(receipt.error.message)
             if (!receipt.report) throw new Error('OptimStream discovery returned no report')
             await resolveFilesystemIdentity(sourcePath, { expectedSourceKey: identity.key, signal: operation?.signal })
@@ -1715,13 +1715,15 @@ export class TranscodingService {
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     if (!raw) throw new Error('Show transcode preflight was not found')
     const saved = this.parseSavedReview(raw, preflightId)
+    assertOptimizationReviewAvailable(saved)
     assertLiveOptimizationEncoderPolicy(saved.request.options?.encoderPolicy)
     return saved
   }
 
-  private parseSavedReview(raw: string, preflightId: string): { request: ShowTranscodeRequest; result: ShowTranscodePreflight } {
-    const review = JSON.parse(raw) as { request: ShowTranscodeRequest; result: ShowTranscodePreflight }
+  private parseSavedReview(raw: string, preflightId: string): { request: ShowTranscodeRequest; result: ShowTranscodePreflight; discardPending?: true } {
+    const review = JSON.parse(raw) as { request: ShowTranscodeRequest; result: ShowTranscodePreflight; discardPending?: true }
     if (review.result.preflightId !== preflightId) throw new Error('Saved review identity does not match the requested preflight')
+    isOptimizationReviewDiscardPending(review)
     return review
   }
 
@@ -1729,6 +1731,7 @@ export class TranscodingService {
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     if (!raw) return undefined
     const preflight = this.parseSavedReview(raw, preflightId)
+    assertOptimizationReviewAvailable(preflight)
     return { ...preflight, result: this.withCurrentSampleApprovals(preflight.result) }
   }
 
@@ -1763,7 +1766,7 @@ export class TranscodingService {
     const issued = recommendation?.selectionReceipt ?? report?.selectionReceipts?.find(row => row.candidateKey === selection?.candidateKey)
     if (!selection || !report || !recommendation || !issued ||
         selection.sourceKey !== report.sourceIdentity.key ||
-        JSON.stringify(selection) !== JSON.stringify(issued) ||
+        !sameOptimStreamReviewSelection(selection, issued) ||
         !['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(selection.qualification))
       throw new Error('Selected recommendation does not match the saved OptimStream evidence')
   }
@@ -1837,6 +1840,7 @@ export class TranscodingService {
       .flatMap(([key, raw]) => {
         try {
           const preflight = this.parseSavedReview(raw, key.slice(SHOW_PREFLIGHT_SETTING_PREFIX.length))
+          if (isOptimizationReviewDiscardPending(preflight)) return []
           const request = preflight.request
           return request.sourceId === identity.sourceId && request.libraryId === identity.libraryId &&
             request.seriesIdentityKey === identity.seriesIdentityKey && request.mediaItemId === identity.mediaItemId &&
@@ -2331,7 +2335,7 @@ export class TranscodingService {
           const receipt = await runOptimStreamSelectedExecution(process.env.OPTIMSTREAM_EXECUTABLE!, {
             protocolVersion: 2, operation: 'encode-selection', sourcePath: inputPath, outputPath: tempPath,
             expectedSourceKey: selection.sourceKey, selection,
-          }, selectedExecutionDirectory!, { signal: controller.signal, onProgress: phase => onProgress?.({ percent: 0, status: 'encoding', phase }) })
+          }, selectedExecutionDirectory!, { signal: controller.signal, onProgress: event => onProgress?.({ percent: 0, status: 'encoding', phase: event.phase }) })
           if (receipt.error) throw new Error(receipt.error.message)
           if (receipt.report?.encoding?.status !== 'verified-output') throw new Error('OptimStream did not qualify the selected output')
           selectedExecutionReport = receipt.report
@@ -3145,11 +3149,23 @@ export class TranscodingService {
     this.assertReviewDiscardable(preflightId)
     if (!raw) return
     this.parseSavedReview(raw, preflightId)
-    getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected: raw, value: null })
-    // Cache entries have their own retention authority. Remove only the directory
-    // owned by this review, never arbitrary paths from a persisted record.
-    await fs.rm(directory, { recursive: true, force: true })
+    await discardOwnedReviewSamples(getDatabase(), path.dirname(directory), preflightId, raw)
     getLoggingService().info('[TVOptimization]', `Preflight discarded: preflight=${preflightId}`)
+  }
+
+  /** Startup recovery runs after the task queue is restored and before
+   * background preflights or external endpoints can admit new work. */
+  async recoverDiscardedPreflights(): Promise<void> {
+    const reviews = await getDatabase().getSettingsByPrefix(SHOW_PREFLIGHT_SETTING_PREFIX)
+    for (const [key, raw] of Object.entries(reviews)) {
+      const preflightId = key.slice(SHOW_PREFLIGHT_SETTING_PREFIX.length)
+      try {
+        const review = this.parseSavedReview(raw, preflightId)
+        if (isOptimizationReviewDiscardPending(review)) await this.discardShowPreflight(preflightId)
+      } catch (error) {
+        getLoggingService().error('[TVOptimization]', `Could not recover discarded review ${preflightId}: ${getErrorMessage(error)}`)
+      }
+    }
   }
 
   private async getCachedMeasurement(cacheKey: string, sourceSha256: string, sampleDirectory: string, sampleCount: number): Promise<CachedMeasurement | undefined> {
@@ -3204,6 +3220,84 @@ export class TranscodingService {
 
   /** Select only a recommendation issued for this exact episode by OptimStream.
    * Changing a selection invalidates any previous batch approval. */
+  /** Render one explicitly requested comparable audit-window example. This
+   * never changes the selected recommendation or a review's approval. */
+  async openOptimStreamPreview(preflightId: string, mediaItemId: number, candidateKey: string, sampleIndex: number): Promise<void> {
+    assertOptimizationArtifactsAvailable()
+    if (this.activePreflights > 0 || this.activeJobs.size > 0)
+      throw new Error('Wait for current media optimization before rendering a preview')
+    this.activePreflights++
+    try {
+      const saved = await this.requireSavedReview(preflightId)
+      const report = saved.result.episodes.find(episode => episode.mediaItemId === mediaItemId)?.optimStreamDiscovery
+      if (!report) throw new Error('Saved OptimStream review no longer exists')
+      const { selection } = resolveOptimStreamPreviewSelection(report,candidateKey,sampleIndex)
+      const item = await this.assertAuthorizedItem(mediaItemId)
+      if (!matchesOptimizationScope(item,saved.request)) throw new Error('Media item no longer belongs to the reviewed optimization scope')
+      const sourcePath = PathUtils.sanitizeAbsolutePath(item.file_path!)
+      await resolveFilesystemIdentity(sourcePath,{expectedSourceKey:selection.sourceKey})
+      const directory = this.transientSampleDirectory(preflightId)
+      const root = path.dirname(directory)
+      await fs.mkdir(root,{recursive:true})
+      if (!(await fs.lstat(root)).isDirectory()) throw new Error('Preview root is not an ordinary directory')
+      await fs.mkdir(directory,{recursive:true})
+      if (!await hasOwnedReviewSampleDirectory(root,directory))
+        throw new Error('Review preview workspace is not an ordinary owned directory')
+      const artifactKey = createHash('sha256').update(JSON.stringify([selection,sampleIndex])).digest('hex')
+      const outputPath = path.join(directory,`preview-${artifactKey}.${selection.outputContainer}`)
+      const receiptPath = path.join(directory,`preview-${artifactKey}.json`)
+      const timeoutSeconds = APP_CONFIG.transcoding.optimStreamSearchTimeoutSeconds
+      const request: OptimStreamSelectedPreviewRequest = {
+        protocolVersion:2,operation:'preview-selection',sourcePath,outputPath,expectedSourceKey:selection.sourceKey,
+        selection,sampleIndex,timeoutSeconds,
+      }
+      // The artifact's own receipt is not measured or executable evidence.
+      // Repeat openings reuse only exact verified bytes; never overwrite or
+      // silently regenerate a changed/incomplete artifact.
+      const statOrAbsent = (file: string) => fs.lstat(file).catch(error => {
+        if (error?.code==='ENOENT') return undefined
+        throw error
+      })
+      const [outputStat,receiptStat] = await Promise.all([statOrAbsent(outputPath),statOrAbsent(receiptPath)])
+      let previewReport: unknown
+      if (outputStat || receiptStat) {
+        if (!outputStat?.isFile() || !receiptStat?.isFile()) throw new Error('Incomplete or invalid preview artifact; discard the review to clear it')
+        previewReport=JSON.parse(await fs.readFile(receiptPath,'utf8'))
+      } else {
+        const executable=process.env.OPTIMSTREAM_EXECUTABLE
+        if(!executable) throw new Error('OptimStream is required to render a review preview')
+        const scratch=await createOptimStreamScratch({candidateRoots:[app.getPath('userData'),directory]})
+        let terminationUnconfirmed=false
+        try {
+          const result=await this.optimizationDeviceScheduler.run(undefined,undefined,
+            ()=>runOptimStreamSelectedPreview(executable,request,scratch))
+          if(result.error) throw new Error(result.error.message)
+          previewReport=result.report
+        } catch(error) {
+          terminationUnconfirmed=error instanceof OptimStreamProcessUnconfirmedError
+          if(terminationUnconfirmed) throw new OptimStreamTerminationError(error)
+          throw error
+        } finally {
+          if(!terminationUnconfirmed) await cleanOptimStreamScratch(scratch)
+        }
+      }
+      if(!validOptimStreamPreviewReport(previewReport,request))
+        throw new Error('Preview receipt differs from the saved recommendation or audit window')
+      const actual=await fs.lstat(outputPath)
+      const hasher=new OperationFileHasher(sha256File,APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
+      if(!actual.isFile()||actual.size!==previewReport.preview.outputBytes||
+          await hasher.hashStable(outputPath,fileIdentity(actual))!==previewReport.preview.sha256)
+        throw new Error('Preview bytes differ from the confirmed receipt')
+      await resolveFilesystemIdentity(sourcePath,{expectedSourceKey:selection.sourceKey})
+      if(!receiptStat) await fs.writeFile(receiptPath,JSON.stringify(previewReport),{flag:'wx',mode:0o600})
+      getLoggingService().info('[TVOptimization]',`Preview audit window ${sampleIndex+1}: ${previewReport.preview.encodingDurationMs} ms encoding; presentation only`)
+      const error=await shell.openPath(outputPath)
+      if(error) throw new Error(error)
+    } finally {
+      this.activePreflights--
+    }
+  }
+
   async selectOptimStreamRecommendation(preflightId: string, mediaItemId: number, candidateKey: string): Promise<ShowTranscodePreflight> {
     const saved = await this.requireSavedReview(preflightId)
     if (saved.result.queuedAt) throw new Error('A queued review cannot be modified')
@@ -3219,9 +3313,8 @@ export class TranscodingService {
     if (!matchesOptimizationScope(item, saved.request))
       throw new Error('Media item no longer belongs to the reviewed optimization scope')
     await resolveFilesystemIdentity(PathUtils.sanitizeAbsolutePath(item.file_path!), { expectedSourceKey: selection.sourceKey })
-    const result: ShowTranscodePreflight = { ...saved.result, userApproved: false, approvedAt: undefined,
-      approvalFingerprint: undefined, episodes: saved.result.episodes.map(plan => plan.mediaItemId === mediaItemId
-        ? { ...plan, optimStreamSelection: selection, compatible: true, decisionStatus: 'sample_required', reason: undefined } : plan) }
+    const result=applyOptimStreamReviewSelection(saved.result,mediaItemId,selection)
+    if (result === saved.result) return result
     getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`,
       expected: JSON.stringify(saved), value: JSON.stringify({ ...saved, result }) })
     return result

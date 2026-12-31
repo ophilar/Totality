@@ -1,7 +1,8 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { APP_CONFIG } from '@main/config'
-import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../MeasuredOptimizationPolicy'
+import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX } from '../MeasuredOptimizationPolicy'
+import type { DatabaseServiceInterface } from '../../database/DatabaseInterface'
 import { calibrationCodecStages } from './OptimizationCodecPolicy'
 const HASH_DIRECTORY = /^[a-f0-9]{64}$/
 
@@ -14,6 +15,46 @@ async function directoryBytes(directory: string): Promise<number> {
     else if (entry.isFile()) bytes += (await fs.stat(filePath)).size
   }
   return bytes
+}
+
+/** Derive the sole review-owned sample directory. */
+export function transientReviewSampleDirectory(root: string, preflightId: string): string {
+  if (!/^[a-zA-Z0-9_-]+$/.test(preflightId) || preflightId.toLowerCase() === 'cache') throw new Error('Invalid preflight sample directory')
+  return path.resolve(root, preflightId)
+}
+
+/** Ordinary, exact child of the existing sample workspace; absence is distinct
+ * from invalid ownership. Never follow a symbolic review directory. */
+export async function hasOwnedReviewSampleDirectory(root: string, directory: string): Promise<boolean> {
+  const ordinary = async (file: string) => {
+    try {
+      if (!(await fs.lstat(file)).isDirectory()) throw new Error('Review sample workspace is not an ordinary owned directory')
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }
+  }
+  if (!await ordinary(root) || !await ordinary(directory)) return false
+  if (path.relative(await fs.realpath(root), await fs.realpath(directory)) !== path.basename(directory))
+    throw new Error('Review sample workspace is not an ordinary owned directory')
+  return true
+}
+
+/** Durable mark before native deletion, exact CAS completion after absence.
+ * The DB owner verifies pending queue and background ownership atomically. */
+export async function discardOwnedReviewSamples(
+  db: Pick<DatabaseServiceInterface, 'prepareOptimizationReviewDiscard' | 'compareAndSetOptimizationReview'>,
+  root: string, preflightId: string, expected: string,
+): Promise<void> {
+  const directory = transientReviewSampleDirectory(root, preflightId)
+  const key = `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`
+  const pending = db.prepareOptimizationReviewDiscard(key, expected)
+  if (await hasOwnedReviewSampleDirectory(root, directory))
+    await fs.rm(directory, { recursive: true, force: true })
+  if (await hasOwnedReviewSampleDirectory(root, directory))
+    throw new Error('Review sample directory remains after discard')
+  db.compareAndSetOptimizationReview({ key, expected: pending, value: null })
 }
 
 /** Calibration representatives are always remeasured after interruption. */

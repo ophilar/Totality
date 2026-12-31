@@ -43,6 +43,8 @@ export function LocalFolderFlow({ onSuccess, onBack }: LocalFolderFlowProps) {
 
   // Folder selection state
   const [folderPath, setFolderPath] = useState('')
+  const [singleFilePath, setSingleFilePath] = useState('')
+  const [singleFileType, setSingleFileType] = useState<'movies' | 'tvshows' | ''>('')
   const [displayName, setDisplayName] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [ffprobeAvailable, setFfprobeAvailable] = useState<boolean | null>(null)
@@ -72,6 +74,8 @@ export function LocalFolderFlow({ onSuccess, onBack }: LocalFolderFlowProps) {
       const result = await window.electronAPI.localSelectFolder()
       if (!result.cancelled && result.folderPath) {
         setFolderPath(result.folderPath)
+        setSingleFilePath('')
+        setSingleFileType('')
         setError(null)
         setLibraries([])
         setIsSingleLibrary(false)
@@ -100,6 +104,24 @@ export function LocalFolderFlow({ onSuccess, onBack }: LocalFolderFlowProps) {
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to select folder')
+    }
+  }
+
+  const handleSelectVideoFile = async () => {
+    try {
+      const result = await window.electronAPI.localSelectVideoFile()
+      if (!result.cancelled && result.filePath) {
+        setSingleFilePath(result.filePath)
+        setSingleFileType('')
+        setFolderPath('')
+        setLibraries([])
+        setError(null)
+        setIsSingleLibrary(false)
+        // The actual file is preserved; the display name is only a user-editable label.
+        setDisplayName((result.filePath.split(/[/\\]/).pop() || '').replace(/\.[^.]+$/, ''))
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to select video file')
     }
   }
 
@@ -145,74 +167,35 @@ export function LocalFolderFlow({ onSuccess, onBack }: LocalFolderFlowProps) {
     }
 
     const enabledLibraries = libraries.filter(lib => lib.enabled)
-
-    if (enabledLibraries.length === 0) {
-      setError('Please select at least one library')
+    if (singleFilePath ? !singleFileType : enabledLibraries.length === 0) {
+      setError(singleFilePath ? 'Select the video media type' : 'Please select at least one library')
       return
     }
-
     setIsAdding(true)
     setError(null)
 
     try {
-      // If single library (folder itself is media type), use simple add
-      if (isSingleLibrary && enabledLibraries.length === 1) {
-        const lib = enabledLibraries[0]
-        const result = await window.electronAPI.localAddSource({
-          folderPath: lib.path,
-          displayName: displayName.trim(),
-          mediaType: lib.selectedType,
-        })
-
-        await refreshSources()
-
-        // Queue library scan
-        const sourceId = result.source_id
-        const sourceLibraries = await window.electronAPI.sourcesGetLibraries(sourceId)
-        for (const srcLib of sourceLibraries) {
-          try {
-            const taskType = srcLib.type === 'music' ? 'music-scan' : 'library-scan'
-            await window.electronAPI.taskQueueAddTask({
-              type: taskType,
-              label: `Scan ${srcLib.name} (${displayName.trim()})`,
-              sourceId,
-              libraryId: srcLib.id,
-            })
-          } catch (err) {
-            console.error('Failed to queue library scan:', err)
-          }
-        }
-      } else {
-        // Multiple libraries - use custom library config
-        const result = await window.electronAPI.localAddSourceWithLibraries({
-          folderPath,
-          displayName: displayName.trim(),
-          libraries: enabledLibraries.map(lib => ({
-            name: lib.name,
-            path: lib.path,
-            mediaType: lib.selectedType,
-            enabled: true,
-          })),
-        })
-
-        await refreshSources()
-
-        // Queue library scans for selected libraries
-        const sourceId = result.source_id
-        const sourceLibraries = await window.electronAPI.sourcesGetLibraries(sourceId)
-
-        for (const srcLib of sourceLibraries) {
-          try {
-            const taskType = srcLib.type === 'music' ? 'music-scan' : 'library-scan'
-            await window.electronAPI.taskQueueAddTask({
-              type: taskType,
-              label: `Scan ${srcLib.name} (${displayName.trim()})`,
-              sourceId,
-              libraryId: srcLib.id,
-            })
-          } catch (err) {
-            console.error('Failed to queue library scan:', err)
-          }
+      const name = displayName.trim()
+      const result = singleFilePath && singleFileType
+        ? await window.electronAPI.localAddSingleFileSource({ filePath: singleFilePath, displayName: name, mediaType: singleFileType })
+        : isSingleLibrary && enabledLibraries.length === 1
+          ? await window.electronAPI.localAddSource({ folderPath: enabledLibraries[0].path, displayName: name, mediaType: enabledLibraries[0].selectedType })
+          : await window.electronAPI.localAddSourceWithLibraries({ folderPath, displayName: name,
+            libraries: enabledLibraries.map(lib => ({ name: lib.name, path: lib.path, mediaType: lib.selectedType, enabled: true })),
+          })
+      await refreshSources()
+      const sourceId = result.source_id
+      const sourceLibraries = await window.electronAPI.sourcesGetLibraries(sourceId)
+      if (singleFilePath && (sourceLibraries.length !== 1 || sourceLibraries[0].id !== singleFileType)) {
+        throw new Error('Exclusive file source did not return its one configured library')
+      }
+      for (const srcLib of sourceLibraries) {
+        try {
+          const taskType = srcLib.type === 'music' ? 'music-scan' : 'library-scan'
+          await window.electronAPI.taskQueueAddTask({ type: taskType, label: `Scan ${srcLib.name} (${name})`, sourceId, libraryId: srcLib.id })
+        } catch (err) {
+          if (singleFilePath) throw err
+          console.error('Failed to queue library scan:', err)
         }
       }
 
@@ -303,8 +286,26 @@ export function LocalFolderFlow({ onSuccess, onBack }: LocalFolderFlowProps) {
         </div>
       </div>
 
+      {/* Exclusive file selection: it does not detect or scan sibling folders. */}
+      <div className="space-y-1">
+        <label className="text-caption text-muted-foreground">Or one video file</label>
+        <div className="flex gap-2">
+          <Input type="text" value={singleFilePath} readOnly placeholder="Select one video..." inputSize="sm" className="flex-1" />
+          <Button onClick={handleSelectVideoFile} variant="primary" size="sm" disabled={isAdding || isDetecting}>Browse file</Button>
+        </div>
+        {!!singleFilePath && <>
+          <Select aria-label="Video media type" inputSize="sm" value={singleFileType}
+            onChange={e => setSingleFileType(e.target.value as 'movies' | 'tvshows' | '')}>
+            <option value="">Choose media type</option>
+            <option value="movies">Movie</option>
+            <option value="tvshows">TV episode</option>
+          </Select>
+          <p className="text-caption text-muted-foreground">Only this file is registered and scanned; other files remain untouched.</p>
+        </>}
+      </div>
+
       {/* Display name */}
-      {hasLibraries && (
+      {(hasLibraries || !!singleFilePath) && (
         <div className="space-y-1">
           <label className="text-caption text-muted-foreground">Display Name</label>
           <Input
@@ -421,7 +422,7 @@ export function LocalFolderFlow({ onSuccess, onBack }: LocalFolderFlowProps) {
       )}
 
       {/* Info box - only show when no folder selected */}
-      {!hasLibraries && !error && (
+      {!hasLibraries && !singleFilePath && !error && (
         <div className="p-2 rounded bg-muted/50 border border-border/50">
           <p className="text-caption text-muted-foreground">
             Select a folder containing your media libraries. Totality will auto-detect subfolders named Movies, TV Shows, Music, etc. and let you choose which to include.
@@ -437,17 +438,19 @@ export function LocalFolderFlow({ onSuccess, onBack }: LocalFolderFlowProps) {
       )}
 
       {/* Add button */}
-      {hasLibraries && (
+      {(hasLibraries || !!singleFilePath) && (
         <Button
           onClick={handleAdd}
-          disabled={isAdding || enabledCount === 0}
+          disabled={isAdding || (singleFilePath ? !singleFileType : enabledCount === 0)}
           variant="primary"
           loading={isAdding}
           className="w-full"
         >
           {isAdding
             ? 'Adding...'
-            : enabledCount === 0
+            : singleFilePath
+              ? 'Add this video file'
+              : enabledCount === 0
               ? 'Select at least one library'
               : isSingleLibrary
                 ? 'Add library'

@@ -21,6 +21,7 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { getDatabase } from '../database/getDatabase'
 import { getSourceManager } from './SourceManager'
+import { MediaPathAuthorization } from './MediaPathAuthorization'
 import { getLoggingService } from './LoggingService'
 import { getSeriesCompletenessService } from './SeriesCompletenessService'
 import { getTMDBService } from './TMDBService'
@@ -397,9 +398,10 @@ export class LiveMonitoringService {
     try {
       const config = JSON.parse(connectionConfig)
       let watchPath: string | undefined
+      const singleFile = sourceType === 'local' ? MediaPathAuthorization.singleLocalFile(config) : undefined
 
       if (sourceType === 'local') {
-        watchPath = config.folderPath
+        watchPath = singleFile !== undefined ? singleFile : config.folderPath
       } else if (sourceType === 'kodi-local') {
         // For kodi-local, we watch the database file for changes
         watchPath = config.databasePath
@@ -435,10 +437,18 @@ export class LiveMonitoringService {
         binaryInterval: usePolling ? LiveMonitoringService.NETWORK_POLL_INTERVAL_MS : undefined,
       })
 
+      const isScopedMediaFile = (filePath: string) => {
+        if (singleFile !== undefined && !MediaPathAuthorization.matchesSingleLocalFile(filePath, singleFile)) {
+          this.emitDebugEvent('error', `[${sourceName}] Ignored event outside the exclusive file scope`)
+          return false
+        }
+        return this.isMediaFile(filePath)
+      }
+
       watcher.on('add', (filePath) => {
         if (!this.isCurrentMonitoring(sourceId, generation) || this.fileWatchers.get(sourceId) !== watcher) return
         try {
-          if (this.isMediaFile(filePath)) {
+          if (isScopedMediaFile(filePath)) {
             void this.handleFileChange(sourceId, 'add', filePath, generation).catch(error => console.error(`[LiveMonitoring] Error handling file add for ${sourceName}:`, error))
           }
         } catch (error) {
@@ -449,7 +459,7 @@ export class LiveMonitoringService {
       watcher.on('change', (filePath) => {
         if (!this.isCurrentMonitoring(sourceId, generation) || this.fileWatchers.get(sourceId) !== watcher) return
         try {
-          if (this.isMediaFile(filePath)) {
+          if (isScopedMediaFile(filePath)) {
             void this.handleFileChange(sourceId, 'change', filePath, generation).catch(error => console.error(`[LiveMonitoring] Error handling file change for ${sourceName}:`, error))
           }
         } catch (error) {
@@ -460,7 +470,7 @@ export class LiveMonitoringService {
       watcher.on('unlink', (filePath) => {
         if (!this.isCurrentMonitoring(sourceId, generation) || this.fileWatchers.get(sourceId) !== watcher) return
         try {
-          if (this.isMediaFile(filePath)) {
+          if (isScopedMediaFile(filePath)) {
             void this.handleFileChange(sourceId, 'unlink', filePath, generation).catch(error => console.error(`[LiveMonitoring] Error handling file unlink for ${sourceName}:`, error))
           }
         } catch (error) {
@@ -473,7 +483,7 @@ export class LiveMonitoringService {
         console.error(`[LiveMonitoring] Watcher error for ${sourceName}:`, error)
         this.emitDebugEvent('error', `[${sourceName}] Watcher error: ${getErrorMessage(error) || error}`)
         try {
-          this.handleWatcherError(sourceId, sourceType, watchPath!, generation)
+          this.handleWatcherError(sourceId, sourceType, watchPath!, generation, singleFile !== undefined)
         } catch (handlerError) {
           console.error(`[LiveMonitoring] Error in watcher error handler for ${sourceName}:`, handlerError)
         }
@@ -502,7 +512,7 @@ export class LiveMonitoringService {
   /**
    * Handle watcher error by falling back to polling
    */
-  private handleWatcherError(sourceId: string, sourceType: ProviderType, _watchPath: string, generation: symbol): void {
+  private handleWatcherError(sourceId: string, sourceType: ProviderType, _watchPath: string, generation: symbol, exclusiveFile: boolean): void {
     // Close the failed watcher (fire-and-forget with error logging)
     const watcher = this.fileWatchers.get(sourceId)
     if (watcher) {
@@ -520,6 +530,10 @@ export class LiveMonitoringService {
     }
     this.pendingFileChanges.delete(sourceId)
 
+    if (exclusiveFile) {
+      this.emitDebugEvent('error', `[${sourceId}] Exclusive file watcher failed; monitoring stopped for this source`)
+      return
+    }
     console.log(`[LiveMonitoring] Watcher failed for ${sourceId}, falling back to polling`)
 
     // Fall back to polling for this source

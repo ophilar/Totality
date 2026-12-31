@@ -1,4 +1,5 @@
-import { isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
+import { applyOptimStreamReviewSelection, isAppliedOptimStreamReviewSelection, isOptimizationReviewQueueable } from '@shared/optimizationReviewEligibility'
+import { createTestDatabase } from '../helpers/testDatabase'
 import { describe, expect, it } from 'vitest'
 import { OUTPUT_HANDLING_CHOICES } from '../../src/renderer/src/components/library/transcoding/OutputHandlingSelection'
 import { OPTIMIZATION_METHODS } from '../../src/renderer/src/components/library/transcoding/OptimizationMethodSelection'
@@ -8,7 +9,8 @@ import { OutputHandlingSelection } from '../../src/renderer/src/components/libra
 import { OptimizationPlaybackTargetSelection } from '../../src/renderer/src/components/library/transcoding/OptimizationPlaybackTargetSelection'
 import { OptimizationEncodingProgress } from '../../src/renderer/src/components/library/transcoding/OptimizationEncodingProgress'
 import { optimizationCoverageLabel, optimizationDecisionLabel } from '../../src/renderer/src/components/library/transcoding/optimizationStatus'
-import { OptimizationReviewItem } from '../../src/renderer/src/components/library/transcoding/OptimizationReviewItem'
+import { OptimizationReviewItem, recommendationReviewRoles, sharedRecommendationAuditWindows, type OptimizationReviewItemModel } from '../../src/renderer/src/components/library/transcoding/OptimizationReviewItem'
+import search142Review from '../fixtures/optimstream-preview-search142.json'
 import { OptimizationTaskResults } from '../../src/renderer/src/components/library/transcoding/OptimizationTaskResults'
 import { OptimizationTerminalState } from '../../src/renderer/src/components/library/transcoding/OptimizationTerminalState'
 import { OptimizationSettingsLayout } from '../../src/renderer/src/components/library/transcoding/OptimizationSettingsLayout'
@@ -266,6 +268,117 @@ describe('optimization UI contract', () => {
     expect(markup).toContain('Estimated savings:')
     expect(markup).toContain('Not measured')
     expect(markup).not.toContain('sample_required')
+  })
+
+  it('maps a real SEARCH142 report to its declared roles rather than recommendation array order', () => {
+    // Recorded SEARCH142 report (2026-12-30 22:56): order is Quality, Saver,
+    // Balanced. The narrow fixture keeps exact coordinates, metrics and receipts.
+    const discovery = search142Review as unknown as NonNullable<OptimizationReviewItemModel['optimStreamDiscovery']>
+    const roles = recommendationReviewRoles(discovery)
+    expect(roles.map(role => role.candidate?.candidateKey)).toEqual([
+      discovery.recommendations[0].candidateKey,
+      discovery.recommendations[2].candidateKey,
+      discovery.recommendations[1].candidateKey,
+    ])
+    const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
+      item: { label: 'Recorded search', compatible: false, optimStreamDiscovery: discovery,
+        optimStreamSelection: discovery.recommendations[1].selectionReceipt }, targetSelected: true,
+      onSelectRecommendation: () => undefined,
+      onOpenRecommendationPreview: async () => { throw new Error('Preview must never be generated during render') },
+    }))
+    expect(sharedRecommendationAuditWindows(discovery)).toEqual([
+      { index: 0, startSeconds: 1716.4152, durationSeconds: 1 },
+      { index: 1, startSeconds: 659.852, durationSeconds: 1 },
+      { index: 2, startSeconds: 1980.556, durationSeconds: 1 },
+    ])
+    expect(markup).toMatch(/aria-label="Quality recommendation".*?95\.86 \/ 93\.19.*?4\.0%.*?Select Quality/)
+    expect(markup).toMatch(/aria-label="Balanced recommendation".*?95\.52 \/ 92\.71.*?12\.3%.*?Select Balanced/)
+    expect(markup).toMatch(/aria-label="Space Saver recommendation".*?Space Saver · Selected.*?95\.06 \/ 91\.96.*?23\.4%.*?Select Space Saver/)
+    expect(markup).toContain('Shared audit example')
+    expect(markup).toContain('Window 1: 1716.42 s')
+    expect(markup).toContain('Open Quality example')
+    expect(markup).toContain('Open Balanced example')
+    expect(markup).toContain('Open Space Saver example')
+    expect(markup).not.toContain('Preview unavailable:')
+    expect(markup).not.toContain('file://')
+  })
+
+  it('keeps an exact saved SEARCH142 selection and approval on repeat and invalidates only a changed receipt', async () => {
+    const discovery = search142Review as unknown as NonNullable<OptimizationReviewItemModel['optimStreamDiscovery']>
+    const selected = discovery.recommendations[1].selectionReceipt!, other = discovery.recommendations[0].selectionReceipt!
+    const item = { mediaItemId: 12, label: 'Recorded search', compatible: true, decisionStatus: 'sample_required',
+      optimStreamDiscovery: discovery, optimStreamSelection: selected }
+    const review = { result: { episodes: [item], userApproved: true, approvedAt: '2026-12-30T22:56:00Z',
+      approvalFingerprint: 'existing-review-approval' } }
+    const db = await createTestDatabase()
+    try {
+      const key = 'transcoding.preflight.selection-repeat'
+      const raw = JSON.stringify(review)
+      db.prepare('INSERT INTO settings (key,value) VALUES (?,?)').run(key, raw)
+      const read = () => db.prepare('SELECT value FROM settings WHERE key=?').get(key)!.value as string
+      const saved = JSON.parse(read()) as typeof review
+      const repeat = applyOptimStreamReviewSelection(saved.result, 12, selected)
+      expect(repeat).toBe(saved.result)
+      // Use the same exact compare-and-set boundary as review persistence, not
+      // a fake database: there is no write when the transition is a no-op.
+      const persist = (next: typeof saved.result) => {
+        if (next !== saved.result)
+          expect(db.prepare('UPDATE settings SET value=? WHERE key=? AND value=?')
+            .run(JSON.stringify({ ...saved, result: next }), key, raw).changes).toBe(1)
+      }
+      persist(repeat)
+      expect(read()).toBe(raw)
+      const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
+        item: saved.result.episodes[0], targetSelected: true, onSelectRecommendation: () => undefined,
+      }))
+      expect(markup.match(/<button[^>]*aria-pressed="true"[^>]*>Select Space Saver<\/button>/)?.[0]).toContain('disabled=""')
+      const stale = { ...selected, auditScope: 'f'.repeat(64) }
+      expect(isAppliedOptimStreamReviewSelection({ ...item, optimStreamSelection: stale }, selected)).toBe(false)
+      const staleMarkup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
+        item: { ...item, optimStreamSelection: stale }, targetSelected: true, onSelectRecommendation: () => undefined,
+      }))
+      const staleButton = staleMarkup.match(/<button[^>]*aria-pressed="false"[^>]*>Select Space Saver<\/button>/)?.[0]
+      expect(staleButton).toBeDefined()
+      expect(staleButton).not.toContain('disabled=""')
+      const changed = applyOptimStreamReviewSelection(saved.result, 12, other)
+      expect(changed).not.toBe(saved.result)
+      expect(changed.userApproved).toBe(false)
+      expect(changed.approvedAt).toBeUndefined()
+      expect(changed.approvalFingerprint).toBeUndefined()
+      persist(changed)
+      expect(JSON.parse(read()).result).toMatchObject({ userApproved: false,
+        episodes: [{ optimStreamSelection: other, compatible: true, decisionStatus: 'sample_required' }] })
+      // Same candidate key alone is not enough to preserve approvals.
+      expect(applyOptimStreamReviewSelection({ ...saved.result,
+        episodes: [{ ...item, optimStreamSelection: stale }] }, 12, selected).userApproved).toBe(false)
+    } finally { db.close() }
+  })
+
+  it('reports missing roles and does not assign an old report by position', () => {
+    const discovery = search142Review as unknown as NonNullable<OptimizationReviewItemModel['optimStreamDiscovery']>
+    const oldReport = { ...discovery, recommendationRoles: undefined }
+    expect(recommendationReviewRoles(oldReport).every(role => !role.candidate)).toBe(true)
+    const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
+      item: { label: 'Old review', compatible: false, optimStreamDiscovery: oldReport }, targetSelected: true,
+      onSelectRecommendation: () => undefined,
+    }))
+    expect(markup.match(/OptimStream did not report this role/g)).toHaveLength(3)
+    expect(markup).toContain('Other recommendations (role not reported)')
+    expect(markup).not.toContain('Select Quality')
+  })
+
+  it('refuses to compare examples from different or missing frozen audit windows', () => {
+    const report = search142Review as unknown as NonNullable<OptimizationReviewItemModel['optimStreamDiscovery']>
+    const discovery = { ...report, recommendations: report.recommendations.map((row, index) => index === 1
+      ? { ...row, selectionReceipt: { ...row.selectionReceipt!, auditPlan: { independent: true, windows: [] } } }
+      : row) }
+    expect(sharedRecommendationAuditWindows(discovery)).toEqual([])
+    const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
+      item: { label: 'Different audit scenes', compatible: false, optimStreamDiscovery: discovery }, targetSelected: true,
+      onOpenRecommendationPreview: async () => { throw new Error('Unavailable preview must not generate') },
+    }))
+    expect(markup.match(/No shared frozen audit window/g)).toHaveLength(3)
+    expect(markup).not.toContain('Open Quality example')
   })
 
   it('does not label unresolved search measurements as completed or converged', () => {

@@ -229,6 +229,7 @@ export interface DatabaseServiceInterface {
   getPendingTasks: BetterSQLiteService['getPendingTasks']
   clearPreflightRequestArtifacts(requestId: string): void
   compareAndSetOptimizationReview(update: QueueReviewUpdate): void
+  prepareOptimizationReviewDiscard(key: string, expected: string): string
   clearPendingTasks(): void
 
   // --- Person Completeness ---

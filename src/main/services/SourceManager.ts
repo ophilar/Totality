@@ -7,6 +7,7 @@
  */
 
 import { getDatabase } from '../database/getDatabase'
+import { MediaPathAuthorization } from './MediaPathAuthorization'
 import { resolveSourceId } from '../providers/utils/SourceIdentity'
 import { sourceMutations } from './utils/sourceMutationGate'
 import { getLiveMonitoringService } from './LiveMonitoringService'
@@ -278,6 +279,10 @@ export class SourceManager {
           : existing.connection_config,
         is_enabled: updates.isEnabled !== undefined ? updates.isEnabled : existing.is_enabled,
       }
+
+      const oldConfig = existing.source_type === 'local' ? JSON.parse(existing.connection_config) : {}
+      const newConfig = updatedSource.source_type === 'local' ? JSON.parse(updatedSource.connection_config) : {}
+      MediaPathAuthorization.assertSingleLocalFileScopeUnchanged(oldConfig, newConfig)
 
       // Construct the replacement before persistence so invalid configuration
       // cannot leave the database and active provider describing different sources.
@@ -785,7 +790,7 @@ export class SourceManager {
         // Verbose scan summary
         const durationSec = (result.durationMs / 1000).toFixed(1)
         getLoggingService().verbose('[SourceManager]',
-          `Scan complete: ${library?.name || libraryId} — ${result.itemsScanned} items (${result.itemsAdded} new, ${result.itemsUpdated} updated, ${result.itemsRemoved} removed) in ${durationSec}s`,
+          `Scan complete: ${library?.name || libraryId} â€” ${result.itemsScanned} items (${result.itemsAdded} new, ${result.itemsUpdated} updated, ${result.itemsRemoved} removed) in ${durationSec}s`,
           result.errors.length > 0 ? `Errors: ${result.errors.join('; ')}` : undefined)
 
         // Check if cancelled
@@ -882,7 +887,7 @@ export class SourceManager {
 
               const durationSec = (result.durationMs / 1000).toFixed(1)
               getLoggingService().verbose('[SourceManager]',
-                `Scan complete: "${source.display_name}/${library.name}" — ${result.itemsScanned} items (${result.itemsAdded} new, ${result.itemsUpdated} updated, ${result.itemsRemoved} removed) in ${durationSec}s`,
+                `Scan complete: "${source.display_name}/${library.name}" â€” ${result.itemsScanned} items (${result.itemsAdded} new, ${result.itemsUpdated} updated, ${result.itemsRemoved} removed) in ${durationSec}s`,
                 result.errors.length > 0 ? `Errors:\n${result.errors.join('\n')}` : undefined)
 
               results.set(`${source.source_id}:${library.id}`, result)
@@ -944,15 +949,23 @@ export class SourceManager {
    */
   async scanTargetedFiles(
     sourceId: string,
-    libraryId: string,
+    libraryId: string | null,
     filePaths: string[],
-    onProgress?: ProgressCallback
+    onProgress?: (progress: Parameters<ProgressCallback>[0], libraryId: string) => void
   ): Promise<ScanResult> {
     return this.withSourceScan(sourceId, async provider => {
-      console.log(`[SourceManager] Targeted scan of ${filePaths.length} files for ${sourceId}:${libraryId}`)
+      let resolvedLibraryId = libraryId
+      if (resolvedLibraryId === null) {
+        if (filePaths.length !== 1) throw new Error('A library identity is required for a multi-file targeted scan')
+        resolvedLibraryId = await MediaPathAuthorization.resolveTargetedLibraryId(
+          getDatabase(), sourceId, filePaths[0], await provider.getLibraries(),
+        )
+      }
+      console.log(`[SourceManager] Targeted scan of ${filePaths.length} files for ${sourceId}:${resolvedLibraryId}`)
 
-      const result = await provider.scanLibrary(libraryId, {
-        onProgress,
+      const actualLibraryId = resolvedLibraryId
+      const result = await provider.scanLibrary(actualLibraryId, {
+        onProgress: onProgress ? progress => onProgress(progress, actualLibraryId) : undefined,
         targetFiles: filePaths,
       })
 
