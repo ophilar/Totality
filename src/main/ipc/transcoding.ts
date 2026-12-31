@@ -13,6 +13,7 @@ import { getTaskQueueService } from '@main/services/TaskQueueService'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 import { SHOW_PREFLIGHT_SETTING_PREFIX } from '@main/services/MeasuredOptimizationPolicy'
 import { BACKGROUND_PREFLIGHT_SETTING_PREFIX } from '@shared/settingKeys'
+import { assertOptimizationReviewAvailable, backgroundPreflightIdentity } from '@shared/optimizationReviewEligibility'
 
 const showQuarantineIdentityFields = [
   NonEmptyStringSchema,
@@ -47,10 +48,11 @@ interface PersistedBackgroundPreflight {
 }
 
 function queuePreflight(requestId: string, preflightRequest: ShowTranscodeRequest, recoveredIdentity?: Pick<PersistedBackgroundPreflight, 'preflightId' | 'batchId'>): string {
-  const preflightId = recoveredIdentity?.preflightId ?? `preflight_${requestId}`
-  const batchId = recoveredIdentity?.batchId ?? `batch_${requestId}`
-  if (!recoveredIdentity && getDatabase().getRawSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`) !== null) {
-    throw new Error('Optimization preflight identity already has a saved review; use a new request identity')
+  const { preflightId, batchId } = recoveredIdentity ?? backgroundPreflightIdentity(requestId)
+  const stored = getDatabase().getRawSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
+  if (stored !== null) {
+    if (!recoveredIdentity) throw new Error('Optimization preflight identity already has a saved review; use a new request identity')
+    assertOptimizationReviewAvailable(JSON.parse(stored))
   }
   const mediaItem = preflightRequest.mediaItemId === undefined
     ? null
@@ -92,7 +94,7 @@ export async function resumeBackgroundPreflights(): Promise<void> {
         if (!legacy.success) throw new Error('Background preflight record is incomplete')
         const [{ requestId: parsedRequestId, ...request }] = legacy.data
         if (parsedRequestId !== requestId) throw new Error('Background preflight identity does not match its saved key')
-        record = { request, preflightId: `preflight_${requestId}`, batchId: `batch_${requestId}` }
+        record = { request, ...backgroundPreflightIdentity(requestId) }
         await db.setSetting(key, JSON.stringify(record))
       }
       if (!record.request || !record.preflightId || !record.batchId) throw new Error('Background preflight record is incomplete')

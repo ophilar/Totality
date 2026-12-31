@@ -7,6 +7,7 @@
 
 import { z } from 'zod'
 import { OPTIMIZATION_ENCODER_POLICIES } from '../../shared/optimizationEncoderPolicies'
+import { PREFLIGHT_REQUEST_ID_MAX_LENGTH, PREFLIGHT_REQUEST_ID_PATTERN } from '../../shared/optimizationReviewEligibility'
 import { PROVIDER_TYPES, WISHLIST_MEDIA_TYPES, WISHLIST_REASONS, WISHLIST_STATUSES } from '../types/database'
 import { MEDIA_ITEM_SORT_FIELDS, TV_SHOW_SORT_FIELDS } from '../../shared/librarySortFields'
 
@@ -593,7 +594,7 @@ export const CancelTranscodeSchema = z.tuple([
 
 export const PreflightShowTranscodeSchema = z.tuple([
   z.object({
-    requestId: z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/, 'Invalid preflight request identity'),
+    requestId: z.string().min(1).max(PREFLIGHT_REQUEST_ID_MAX_LENGTH).regex(PREFLIGHT_REQUEST_ID_PATTERN, 'Invalid preflight request identity'),
     mediaItemId: z.number().int().positive().optional(),
     seasonNumber: z.number().int().nonnegative().optional(),
     representativeMediaItemId: z.number().int().positive().optional(),

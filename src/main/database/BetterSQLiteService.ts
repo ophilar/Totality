@@ -17,7 +17,8 @@ import * as path from 'node:path'
 import { app } from 'electron'
 import { DATABASE_SCHEMA, PROVIDER_TYPES_SQL } from './schema'
 import type { QueueReviewUpdate } from './DatabaseInterface'
-import type { ShowTranscodePreflight } from '../services/TranscodingService'
+import type { ShowTranscodePreflight, ShowTranscodeRequest } from '../services/TranscodingService'
+import { assertOptimizationReviewAvailable, backgroundPreflightIdentity, isOptimizationReviewDiscardPending, PREFLIGHT_REQUEST_ID_MAX_LENGTH, PREFLIGHT_REQUEST_ID_PATTERN } from '../../shared/optimizationReviewEligibility'
 import type { FileAnalysisResult } from '../services/MediaFileAnalyzer'
 import { buildPublishedMediaMetadata } from '../services/transcoding/PublicationEvidence'
 import { SHOW_PREFLIGHT_SETTING_PREFIX } from '../services/MeasuredOptimizationPolicy'
@@ -6631,13 +6632,67 @@ export class BetterSQLiteService {
     const key = `${SHOW_PREFLIGHT_SETTING_PREFIX}${task.preflightId}`
     const row = this.db!.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
     if (!row) return
-    const review = JSON.parse(row.value) as { result: ShowTranscodePreflight }
+    const review = JSON.parse(row.value) as { result: ShowTranscodePreflight; discardPending?: true }
+    assertOptimizationReviewAvailable(review)
     if (review.result.preflightId !== task.preflightId || review.result.batchId !== task.batchId) throw new Error('Optimization terminal result does not match its saved review')
     const attempt = review.result.queuedAttempts?.[task.mediaItemId]
     if (attempt && attempt.taskId !== task.taskId) return
     if (!attempt && !review.result.queuedTaskIds?.includes(task.taskId)) return
     review.result.queuedAttempts = { ...review.result.queuedAttempts, [task.mediaItemId]: { taskId: task.taskId, status: task.status } }
     this.compareAndSetOptimizationReview({ key, expected: row.value, value: JSON.stringify(review) })
+  }
+
+  /** Atomically retain the authenticated discard owner and retire only its
+   * exact stale background request. The pending queue is checked in this
+   * transaction, in addition to the caller's live media activity guard. */
+  prepareOptimizationReviewDiscard(key: string, expected: string): string {
+    if (!this.db) throw new Error('Database not initialized')
+    const prepare = this.db.transaction(() => {
+      const row = this.db!.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
+      if (row?.value !== expected) throw new Error('Saved optimization review changed; reopen the review')
+      const review = JSON.parse(expected) as { request: ShowTranscodeRequest; result: ShowTranscodePreflight; discardPending?: true }
+      const preflightId = review.result?.preflightId, batchId = review.result?.batchId
+      if (!review.request || typeof preflightId !== 'string' || !preflightId || typeof batchId !== 'string' || !batchId ||
+          key !== `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}` || !Array.isArray(review.result.episodes))
+        throw new Error('Invalid optimization review discard owner')
+
+      for (const task of this.getPendingTasks()) {
+        if (task.type !== 'optimization-preflight' && task.type !== 'transcode') continue
+        const options = task.payloadJson ? (JSON.parse(task.payloadJson) as {
+          options?: { preflightId?: string; queuePayload?: { preflightId?: string } }
+        }).options : undefined
+        if (!options) throw new Error('Cannot verify persisted optimization task ownership')
+        if (options.preflightId === preflightId || options.queuePayload?.preflightId === preflightId)
+          throw new Error('Cannot discard a review with queued or running optimization jobs')
+      }
+
+      const backgroundRows = this.db!.prepare('SELECT key,value FROM settings WHERE key GLOB ?')
+        .all(BACKGROUND_PREFLIGHT_SETTING_PREFIX + '*') as Array<{ key: string; value: string }>
+      let requestId: string | undefined
+      for (const background of backgroundRows) {
+        const candidate = background.key.slice(BACKGROUND_PREFLIGHT_SETTING_PREFIX.length)
+        const generated = backgroundPreflightIdentity(candidate)
+        let record: { request?: unknown; preflightId?: string; batchId?: string }
+        try { record = JSON.parse(background.value) }
+        catch (error) {
+          if (generated.preflightId === preflightId || generated.batchId === batchId) throw error
+          continue // unrelated unreadable legacy record is not ours to remove
+        }
+        if (record?.preflightId !== preflightId && record?.batchId !== batchId &&
+            generated.preflightId !== preflightId && generated.batchId !== batchId) continue
+        if (candidate.length > PREFLIGHT_REQUEST_ID_MAX_LENGTH || !PREFLIGHT_REQUEST_ID_PATTERN.test(candidate) ||
+            requestId !== undefined || record?.preflightId !== preflightId || record?.batchId !== batchId ||
+            JSON.stringify(record.request) !== JSON.stringify(review.request))
+          throw new Error('Conflicting background preflight ownership; preserve discard evidence')
+        requestId = candidate
+      }
+
+      const pending = isOptimizationReviewDiscardPending(review) ? expected : JSON.stringify({ ...review, discardPending: true })
+      if (pending !== expected) this.compareAndSetOptimizationReview({ key, expected, value: pending })
+      if (requestId !== undefined) this.clearPreflightRequestArtifacts(requestId)
+      return pending
+    })
+    return prepare()
   }
 
   clearPreflightRequestArtifacts(requestId: string): void {

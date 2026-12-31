@@ -33,7 +33,7 @@ export function summarizeOptimizationBatch(queue: QueueState, batchId: string, s
   else if (activeCount > 0 && queue.isPaused) outcome = 'paused'
   else if (activeCount > 0 && !queue.currentTask) outcome = 'waiting'
   else if (activeCount > 0) outcome = 'running'
-  else if (submittedIds.size === 0 || latestTaskByMediaItemId.size < submittedIds.size) outcome = 'incomplete'
+  else if (submittedIds.size === 0 || successfulCount + failedMediaItemIds.length + cancelledMediaItemIds.length + partialCount < submittedIds.size) outcome = 'incomplete'
   else if (partialCount > 0 || successfulCount > 0 && (failedMediaItemIds.length > 0 || cancelledMediaItemIds.length > 0)) outcome = 'partly-completed'
   else if (failedMediaItemIds.length > 0) outcome = 'failed'
   else if (cancelledMediaItemIds.length > 0) outcome = 'cancelled'

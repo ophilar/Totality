@@ -62,7 +62,7 @@ import { OperationFileHasher } from './transcoding/OperationFileHasher'
 import { assertCurrentMeasurementCacheEvidence, hasQualifiedCachedCandidate } from './transcoding/MeasuredCacheEvidence'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
-import { collectProtectedSampleKeys, pruneAbandonedCalibrationSamples, pruneMeasuredSampleCache } from './transcoding/MeasuredSampleCacheRetention'
+import { collectProtectedSampleKeys, discardOwnedReviewSamples, hasOwnedReviewSampleDirectory, pruneAbandonedCalibrationSamples, pruneMeasuredSampleCache, transientReviewSampleDirectory } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
 import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '@shared/settingKeys'
 import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
@@ -71,7 +71,7 @@ import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
 import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, createIndependentFinalistPanel } from './OptimizationFinalistValidation.mjs'
-import { applyOptimStreamReviewSelection, isOptimizationReviewQueueable, sameOptimStreamReviewSelection } from '@shared/optimizationReviewEligibility'
+import { assertOptimizationReviewAvailable, isOptimizationReviewDiscardPending, applyOptimStreamReviewSelection, isOptimizationReviewQueueable, sameOptimStreamReviewSelection } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
 export type { TranscodeOptions } from './transcoding/types'
@@ -638,8 +638,7 @@ export class TranscodingService {
   }
 
   private transientSampleDirectory(preflightId: string): string {
-    if (!/^[a-zA-Z0-9_-]+$/.test(preflightId) || preflightId.toLowerCase() === 'cache') throw new Error('Invalid preflight sample directory')
-    return path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', preflightId)
+    return transientReviewSampleDirectory(path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples'), preflightId)
   }
 
   async cleanupMeasuredSamples(): Promise<void> {
@@ -1716,13 +1715,15 @@ export class TranscodingService {
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     if (!raw) throw new Error('Show transcode preflight was not found')
     const saved = this.parseSavedReview(raw, preflightId)
+    assertOptimizationReviewAvailable(saved)
     assertLiveOptimizationEncoderPolicy(saved.request.options?.encoderPolicy)
     return saved
   }
 
-  private parseSavedReview(raw: string, preflightId: string): { request: ShowTranscodeRequest; result: ShowTranscodePreflight } {
-    const review = JSON.parse(raw) as { request: ShowTranscodeRequest; result: ShowTranscodePreflight }
+  private parseSavedReview(raw: string, preflightId: string): { request: ShowTranscodeRequest; result: ShowTranscodePreflight; discardPending?: true } {
+    const review = JSON.parse(raw) as { request: ShowTranscodeRequest; result: ShowTranscodePreflight; discardPending?: true }
     if (review.result.preflightId !== preflightId) throw new Error('Saved review identity does not match the requested preflight')
+    isOptimizationReviewDiscardPending(review)
     return review
   }
 
@@ -1730,6 +1731,7 @@ export class TranscodingService {
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     if (!raw) return undefined
     const preflight = this.parseSavedReview(raw, preflightId)
+    assertOptimizationReviewAvailable(preflight)
     return { ...preflight, result: this.withCurrentSampleApprovals(preflight.result) }
   }
 
@@ -1838,6 +1840,7 @@ export class TranscodingService {
       .flatMap(([key, raw]) => {
         try {
           const preflight = this.parseSavedReview(raw, key.slice(SHOW_PREFLIGHT_SETTING_PREFIX.length))
+          if (isOptimizationReviewDiscardPending(preflight)) return []
           const request = preflight.request
           return request.sourceId === identity.sourceId && request.libraryId === identity.libraryId &&
             request.seriesIdentityKey === identity.seriesIdentityKey && request.mediaItemId === identity.mediaItemId &&
@@ -3146,11 +3149,23 @@ export class TranscodingService {
     this.assertReviewDiscardable(preflightId)
     if (!raw) return
     this.parseSavedReview(raw, preflightId)
-    getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected: raw, value: null })
-    // Cache entries have their own retention authority. Remove only the directory
-    // owned by this review, never arbitrary paths from a persisted record.
-    await fs.rm(directory, { recursive: true, force: true })
+    await discardOwnedReviewSamples(getDatabase(), path.dirname(directory), preflightId, raw)
     getLoggingService().info('[TVOptimization]', `Preflight discarded: preflight=${preflightId}`)
+  }
+
+  /** Startup recovery runs after the task queue is restored and before
+   * background preflights or external endpoints can admit new work. */
+  async recoverDiscardedPreflights(): Promise<void> {
+    const reviews = await getDatabase().getSettingsByPrefix(SHOW_PREFLIGHT_SETTING_PREFIX)
+    for (const [key, raw] of Object.entries(reviews)) {
+      const preflightId = key.slice(SHOW_PREFLIGHT_SETTING_PREFIX.length)
+      try {
+        const review = this.parseSavedReview(raw, preflightId)
+        if (isOptimizationReviewDiscardPending(review)) await this.discardShowPreflight(preflightId)
+      } catch (error) {
+        getLoggingService().error('[TVOptimization]', `Could not recover discarded review ${preflightId}: ${getErrorMessage(error)}`)
+      }
+    }
   }
 
   private async getCachedMeasurement(cacheKey: string, sourceSha256: string, sampleDirectory: string, sampleCount: number): Promise<CachedMeasurement | undefined> {
@@ -3226,8 +3241,7 @@ export class TranscodingService {
       await fs.mkdir(root,{recursive:true})
       if (!(await fs.lstat(root)).isDirectory()) throw new Error('Preview root is not an ordinary directory')
       await fs.mkdir(directory,{recursive:true})
-      if (!(await fs.lstat(directory)).isDirectory() ||
-          path.relative(await fs.realpath(root),await fs.realpath(directory))!==path.basename(directory))
+      if (!await hasOwnedReviewSampleDirectory(root,directory))
         throw new Error('Review preview workspace is not an ordinary owned directory')
       const artifactKey = createHash('sha256').update(JSON.stringify([selection,sampleIndex])).digest('hex')
       const outputPath = path.join(directory,`preview-${artifactKey}.${selection.outputContainer}`)

@@ -37,3 +37,24 @@ export function applyOptimStreamReviewSelection<Result extends {
     episodes: result.episodes.map(plan => plan.mediaItemId === mediaItemId
       ? { ...plan, optimStreamSelection: selection, compatible: true, decisionStatus: 'sample_required', reason: undefined } : plan) }
 }
+
+/** A pending discard retains exact review ownership but is no longer usable. */
+export function isOptimizationReviewDiscardPending(review: { discardPending?: unknown }): boolean {
+  if (review.discardPending === undefined) return false
+  if (review.discardPending !== true) throw new Error('Invalid saved optimization review discard state')
+  return true
+}
+
+export function assertOptimizationReviewAvailable(review: { discardPending?: unknown }): void {
+  if (isOptimizationReviewDiscardPending(review)) throw new Error('Optimization review discard is pending')
+}
+
+/** Shared request-key contract: the checkpoint separator may never occur in
+ * a request ID, including when retiring a persisted legacy background owner. */
+export const PREFLIGHT_REQUEST_ID_MAX_LENGTH = 100
+export const PREFLIGHT_REQUEST_ID_PATTERN = /^[a-zA-Z0-9_-]+$/
+
+/** Same generated identities used for new and recovered legacy preflights. */
+export function backgroundPreflightIdentity(requestId: string) {
+  return { preflightId: `preflight_${requestId}`, batchId: `batch_${requestId}` }
+}

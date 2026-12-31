@@ -3,6 +3,7 @@ import type { QueueState, QueuedTask } from '@main/types/taskQueue'
 import type { SavedShowPreflight, ShowTranscodePreflight } from './types'
 import { summarizeOptimizationBatch } from '../tv/batchOutcomeSummary'
 import { optimizationReviewMatches } from './optimizationConfiguration'
+import { isActiveOptimizationPreparationStatus } from './optimizationStatus'
 
 export type OptimizationWorkflowStage = 'options' | 'review' | 'results'
 export type ReviewPreparationProgress = { percentage?: number; phase?: string; currentItem?: string }
@@ -54,7 +55,7 @@ export function useOptimizationWorkflow(onQueueError: (error: unknown) => void) 
       : activePreparationTaskId.current
         ? tasks.find(candidate => candidate.id === activePreparationTaskId.current)
         : preparationStartedHere.current ? undefined : tasks
-          .filter(candidate => observer.matchesScope(candidate) && ['queued', 'running'].includes(candidate.status))
+          .filter(candidate => observer.matchesScope(candidate) && isActiveOptimizationPreparationStatus(candidate.status))
           .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0]
 
     if (!task) return
@@ -63,12 +64,14 @@ export function useOptimizationWorkflow(onQueueError: (error: unknown) => void) 
     activePreparationTaskId.current = task.id
     activePreparationRequestId.current = (task.options as { requestId?: string } | undefined)?.requestId ?? null
     preparationMovedToBackground.current = false
-    if (task.status === 'queued' || task.status === 'running') {
+    if (isActiveOptimizationPreparationStatus(task.status)) {
       observer.onActivity(true)
-      setPreparationState(state.isPaused ? 'paused' : task.status === 'queued' ? 'queued' : 'running')
+      const cancelling = task.status === 'cancelling'
+      if (cancelling) setPreparationTermination('cancelling')
+      setPreparationState(!cancelling && state.isPaused ? 'paused' : task.status === 'queued' ? 'queued' : 'running')
       setPreparationProgress({
         percentage: task.progress?.percentage,
-        phase: state.isPaused ? 'Review preparation paused' : task.progress?.phase ?? (task.status === 'queued' ? 'Waiting in task queue' : observer.fallbackPhase),
+        phase: cancelling ? 'Cancelling review…' : state.isPaused ? 'Review preparation paused' : task.progress?.phase ?? (task.status === 'queued' ? 'Waiting in task queue' : observer.fallbackPhase),
         currentItem: task.progress?.currentItem ?? task.label,
       })
       return
@@ -91,6 +94,7 @@ export function useOptimizationWorkflow(onQueueError: (error: unknown) => void) 
       } finally {
         if (isMounted()) {
           observer.onActivity(false)
+          setPreparationTermination(null)
           setPreparationProgress(null)
           setPreparationState(null)
         }
