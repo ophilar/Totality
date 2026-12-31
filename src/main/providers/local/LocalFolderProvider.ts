@@ -1,5 +1,6 @@
 import { resolveSourceId } from '../utils/SourceIdentity'
 import { getErrorMessage } from '../../services/utils/errorUtils'
+import { MediaPathAuthorization } from '../../services/MediaPathAuthorization'
 /**
  * LocalFolderProvider
  *
@@ -57,6 +58,7 @@ type SeriesMetadataCache = Map<string, { tmdbId: number; name: string; originalL
 
 export interface LocalFolderConfig {
   folderPath: string
+  singleFilePath?: string
   mediaType: 'movies' | 'tvshows' | 'music' | 'mixed'
   name?: string
   // Custom library configurations from user selection
@@ -125,6 +127,7 @@ export class LocalFolderProvider implements MediaProvider {
   readonly sourceId: string
 
   private folderPath: string = ''
+  private singleFilePath: string | undefined
   private mediaType: 'movies' | 'tvshows' | 'music' | 'mixed' = 'mixed'
   private displayName: string = ''
   private customLibraries: LocalFolderConfig['customLibraries'] = undefined
@@ -135,6 +138,7 @@ export class LocalFolderProvider implements MediaProvider {
     // Load from connection config if provided
     if (config.connectionConfig) {
       const connConfig = config.connectionConfig as LocalFolderConfig
+      this.singleFilePath = MediaPathAuthorization.singleLocalFile(config.connectionConfig)
       this.folderPath = connConfig.folderPath || ''
       this.mediaType = connConfig.mediaType || 'mixed'
       this.displayName = connConfig.name || path.basename(this.folderPath) || 'Local Folder'
@@ -158,6 +162,12 @@ export class LocalFolderProvider implements MediaProvider {
         }
       }
 
+      const singleFilePath = MediaPathAuthorization.singleLocalFile(credentials)
+      if (singleFilePath !== undefined) {
+        MediaPathAuthorization.assertSingleLocalFile(singleFilePath, singleFilePath)
+        if (!getFileNameParser().isVideoFile(singleFilePath)) throw new Error('Selected file is not a supported video')
+      }
+
       // Check if folder exists
       if (!fs.existsSync(config.folderPath)) {
         return {
@@ -175,6 +185,7 @@ export class LocalFolderProvider implements MediaProvider {
         }
       }
 
+      this.singleFilePath = singleFilePath
       this.folderPath = config.folderPath
       this.mediaType = config.mediaType || 'mixed'
       this.displayName = config.name || path.basename(this.folderPath)
@@ -192,7 +203,9 @@ export class LocalFolderProvider implements MediaProvider {
   }
 
   async isAuthenticated(): Promise<boolean> {
-    return !!this.folderPath && fs.existsSync(this.folderPath)
+    return this.singleFilePath !== undefined
+      ? fs.existsSync(this.singleFilePath)
+      : !!this.folderPath && fs.existsSync(this.folderPath)
   }
 
   async disconnect(): Promise<void> {
@@ -215,6 +228,11 @@ export class LocalFolderProvider implements MediaProvider {
     const startTime = Date.now()
 
     try {
+      if (this.singleFilePath !== undefined) {
+        MediaPathAuthorization.assertSingleLocalFile(this.singleFilePath, this.singleFilePath)
+        if (!getFileNameParser().isVideoFile(this.singleFilePath)) throw new Error('Selected file is not a supported video')
+        return { success: true, serverName: `${this.displayName} (1 media file)`, serverVersion: 'Local File', latencyMs: Date.now() - startTime }
+      }
       // Count media files asynchronously to avoid blocking UI
       const parser = getFileNameParser()
       let mediaFileCount = 0
@@ -275,6 +293,10 @@ export class LocalFolderProvider implements MediaProvider {
   private static readonly MUSIC_FOLDER_NAMES = ['music', 'audio', 'songs', 'albums', 'artists']
 
   async getLibraries(): Promise<MediaLibrary[]> {
+    if (this.singleFilePath !== undefined) {
+      const movie = this.mediaType === 'movies'
+      return [{ id: this.mediaType, name: this.displayName, type: movie ? 'movie' : 'show' }]
+    }
     if (!this.folderPath || !fs.existsSync(this.folderPath)) {
       return []
     }
@@ -404,6 +426,22 @@ export class LocalFolderProvider implements MediaProvider {
 
   async scanLibrary(libraryId: string, options?: ScanOptions): Promise<ScanResult> {
     const { onProgress, sinceTimestamp, forceFullScan, targetFiles } = options || {}
+
+    if (this.singleFilePath !== undefined) {
+      if (libraryId !== this.mediaType) throw new Error('Library does not match the exclusive file source')
+      const selected = this.singleFilePath
+      if (targetFiles !== undefined && (targetFiles.length !== 1 || !MediaPathAuthorization.matchesSingleLocalFile(targetFiles[0], selected))) {
+        throw new Error('Targeted scan is outside the exclusive registered file scope')
+      }
+      // Full, incremental and targeted scans have exactly the same one-file scope.
+      // An unavailable file is reported rather than treated as an empty inventory.
+      MediaPathAuthorization.assertSingleLocalFile(selected, selected)
+      const result = await this.scanTargetedFiles(libraryId, [selected], onProgress)
+      if (result.success && result.itemsScanned !== 1) {
+        return { ...result, success: false, errors: [...result.errors, 'Selected video was not registered; verify the selected media type'] }
+      }
+      return result
+    }
 
     // If targetFiles provided, use targeted scanning (much faster)
     if (targetFiles && targetFiles.length > 0) {

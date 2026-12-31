@@ -79,6 +79,8 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
 
   // Local Folder
   localSelectFolder: IPC_CHANNELS.localSelectFolder,
+  localSelectVideoFile: IPC_CHANNELS.localSelectVideoFile,
+  localAddSingleFileSource: IPC_CHANNELS.localAddSingleFileSource,
   localDetectSubfolders: IPC_CHANNELS.localDetectSubfolders,
   localAddSource: IPC_CHANNELS.localAddSource,
   localAddSourceWithLibraries: IPC_CHANNELS.localAddSourceWithLibraries,
@@ -411,6 +413,8 @@ export const WEB_DENIED_CHANNELS = new Set<string>([
   IPC_CHANNELS.dbGetPath,
   IPC_CHANNELS.sourcesScanItem,
   IPC_CHANNELS.localSelectFolder,
+  IPC_CHANNELS.localSelectVideoFile,
+  IPC_CHANNELS.localAddSingleFileSource,
   IPC_CHANNELS.logsExport,
   IPC_CHANNELS.logsOpenLogFolder,
   IPC_CHANNELS.wishlistOpenStoreLink,

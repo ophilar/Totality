@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BetterSQLiteService } from '../src/main/database/BetterSQLiteService'
+import { MediaPathAuthorization } from '../src/main/services/MediaPathAuthorization'
 import { reconcileLocalInventory } from '../src/main/providers/local/reconcileLocalInventory'
 import type { MediaItem, MediaItemVersion } from '../src/main/types/database'
 
@@ -113,4 +114,42 @@ test('an inventory with a missing directory throws before reconciliation and ret
   const id = createMovie(pathInMissingFolder, 'not-confirmed-deleted')
   expect(() => readdirSync(join(directory, 'absent'))).toThrow()
   expect(database.getMediaItem(id)).not.toBeNull()
+})
+
+
+test('targeted rescan resolves the registered movies library and refuses ambiguous missing ownership', async () => {
+  const moviePath = join(directory, 'movie.mkv')
+  const editionPath = join(directory, 'edition.mkv')
+  const id = createMovie(moviePath, 'rescan-movie')
+  database.syncMediaItemVersions(id, [createVersion(id, moviePath, '4K', 400), createVersion(id, editionPath, '1080p', 200)])
+  const roster = [{ id: 'movies', type: 'movie' }, { id: 'tvshows', type: 'show' }]
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'local-test', moviePath, roster)).resolves.toBe('movies')
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'local-test', editionPath, roster)).resolves.toBe('movies')
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'other-source', moviePath, roster)).rejects.toThrow('Cannot uniquely resolve')
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'local-test', join(directory, 'unknown.mkv'), roster)).rejects.toThrow('Cannot uniquely resolve')
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'local-test', moviePath, [])).rejects.toThrow('Cannot uniquely resolve')
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'local-test', moviePath, [roster[0], roster[0]])).rejects.toThrow('identities are ambiguous')
+})
+
+
+test('a lone configured library admits a targeted file only within its registered root', async () => {
+  await database.upsertMediaSource({
+    source_id: 'single-source', source_type: 'local', display_name: 'Single configured library',
+    connection_config: JSON.stringify({ folderPath: directory, mediaType: 'movies' }), is_enabled: true,
+  })
+  const library = [{ id: 'movies', type: 'movie' }]
+  const inside = join(directory, 'new-movie.mkv')
+  const outside = join(directory, '..', 'outside.mkv')
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'single-source', inside, library)).resolves.toBe('movies')
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'single-source', outside, library)).rejects.toThrow('outside registered library roots')
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'absent-source', inside, library)).rejects.toThrow('Media source was not found')
+  await database.upsertMediaSource({
+    source_id: 'mixed-source', source_type: 'local', display_name: 'Restricted custom library',
+    connection_config: JSON.stringify({ folderPath: directory, mediaType: 'mixed', customLibraries: [
+      { name: 'Movies', path: join(directory, 'movies'), mediaType: 'movies', enabled: true },
+    ] }), is_enabled: true,
+  })
+  await expect(MediaPathAuthorization.resolveTargetedLibraryId(database, 'mixed-source', inside, [
+    { id: 'movies:Movies', type: 'movie' },
+  ])).rejects.toThrow('Cannot uniquely resolve')
 })

@@ -313,6 +313,13 @@ export const LocalFolderConfigSchema = z.object({
   mediaType: z.enum(['movies', 'tvshows', 'mixed']),
 })
 
+/** Explicit single video file source. */
+export const LocalSingleFileConfigSchema = z.object({
+  filePath: FilePathSchema,
+  displayName: z.string().min(1).max(100).trim(),
+  mediaType: z.enum(['movies', 'tvshows']),
+})
+
 /**
  * Local folder source with custom library configurations
  */

@@ -48,6 +48,7 @@ export interface ProviderCredentials {
 
   // Local folder
   folderPath?: string
+  singleFilePath?: string
   mediaType?: 'movies' | 'tvshows' | 'mixed'
   name?: string
   customLibraries?: Array<{

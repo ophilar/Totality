@@ -14,6 +14,7 @@ import { getKodiLocalDiscoveryService } from '../services/KodiLocalDiscoveryServ
 import { getKodiMySQLConnectionService, type KodiMySQLConfig } from '../services/KodiMySQLConnectionService'
 import { getMediaMonkeyDiscoveryService } from '../services/MediaMonkeyDiscoveryService'
 import { getMediaFileAnalyzer } from '../services/MediaFileAnalyzer'
+import { getFileNameParser } from '../services/FileNameParser'
 import { getQualityAnalyzer } from '../services/QualityAnalyzer'
 import { MediaPathAuthorization } from '../services/MediaPathAuthorization'
 import type { ProviderType } from '../providers/base/MediaProvider'
@@ -37,6 +38,7 @@ import {
   FilePathSchema,
   OptionalProviderTypeSchema,
   LocalFolderConfigSchema,
+  LocalSingleFileConfigSchema,
   LocalFolderWithLibrariesSchema,
 } from '../validation/schemas'
 import { createIpcHandler, createIpcHandlerWithEvent } from './utils/createHandler'
@@ -361,7 +363,7 @@ export function registerSourceHandlers(): void {
 
   /**
    * Scan a single media item by file path
-   * If libraryId is not provided, attempts to auto-detect from file path
+   * If libraryId is absent, require a uniquely registered library for this file
    */
   createIpcHandlerWithEvent(IPC_CHANNELS.sourcesScanItem, async (event, sourceId: unknown, libraryId: unknown, filePath: unknown) => {
     const validSourceId = validateInput(SourceIdSchema, sourceId, 'sources:scanItem')
@@ -370,25 +372,10 @@ export function registerSourceHandlers(): void {
     const win = getWindowFromEvent(event)
     console.log(`[IPC sources:scanItem] Starting single item scan for ${path.basename(validFilePath)}`)
 
-    // If libraryId not provided, determine the appropriate default based on provider type
-    let resolvedLibraryId = validLibraryId
-    if (!resolvedLibraryId) {
-      // Get the provider to determine its type
-      const provider = manager.getProvider(validSourceId)
-      if (provider?.providerType === 'kodi-local' || provider?.providerType === 'kodi-mysql') {
-        // Kodi uses 'movies' and 'tvshows' as library IDs
-        resolvedLibraryId = 'movies'
-      } else {
-        // LocalFolderProvider uses 'movie' and 'tvshows'
-        resolvedLibraryId = 'movie'
-      }
-      console.log(`[IPC sources:scanItem] No libraryId provided, using default for ${provider?.providerType || 'unknown'}: ${resolvedLibraryId}`)
-    }
-
     const { onProgress, flush } = createProgressUpdater(win, 'sources:scanProgress', 'media')
 
     try {
-      const result = await manager.scanTargetedFiles(validSourceId, resolvedLibraryId, [validFilePath], (progress) => {
+      const result = await manager.scanTargetedFiles(validSourceId, validLibraryId, [validFilePath], (progress, resolvedLibraryId) => {
         onProgress(progress, { sourceId: validSourceId, libraryId: resolvedLibraryId })
       })
 
@@ -935,6 +922,26 @@ export function registerSourceHandlers(): void {
   /**
    * Detect subfolders in a local folder and guess their media type
    */
+  createIpcHandlerWithEvent(IPC_CHANNELS.localSelectVideoFile, async (event) => {
+    const win = getWindowFromEvent(event)
+    if (!win) return { cancelled: true }
+    const result = await dialog.showOpenDialog(win, { title: 'Select one video file', properties: ['openFile'], buttonLabel: 'Select file' })
+    if (result.canceled || result.filePaths.length !== 1) return { cancelled: true }
+    const filePath = MediaPathAuthorization.canonicalSelectedLocalFile(result.filePaths[0])
+    if (!getFileNameParser().isVideoFile(filePath)) throw new Error('Selected file is not a supported video')
+    return { cancelled: false, filePath }
+  })
+
+  createIpcHandler(IPC_CHANNELS.localAddSingleFileSource, async (config: unknown) => {
+    const validated = validateInput(LocalSingleFileConfigSchema, config, 'local:addSingleFileSource')
+    const filePath = MediaPathAuthorization.canonicalSelectedLocalFile(validated.filePath)
+    if (!getFileNameParser().isVideoFile(filePath)) throw new Error('Selected file is not a supported video')
+    return await manager.addSource({
+      sourceType: 'local', displayName: validated.displayName, isEnabled: true,
+      connectionConfig: { folderPath: path.dirname(filePath), singleFilePath: filePath, mediaType: validated.mediaType, name: validated.displayName },
+    })
+  })
+
   createIpcHandler(IPC_CHANNELS.localDetectSubfolders, async (folderPath: unknown) => {
     try {
       const validFolderPath = validateInput(FilePathSchema, folderPath, 'local:detectSubfolders')

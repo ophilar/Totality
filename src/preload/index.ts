@@ -243,6 +243,9 @@ const electronAPI = {
 
   // Open folder picker dialog
   localSelectFolder: () => ipcRenderer.invoke(IPC_CHANNELS.localSelectFolder),
+  localSelectVideoFile: () => ipcRenderer.invoke(IPC_CHANNELS.localSelectVideoFile),
+  localAddSingleFileSource: (config: { filePath: string; displayName: string; mediaType: 'movies' | 'tvshows' }) =>
+    ipcRenderer.invoke(IPC_CHANNELS.localAddSingleFileSource, config),
 
   // Detect subfolders and their media types
   localDetectSubfolders: (folderPath: string) => ipcRenderer.invoke(IPC_CHANNELS.localDetectSubfolders, folderPath),
@@ -1166,6 +1169,8 @@ interface ExistingElectronAPI {
 
   // Open folder picker dialog
   localSelectFolder: () => Promise<{ cancelled: boolean; folderPath?: string; error?: string }>
+  localSelectVideoFile: () => Promise<{ cancelled: boolean; filePath?: string }>
+  localAddSingleFileSource: (config: { filePath: string; displayName: string; mediaType: 'movies' | 'tvshows' }) => Promise<MediaSourceResponse>
 
   // Detect subfolders and their media types
   localDetectSubfolders: (folderPath: string) => Promise<{

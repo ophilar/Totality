@@ -111,6 +111,8 @@ export const IPC_CHANNELS = {
   localAddSourceWithLibraries: 'local:addSourceWithLibraries',
   localDetectSubfolders: 'local:detectSubfolders',
   localSelectFolder: 'local:selectFolder',
+  localSelectVideoFile: 'local:selectVideoFile',
+  localAddSingleFileSource: 'local:addSingleFileSource',
   logsClear: 'logs:clear',
   logsClientLog: 'logs:clientLog',
   logsDebug: 'logs:debug',
