@@ -722,6 +722,9 @@ const electronAPI = {
   timelinesGetPlexPlaylists: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.timelinesGetPlexPlaylists, sourceId),
   timelinesPublishPlaylist: (payload: { sourceId: string; recipeId: string; playlistTitle: string; snapshotId: string; playlistRatingKey?: string; allowStale?: boolean }, requestId: string) => ipcRenderer.invoke(IPC_CHANNELS.timelinesPublishPlaylist, payload, requestId),
   timelinesGetPlaylists: (sourceId: string) => ipcRenderer.invoke(IPC_CHANNELS.timelinesGetPlaylists, sourceId),
+  optimStreamRuntimeStatus: () => ipcRenderer.invoke(IPC_CHANNELS.optimStreamRuntimeStatus),
+  configureOptimStreamRuntime: () => ipcRenderer.invoke(IPC_CHANNELS.configureOptimStreamRuntime),
+  optimStreamManagedRuntimeInstall: () => ipcRenderer.invoke(IPC_CHANNELS.optimStreamManagedRuntimeInstall),
   transcodingGetCapabilities: (refresh = false) => ipcRenderer.invoke(IPC_CHANNELS.transcodingGetCapabilities, refresh),
   transcodingPreflightRemux: (mediaItemId: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPreflightRemux, mediaItemId),
   transcodingCancel: (mediaItemId?: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingCancel, mediaItemId),
@@ -765,7 +768,6 @@ const electronAPI = {
   // Optimization
   optimizationGetPending: () => ipcRenderer.invoke(IPC_CHANNELS.optimizationGetPending),
   optimizationGetDecision: (mediaItemId: number) => ipcRenderer.invoke(IPC_CHANNELS.optimizationGetDecision, mediaItemId),
-  startOptimizationCalibration: (requestId: string, includeAv1: boolean) => ipcRenderer.invoke(IPC_CHANNELS.transcodingStartCalibration, ...RPC_ARGUMENTS.startOptimizationCalibration(requestId, includeAv1)),
   cleanupOptimizationArtifacts: () => ipcRenderer.invoke(IPC_CHANNELS.transcodingCleanupArtifacts),
 
   // TV Show Optimization & Preflight
@@ -1801,6 +1803,9 @@ interface ExistingElectronAPI {
   timelinesGetPlexPlaylists: (sourceId: string) => Promise<PlexPlaylistSummary[]>
   timelinesGetPlaylists: (sourceId: string) => Promise<readonly TimelinePlaylistSummary[]>
   timelinesPublishPlaylist: (payload: { sourceId: string; recipeId: string; playlistTitle: string; snapshotId: string; playlistRatingKey?: string; allowStale?: boolean }, requestId: string) => Promise<TimelinePlaylistPublishResult | { cancelled: true }>
+  optimStreamRuntimeStatus: () => Promise<ReturnType<typeof import('@main/services/OptimStreamRuntimeService').optimStreamRuntimeStatus>>
+  configureOptimStreamRuntime: () => Promise<{saved:boolean;restartRequired?:boolean}>
+  optimStreamManagedRuntimeInstall: () => Promise<ReturnType<typeof import('@main/services/OptimStreamRuntimeService').optimStreamRuntimeStatus>>
   transcodingGetCapabilities: (refresh?: boolean) => Promise<TranscodingCapabilities>
   transcodingPreflightRemux: (mediaItemId: number) => Promise<ShowTranscodePreflight>
   transcodingCancel: (mediaItemId?: number) => Promise<boolean>
@@ -1829,7 +1834,6 @@ interface ExistingElectronAPI {
   preflightShow: (request: ShowTranscodeRequest & { requestId: string }) => Promise<ShowTranscodePreflight>
   discoverShowOptimization: (request: ShowTranscodeRequest & { requestId: string }) => Promise<ShowOptimizationDiscovery>
   startPreflightShow: (request: ShowTranscodeRequest & { requestId: string }) => Promise<{ requestId: string; taskId: string }>
-  startOptimizationCalibration: (requestId: string, includeAv1: boolean) => Promise<{ requestId: string; taskId: string }>
   cleanupOptimizationArtifacts: () => Promise<{ cleaned: true }>
   getShowPreflight: (preflightId: string) => Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight } | undefined>
   findShowPreflight: (seriesIdentityKey: string, sourceId: string, libraryId: string, seriesTitle: string, mediaItemId?: number, seasonNumber?: number) => Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight } | undefined>

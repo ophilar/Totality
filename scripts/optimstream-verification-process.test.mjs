@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import defaults from '../src/main/config/defaults.json' with { type: 'json' }
-import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, OptimStreamProcessUnconfirmedError, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamCapabilities } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
+import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamCapabilities } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
 
 test('configured desktop discovery budget is explicit and preserves the requested source and settings', () => {
   const request = Object.freeze({
@@ -86,14 +86,14 @@ test('protocol-2 ordinary discovery preserves engine-issued selection receipts, 
       { onProgress: event => progress.push(event.phase) })
     assert.deepEqual(result, discovery2)
   })
-  assert.deepEqual(progress, ['audit'])
+  assert.deepEqual(progress, [{ phase: 'audit' }])
 })
 
 test('protocol-2 selected execution admits only the producer-confirmed staged bytes', async () => {
-  const worker = "import { writeFile } from 'node:fs/promises'\n" +
+  const worker = "import { writeFile } from 'node:fs/promises'\nimport { createHash } from 'node:crypto'\n" +
     "if(request.operation!=='encode-selection'||request.selection.candidateKey!=='coordinate')throw Error('wrong selection')\n" +
     "await writeFile(request.outputPath,'output')\n" +
-    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,bytesSaved:94}}}))\n"
+    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,outputSha256:createHash('sha256').update('output').digest('hex'),bytesSaved:94}}}))\n"
   await fixture(worker, async (executable, request) => {
     const outputPath = path.join(request.outputDirectory, 'selected.mkv')
     const result = await runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
@@ -104,14 +104,27 @@ test('protocol-2 selected execution admits only the producer-confirmed staged by
 })
 
 test('protocol-2 selected execution rejects a staged byte count that differs from the terminal receipt', async () => {
-  const worker = "import { writeFile } from 'node:fs/promises'\n" +
+  const worker = "import { writeFile } from 'node:fs/promises'\nimport { createHash } from 'node:crypto'\n" +
     "await writeFile(request.outputPath,'different output')\n" +
-    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,bytesSaved:94}}}))\n"
+    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,outputSha256:createHash('sha256').update('output').digest('hex'),bytesSaved:94}}}))\n"
   await fixture(worker, async (executable, request) => {
     const outputPath = path.join(request.outputDirectory, 'selected.mkv')
     await assert.rejects(runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
       sourcePath: path.join(request.outputDirectory, 'source.mkv'), outputPath, expectedSourceKey: sourceIdentity2.key, selection: selection2 }, request.outputDirectory),
     /Staged output differs from the OptimStream execution receipt/)
+  })
+})
+
+test('protocol-2 selected execution rejects a producer receipt without a verified output digest', async () => {
+  const transport = await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?missing-output-digest')
+  const worker = "import { writeFile } from 'node:fs/promises'\n" +
+    "await writeFile(request.outputPath,'output')\n" +
+    "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,bytesSaved:94}}}))\n"
+  await fixture(worker, async (executable, request) => {
+    const outputPath = path.join(request.outputDirectory, 'selected.mkv')
+    await assert.rejects(transport.runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
+      sourcePath: path.join(request.outputDirectory, 'source.mkv'), outputPath, expectedSourceKey: sourceIdentity2.key, selection: selection2 }, request.outputDirectory),
+    transport.OptimStreamProcessUnconfirmedError)
   })
 })
 
@@ -126,7 +139,11 @@ test('protocol-2 execution rejection remains a nonpublishable terminal result', 
 })
 
 test('protocol-2 capability request is not a supervised media job', async () => {
-  const capabilities = { protocolVersion: 2, operation: 'capabilities', report: { fingerprint: 'b'.repeat(64), detectedAt: '2026-01-01T00:00:00Z', deviceEncoders: {} } }
+  const capabilities = { protocolVersion: 2, operation: 'capabilities', report: {
+    fingerprint: 'b'.repeat(64), detectedAt: '2026-01-01T00:00:00Z', ffmpeg: false, engines: [],
+    gpus: [], deviceEncoders: { software: [] },
+    encodingMatrix: { devices: [{ id: 'software', name: 'Software', kind: 'software' }], codecs: [] },
+  } }
   await fixture("if(process.argv[4]||request.operation!=='capabilities')throw Error('wrong capability request')\n" + emit(capabilities), async (executable, request) => {
     assert.deepEqual(await runOptimStreamCapabilities(executable, { protocolVersion: 2, operation: 'capabilities' }, request.outputDirectory), capabilities)
   })
@@ -144,15 +161,16 @@ test('protocol-2 discovery cancellation waits for the terminal receipt', async (
 })
 
 test('protocol-2 exit without receipt preserves exit and last phase, and prevents further external work', async () => {
+  const transport = await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?missing-terminal-receipt')
   const worker = "console.error(JSON.stringify({event:'optimization-progress',phase:'source-probe'}))\n" +
-    "console.error(JSON.stringify({event:'optimization-progress',phase:'audit: vmaf'}))\n" +
+    "console.error(JSON.stringify({event:'optimization-progress',phase:'audit:'+String.fromCharCode(0,31,127)+'vmaf'}))\n" +
     "console.error('unstructured and potentially sensitive diagnostic')\nprocess.exitCode=9"
   await fixture(worker, async (executable, request) => {
-    const run = () => runOptimStreamDiscovery(executable,
+    const run = () => transport.runOptimStreamDiscovery(executable,
       { protocolVersion: 2, sourcePath: path.join(request.outputDirectory, 'source.mkv') }, request.outputDirectory)
     const captured = await run().catch(error => error)
-    assert.ok(captured instanceof OptimStreamProcessUnconfirmedError)
-    assert.match(captured.message, /exit 9; no terminal receipt; last phase: audit: vmaf/)
+    assert.ok(captured instanceof transport.OptimStreamProcessUnconfirmedError)
+    assert.match(captured.message, /exit 9; no terminal receipt; last phase: audit:   vmaf/)
     assert.doesNotMatch(captured.message, /potentially sensitive/)
     assert.equal(captured.cause, 9)
     await assert.rejects(run(), error => error === captured)
@@ -162,7 +180,7 @@ test('protocol-2 exit without receipt preserves exit and last phase, and prevent
 
 test('terminal receipt transport accepts split valid UTF-8 and rejects malformed UTF-8 without clearing termination latch', async () => {
   const transport = await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?strict-utf8')
-  const receipt = { protocolVersion: 2, operation: 'discover', error: { kind: 'cancelled', message: 'DÃ©couverte' } }
+  const receipt = { protocolVersion: 2, operation: 'discover', error: { kind: 'cancelled', message: 'DÃƒÂ©couverte' } }
   const worker = "const bytes=Buffer.from(" + JSON.stringify(JSON.stringify(receipt)) + ")\n" +
     "const start=bytes.indexOf(0xc3)\nprocess.stdout.write(bytes.subarray(0,start+1))\n" +
     "await new Promise(resolve=>setImmediate(resolve))\nprocess.stdout.write(bytes.subarray(start+1))\nprocess.exitCode=1"
@@ -196,5 +214,27 @@ test('terminal UTF-8 BOM remains an invalid JSON wire receipt', async () => {
   const producer="process.stdout.write(Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from("+JSON.stringify(JSON.stringify(discovery2))+")]))"
   await fixture(producer,async (executable,request)=>{
     await assert.rejects(transport.runOptimStreamDiscovery(executable,{protocolVersion:2,sourcePath:path.join(request.outputDirectory,'source.mkv')},request.outputDirectory),{name:'Error',message:/could not be confirmed/})
+  })
+})
+
+
+test('confirmed OptimStream binding uses exact paths and process-local environment', async () => {
+  const {validateOptimStreamRuntimeBinding,runtimeChildEnvironment,legacyRuntimeConflict}=await import('../src/main/services/transcoding/OptimStreamRuntimeBinding.mjs')
+  const parentData=process.env.OPTIMSTREAM_DATA_DIR
+  const worker="if(process.execPath!==request.ffmpegPath||request.ffmpegPath!==request.ffprobePath)throw Error('unexpected executable pair')\n"+
+    "if(process.env.OPTIMSTREAM_DATA_DIR!==process.env.TOTALITY_OPTIMSTREAM_DATA_DIR||process.env.OPTIMSTREAM_VMAFX_BACKEND!=='cpu'||process.env.OPTIMSTREAM_VMAFX_FFMPEG!==process.execPath)throw Error('unexpected runtime environment')\n"+emit(discovery2)
+  await fixture(worker, async (entry, request) => {
+    await mkdir(path.join(request.outputDirectory,'scratch'))
+    const input={entry,nodeExecutable:process.execPath,ffmpegPath:process.execPath,ffprobePath:process.execPath,scorerExecutable:process.execPath,scorerBackend:'cpu',dataDirectory:request.outputDirectory}
+    const binding=await validateOptimStreamRuntimeBinding(input)
+    assert.equal(legacyRuntimeConflict(binding,{}),false)
+    assert.equal(legacyRuntimeConflict(binding,{OPTIMSTREAM_DATA_DIR:path.resolve('another-root')}),true)
+    for(const invalid of [{...input,entry:'relative.mjs'},{...input,nodeExecutable:null},{...input,dataDirectory:entry},{...input,ffprobePath:path.join(request.outputDirectory,'missing')},{...input,scorerBackend:'unknown'}])
+      await assert.rejects(validateOptimStreamRuntimeBinding(invalid))
+    const runtimeBinding={entry,nodeExecutable:binding.nodeExecutable,ffmpegPath:binding.ffmpegPath,ffprobePath:binding.ffprobePath,childEnv:runtimeChildEnvironment(binding)}
+    const req={protocolVersion:2,sourcePath:path.join(request.outputDirectory,'source.mkv'),expectedSourceKey:sourceIdentity2.key,timeoutSeconds:300}
+    assert.deepEqual(await runOptimStreamDiscovery(entry,req,request.outputDirectory,{runtimeBinding}),discovery2)
+    await assert.rejects(runOptimStreamDiscovery(entry,{...req,ffprobePath:path.join(request.outputDirectory,'other')},request.outputDirectory,{runtimeBinding}),/conflicts/)
+    assert.equal(process.env.OPTIMSTREAM_DATA_DIR,parentData)
   })
 })

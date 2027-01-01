@@ -3,6 +3,7 @@ import { EncoderCapabilityService } from '@main/services/transcoding/EncoderCapa
 import { FfmpegEncoderCapabilityProbe } from '@main/services/transcoding/EncoderCapabilityProbe'
 import { MediaProcessExitError, OptimStreamTerminationError, runOptimStreamMediaProcess } from '@main/services/transcoding/OptimStreamMediaProcess'
 import { ENCODER_CAPABILITY_SNAPSHOT_KEY } from '@main/services/transcoding/EncoderCapabilitySnapshotStore'
+import { SETTING_KEYS } from '@shared/settingKeys'
 
 vi.mock('@main/services/transcoding/OptimStreamMediaProcess', async importOriginal => ({
   ...await importOriginal<typeof import('@main/services/transcoding/OptimStreamMediaProcess')>(),
@@ -92,6 +93,57 @@ describe('persisted OptimStream GPU probing', () => {
     } finally {
       run.mockReset()
     }
+  })
+})
+
+describe('canonical OptimStream capability snapshots', () => {
+  const report = {
+    fingerprint: 'a'.repeat(64), detectedAt: '2027-01-01T21:53:00.000Z', ffmpeg: true, engines: ['ffmpeg'] as Array<'ffmpeg'>,
+    gpus: [{ id: 'win-d3d11-0-10de-2684', name: 'NVIDIA Test GPU', vendor: 'NVIDIA' as const,
+      encoderDeviceSelector: { kind: 'directx' as const, index: 0, vendorId: '10de', deviceId: '2684' } }],
+    deviceEncoders: { software: ['libx264'], 'win-d3d11-0-10de-2684': ['nvenc_h265'] },
+    encodingMatrix: { devices: [
+      { id: 'software', name: 'Software', kind: 'software' as const },
+      { id: 'win-d3d11-0-10de-2684', name: 'NVIDIA Test GPU', kind: 'hardware' as const },
+    ], codecs: [{ codec: 'h264' as const, capabilities: [true, false] }, { codec: 'hevc' as const, capabilities: [false, true] }] },
+  }
+
+  it('uses the external snapshot and retains only an exact local GPU selection', async () => {
+    const stored = new Map([[SETTING_KEYS.selected_transcoding_gpu_id, report.gpus[0].id]])
+    const environment = {
+      getFFmpegPath: () => { throw new Error('standalone FFmpeg route must not run') },
+      isFFmpegAvailable: async () => { throw new Error('standalone FFmpeg route must not run') },
+      storage: { get: async (key: string) => stored.get(key), set: async (key: string, value: string) => { stored.set(key, value) } },
+      getOptimStreamCapabilities: async () => report,
+    }
+    const refreshes: Array<boolean | undefined> = []
+    const service = new EncoderCapabilityService({ ...environment, getOptimStreamCapabilities: async ({ refresh }) => { refreshes.push(refresh); return report } })
+    const capabilities = await service.getCapabilities()
+    await service.getCapabilities({ verifyEnvironment: true })
+    expect(refreshes).toEqual([undefined, undefined])
+    await service.getCapabilities({ refresh: true })
+    expect(refreshes).toEqual([undefined, undefined, true])
+    expect(capabilities).toMatchObject({
+      snapshotFingerprint: report.fingerprint, snapshotFingerprintAuthority: 'optimstream', detectedAt: report.detectedAt, gpus: report.gpus,
+      deviceEncoders: report.deviceEncoders, encodingMatrix: report.encodingMatrix, selectedGpuId: report.gpus[0].id,
+    })
+    expect(service.getCapabilitySnapshotFingerprint(capabilities)).toBe(report.fingerprint)
+    await expect(service.setSelectedGpu('win-pnp-device-id')).rejects.toThrow('not available')
+    const mismatched = new EncoderCapabilityService({
+      ...environment,
+      storage: { get: async () => 'old-win-pnp-device-id', set: async () => undefined },
+    })
+    expect((await mismatched.getCapabilities()).selectedGpuId).toBeNull()
+    await expect(mismatched.setSelectedGpu(report.gpus[0].id)).resolves.toMatchObject({ selectedGpuId: report.gpus[0].id })
+  })
+
+  it('keeps standalone operation on its existing FFmpeg route when no OptimStream binding is available', async () => {
+    const service = new EncoderCapabilityService({
+      getFFmpegPath: () => null,
+      isFFmpegAvailable: async () => false,
+      getOptimStreamCapabilities: async () => undefined,
+    })
+    await expect(service.getCapabilities()).resolves.toMatchObject({ ffmpeg: false, gpus: [], selectedGpuId: null })
   })
 })
 

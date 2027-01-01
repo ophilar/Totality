@@ -1,3 +1,4 @@
+import type { StreamSelectionPolicy } from './StreamSelectionPlan'
 export class OptimStreamProcessUnconfirmedError extends Error {}
 
 /** The opaque selection receipt is returned to the producer unchanged. */
@@ -6,6 +7,8 @@ export type OptimStreamSelectionReceipt = Readonly<Record<string, unknown> & {
   sourceKey: string
   candidateKey: string
   qualification: 'audited-staging-recommendation' | 'calibrated-full-file-recommendation'
+  streamSelection?: StreamSelectionPolicy
+  audioConversions?: ReadonlyArray<{ sourceIndex: number; codec: 'aac' | 'ac3' | 'eac3'; bitrateKbps: number }>
 }>
 export type OptimStreamSealedEvidence = Readonly<{
   qualification: 'audited-staging-recommendation'
@@ -25,6 +28,8 @@ export interface OptimStreamDiscoveryRequest {
   protocolVersion: 2
   sourcePath: string
   expectedSourceKey?: string
+  streamSelection?: StreamSelectionPolicy
+  audioConversions?: ReadonlyArray<{ sourceIndex: number; codec: 'aac' | 'ac3' | 'eac3'; bitrateKbps: number }>
   targetCodec?: 'hevc' | 'av1'
   encoderPolicy?: 'automatic' | 'hardware' | 'software'
   gpuId?: string
@@ -100,16 +105,21 @@ export type OptimStreamDiscoveryReport = Record<string, unknown> & {
 }
 export type OptimStreamSelectedExecutionReport = Record<string, unknown> & {
   sourceIdentity: OptimStreamDiscoveryReport['sourceIdentity']
-  encoding?: ({ status: 'verified-output'; output: string; outputBytes: number; bytesSaved: number } |
+  encoding?: ({ status: 'verified-output'; output: string; outputBytes: number; outputSha256: string; bytesSaved: number } |
     { status: 'not-qualified' | 'encoding-incomplete' | 'verification-incomplete' | 'no-verified-output'; reason?: string })
 }
 export interface OptimStreamCapabilitiesReport {
   fingerprint: string
   detectedAt: string
+  ffmpeg: boolean
+  engines: Array<'ffmpeg'>
+  gpus: Array<{ id: string; name: string; vendor: 'NVIDIA' | 'Intel' | 'AMD' | 'Apple' | 'Unknown'; driverVersion?: string; renderDevicePath?: string; encoderDeviceSelector?:
+    { kind: 'directx'; index: number; vendorId: string; deviceId: string } | { kind: 'nvenc'; index: number } | { kind: 'drm'; path: string } }>
   deviceEncoders: Record<string, string[]>
+  encodingMatrix: { devices: Array<{ id: string; name: string; kind: 'software' | 'hardware' }>; codecs: Array<{ codec: 'h264' | 'hevc' | 'av1'; capabilities: boolean[] }> }
 }
 type Protocol2Result<Report> = { protocolVersion: 2; operation?: 'encode-selection' | 'preview-selection' | 'capabilities'; report: Report; error?: never } | OptimStreamProtocol2Error
-type Protocol2Options = { signal?: AbortSignal; onProgress?: (event: OptimStreamProgressEvent) => void | Promise<void> }
+type Protocol2Options = { runtimeBinding?: { entry:string; nodeExecutable:string|null; ffmpegPath:string; ffprobePath:string; childEnv:Record<string,string> }; signal?: AbortSignal; onProgress?: (event: OptimStreamProgressEvent) => void | Promise<void> }
 export function boundedOptimStreamDiscoveryRequest(
   request: Omit<OptimStreamDiscoveryRequest, 'timeoutSeconds'>, timeoutSeconds: number,
 ): OptimStreamDiscoveryRequest

@@ -17,8 +17,6 @@ export const RPC_ARGUMENTS = {
     [{ level, source, message }] as const,
   duplicatePlaybackTargetProfile: (sourceId: string, name: string) =>
     [{ sourceId, name }] as const,
-  startOptimizationCalibration: (requestId: string, includeAv1: boolean) =>
-    [{ requestId, includeAv1 }] as const,
 }
 
 /** Web JSON arrays cannot distinguish undefined from null. Preserve omitted positions explicitly. */

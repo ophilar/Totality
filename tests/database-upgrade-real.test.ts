@@ -325,3 +325,21 @@ test('OptimStream retains dispatch costs and normalizes transfer rates to the cu
   expect(history.find(row => row.point.quality === 29)?.probeSecondsPerSampleSecond).toBeUndefined()
   expect(await reopened.readTransferObservations(current, 'desktop-review', 500)).toEqual([])
 })
+
+
+test('importing a database cannot replace the locally authorized OptimStream runtime binding', async () => {
+  const schema = readFileSync(new URL('./fixtures/database/upstream-0.4.2.sql', import.meta.url), 'utf8')
+  temporaryDirectory=mkdtempSync(join(tmpdir(),'totality-runtime-binding-'))
+  const dbPath=join(temporaryDirectory,'totality-v2.db')
+  const original=new Database(dbPath)
+  try{original.exec(schema);original.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('optimstream_runtime_binding','ENC:existing-local-authority')}finally{original.close()}
+  const service=new BetterSQLiteService(dbPath)
+  try {
+    await service.initialize()
+    const result=service.importData({settings:[{key:'optimstream_runtime_binding',value:'untrusted-import'},{key:'ordinary_import_sentinel',value:'imported'}]})
+    expect(result.errors).toEqual([])
+    expect(result.imported).toBe(1)
+    expect(service.getRawSetting('optimstream_runtime_binding')).toBe('ENC:existing-local-authority')
+    expect(service.getRawSetting('ordinary_import_sentinel')).toBe('imported')
+  } finally{service.close()}
+})

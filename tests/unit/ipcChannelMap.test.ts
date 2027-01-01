@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IPC_CHANNELS } from '../../src/shared/ipcChannels'
-import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP, WEB_DENIED_CHANNELS } from '../../src/shared/ipcChannelMap'
+import { RPC_CHANNEL_MAP, EVENT_CHANNEL_MAP, WEB_DENIED_CHANNELS, WEB_SENSITIVE_SETTINGS, WEB_PROTECTED_SETTINGS } from '../../src/shared/ipcChannelMap'
 import { readFileSync, readdirSync } from 'node:fs'
 
 describe('timeline web RPC channels', () => {
@@ -133,4 +133,14 @@ describe('targeted single-item scan error presentation contract', () => {
     expect(source).toMatch(/catch \(err\) \{[\s\S]*?const message = err instanceof Error \? err\.message : String\(err\)[\s\S]*?failure = failure \? \x60\$\{failure\}\\n\$\{message\}\x60 : message\s*\}\s*if \(failure !== undefined\)\s*addToast\(\{ type: 'error', title: 'Rescan failed', message: failure \}\)/)
     expect(source.match(/addToast\(\{/g)).toHaveLength(1)
   })
+})
+
+
+it('keeps executable runtime configuration desktop-only and rejects generic remote setting exposure',()=>{
+  expect(RPC_CHANNEL_MAP.optimStreamRuntimeStatus).toBe(IPC_CHANNELS.optimStreamRuntimeStatus)
+  expect(RPC_CHANNEL_MAP.configureOptimStreamRuntime).toBe(IPC_CHANNELS.configureOptimStreamRuntime)
+  expect(WEB_DENIED_CHANNELS.has(IPC_CHANNELS.optimStreamRuntimeStatus)).toBe(true)
+  expect(WEB_DENIED_CHANNELS.has(IPC_CHANNELS.configureOptimStreamRuntime)).toBe(true)
+  expect(WEB_SENSITIVE_SETTINGS.has('optimstream_runtime_binding')).toBe(true)
+  expect(WEB_PROTECTED_SETTINGS.has('optimstream_runtime_binding')).toBe(true)
 })

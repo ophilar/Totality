@@ -498,6 +498,8 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     const previousExecutable = process.env.OPTIMSTREAM_EXECUTABLE
     if (scenario.engineConfigured) process.env.OPTIMSTREAM_EXECUTABLE = sourcePath
     else delete process.env.OPTIMSTREAM_EXECUTABLE
+    const { initializeOptimStreamRuntime } = await import('@main/services/OptimStreamRuntimeService')
+    await initializeOptimStreamRuntime()
     try {
       const result = await service.preflightShowTranscode({
         sourceId: 'src1', libraryId: 'lib1', mediaItemId: 101,
@@ -513,6 +515,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
     } finally {
       if (previousExecutable === undefined) delete process.env.OPTIMSTREAM_EXECUTABLE
       else process.env.OPTIMSTREAM_EXECUTABLE = previousExecutable
+      await initializeOptimStreamRuntime()
       select.mockRestore()
       for (const spy of spies) spy.mockRestore()
     }

@@ -1,7 +1,8 @@
+import { availableOptimStreamEntry, requireOptimStreamEntry, optimStreamProcessOptions } from './OptimStreamRuntimeService'
 import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
 
 import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
-import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamSelectedPreview, OptimStreamProcessUnconfirmedError, type OptimStreamSelectedPreviewRequest } from './transcoding/OptimStreamVerificationProcess.mjs'
+import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamSelectedPreview, OptimStreamProcessUnconfirmedError, type OptimStreamSelectedPreviewRequest, type OptimStreamSelectedExecutionReport } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
 export { TranscodeError } from './transcoding/FullFileEncoder'
 import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
@@ -67,6 +68,7 @@ import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsServi
 import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '@shared/settingKeys'
 import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
 import { MediaPublicationService } from './transcoding/MediaPublicationService'
+import { assertSelectedExecutionOutputFingerprint } from './transcoding/PublicationEvidence'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
 import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
 import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
@@ -245,9 +247,10 @@ export interface QuarantinedShowFile {
 
 export type QuarantinePurgeSelection = Pick<QuarantinedShowFile, 'mediaItemId' | 'path' | 'size' | 'modifiedAt'>
 
-function buildAudioConversions(analysis: FileAnalysisResult, options: TranscodeOptions): NonNullable<TranscodeOptions['audioConversions']> {
+function buildAudioConversions(analysis: FileAnalysisResult, options: TranscodeOptions): Array<NonNullable<TranscodeOptions['audioConversions']>[number] & { codec: NonNullable<TranscodeOptions['targetAudioCodec']> }> {
   if (!options.targetAudioCodec) return []
   const codec = options.targetAudioCodec
+  if (codec !== 'aac' && codec !== 'ac3' && codec !== 'eac3') throw new Error('Unsupported target audio codec')
   const selected = new Set(buildStreamSelectionPlan(analysis, options).audioStreamIndexes)
   return analysis.audioTracks.flatMap(track => {
     const protectedTrack = track.hasObjectAudio || track.isCommentary || track.isAudioDescription || track.isAccessibility
@@ -977,10 +980,10 @@ export class TranscodingService {
           : undefined
         const playbackCompatible = isCompatibleWithPlaybackPolicy(request.options.playbackPolicy ?? 'allow-transcoding', sourceCompatibility)
         const preserveDynamicHdr = ['Dolby Vision', 'HDR10+'].includes(analysis.video.hdrFormat ?? '')
-        const externalOptimizer = process.env.OPTIMSTREAM_EXECUTABLE
+        const externalOptimizer = availableOptimStreamEntry()
         const needsTargetConversion = Boolean(targetProfile && request.options.playbackPolicy !== 'allow-transcoding' && request.options.targetProfileMode !== 'advisory')
-        const protocol2Eligible = Boolean(request.options.targetCodec && normalizeVideoCodec(analysis.video.codec) && !operation?.calibration && !streamsChanged &&
-          !plannedAudioConversions.length && !needsTargetConversion && !request.options.customArgs?.trim())
+        const protocol2Eligible = Boolean(request.options.targetCodec && normalizeVideoCodec(analysis.video.codec) && !operation?.calibration &&
+          (!streamsChanged || request.options.streamSelection !== undefined) && !needsTargetConversion && !request.options.customArgs?.trim())
         const useProtocol2 = Boolean(externalOptimizer && protocol2Eligible)
         // Explicit registered same-codec optimization is video work even
         // when the required standalone engine is not configured. Smart and
@@ -1000,9 +1003,10 @@ export class TranscodingService {
           return { mediaItemId, label, compatible, audioPlan, reason: compatible ? undefined : preserveSameCodec ? 'Same-codec video recompression is prohibited; select another codec or compatible playback target' : 'Retained streams do not satisfy the selected playback profile', hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, operations: [], decisionStatus: compatible ? 'already_optimized' : 'incompatible', targetCompatibility: sourceCompatibility, sourceTier: advice.sourceTier, adviceReason: preserveSameCodec ? 'Existing video is preserved; same-codec recompression is prohibited.' : advice.reason }
         }
         if (shouldEncode) {
+          if (plannedAudioConversions.length > 0 && !useProtocol2) throw new Error('Combined video and audio conversion requires the configured OptimStream protocol 2 engine')
           if (!operation?.calibration) {
             if (!protocol2Eligible) throw new Error('OptimStream protocol 2 does not support this requested video transformation; combined stream, audio, target-profile or custom video transformations require explicit OptimStream support')
-            if (!externalOptimizer) throw new Error('OptimStream is required for ordinary eligible video encoding')
+            if (!externalOptimizer) requireOptimStreamEntry()
           } else {
             assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
             if (targetProfile && needsTargetConversion) options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
@@ -1012,15 +1016,18 @@ export class TranscodingService {
         if (shouldEncode && useProtocol2 && externalOptimizer) {
           const sourcePath = PathUtils.sanitizeAbsolutePath(episode.file_path!)
           const identity = await resolveFilesystemIdentity(sourcePath, { signal: operation?.signal })
+          const audioConversions = buildAudioConversions(selectedAnalysis, options)
           const directory = await createOptimStreamScratch({ candidateRoots: [app.getPath('userData'), path.dirname(sourcePath)] })
           let terminationUnconfirmed = false
           try {
             const receipt = await runOptimStreamDiscovery(externalOptimizer, boundedOptimStreamDiscoveryRequest({
               protocolVersion: 2, sourcePath, expectedSourceKey: identity.key,
               targetCodec: options.targetCodec, encoderPolicy: options.encoderPolicy, qualityProfile: options.qualityProfile,
+              ...(options.streamSelection ? { streamSelection: options.streamSelection } : {}),
+              ...(audioConversions.length > 0 ? { audioConversions } : {}),
               ...(options.encoderPolicy === 'hardware' && options.gpuId ? { gpuId: options.gpuId } : {}),
               grainPolicy: grainPolicy(options), outputContainer: plannedContainer === 'mp4' ? 'mp4' : 'mkv',
-            }, APP_CONFIG.transcoding.optimStreamSearchTimeoutSeconds), directory, { signal: operation?.signal, onProgress: event => { publishPreflightProgress(episode, event.phase, event.sealedEvidence) } })
+            }, APP_CONFIG.transcoding.optimStreamSearchTimeoutSeconds), directory, { ...optimStreamProcessOptions(), signal: operation?.signal, onProgress: event => { publishPreflightProgress(episode, event.phase, event.sealedEvidence) } })
             if (receipt.error) throw new Error(receipt.error.message)
             if (!receipt.report) throw new Error('OptimStream discovery returned no report')
             await resolveFilesystemIdentity(sourcePath, { expectedSourceKey: identity.key, signal: operation?.signal })
@@ -1039,7 +1046,7 @@ export class TranscodingService {
         if (shouldEncode && reusableRepresentativePlan) {
           // The measured video transform and output container must match even
           // when the request-level sampling profile happens to be identical.
-          const videoContext = (value: TranscodeOptions) => JSON.stringify([value.targetCodec, value.targetContainer, getVideoTransformation(value)])
+          const videoContext = (value: TranscodeOptions) => JSON.stringify([value.targetCodec, value.targetContainer, getVideoTransformation(value), value.streamSelection, value.audioConversions ?? []])
           if (!reusableRepresentativePlan.options || videoContext(options) !== videoContext(reusableRepresentativePlan.options)) {
             reusableRepresentativePlan = undefined
           }
@@ -1766,7 +1773,10 @@ export class TranscodingService {
     const issued = recommendation?.selectionReceipt ?? report?.selectionReceipts?.find(row => row.candidateKey === selection?.candidateKey)
     if (!selection || !report || !recommendation || !issued ||
         selection.sourceKey !== report.sourceIdentity.key ||
+        typeof selection.commandFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(selection.commandFingerprint) ||
         !sameOptimStreamReviewSelection(selection, issued) ||
+        !(selection.streamSelection === undefined && episode.options?.streamSelection === undefined || sameOptimStreamReviewSelection(selection.streamSelection, episode.options?.streamSelection)) ||
+        !sameOptimStreamReviewSelection(selection.audioConversions ?? [], episode.options?.audioConversions ?? []) ||
         !['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(selection.qualification))
       throw new Error('Selected recommendation does not match the saved OptimStream evidence')
   }
@@ -2227,7 +2237,10 @@ export class TranscodingService {
           this.assertSampleApprovals(review.result)
         }
       } else if (options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') throw new Error('Optimization execution requires a reviewed library preflight')
-      if (selection && (!process.env.OPTIMSTREAM_EXECUTABLE || !queuePayload?.preflightId)) throw new Error('Selected execution requires the installed OptimStream and saved review')
+      if (selection) {
+        requireOptimStreamEntry()
+        if(!queuePayload?.preflightId) throw new Error('Selected execution requires a saved review')
+      }
       const sourceAnalysis = queuePayload?.sourceAnalysis ?? await getMediaFileAnalyzer().analyzeCompleteFile(inputPath, { signal: controller.signal })
       // Publication metadata only: the engine receipt, not a local FFmpeg
       // command or measured candidate, determines selected execution.
@@ -2328,14 +2341,14 @@ export class TranscodingService {
       } else tempPath = await reserveTranscodeOutput(tempBaseDir, outputExt)
 
       getLoggingService().info('[TranscodingService]', `Starting FFmpeg transcode: ${inputPath} -> ${tempPath}`)
-      let selectedExecutionReport: unknown
+      let selectedExecutionReport: OptimStreamSelectedExecutionReport | undefined
       let success: boolean
       if (selection) {
         try {
-          const receipt = await runOptimStreamSelectedExecution(process.env.OPTIMSTREAM_EXECUTABLE!, {
+          const receipt = await runOptimStreamSelectedExecution(requireOptimStreamEntry(), {
             protocolVersion: 2, operation: 'encode-selection', sourcePath: inputPath, outputPath: tempPath,
             expectedSourceKey: selection.sourceKey, selection,
-          }, selectedExecutionDirectory!, { signal: controller.signal, onProgress: event => onProgress?.({ percent: 0, status: 'encoding', phase: event.phase }) })
+          }, selectedExecutionDirectory!, { ...optimStreamProcessOptions(), signal: controller.signal, onProgress: event => onProgress?.({ percent: 0, status: 'encoding', phase: event.phase }) })
           if (receipt.error) throw new Error(receipt.error.message)
           if (receipt.report?.encoding?.status !== 'verified-output') throw new Error('OptimStream did not qualify the selected output')
           selectedExecutionReport = receipt.report
@@ -2382,6 +2395,7 @@ export class TranscodingService {
         throw new Error(`Transcoded output verification failed: ${outputAnalysis.error || 'video stream not detected'}`)
       }
       outputAnalysis.sourceFingerprint = { size: stats.size, mtimeMs: stats.mtimeMs, sha256: await sha256File(tempPath) }
+      if (selection) assertSelectedExecutionOutputFingerprint(selectedExecutionReport?.encoding, outputAnalysis.sourceFingerprint)
       const playbackVerification = queuePayload?.targetProfile ? evaluatePlaybackTarget(queuePayload.targetProfile, outputAnalysis) : undefined
       if (playbackVerification && !isCompatibleWithPlaybackPolicy(options.playbackPolicy ?? 'direct-play', playbackVerification)) throw new Error('Verified output is incompatible with the approved playback policy')
       controller.signal.throwIfAborted()
@@ -3264,13 +3278,12 @@ export class TranscodingService {
         if (!outputStat?.isFile() || !receiptStat?.isFile()) throw new Error('Incomplete or invalid preview artifact; discard the review to clear it')
         previewReport=JSON.parse(await fs.readFile(receiptPath,'utf8'))
       } else {
-        const executable=process.env.OPTIMSTREAM_EXECUTABLE
-        if(!executable) throw new Error('OptimStream is required to render a review preview')
+        const executable=requireOptimStreamEntry()
         const scratch=await createOptimStreamScratch({candidateRoots:[app.getPath('userData'),directory]})
         let terminationUnconfirmed=false
         try {
           const result=await this.optimizationDeviceScheduler.run(undefined,undefined,
-            ()=>runOptimStreamSelectedPreview(executable,request,scratch))
+            ()=>runOptimStreamSelectedPreview(executable,request,scratch,optimStreamProcessOptions()))
           if(result.error) throw new Error(result.error.message)
           previewReport=result.report
         } catch(error) {
@@ -3307,6 +3320,9 @@ export class TranscodingService {
     const selection = recommendation?.selectionReceipt ?? report?.selectionReceipts?.find(row => row.candidateKey === candidateKey)
     if (!episode || !report || !recommendation || !selection ||
         selection.sourceKey !== report.sourceIdentity.key || selection.candidateKey !== candidateKey ||
+        typeof selection.commandFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(selection.commandFingerprint) ||
+        !(selection.streamSelection === undefined && episode.options?.streamSelection === undefined || sameOptimStreamReviewSelection(selection.streamSelection, episode.options?.streamSelection)) ||
+        !sameOptimStreamReviewSelection(selection.audioConversions ?? [], episode.options?.audioConversions ?? []) ||
         !['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(selection.qualification))
       throw new Error('Select a qualified recommendation from the saved source review')
     const item = await this.assertAuthorizedItem(mediaItemId)

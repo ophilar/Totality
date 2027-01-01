@@ -107,7 +107,6 @@ describe('web RPC argument parity', () => {
 
     await browser.electronAPI.seriesGetEpisodes('tmdb:42', undefined, 'library')
     await browser.electronAPI.duplicatePlaybackTargetProfile('profile', 'Copy')
-    await browser.electronAPI.startOptimizationCalibration('request', true)
     await browser.electronAPI.clientLog('info', 'Test', 'Message')
     await browser.electronAPI.setSelectedGpu(null)
     await browser.electronAPI.musicGetAlbumsByArtist(42)
@@ -125,7 +124,6 @@ describe('web RPC argument parity', () => {
     expect(TestSocket.current.sent.map(request => [request.channel, decodeRpcArguments(request.args, request.omittedArgs)])).toEqual([
       [IPC_CHANNELS.seriesGetEpisodes, ['tmdb:42', undefined, undefined, 'library']],
       [IPC_CHANNELS.dbPlaybackTargetProfilesDuplicate, [{ sourceId: 'profile', name: 'Copy' }]],
-      [IPC_CHANNELS.transcodingStartCalibration, [{ requestId: 'request', includeAv1: true }]],
       [IPC_CHANNELS.logsClientLog, [{ level: 'info', source: 'Test', message: 'Message' }]],
       [IPC_CHANNELS.transcodingSetSelectedGpu, [null]],
       [IPC_CHANNELS.musicGetAlbums, [{ artistId: 42 }]],

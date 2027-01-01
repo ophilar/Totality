@@ -3,6 +3,7 @@ import type { Stats } from 'node:fs'
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { MediaRemuxJob } from '../../database/repositories/MediaRemuxJobRepository'
 import type { PublicationJournal } from './ActivationJournal'
+import type { OptimStreamSelectedExecutionReport } from './OptimStreamVerificationProcess.mjs'
 
 /** Absence is recoverable; other filesystem failures and aliases are not. */
 export async function readOrdinaryPublicationFile(filePath: string): Promise<Stats | undefined> {
@@ -14,6 +15,17 @@ export async function readOrdinaryPublicationFile(filePath: string): Promise<Sta
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
+}
+
+/** Compare the native producer receipt to the digest already needed by the
+ * activation journal. The transport validates receipt shape; this is the one
+ * content admission check before any output can become a verified job. */
+export function assertSelectedExecutionOutputFingerprint(
+  encoding: OptimStreamSelectedExecutionReport['encoding'],
+  actual: NonNullable<FileAnalysisResult['sourceFingerprint']>,
+): void {
+  if (encoding?.status !== 'verified-output' || encoding.outputBytes !== actual.size || encoding.outputSha256 !== actual.sha256)
+    throw new Error('Staged output differs from the OptimStream verified content receipt')
 }
 
 /** Both publication modes persist the same verified output evidence and accounting. */

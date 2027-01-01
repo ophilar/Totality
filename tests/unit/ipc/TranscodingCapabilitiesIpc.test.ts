@@ -53,3 +53,19 @@ describe('transcoding capability request contract', () => {
     expect(getCapabilities).not.toHaveBeenCalled()
   })
 })
+
+
+describe('OptimStream runtime configuration authority',()=>{
+  it('rejects authenticated web and renderer-supplied executable arguments before any dialog opens',async()=>{
+    vi.mocked(ipcMain.handle).mockClear()
+    registerTranscodingHandlers()
+    const get=vi.mocked(ipcMain.handle).mock.calls.find(([channel])=>channel===IPC_CHANNELS.optimStreamRuntimeStatus)![1]
+    const configure=vi.mocked(ipcMain.handle).mock.calls.find(([channel])=>channel===IPC_CHANNELS.configureOptimStreamRuntime)![1]
+    const local={senderFrame:{url:'file:///test'}} as IpcMainInvokeEvent
+    const web=createAuthenticatedWebRpcEvent({id:1,once:vi.fn(),removeListener:vi.fn(),send:vi.fn(),isDestroyed:()=>false}) as unknown as IpcMainInvokeEvent
+    await expect(get(local)).resolves.toMatchObject({mode:'unconfigured'})
+    await expect(get(web)).rejects.toThrow('Desktop-only')
+    await expect(configure(web)).rejects.toThrow('Desktop-only')
+    await expect(configure(local,{entry:'/arbitrary/executable'})).rejects.toThrow('Desktop-only')
+  })
+})

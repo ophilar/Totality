@@ -1,3 +1,4 @@
+import { initializeOptimStreamRuntime } from './services/OptimStreamRuntimeService'
 import { app, BrowserWindow, ipcMain, protocol, net, dialog, Tray, Menu, nativeImage, session } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipcChannels'
 import { createSyncHandler, getRegisteredIpcHandlers, validateSenderFrame } from './ipc/utils/createHandler'
@@ -565,6 +566,7 @@ app.whenReady().then(async () => {
     // Initialize database
     const db = getDatabaseServiceSync()
     await db.initialize()
+    await initializeOptimStreamRuntime()
     console.log('Database initialized successfully (better-sqlite3)')
 
     await getCredentialEncryptionService().migrateCredentials(

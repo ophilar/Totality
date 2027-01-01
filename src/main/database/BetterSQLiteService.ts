@@ -61,7 +61,7 @@ import { MediaRemuxJobRepository } from './repositories/MediaRemuxJobRepository'
 import { backfillSeriesIdentityKeys } from './SeriesIdentityMigration'
 import { deriveSeriesIdentityKey } from '../services/SeriesIdentityService'
 import { QUALITY_MODEL_VERSION } from '../constants/qualityModelVersion'
-import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
+import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
 
 // Singleton instance
 let serviceInstance: BetterSQLiteService | null = null
@@ -5876,6 +5876,7 @@ export class BetterSQLiteService {
         const rows = data[table] as Record<string, unknown>[]
 
         for (const row of rows) {
+          if(table==='settings' && row.key===SETTING_KEYS.optimstream_runtime_binding) continue // imported backups cannot authorize local executable paths
           try {
             const columns = Object.keys(row).filter(k => row[k] !== undefined)
             const values = columns.map(k => row[k])
@@ -6726,17 +6727,7 @@ export class BetterSQLiteService {
       tasks.forEach((t, i) => {
         insert.run(i, t.taskId, t.type, t.label, t.sourceId ?? null, t.libraryId ?? null, t.artistId ?? null, t.createdAt, t.payload === undefined ? null : JSON.stringify(t.payload))
       })
-      // Calibration always restarts from fresh evidence. Reconcile checkpoint
-      // ownership with the durable queue, including older orphaned settings.
-      const liveTaskIds = new Set(tasks.map(task => task.taskId))
-      const retiredCalibrationTaskIds = new Set(terminalHistory.filter(task => task.type === 'optimization-calibration' && ['completed', 'partial', 'failed', 'cancelled'].includes(task.status)).map(task => task.taskId))
-      for (const task of terminalHistory) if (task.status === 'interrupted') liveTaskIds.add(task.taskId)
-      const checkpoints = this.db!.prepare('SELECT key FROM settings WHERE key GLOB ?').all(CALIBRATION_CHECKPOINT_SETTING_PREFIX + '*') as Array<{ key: string }>
-      const removeCheckpoint = this.db!.prepare('DELETE FROM settings WHERE key = ?')
-      for (const { key } of checkpoints) {
-        const taskId = key.slice(CALIBRATION_CHECKPOINT_SETTING_PREFIX.length)
-        if (!liveTaskIds.has(taskId) && (retiredCalibrationTaskIds.has(taskId) || /^task_\d+_[a-z0-9]+$/.test(taskId))) removeCheckpoint.run(key)
-      }
+      // Retired calibration checkpoints are historical evidence. Queue transitions must not erase them.
     })
     save()
   }

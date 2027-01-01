@@ -1,7 +1,12 @@
 import { app } from 'electron'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { getDatabase } from '@main/database/getDatabase'
 import { getLoggingService } from '@main/services/LoggingService'
 import { getMediaFileAnalyzer } from '@main/services/MediaFileAnalyzer'
+import { activeOptimStreamBinding, availableOptimStreamEntry, optimStreamProcessOptions } from '@main/services/OptimStreamRuntimeService'
+import { runOptimStreamCapabilities } from './OptimStreamVerificationProcess.mjs'
 import { EncoderCapabilityService } from './EncoderCapabilityService'
 import { createEncoderCapabilitySnapshotStore, ENCODER_CAPABILITY_SNAPSHOT_KEY } from './EncoderCapabilitySnapshotStore'
 
@@ -33,6 +38,25 @@ export function createAppEncoderCapabilityService(): EncoderCapabilityService {
       },
     },
     log: (level, category, message) => getLoggingService()[level](category, message),
+    getOptimStreamCapabilities: async ({ refresh }) => {
+      const binding = activeOptimStreamBinding()
+      const entry = availableOptimStreamEntry()
+      if (!entry) return undefined
+      const requestDirectory = await mkdtemp(path.join(tmpdir(), 'totality-optimstream-capabilities-'))
+      try {
+        const result = await runOptimStreamCapabilities(entry, {
+          protocolVersion: 2,
+          operation: 'capabilities',
+          refreshCapabilities: refresh,
+          ...(binding ? { ffmpegPath: binding.ffmpegPath, ffprobePath: binding.ffprobePath } : {}),
+        }, requestDirectory, optimStreamProcessOptions())
+        if (result.error) throw new Error(result.error.message)
+        if (!result.report) throw new Error('OptimStream capability request returned no report')
+        return result.report
+      } finally {
+        await rm(requestDirectory, { recursive: true, force: true })
+      }
+    },
   })
 }
 
