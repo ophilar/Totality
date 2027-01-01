@@ -1,6 +1,29 @@
 import { getTMDBService } from './TMDBService'
 import type { MissingMovie } from '../types/database'
-import type { TMDBCollection } from '../types/tmdb'
+import type { TMDBCollection, TMDBCollectionPart } from '../types/tmdb'
+
+/** Partition the unique released TMDB members; physical editions never change membership counts. */
+export function calculateReleasedCollectionMembership(
+  parts: readonly TMDBCollectionPart[],
+  ownedTmdbIds: readonly string[],
+  today: string,
+) {
+  const released = new Map<string, TMDBCollectionPart>()
+  for (const part of parts) {
+    const id = String(part.id)
+    if (part.release_date && part.release_date <= today && !released.has(id)) {
+      released.set(id, part)
+    }
+  }
+  const owned = new Set(ownedTmdbIds)
+  const ownedMovieIds: string[] = []
+  const missingParts: TMDBCollectionPart[] = []
+  for (const [id, part] of released) {
+    if (owned.has(id)) ownedMovieIds.push(id)
+    else missingParts.push(part)
+  }
+  return { totalMovies: released.size, ownedMovieIds, missingParts }
+}
 
 /**
  * Look up a TMDB collection's full membership and calculate completeness.
@@ -12,6 +35,7 @@ export async function lookupCollectionCompleteness(
 ): Promise<{
   totalMovies: number
   ownedMovies: number
+  ownedMovieIds: string[]
   missingMovies: MissingMovie[]
   completenessPercentage: number
   posterUrl?: string
@@ -22,22 +46,14 @@ export async function lookupCollectionCompleteness(
 
   const tmdbCollection: TMDBCollection = await tmdb.getCollectionDetails(tmdbCollectionId)
 
-  // Filter to only include released movies
-  const today = new Date().toISOString().split('T')[0]
-  const releasedParts = tmdbCollection.parts.filter(part => {
-    if (!part.release_date) return false
-    return part.release_date <= today
-  })
+  const { totalMovies, ownedMovieIds, missingParts } = calculateReleasedCollectionMembership(
+    tmdbCollection.parts, ownedTmdbIds, new Date().toISOString().split('T')[0],
+  )
 
-  // Skip collections with only 1 movie
-  if (releasedParts.length <= 1) {
-    return null
-  }
+  // Skip collections with only 1 unique released movie
+  if (totalMovies <= 1) return null
 
-  const allOwnedIdsSet = new Set(ownedTmdbIds)
-
-  const missingMovies: MissingMovie[] = releasedParts
-    .filter(part => !allOwnedIdsSet.has(part.id.toString()))
+  const missingMovies: MissingMovie[] = missingParts
     .map(part => ({
       tmdb_id: part.id.toString(),
       title: part.title,
@@ -46,8 +62,7 @@ export async function lookupCollectionCompleteness(
       release_date: part.release_date || undefined,
     }))
 
-  const totalMovies = releasedParts.length
-  const ownedCount = ownedTmdbIds.length
+  const ownedCount = ownedMovieIds.length
   const completenessPercentage = totalMovies > 0
     ? Math.round((ownedCount / totalMovies) * 100)
     : 100
@@ -55,6 +70,7 @@ export async function lookupCollectionCompleteness(
   return {
     totalMovies,
     ownedMovies: ownedCount,
+    ownedMovieIds,
     missingMovies,
     completenessPercentage,
     posterUrl: tmdbCollection.poster_path

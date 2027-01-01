@@ -806,9 +806,9 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
           allItems.push(...movieItems)
 
           // Create a collection entry for this BoxSet
-          const ownedTmdbIds = movieItems
+          const ownedTmdbIds = [...new Set(movieItems
             .map(m => m.ProviderIds?.Tmdb)
-            .filter(Boolean) as string[]
+            .filter(Boolean) as string[])]
 
           if (ownedTmdbIds.length > 0) {
             let resolvedTmdbCollectionId = boxset.ProviderIds?.Tmdb
@@ -824,6 +824,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
 
             let totalMovies = ownedTmdbIds.length
             let ownedCount = ownedTmdbIds.length
+            let ownedMovieIds = ownedTmdbIds
             let missingMovies: MissingMovie[] = []
             let completenessPercentage = 100
             let collectionPosterUrl = boxsetPosterUrl || firstMoviePosterUrl
@@ -853,6 +854,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
                 if (result) {
                   totalMovies = result.totalMovies
                   ownedCount = result.ownedMovies
+                  ownedMovieIds = result.ownedMovieIds
                   missingMovies = result.missingMovies
                   completenessPercentage = result.completenessPercentage
                   collectionPosterUrl = result.posterUrl || boxsetPosterUrl || firstMoviePosterUrl
@@ -875,7 +877,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
               total_movies: totalMovies,
               owned_movies: ownedCount,
               missing_movies: missingMovies,
-              owned_movie_ids: ownedTmdbIds,
+              owned_movie_ids: ownedMovieIds,
               completeness_percentage: completenessPercentage,
               poster_url: collectionPosterUrl,
               backdrop_url: collectionBackdropUrl,

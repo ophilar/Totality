@@ -475,15 +475,14 @@ export class MovieCollectionService extends CancellableOperation {
     }
 
     // Pre-fetch existing collections to check for recently analyzed
-    const existingCollections = new Map<string, { updatedAt: string; ownedCount: number }>()
+    const existingCollections = new Map<string, MovieCollection>()
     if (skipRecentlyAnalyzed) {
       const allCollections = db.getMovieCollections(sourceId)
       for (const col of allCollections) {
-        if (col.updated_at && col.tmdb_collection_id) {
-          existingCollections.set(col.tmdb_collection_id, {
-            updatedAt: col.updated_at,
-            ownedCount: col.owned_movies,
-          })
+        if (col.updated_at && col.tmdb_collection_id &&
+            (col.source_id || '') === (sourceId || '') &&
+            (col.library_id || '') === (libraryId || '')) {
+          existingCollections.set(col.tmdb_collection_id, col)
         }
       }
       console.log(`[MovieCollectionService] Found ${existingCollections.size} existing collections for skip check`)
@@ -512,15 +511,27 @@ export class MovieCollectionService extends CancellableOperation {
         break
       }
 
-      // Check if recently analyzed and owned count hasn't changed
+      // Preserve distinct physical editions, but compare canonical movie IDs for completeness.
+      const ownedTmdbIds = [...new Set(collectionInfo.ownedMovies
+        .map(m => m.tmdb_id)
+        .filter(Boolean) as string[])]
+
       if (skipRecentlyAnalyzed) {
         const existing = existingCollections.get(collectionInfo.tmdbCollectionId.toString())
-        if (existing &&
-            wasRecentlyAnalyzed(existing.updatedAt, reanalyzeAfterDays) &&
-            existing.ownedCount === collectionInfo.ownedMovies.length) {
-          skipped++
-          processedCount++
-          continue
+        if (existing && wasRecentlyAnalyzed(existing.updated_at, reanalyzeAfterDays)) {
+          const existingOwned = new Set(existing.owned_movie_ids)
+          const existingMissing = new Set(existing.missing_movies.map(m => m.tmdb_id))
+          if (existingOwned.size === existing.owned_movie_ids.length &&
+              existingMissing.size === existing.missing_movies.length &&
+              existing.owned_movies === existingOwned.size &&
+              existing.total_movies === existingOwned.size + existingMissing.size &&
+              ![...existingOwned].some(id => existingMissing.has(id)) &&
+              existingOwned.size === ownedTmdbIds.length &&
+              ownedTmdbIds.every(id => existingOwned.has(id))) {
+            skipped++
+            processedCount++
+            continue
+          }
         }
       }
 
@@ -533,11 +544,6 @@ export class MovieCollectionService extends CancellableOperation {
       })
 
       try {
-        // Get owned movie TMDB IDs
-        const ownedTmdbIds = collectionInfo.ownedMovies
-          .map(m => m.tmdb_id)
-          .filter(Boolean) as string[]
-
         // Skip only if we have NO owned movies at all
         if (ownedTmdbIds.length === 0) {
           console.log(`[MovieCollectionService] Skipping "${collectionInfo.collectionName}" - no owned movies found`)
@@ -565,7 +571,7 @@ export class MovieCollectionService extends CancellableOperation {
           total_movies: result.totalMovies,
           owned_movies: result.ownedMovies,
           missing_movies: result.missingMovies,
-          owned_movie_ids: ownedTmdbIds,
+          owned_movie_ids: result.ownedMovieIds,
           completeness_percentage: result.completenessPercentage,
           poster_url: plexPosterMap.get(result.collectionName.toLowerCase()) || result.posterUrl,
           backdrop_url: result.backdropUrl,
@@ -582,17 +588,13 @@ export class MovieCollectionService extends CancellableOperation {
         console.error(`[MovieCollectionService] Failed to fetch collection "${collectionInfo.collectionName}":`, error)
 
         // Store partial info without TMDB details
-        const ownedTmdbIds = collectionInfo.ownedMovies
-          .map(m => m.tmdb_id)
-          .filter(Boolean) as string[]
-
         const data: Omit<MovieCollection, 'id' | 'created_at' | 'updated_at'> = {
           tmdb_collection_id: collectionInfo.tmdbCollectionId.toString(),
           collection_name: collectionInfo.collectionName,
           source_id: sourceId,
           library_id: libraryId,
-          total_movies: collectionInfo.ownedMovies.length,
-          owned_movies: collectionInfo.ownedMovies.length,
+          total_movies: ownedTmdbIds.length,
+          owned_movies: ownedTmdbIds.length,
           missing_movies: [],
           owned_movie_ids: ownedTmdbIds,
           completeness_percentage: 100, // Can't determine without TMDB
