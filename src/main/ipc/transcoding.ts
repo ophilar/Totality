@@ -149,15 +149,6 @@ export function registerTranscodingHandlers(): void {
     await saveConfirmedOptimStreamRuntime(binding)
     return {saved:true,restartRequired:true}
   })
-  createValidatedIpcHandler(IPC_CHANNELS.transcodingStartCalibration, z.object({ requestId: z.string().min(1).max(100), includeAv1: z.boolean() }), async ({ requestId, includeAv1 }) => {
-    const taskId = getTaskQueueService().addTask({
-      type: 'optimization-calibration',
-      label: 'Calibrate optimization profiles',
-      options: { requestId, includeAv1 },
-    })
-    if (!taskId) throw new Error('Optimization calibration could not be added to the task queue')
-    return { requestId, taskId }
-  })
   createIpcHandler(IPC_CHANNELS.transcodingCleanupArtifacts, async () => {
     await getTranscodingService().cleanupMeasuredSamples()
     return { cleaned: true }

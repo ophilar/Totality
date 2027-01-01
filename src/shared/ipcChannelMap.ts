@@ -134,7 +134,6 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   evaluatePlaybackCompatibility: IPC_CHANNELS.dbPlaybackCompatibilityEvaluate,
   optimizationGetPending: IPC_CHANNELS.optimizationGetPending,
   optimizationGetDecision: IPC_CHANNELS.optimizationGetDecision,
-  startOptimizationCalibration: IPC_CHANNELS.transcodingStartCalibration,
   cleanupOptimizationArtifacts: IPC_CHANNELS.transcodingCleanupArtifacts,
   seriesGetEpisodesByIdentity: IPC_CHANNELS.seriesGetEpisodes,
   seriesGetAudioLanguagesByIdentity: IPC_CHANNELS.seriesGetAudioLanguagesByIdentity,

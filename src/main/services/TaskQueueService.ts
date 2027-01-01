@@ -1,5 +1,5 @@
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
-import { SETTING_KEYS, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
+import { SETTING_KEYS, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
 import { APP_CONFIG } from '../config'
 import { getErrorMessage } from './utils/errorUtils'
 /**
@@ -32,12 +32,10 @@ import { getWishlistCompletionService } from './WishlistCompletionService'
 import { getTMDBService } from './TMDBService'
 import { getTranscodingService } from './TranscodingService'
 import { getLoggingService } from './LoggingService'
-import { buildValidatedCalibrationEntries, isCompleteCalibrationObservation, candidateDeviceKey, candidateEncodingKey, calibrationInventoryKey, selectCalibrationRepresentatives, summarizeCalibrationCoverage, type CalibrationCandidateEvidence, type EncoderRateLimits, type MeasuredCandidate } from './MeasuredOptimizationPolicy'
 import type { OptimizationCandidateScanSummary, ShowTranscodeRequest, ShowTranscodePreflight, ShowTranscodeEpisodeCheckpoint } from './TranscodingService'
 import { getQualityAnalyzer } from './QualityAnalyzer'
 import { normalizeVideoCodec } from './MediaNormalizer'
 import { mergeOptimStreamSealedEvidenceBySource } from './transcoding/OptimStreamVerificationProcess.mjs'
-import { calibrationCodecStages, calibrationStagesForSource, playbackProfileSupportsOptimizationCodec } from './transcoding/OptimizationCodecPolicy'
 import { analyzeAlbumQuality } from './MusicQualityAnalyzer'
 import { getArtistAlbumsCombined } from './utils/musicUtils'
 import type {
@@ -126,6 +124,7 @@ export class TaskQueueService {
    */
   addTask(definition: TaskDefinition): string {
     assertOptimizationTaskAdmission(definition.type)
+    if (definition.type === 'optimization-calibration') throw new Error('Legacy local optimization calibration is retired')
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
     if (definition.sourceId && blocksSourceTask(definition.sourceId)) throw new Error('Media source is being changed')
     if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
@@ -143,12 +142,6 @@ export class TaskQueueService {
           throw new Error('Optimization preflight identity is already assigned to a different request')
         }
         return sameRequest
-      }
-      if (definition.type === 'optimization-calibration' && t.type === definition.type) {
-        const current = definition.options as { includeAv1?: boolean } | undefined
-        const existing = t.options as { includeAv1?: boolean } | undefined
-        if (current?.includeAv1 !== existing?.includeAv1) throw new Error('An optimization calibration with different codec coverage is already queued or running')
-        return true
       }
       if (definition.type === 'transcode' && definition.mediaItemId !== undefined) {
         return t.type === 'transcode' && t.mediaItemId === definition.mediaItemId
@@ -214,6 +207,7 @@ export class TaskQueueService {
    */
   addTasks(definitions: TaskDefinition[], review?: Omit<QueueReviewUpdate, 'value'> & { buildValue: (taskIds: string[]) => string }): string[] {
     for (const definition of definitions) assertOptimizationTaskAdmission(definition.type)
+    if (definitions.some(definition => definition.type === 'optimization-calibration')) throw new Error('Legacy local optimization calibration is retired')
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
     if (definitions.some(definition => definition.sourceId && blocksSourceTask(definition.sourceId))) throw new Error('Media source is being changed')
     if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
@@ -625,6 +619,7 @@ export class TaskQueueService {
         try {
           const savedTask = row.payloadJson ? JSON.parse(row.payloadJson) as QueuedTask : undefined
           if (savedTask && (savedTask.id !== row.taskId || savedTask.type !== row.type)) throw new Error('Persisted task identity does not match its queue record')
+          if (row.type === 'optimization-calibration') throw new Error('Legacy local optimization calibration is retired; the historical task will not be executed')
           if ((row.type === 'transcode' || row.type === 'optimization-preflight') && !savedTask?.options) throw new Error('Persisted optimization plan is unavailable')
           restoredTasks.push({
             ...(savedTask ?? {
@@ -1049,8 +1044,7 @@ export class TaskQueueService {
         break
 
       case 'optimization-calibration':
-        await this.executeOptimizationCalibration(task, progressCallback)
-        break
+        throw new Error('Legacy local optimization calibration is retired; no local calibration worker is available')
 
       default:
         throw new Error(`Unknown task type: ${task.type}`)
@@ -1090,255 +1084,6 @@ export class TaskQueueService {
       },
     })
     task.result = { preflightId: result.preflightId, batchId: result.batchId, episodeCount: result.episodeCount, mediaItemId: payload.request.mediaItemId, mediaType: payload.mediaType }
-  }
-
-  private async executeOptimizationCalibration(
-    task: QueuedTask,
-    onProgress: (progress: { current?: number; total?: number; percentage?: number; phase?: string; currentItem?: string }) => void,
-  ): Promise<void> {
-    const signal = this.currentTaskAbortController!.signal
-    signal.throwIfAborted()
-    const sources = await getSourceManager().getEnabledSources()
-    const libraries: Array<{ sourceId: string; libraryId: string; name: string; type: string; itemCount?: number }> = []
-    const checkpointKey = `${CALIBRATION_CHECKPOINT_SETTING_PREFIX}${task.id}`
-    // Restart with fresh evidence: checkpoint records cannot establish current file,
-    // playback profile or device identity. Keep the old checkpoint until rewritten.
-    type CalibrationRecordContext = {
-      key?: string
-      stage: string
-      groupKey: string
-      contextKey?: string
-      mediaItemId?: number
-      sourceCodec?: string
-      hdrFormat?: string
-      targetCodec?: 'hevc' | 'av1'
-      reason?: string
-    }
-    type MeasuredCalibrationRecord = CalibrationRecordContext & CalibrationCandidateEvidence & {
-      status: 'measured'
-      encoder: string
-      gpuId?: string
-      preset: string
-      crf: number
-    }
-    type UnvalidatedCalibrationRecord = CalibrationRecordContext & {
-      status: 'unvalidated'
-      role: 'calibration' | 'holdout' | 'unvalidated'
-      scopeKey?: string
-      reason: string
-    }
-    const measurements: Array<MeasuredCalibrationRecord | UnvalidatedCalibrationRecord> = []
-    const startedAt = performance.now()
-    const attemptedMediaIds = new Set<number>()
-    const stageExecution: Array<{ stage: string; groups: number; eligibleGroups: number; plannedObservations: number; completedObservations: number; elapsedMs: number }> = []
-    for (const source of sources) {
-      signal.throwIfAborted()
-      const sourceLibraries = await getSourceManager().getLibraries(source.source_id)
-      libraries.push(...sourceLibraries
-        .filter(library => library.type === 'movie' || library.type === 'show')
-        .map(library => ({ sourceId: source.source_id, libraryId: library.id, name: library.name, type: library.type, itemCount: library.itemCount })))
-      onProgress({ phase: 'inventory', current: libraries.length, total: libraries.length, currentItem: source.source_id })
-    }
-    const mediaItems = libraries.flatMap(library => getDatabase().getMediaItems({ sourceId: library.sourceId, libraryId: library.libraryId }).filter(item => item.file_path))
-    const playbackProfiles = (await getDatabase().playbackTargetProfiles.list()).sort((a, b) => a.id.localeCompare(b.id))
-    const playbackContexts = [
-      { targetProfileId: null, playbackPolicy: 'allow-transcoding' as const, profile: undefined },
-      ...playbackProfiles.flatMap(profile => (['allow-transcoding', 'avoid-video-transcoding', 'direct-play'] as const).map(playbackPolicy => ({ targetProfileId: profile.id, playbackPolicy, profile }))),
-    ]
-    const taskOptions = task.options as { includeAv1?: unknown } | undefined
-    const includeAv1 = taskOptions?.includeAv1 === true
-    const stages = calibrationCodecStages(includeAv1)
-    getLoggingService().info('[OptimizationCalibration]', 'Calibration started', {
-      taskId: task.id,
-      libraryCount: libraries.length,
-      mediaItemCount: mediaItems.length,
-      playbackContexts: playbackContexts.map(({ targetProfileId, playbackPolicy }) => ({ targetProfileId, playbackPolicy })),
-      stages: stages.map(stage => stage.stage),
-    })
-    const measureRepresentatives = async (items: typeof mediaItems, targetCodec: 'hevc' | 'av1', stage: string): Promise<void> => {
-      const stageStartedAt = performance.now()
-      const groups = new Map<string, typeof mediaItems>()
-      for (const item of items) {
-        const key = calibrationInventoryKey(item)
-        const group = groups.get(key) ?? []
-        group.push(item)
-        groups.set(key, group)
-      }
-      const representatives = [...groups.keys()].sort().flatMap(groupKey =>
-        selectCalibrationRepresentatives(groups.get(groupKey)!, APP_CONFIG.transcoding.calibrationRepresentativesPerGroup)
-          .map(representative => ({ ...representative, groupKey })))
-      getLoggingService().info('[OptimizationCalibration]', 'Calibration representatives selected', {
-        stage,
-        groupCount: groups.size,
-        representativeCount: representatives.length,
-        representativesPerGroup: APP_CONFIG.transcoding.calibrationRepresentativesPerGroup,
-      })
-      const contexts = playbackContexts.filter(context => context.playbackPolicy === 'allow-transcoding' || playbackProfileSupportsOptimizationCodec(targetCodec, context.profile?.definition.video.codecs))
-      const titleCounts = new Map([...groups.keys()].map(groupKey => [groupKey, 0]))
-      for (const representative of representatives) titleCounts.set(representative.groupKey, (titleCounts.get(representative.groupKey) ?? 0) + 1)
-      for (const [groupKey, count] of titleCounts) {
-        if (count >= 3) continue
-        for (const context of contexts) measurements.push({ stage, groupKey, contextKey: JSON.stringify([context.targetProfileId, context.playbackPolicy]), role: 'unvalidated', status: 'unvalidated', reason: `Only ${count} independent titles; two training titles and one holdout are required` })
-      }
-      const jobs = representatives.filter(representative => titleCounts.get(representative.groupKey)! >= 3).flatMap(representative => contexts.map(context => ({ ...representative, context }))).map((job, index) => ({ ...job, index }))
-      let completedRepresentatives = 0
-      let nextRepresentativeIndex = 0
-      let checkpointWrite = Promise.resolve()
-      const saveCheckpoint = async (): Promise<void> => {
-        checkpointWrite = checkpointWrite.then(() => getDatabase().setSetting(checkpointKey, JSON.stringify(measurements)))
-        await checkpointWrite
-      }
-      const processRepresentative = async ({ item, groupKey, role, context, index }: typeof jobs[number]): Promise<void> => {
-          signal.throwIfAborted()
-          if (item.id !== undefined) attemptedMediaIds.add(item.id)
-          const contextKey = JSON.stringify([context.targetProfileId, context.playbackPolicy])
-          const measurementKeyPrefix = JSON.stringify([stage, groupKey, contextKey, role, item.id])
-          onProgress({ phase: stage, current: completedRepresentatives, total: jobs.length, currentItem: item.title })
-          let measuredCandidates: MeasuredCandidate[] = []
-          let calibrationScopeKey: string | undefined
-          let deviceFingerprints: Readonly<Record<string, string>> | undefined
-          let preflightValidated = false
-          let maximumOutputBytesPerSecond: number | undefined
-          let rateLimits: EncoderRateLimits | undefined
-          let failureReason: string | undefined
-          try {
-            const preflight = await getTranscodingService().preflightShowTranscode({
-              mediaItemId: item.id,
-              sourceId: item.source_id!,
-              libraryId: item.library_id,
-              remeasure: true,
-              options: {
-                optimizationMode: 'transcode',
-                targetCodec,
-                qualityProfile: 'balanced',
-                encoderPolicy: 'automatic',
-                targetProfileId: context.targetProfileId,
-                targetContainerSelection: 'automatic',
-                playbackPolicy: context.playbackPolicy,
-                transcodingEngine: 'ffmpeg',
-                outputMode: 'copy',
-              },
-            }, {
-              signal,
-              beginCommit: () => undefined,
-              waitUntilRunning: async () => { signal.throwIfAborted() },
-              update: update => onProgress({ phase: stage, current: completedRepresentatives, total: jobs.length, currentItem: [item.title, update.progress?.currentItem ?? update.phase].filter(Boolean).join(' · ') }),
-              preflightId: `calibration_${task.id}_${stage}_${index}`,
-              batchId: `calibration_${task.id}`,
-              calibration: true,
-              onMeasuredCandidates: async (candidates, complete, scopeKey, maximumRate, encoderRateLimits, runtimeFingerprints) => {
-                measuredCandidates = candidates
-                calibrationScopeKey = scopeKey
-                deviceFingerprints = runtimeFingerprints
-                maximumOutputBytesPerSecond = maximumRate
-                rateLimits = encoderRateLimits
-                preflightValidated = complete
-              },
-            })
-            signal.throwIfAborted()
-            const episode = preflight.episodes[0]
-            preflightValidated = isCompleteCalibrationObservation(preflightValidated, episode)
-            if (preflightValidated && normalizeVideoCodec(episode?.sourceAnalysis?.video?.codec) !== normalizeVideoCodec(item.video_codec)) {
-              preflightValidated = false
-              failureReason = 'Analyzed source codec differs from calibration inventory; refresh the library before calibration'
-            }
-            if (!preflightValidated) failureReason ??= episode?.reason ?? 'Calibration did not complete a valid candidate catalogue'
-            else if (!calibrationScopeKey || maximumOutputBytesPerSecond === undefined || !Number.isFinite(maximumOutputBytesPerSecond) || measuredCandidates.length === 0) {
-              preflightValidated = false
-              failureReason = 'Calibration has no complete scoped candidate evidence'
-            }
-          } catch (error) {
-            signal.throwIfAborted()
-            preflightValidated = false
-            failureReason = error instanceof Error ? error.message : String(error)
-          }
-          if (calibrationScopeKey && maximumOutputBytesPerSecond !== undefined && Number.isFinite(maximumOutputBytesPerSecond)) {
-            for (const measuredCandidate of measuredCandidates) {
-              measurements.push({ key: `${measurementKeyPrefix}:${candidateEncodingKey(measuredCandidate)}`, stage, role, groupKey, contextKey, scopeKey: calibrationScopeKey, mediaItemId: item.id, sourceCodec: item.video_codec, hdrFormat: item.hdr_format ?? 'SDR', targetCodec, status: 'measured', preflightValidated, maximumOutputBytesPerSecond, rateLimit: rateLimits?.[measuredCandidate.encoder], reason: failureReason, measuredCandidate, deviceFingerprint: deviceFingerprints?.[candidateDeviceKey(measuredCandidate)], encoder: measuredCandidate.encoder, gpuId: measuredCandidate.gpuId, preset: measuredCandidate.preset, crf: measuredCandidate.quality })
-            }
-          }
-          if (failureReason !== undefined) {
-            measurements.push({ key: measurementKeyPrefix, stage, role, groupKey, contextKey, scopeKey: calibrationScopeKey, mediaItemId: item.id, sourceCodec: item.video_codec, hdrFormat: item.hdr_format ?? 'SDR', targetCodec, status: 'unvalidated', reason: failureReason })
-          }
-          await saveCheckpoint()
-          completedRepresentatives++
-          onProgress({ phase: stage, current: completedRepresentatives, total: jobs.length, currentItem: item.title })
-      }
-      const workerCount = Math.min(APP_CONFIG.transcoding.calibrationRepresentativeConcurrency, jobs.length)
-      const results = await Promise.allSettled(Array.from({ length: workerCount }, async () => {
-        while (true) {
-          signal.throwIfAborted()
-          const index = nextRepresentativeIndex++
-          const representative = jobs[index]
-          if (!representative) return
-          await processRepresentative(representative)
-        }
-      }))
-      const failed = results.find(result => result.status === 'rejected')
-      if (failed?.status === 'rejected') throw failed.reason
-      signal.throwIfAborted()
-      stageExecution.push({ stage, groups: groups.size, eligibleGroups: [...titleCounts.values()].filter(count => count >= 3).length,
-        plannedObservations: jobs.length, completedObservations: completedRepresentatives, elapsedMs: Math.round(performance.now() - stageStartedAt) })
-    }
-    const stageInventory = stages.map(stage => ({
-      ...stage,
-      items: mediaItems.filter(item => normalizeVideoCodec(item.video_codec) === stage.sourceCodec),
-    }))
-    const stageCoverage = stageInventory.map(({ items, ...stage }) => ({
-      ...stage,
-      sourceCount: items.length,
-      contextCount: playbackContexts.filter(context => context.playbackPolicy === 'allow-transcoding' || playbackProfileSupportsOptimizationCodec(stage.targetCodec, context.profile?.definition.video.codecs)).length,
-    }))
-    getLoggingService().info('[OptimizationCalibration]', 'Calibration source codecs inventoried', {
-      codecs: mediaItems.reduce<Record<string, number>>((counts, item) => {
-        const codec = normalizeVideoCodec(item.video_codec)
-        counts[codec] = (counts[codec] ?? 0) + 1
-        return counts
-      }, {}),
-      stageCoverage,
-    })
-    for (const { items, targetCodec, stage } of stageInventory) {
-      signal.throwIfAborted()
-      await measureRepresentatives(items, targetCodec, stage)
-    }
-    const excludedFormats = new Set<string>()
-    for (const item of mediaItems) {
-      const formatKey = calibrationInventoryKey(item)
-      if (calibrationStagesForSource(item.video_codec, includeAv1).length || excludedFormats.has(formatKey)) continue
-      const sourceCodec = normalizeVideoCodec(item.video_codec)
-      const reason = calibrationStagesForSource(item.video_codec, true).length
-        ? 'AV1 calibration is disabled for this source codec'
-        : `Source codec ${sourceCodec} has no forward conversion in the calibration catalogue`
-      measurements.push({ key: `unsupported:${formatKey}`, stage: 'unsupported-source', role: 'unvalidated', groupKey: formatKey, mediaItemId: item.id, sourceCodec: item.video_codec, hdrFormat: item.hdr_format ?? 'SDR', status: 'unvalidated', reason })
-      excludedFormats.add(formatKey)
-    }
-    const failedGroups = new Set(measurements.filter(measurement => measurement.status === 'unvalidated' && measurement.role !== 'unvalidated').map(measurement => JSON.stringify([measurement.stage, measurement.groupKey, measurement.contextKey])))
-    const evidence = measurements.filter((measurement): measurement is MeasuredCalibrationRecord => measurement.status === 'measured' && !failedGroups.has(JSON.stringify([measurement.stage, measurement.groupKey, measurement.contextKey])))
-    const entries = buildValidatedCalibrationEntries(evidence, new Date().toISOString())
-    const coverage = summarizeCalibrationCoverage(measurements, entries)
-    const { uncoveredScopes, missingProfiles } = coverage
-    const sparseCount = measurements.filter(measurement => measurement.role === 'unvalidated' && measurement.stage !== 'unsupported-source').length
-    const incompleteCount = failedGroups.size + sparseCount + uncoveredScopes.length + missingProfiles.length
-    const profileStatus = entries.length > 0 ? incompleteCount ? 'partial' : 'validated' : 'unvalidated'
-    signal.throwIfAborted()
-    this.taskCommitStarted = true
-    if (entries.length) await getTranscodingService().mergeOptimizationCalibration(entries)
-    task.result = { libraries, libraryCount: libraries.length, representatives: attemptedMediaIds.size, measurements, stageCoverage, stageExecution,
-      coverage, elapsedMs: Math.round(performance.now() - startedAt), excludedSourceFormats: excludedFormats.size,
-      calibrationEntries: entries.length, calibrationStatus: profileStatus, status: entries.length ? incompleteCount ? 'partial' : 'completed' : 'failed',
-      validation: entries.length ? 'holdout-measured' : 'unvalidated',
-      outputApprovalCalibrated: false, failedCount: incompleteCount, sparseCount, uncoveredScopes, missingProfiles,
-      unvalidated: measurements.filter(measurement => measurement.status !== 'measured').length }
-    if (!entries.length) throw new Error('Calibration produced no holdout-validated search priors; prior settings were preserved')
-    getLoggingService().info('[OptimizationCalibration]', 'Calibration completed', {
-      taskId: task.id,
-      libraryCount: libraries.length,
-      mediaItemCount: mediaItems.length,
-      measuredCount: measurements.filter(measurement => measurement.status === 'measured').length,
-      unvalidatedCount: measurements.filter(measurement => measurement.status !== 'measured').length,
-      validatedCalibrationEntries: entries.length,
-      status: profileStatus,
-    })
   }
 
   private async executeTranscode(task: QueuedTask, onProgress: (p: { current?: number; total?: number; percentage?: number; phase?: string; currentItem?: string }) => void): Promise<void> {
