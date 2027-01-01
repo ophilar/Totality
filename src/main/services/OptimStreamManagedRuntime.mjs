@@ -33,8 +33,9 @@ function releaseAssetDigest(asset) {
 }
 function ordinaryRelative(value) {
   if (typeof value !== 'string' || !value || value.includes('\0') || value.includes('\\') || value.includes(':') || path.posix.isAbsolute(value)) return false
+  for (let index = 0; index < value.length; index++) if (value.charCodeAt(index) < 32) return false
   const parts = value.split('/')
-  return parts.every(part => part && part !== '.' && part !== '..' && !/[<>\x22|?*\x00-\x1f]|[. ]$/.test(part) && !/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(part))
+  return parts.every(part => part && part !== '.' && part !== '..' && !/[<>"|?*]|[. ]$/.test(part) && !/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(part))
 }
 function receiptFiles(receipt, name) {
   if (!Array.isArray(receipt?.files) || receipt.files.length === 0) throw new Error(`${name} has no file manifest`)

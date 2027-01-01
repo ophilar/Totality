@@ -14,6 +14,14 @@ export class OptimStreamProcessUnconfirmedError extends Error {}
 let terminationFailure
 
 const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+function boundedProgressPhase(phase) {
+  let result = ''
+  for (let index = 0; index < Math.min(phase.length, 160); index++) {
+    const code = phase.charCodeAt(index)
+    result += code < 32 || code === 127 ? ' ' : phase[index]
+  }
+  return result
+}
 
 async function runRequest(executable, request, requestDirectory, { signal, onProgress, validateReceipt, expectedSourceKey, supervised = true, maximumReceiptBytes = MAX_RECEIPT_BYTES, runtimeBinding }) {
   if (terminationFailure) throw terminationFailure
@@ -67,7 +75,7 @@ async function runRequest(executable, request, requestDirectory, { signal, onPro
           let event
           try { event = JSON.parse(pending) } catch { /* diagnostics are not progress events */ }
           if (event?.event === 'optimization-progress' && typeof event.phase === 'string') {
-            lastProgressPhase = event.phase.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 160)
+            lastProgressPhase = boundedProgressPhase(event.phase)
             const sealedEvidence = event.phase === 'qualified-panel-sealed' ? {
               qualification: event.qualification,
               selectionReceipts: event.selectionReceipts,

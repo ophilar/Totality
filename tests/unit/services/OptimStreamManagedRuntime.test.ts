@@ -44,7 +44,7 @@ describe('managed OptimStream release contract', () => {
   })
 
   it('rejects Windows path aliases and reserved device names', () => {
-    for (const value of ['native/con.txt', 'native/AUX', 'native/foo.', 'native/foo ', 'native/COM¹.txt', 'native/invalid?.node', 'native/x:stream']) {
+    for (const value of ['native/con.txt', 'native/AUX', 'native/foo.', 'native/foo ', 'native/COM¹.txt', 'native/invalid?.node', 'native/x:stream', 'native/' + String.fromCharCode(1) + '.node', 'native/' + String.fromCharCode(31) + '.node']) {
       expect(() => validateManagedRuntimeReceipts(runtimeReceipt, { ...distributionReceipt, files: [...distributionReceipt.files, { path: value, sha256: digest }] }, target)).toThrow('invalid or duplicate file entry')
     }
   })

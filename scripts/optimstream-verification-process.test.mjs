@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import defaults from '../src/main/config/defaults.json' with { type: 'json' }
-import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, OptimStreamProcessUnconfirmedError, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamCapabilities } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
+import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamCapabilities } from '../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
 
 test('configured desktop discovery budget is explicit and preserves the requested source and settings', () => {
   const request = Object.freeze({
@@ -163,14 +163,14 @@ test('protocol-2 discovery cancellation waits for the terminal receipt', async (
 test('protocol-2 exit without receipt preserves exit and last phase, and prevents further external work', async () => {
   const transport = await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?missing-terminal-receipt')
   const worker = "console.error(JSON.stringify({event:'optimization-progress',phase:'source-probe'}))\n" +
-    "console.error(JSON.stringify({event:'optimization-progress',phase:'audit: vmaf'}))\n" +
+    "console.error(JSON.stringify({event:'optimization-progress',phase:'audit:'+String.fromCharCode(0,31,127)+'vmaf'}))\n" +
     "console.error('unstructured and potentially sensitive diagnostic')\nprocess.exitCode=9"
   await fixture(worker, async (executable, request) => {
     const run = () => transport.runOptimStreamDiscovery(executable,
       { protocolVersion: 2, sourcePath: path.join(request.outputDirectory, 'source.mkv') }, request.outputDirectory)
     const captured = await run().catch(error => error)
     assert.ok(captured instanceof transport.OptimStreamProcessUnconfirmedError)
-    assert.match(captured.message, /exit 9; no terminal receipt; last phase: audit: vmaf/)
+    assert.match(captured.message, /exit 9; no terminal receipt; last phase: audit:   vmaf/)
     assert.doesNotMatch(captured.message, /potentially sensitive/)
     assert.equal(captured.cause, 9)
     await assert.rejects(run(), error => error === captured)
