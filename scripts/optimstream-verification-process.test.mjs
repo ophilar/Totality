@@ -83,7 +83,7 @@ test('protocol-2 ordinary discovery preserves engine-issued selection receipts, 
     "console.error(JSON.stringify({event:'optimization-progress',phase:'audit'}))\n" + emit(discovery2) + 'process.exitCode=2'
   await fixture(worker, async (executable, request) => {
     const result = await runOptimStreamDiscovery(executable, { protocolVersion: 2, sourcePath: path.join(request.outputDirectory, 'source.mkv') }, request.outputDirectory,
-      { onProgress: event => progress.push(event.phase) })
+      { onProgress: phase => progress.push(phase) })
     assert.deepEqual(result, discovery2)
   })
   assert.deepEqual(progress, [{ phase: 'audit' }])
