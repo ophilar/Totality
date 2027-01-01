@@ -11,6 +11,7 @@
 import { useState, useEffect } from 'react'
 import { Loader2, FolderOpen, Download, Upload, Trash2, AlertTriangle, FileSpreadsheet, X, Database, RefreshCw, HardDrive } from 'lucide-react'
 import { Button, Card } from '../../ui'
+import { Toggle } from '../../ui/Toggle'
 
 interface CSVExportOptions {
   includeUpgrades: boolean

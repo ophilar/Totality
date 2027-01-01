@@ -159,6 +159,8 @@ function validDiscovery(value, code, request) {
       const receipt = row.selectionReceipt
       if (receipt?.version !== 1 || receipt.sourceKey !== report.sourceIdentity.key ||
           receipt.candidateKey !== row.candidateKey || receipt.qualification !== row.qualification ||
+          !isDeepStrictEqual(receipt.streamSelection, request.streamSelection) ||
+          !isDeepStrictEqual(receipt.audioConversions ?? [], request.audioConversions ?? []) ||
           !['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(receipt.qualification)) return false
       selections.push(receipt)
     }
@@ -282,10 +284,50 @@ export async function runOptimStreamSelectedExecution(executable, request, reque
   return receipt
 }
 
-export function runOptimStreamCapabilities(executable, request, requestDirectory, options = {}) {
+function validOptimStreamCapabilitiesReport(report) {
+  if (!report || typeof report.ffmpeg !== 'boolean' || !Array.isArray(report.engines) ||
+      report.engines.some(engine => engine !== 'ffmpeg') || !Array.isArray(report.gpus) || !report.encodingMatrix ||
+      !Array.isArray(report.encodingMatrix.devices) || !Array.isArray(report.encodingMatrix.codecs) ||
+      !report.deviceEncoders || typeof report.deviceEncoders !== 'object' || Array.isArray(report.deviceEncoders)) return false
+  const gpuIds = new Set()
+  for (const gpu of report.gpus) {
+    if (!gpu || typeof gpu.id !== 'string' || !gpu.id || gpuIds.has(gpu.id) || typeof gpu.name !== 'string' || !gpu.name ||
+        !['NVIDIA', 'Intel', 'AMD', 'Apple', 'Unknown'].includes(gpu.vendor) ||
+        gpu.driverVersion !== undefined && typeof gpu.driverVersion !== 'string' ||
+        gpu.renderDevicePath !== undefined && typeof gpu.renderDevicePath !== 'string') return false
+    gpuIds.add(gpu.id)
+    const selector = gpu.encoderDeviceSelector
+    if (selector !== undefined && !(selector && (
+      selector.kind === 'directx' && Number.isSafeInteger(selector.index) && selector.index >= 0 &&
+        typeof selector.vendorId === 'string' && /^(?:0x)?[a-f0-9]+$/i.test(selector.vendorId) &&
+        typeof selector.deviceId === 'string' && /^(?:0x)?[a-f0-9]+$/i.test(selector.deviceId) ||
+      selector.kind === 'nvenc' && Number.isSafeInteger(selector.index) && selector.index >= 0 ||
+      selector.kind === 'drm' && typeof selector.path === 'string' && selector.path.length > 0
+    ))) return false
+  }
+  if (report.engines.length > 1 || report.ffmpeg !== report.engines.includes('ffmpeg')) return false
+  for (const [id, encoders] of Object.entries(report.deviceEncoders))
+    if (!id || !Array.isArray(encoders) || encoders.some(encoder => typeof encoder !== 'string' || !encoder)) return false
+  const { devices, codecs } = report.encodingMatrix
+  if (devices.length !== gpuIds.size + 1 || devices[0]?.id !== 'software' || devices[0]?.kind !== 'software' ||
+      devices[0]?.name !== 'Software' ||
+      devices.some(device => !device || typeof device.id !== 'string' || typeof device.name !== 'string' ||
+        !['software', 'hardware'].includes(device.kind)) ||
+      devices.slice(1).some((device, index) => device.id !== report.gpus[index]?.id ||
+        device.name !== report.gpus[index]?.name || device.kind !== 'hardware') ||
+      new Set(devices.map(device => device.id)).size !== devices.length ||
+      codecs.some(codec => !codec || !['h264', 'hevc', 'av1'].includes(codec.codec) || !Array.isArray(codec.capabilities) ||
+        codec.capabilities.length !== devices.length || codec.capabilities.some(value => typeof value !== 'boolean')) ||
+      new Set(codecs.map(codec => codec.codec)).size !== codecs.length ||
+      devices.some(device => !Object.hasOwn(report.deviceEncoders, device.id)) ||
+      Object.keys(report.deviceEncoders).some(id => !devices.some(device => device.id === id))) return false
+  return true
+}
+
+export async function runOptimStreamCapabilities(executable, request, requestDirectory, options = {}) {
   if (request.protocolVersion !== 2 || request.operation !== 'capabilities')
     throw new Error('OptimStream capabilities require protocol 2')
-  return runRequest(executable, request, requestDirectory, {
+  const result = await runRequest(executable, request, requestDirectory, {
     ...options, supervised: false,
     validateReceipt(value, code) {
       if (validProtocol2Error(value, code, 'capabilities')) return true
@@ -295,6 +337,15 @@ export function runOptimStreamCapabilities(executable, request, requestDirectory
         !Array.isArray(value.report.deviceEncoders)
     },
   })
+  if (!result.error) {
+    const report = result.report
+    if (!Array.isArray(report?.gpus) || !report.encodingMatrix || !Array.isArray(report.encodingMatrix.devices) ||
+        !Array.isArray(report.encodingMatrix.codecs) || typeof report.ffmpeg !== 'boolean' || !Array.isArray(report.engines))
+      throw new Error('OptimStream capability response is incomplete; upgrade OptimStream to provide the canonical hardware snapshot')
+    if (!validOptimStreamCapabilitiesReport(report))
+      throw new Error('OptimStream capability response does not match the canonical hardware snapshot contract')
+  }
+  return result
 }
 
 export function mergeOptimStreamSealedEvidenceBySource(existing, incoming) {

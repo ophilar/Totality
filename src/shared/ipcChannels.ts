@@ -302,6 +302,7 @@ export const IPC_CHANNELS = {
   transcodingCancel: 'transcoding:cancel',
   optimStreamRuntimeStatus: 'transcoding:optimStreamRuntimeStatus',
   configureOptimStreamRuntime: 'transcoding:configureOptimStreamRuntime',
+  optimStreamManagedRuntimeInstall: 'transcoding:optimStreamManagedRuntimeInstall',
   transcodingCheckAvailability: 'transcoding:checkAvailability',
   transcodingDiscardShow: 'transcoding:discardShow',
   transcodingGetCapabilities: 'transcoding:getCapabilities',

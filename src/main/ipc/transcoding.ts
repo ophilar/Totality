@@ -2,8 +2,9 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { z } from 'zod'
 import { shell, dialog } from 'electron'
 import { getWindowFromEvent } from './utils/safeSend'
-import { optimStreamRuntimeStatus, saveConfirmedOptimStreamRuntime } from '@main/services/OptimStreamRuntimeService'
+import { installOrUpdateManagedOptimStream, managedOptimStreamConfigurationSeed, optimStreamRuntimeStatus, saveConfirmedOptimStreamRuntime } from '@main/services/OptimStreamRuntimeService'
 import { OPTIMSTREAM_SCORER_BACKENDS, validateOptimStreamRuntimeBinding } from '@main/services/transcoding/OptimStreamRuntimeBinding.mjs'
+import { getMediaFileAnalyzer } from '@main/services/MediaFileAnalyzer'
 import { getTranscodingService } from '@main/services/TranscodingService'
 import { GetTranscodeParamsByMediaItemSchema, CancelTranscodeSchema, SetSelectedGpuSchema, PreflightShowTranscodeSchema, QueueShowTranscodeSchema, NonEmptyStringSchema, SourceIdSchema, LibraryIdSchema } from '@main/validation/schemas'
 import { getLoggingService } from '@main/services/LoggingService'
@@ -125,6 +126,10 @@ export function registerTranscodingHandlers(): void {
     if(isAuthenticatedWebRpcEvent(event)) throw new Error('Desktop-only OptimStream configuration')
     return optimStreamRuntimeStatus()
   })
+  createIpcHandlerWithEvent(IPC_CHANNELS.optimStreamManagedRuntimeInstall, async (event,...args:unknown[]) => {
+    if(isAuthenticatedWebRpcEvent(event)||args.length) throw new Error('Desktop-only OptimStream installation')
+    return installOrUpdateManagedOptimStream()
+  })
   createIpcHandlerWithEvent(IPC_CHANNELS.configureOptimStreamRuntime, async (event, ...args:unknown[]) => {
     if(isAuthenticatedWebRpcEvent(event)||args.length) throw new Error('Desktop-only native OptimStream configuration')
     const win=getWindowFromEvent(event)
@@ -133,11 +138,24 @@ export function registerTranscodingHandlers(): void {
       const result=await dialog.showOpenDialog(win,{title,properties:[directory?'openDirectory':'openFile']})
       return result.canceled?undefined:result.filePaths[0]
     }
-    const entry=await choose('Select OptimStream executable or .mjs entry'); if(!entry)return {saved:false}
-    const nodeExecutable=/\.mjs$/i.test(entry)?await choose('Select Node executable'):null
+    const managed=managedOptimStreamConfigurationSeed()
+    const entry=managed?.entry??await choose('Select OptimStream executable or .mjs entry'); if(!entry)return {saved:false}
+    const nodeExecutable=managed?.nodeExecutable??(/\.mjs$/i.test(entry)?await choose('Select Node executable'):null)
     if(nodeExecutable===undefined)return {saved:false}
-    const ffmpegPath=await choose('Select FFmpeg executable');if(!ffmpegPath)return {saved:false}
-    const ffprobePath=await choose('Select FFprobe executable');if(!ffprobePath)return {saved:false}
+    let ffmpegPath:string
+    let ffprobePath:string
+    if(managed){
+      const analyzer=getMediaFileAnalyzer()
+      if(!await analyzer.isAvailable())throw new Error('FFprobe must be installed and available before configuring managed OptimStream')
+      ffprobePath=analyzer.getFFprobePath()??''
+      ffmpegPath=analyzer.getFFmpegPath()
+      if(!ffprobePath||!ffprobePath.includes('/')&&!ffprobePath.includes('\\')){const selected=await choose('Select the existing FFprobe executable');if(!selected)return {saved:false};ffprobePath=selected}
+      if(!ffmpegPath.includes('/')&&!ffmpegPath.includes('\\')){const selected=await choose('Select the existing FFmpeg executable');if(!selected)return {saved:false};ffmpegPath=selected}
+    } else {
+      const selectedFFmpeg=await choose('Select FFmpeg executable');if(!selectedFFmpeg)return {saved:false}
+      const selectedFFprobe=await choose('Select FFprobe executable');if(!selectedFFprobe)return {saved:false}
+      ffmpegPath=selectedFFmpeg;ffprobePath=selectedFFprobe
+    }
     const scorerExecutable=await choose('Select VMAFx scorer executable');if(!scorerExecutable)return {saved:false}
     const dataDirectory=await choose('Select existing OptimStream data directory',true);if(!dataDirectory)return {saved:false}
     const backends=[...OPTIMSTREAM_SCORER_BACKENDS]

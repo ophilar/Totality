@@ -1,6 +1,5 @@
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { SETTING_KEYS, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
-import { APP_CONFIG } from '../config'
 import { getErrorMessage } from './utils/errorUtils'
 /**
  * TaskQueueService - Manages background task queue for scans and analysis
@@ -31,10 +30,8 @@ import { scanProviderMusic } from '../providers/utils/scanProviderMusic'
 import { getWishlistCompletionService } from './WishlistCompletionService'
 import { getTMDBService } from './TMDBService'
 import { getTranscodingService } from './TranscodingService'
-import { getLoggingService } from './LoggingService'
 import type { OptimizationCandidateScanSummary, ShowTranscodeRequest, ShowTranscodePreflight, ShowTranscodeEpisodeCheckpoint } from './TranscodingService'
 import { getQualityAnalyzer } from './QualityAnalyzer'
-import { normalizeVideoCodec } from './MediaNormalizer'
 import { mergeOptimStreamSealedEvidenceBySource } from './transcoding/OptimStreamVerificationProcess.mjs'
 import { analyzeAlbumQuality } from './MusicQualityAnalyzer'
 import { getArtistAlbumsCombined } from './utils/musicUtils'

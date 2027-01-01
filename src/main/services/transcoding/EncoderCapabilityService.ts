@@ -4,6 +4,7 @@ import { OPTIMIZATION_VIDEO_CODECS } from './OptimizationCodecPolicy'
 import { ENCODER_CAPABILITY_SNAPSHOT_KEY } from './EncoderCapabilitySnapshotStore'
 import { FfmpegEncoderCapabilityProbe, type EncoderCapabilityProbe } from './EncoderCapabilityProbe'
 import { buildTranscodingCapabilities, ENCODER_PROBES, resolveSelectedGpuId, type TranscodingCapabilities } from '../TranscodingCapabilities'
+import type { OptimStreamCapabilitiesReport } from './OptimStreamVerificationProcess.mjs'
 
 interface TranscodingCapabilitiesCacheRecord {
   fingerprint: string
@@ -20,6 +21,7 @@ export interface EncoderCapabilityEnvironment {
   }
   log?: (level: 'info' | 'debug' | 'warn', category: string, message: string) => void
   softwareOnly?: boolean
+  getOptimStreamCapabilities?(options: { refresh?: boolean }): Promise<OptimStreamCapabilitiesReport | undefined>
 }
 export class EncoderCapabilityService {
   private capabilitiesPromise: Promise<TranscodingCapabilities> | null = null
@@ -48,6 +50,26 @@ export class EncoderCapabilityService {
     this.capabilitiesCachedAt = Date.now()
     let reusable = false
     const promise = (async () => {
+      const optimStream = await this.environment.getOptimStreamCapabilities?.({ refresh: options.refresh })
+      if (optimStream) {
+        const persistedSelection = await this.environment.storage?.get(SETTING_KEYS.selected_transcoding_gpu_id)
+        const selectedGpuId = resolveSelectedGpuId(optimStream.gpus, persistedSelection)
+        const capabilities: TranscodingCapabilities = {
+          ffmpeg: optimStream.ffmpeg,
+          engines: optimStream.engines,
+          detectedAt: optimStream.detectedAt,
+          snapshotFingerprint: optimStream.fingerprint,
+          snapshotFingerprintAuthority: 'optimstream',
+          gpus: optimStream.gpus,
+          selectedGpuId,
+          deviceEncoders: optimStream.deviceEncoders,
+          encodingMatrix: optimStream.encodingMatrix,
+        }
+        reusable = capabilities.ffmpeg && (!capabilities.gpus.length || capabilities.gpus.some(gpu =>
+          gpu.encoderDeviceSelector !== undefined && capabilities.deviceEncoders[gpu.id]?.some(encoder =>
+            OPTIMIZATION_VIDEO_CODECS.some(codec => codec.value === ENCODER_PROBES[encoder]?.codec))))
+        return capabilities
+      }
       const discoveryStartedAt = performance.now()
       const availability = await this.checkAvailability()
       const gpus = this.environment.softwareOnly || !availability.ffmpeg ? [] : await this.probe.discover(options, cacheFresh)
@@ -121,6 +143,7 @@ export class EncoderCapabilityService {
 
   getCapabilitySnapshotFingerprint(capabilities: TranscodingCapabilities): string {
     if (!capabilities.snapshotFingerprint) throw new Error('Transcoding capability snapshot has no environment fingerprint')
+    if (capabilities.snapshotFingerprintAuthority === 'optimstream') return capabilities.snapshotFingerprint
     const deviceEncoders = Object.entries(capabilities.deviceEncoders).sort(([a], [b]) => a.localeCompare(b)).map(([id, encoders]) => [id, [...encoders].sort()])
     return createHash('sha256').update(JSON.stringify({ environment: capabilities.snapshotFingerprint, deviceEncoders })).digest('hex')
   }

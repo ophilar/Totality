@@ -116,14 +116,15 @@ test('protocol-2 selected execution rejects a staged byte count that differs fro
 })
 
 test('protocol-2 selected execution rejects a producer receipt without a verified output digest', async () => {
+  const transport = await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?missing-output-digest')
   const worker = "import { writeFile } from 'node:fs/promises'\n" +
     "await writeFile(request.outputPath,'output')\n" +
     "console.log(JSON.stringify({protocolVersion:2,operation:'encode-selection',report:{sourceIdentity:{kind:'filesystem-v1',key:request.expectedSourceKey,bytes:'100'},selectedExecution:{candidateKey:'coordinate',discoveryRepeated:false,qualificationReused:true},encoding:{status:'verified-output',output:request.outputPath,outputBytes:6,bytesSaved:94}}}))\n"
   await fixture(worker, async (executable, request) => {
     const outputPath = path.join(request.outputDirectory, 'selected.mkv')
-    await assert.rejects(runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
+    await assert.rejects(transport.runOptimStreamSelectedExecution(executable, { protocolVersion: 2, operation: 'encode-selection',
       sourcePath: path.join(request.outputDirectory, 'source.mkv'), outputPath, expectedSourceKey: sourceIdentity2.key, selection: selection2 }, request.outputDirectory),
-    OptimStreamProcessUnconfirmedError)
+    transport.OptimStreamProcessUnconfirmedError)
   })
 })
 
@@ -138,7 +139,11 @@ test('protocol-2 execution rejection remains a nonpublishable terminal result', 
 })
 
 test('protocol-2 capability request is not a supervised media job', async () => {
-  const capabilities = { protocolVersion: 2, operation: 'capabilities', report: { fingerprint: 'b'.repeat(64), detectedAt: '2026-01-01T00:00:00Z', deviceEncoders: {} } }
+  const capabilities = { protocolVersion: 2, operation: 'capabilities', report: {
+    fingerprint: 'b'.repeat(64), detectedAt: '2026-01-01T00:00:00Z', ffmpeg: false, engines: [],
+    gpus: [], deviceEncoders: { software: [] },
+    encodingMatrix: { devices: [{ id: 'software', name: 'Software', kind: 'software' }], codecs: [] },
+  } }
   await fixture("if(process.argv[4]||request.operation!=='capabilities')throw Error('wrong capability request')\n" + emit(capabilities), async (executable, request) => {
     assert.deepEqual(await runOptimStreamCapabilities(executable, { protocolVersion: 2, operation: 'capabilities' }, request.outputDirectory), capabilities)
   })
@@ -156,14 +161,15 @@ test('protocol-2 discovery cancellation waits for the terminal receipt', async (
 })
 
 test('protocol-2 exit without receipt preserves exit and last phase, and prevents further external work', async () => {
+  const transport = await import('../src/main/services/transcoding/OptimStreamVerificationProcess.mjs?missing-terminal-receipt')
   const worker = "console.error(JSON.stringify({event:'optimization-progress',phase:'source-probe'}))\n" +
     "console.error(JSON.stringify({event:'optimization-progress',phase:'audit: vmaf'}))\n" +
     "console.error('unstructured and potentially sensitive diagnostic')\nprocess.exitCode=9"
   await fixture(worker, async (executable, request) => {
-    const run = () => runOptimStreamDiscovery(executable,
+    const run = () => transport.runOptimStreamDiscovery(executable,
       { protocolVersion: 2, sourcePath: path.join(request.outputDirectory, 'source.mkv') }, request.outputDirectory)
     const captured = await run().catch(error => error)
-    assert.ok(captured instanceof OptimStreamProcessUnconfirmedError)
+    assert.ok(captured instanceof transport.OptimStreamProcessUnconfirmedError)
     assert.match(captured.message, /exit 9; no terminal receipt; last phase: audit: vmaf/)
     assert.doesNotMatch(captured.message, /potentially sensitive/)
     assert.equal(captured.cause, 9)

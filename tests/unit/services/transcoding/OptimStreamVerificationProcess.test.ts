@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { mergeOptimStreamSealedEvidenceBySource, runOptimStreamDiscovery } from '../../../../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
+import { mergeOptimStreamSealedEvidenceBySource, runOptimStreamCapabilities, runOptimStreamDiscovery } from '../../../../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
 import type { OptimStreamProgressEvent, OptimStreamSealedEvidence } from '../../../../src/main/services/transcoding/OptimStreamVerificationProcess.mjs'
 
 const directories: string[] = []
@@ -39,6 +39,38 @@ const evidenceFor = (sourceKey: string, candidateKey: string): OptimStreamSealed
 
 afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
+})
+
+describe('OptimStream capability protocol', () => {
+  it('accepts a complete producer snapshot and rejects a legacy partial snapshot with an upgrade error', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'totality-optimstream-capabilities-'))
+    directories.push(directory)
+    const report = {
+      fingerprint: 'a'.repeat(64), detectedAt: '2027-01-01T21:53:00.000Z', ffmpeg: true, engines: ['ffmpeg'],
+      gpus: [{ id: 'win-d3d11-0-10de-2684', name: 'NVIDIA Test GPU', vendor: 'NVIDIA',
+        encoderDeviceSelector: { kind: 'directx', index: 0, vendorId: '10de', deviceId: '2684' } }],
+      deviceEncoders: { software: ['libx264'], 'win-d3d11-0-10de-2684': ['nvenc_h265'] },
+      encodingMatrix: { devices: [
+        { id: 'software', name: 'Software', kind: 'software' },
+        { id: 'win-d3d11-0-10de-2684', name: 'NVIDIA Test GPU', kind: 'hardware' },
+      ], codecs: [{ codec: 'hevc', capabilities: [false, true] }] },
+    }
+    const writePeer = async (name: string, value: unknown) => {
+      const executable = path.join(directory, name)
+      await writeFile(executable, `process.stdout.write(${JSON.stringify(JSON.stringify(value))})`)
+      return executable
+    }
+    const request = { protocolVersion: 2 as const, operation: 'capabilities' as const }
+    const complete = await runOptimStreamCapabilities(await writePeer('complete.mjs', {
+      protocolVersion: 2, operation: 'capabilities', report,
+    }), request, directory)
+    expect(complete.report).toEqual(report)
+    const legacy = await writePeer('legacy.mjs', {
+      protocolVersion: 2, operation: 'capabilities', report: { fingerprint: report.fingerprint,
+        detectedAt: report.detectedAt, deviceEncoders: report.deviceEncoders },
+    })
+    await expect(runOptimStreamCapabilities(legacy, request, directory)).rejects.toThrow('upgrade OptimStream')
+  })
 })
 
 describe('OptimStream progress contract', () => {
