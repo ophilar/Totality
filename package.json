@@ -54,7 +54,7 @@
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
-    "mysql2": "npm:null@*",
+    "mysql2": "^3.27.0",
     "sql.js": "^1.17.0"
   },
   "devDependencies": {
