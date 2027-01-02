@@ -24,6 +24,7 @@ import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 import { currentLibrarySnapshot, type DashboardLifecycleSnapshot, type ScopedLibrarySnapshot } from '@shared/libraryStateFlow'
 import { LibraryLifecycleSankey } from './LibraryLifecycleSankey'
 import { dashboardExclusionSets } from '../../utils/dashboardExclusions'
+import { getDashboardArtworkUrl } from '../../utils/dashboardArtwork'
 
 // Music album with quality info from the upgrade query
 interface MusicAlbumUpgrade extends MusicAlbum {
@@ -777,7 +778,7 @@ export function Dashboard({
         >
         <div className="w-10 h-14 bg-muted rounded overflow-hidden shrink-0 shadow-md shadow-black/40">
           {item.poster_url ? (
-            <img src={item.poster_url} alt="" className="w-full h-full object-cover" />
+            <img src={getDashboardArtworkUrl(item.poster_url, 40, 56, window.devicePixelRatio)} alt="" className="w-full h-full object-cover" />
           ) : (
             <div className="w-full h-full flex items-center justify-center">
               <Film className="w-5 h-5 text-muted-foreground/50" />
@@ -829,7 +830,7 @@ export function Dashboard({
         >
         <div className="w-10 h-14 bg-muted rounded overflow-hidden shrink-0 shadow-md shadow-black/40">
           {item.poster_url ? (
-            <img src={item.poster_url} alt="" className="w-full h-full object-cover" />
+            <img src={getDashboardArtworkUrl(item.poster_url, 40, 56, window.devicePixelRatio)} alt="" className="w-full h-full object-cover" />
           ) : (
             <div className="w-full h-full flex items-center justify-center">
               <Tv className="w-5 h-5 text-muted-foreground/50" />
@@ -883,7 +884,7 @@ export function Dashboard({
         >
           <div className="w-10 h-10 bg-muted rounded overflow-hidden shrink-0 shadow-md shadow-black/40">
             {album.thumb_url ? (
-              <img src={album.thumb_url} alt="" className="w-full h-full object-cover" />
+              <img src={getDashboardArtworkUrl(album.thumb_url, 40, 40, window.devicePixelRatio)} alt="" className="w-full h-full object-cover" />
             ) : (
               <div className="w-full h-full flex items-center justify-center">
                 <Disc3 className="w-5 h-5 text-muted-foreground/50" />
@@ -949,7 +950,7 @@ export function Dashboard({
         >
           <div className="w-10 h-14 bg-muted rounded overflow-hidden shrink-0 shadow-md shadow-black/40">
             {collection.poster_url ? (
-              <img src={collection.poster_url} alt="" className="w-full h-full object-cover" />
+              <img src={getDashboardArtworkUrl(collection.poster_url, 40, 56, window.devicePixelRatio)} alt="" className="w-full h-full object-cover" />
             ) : (
               <div className="w-full h-full flex items-center justify-center">
                 <Library className="w-5 h-5 text-muted-foreground/50" />
@@ -982,7 +983,7 @@ export function Dashboard({
                 <div className="w-7 h-10 rounded overflow-hidden shrink-0 bg-muted/30">
                   {movie.poster_path ? (
                     <img
-                      src={movie.poster_path.startsWith('http') ? movie.poster_path : `https://image.tmdb.org/t/p/w92${movie.poster_path}`}
+                      src={getDashboardArtworkUrl(movie.poster_path, 28, 40, window.devicePixelRatio)}
                       alt=""
                       className="w-full h-full object-cover grayscale opacity-60"
                       loading="lazy"
@@ -1059,7 +1060,7 @@ export function Dashboard({
         >
           <div className="w-10 h-14 bg-muted rounded overflow-hidden shrink-0 shadow-md shadow-black/40">
             {s.poster_url ? (
-              <img src={s.poster_url} alt="" className="w-full h-full object-cover" />
+              <img src={getDashboardArtworkUrl(s.poster_url, 40, 56, window.devicePixelRatio)} alt="" className="w-full h-full object-cover" />
             ) : (
               <div className="w-full h-full flex items-center justify-center">
                 <Tv className="w-5 h-5 text-muted-foreground/50" />
@@ -1182,7 +1183,7 @@ export function Dashboard({
         >
           <div className="w-10 h-10 bg-muted rounded-full overflow-hidden shrink-0 flex items-center justify-center shadow-md shadow-black/40">
             {artist.thumb_url ? (
-              <img src={artist.thumb_url} alt="" className="w-full h-full object-cover" />
+              <img src={getDashboardArtworkUrl(artist.thumb_url, 40, 40, window.devicePixelRatio)} alt="" className="w-full h-full object-cover" />
             ) : (
               <Music className="w-5 h-5 text-muted-foreground/50" />
             )}
@@ -1931,7 +1932,7 @@ export function Dashboard({
                                 return (
                                   <div key={person.id} className="flex items-center gap-2 px-2.5 py-1.5 hover:bg-muted/30 transition-colors">
                                     {person.profile_url ? (
-                                      <img src={person.profile_url} alt="" className="w-7 h-7 object-cover rounded-full shrink-0" />
+                                      <img src={getDashboardArtworkUrl(person.profile_url, 28, 28, window.devicePixelRatio)} alt="" className="w-7 h-7 object-cover rounded-full shrink-0" />
                                     ) : (
                                       <div className="w-7 h-7 bg-muted/50 rounded-full flex items-center justify-center shrink-0">
                                         <Users className="w-3 h-3 text-muted-foreground" />
@@ -1980,7 +1981,7 @@ export function Dashboard({
                               <div className="group/person flex items-center gap-3 mx-2 px-2 py-2 cursor-pointer hover:bg-muted/50 rounded-md transition-colors"
                                 onClick={() => { setExpandedPersons(prev => { const next = new Set(prev); if (next.has(person.id)) next.delete(person.id); else next.add(person.id); return next }) }}>
                                 {person.profile_url ? (
-                                  <img src={person.profile_url} alt="" className="w-10 h-10 rounded-full object-cover shrink-0 shadow-md shadow-black/40" />
+                                  <img src={getDashboardArtworkUrl(person.profile_url, 40, 40, window.devicePixelRatio)} alt="" className="w-10 h-10 rounded-full object-cover shrink-0 shadow-md shadow-black/40" />
                                 ) : (
                                   <div className="w-10 h-10 bg-muted rounded-full flex items-center justify-center shrink-0 shadow-md shadow-black/40">
                                     <Film className="w-5 h-5 text-muted-foreground/50" />
@@ -2007,7 +2008,7 @@ export function Dashboard({
                                     <div key={movie.tmdb_id} className="group/movie flex items-center gap-2 px-2 py-1">
                                       <div className="w-6 h-8 bg-muted rounded overflow-hidden shrink-0">
                                         {movie.poster_path ? (
-                                          <img src={`https://image.tmdb.org/t/p/w92${movie.poster_path}`} alt="" className="w-full h-full object-cover" />
+                                          <img src={getDashboardArtworkUrl(movie.poster_path, 24, 32, window.devicePixelRatio)} alt="" className="w-full h-full object-cover" />
                                         ) : (
                                           <div className="w-full h-full flex items-center justify-center"><Film className="w-3 h-3 text-muted-foreground/30" /></div>
                                         )}
