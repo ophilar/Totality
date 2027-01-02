@@ -1,6 +1,5 @@
 
 import type { OptimizationEncoderPolicy } from '../../../shared/optimizationEncoderPolicies'
-import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { GpuEncoderDeviceSelector } from '../utils/GpuDetector'
 
 import type { StreamSelectionPolicy } from './StreamSelectionPlan'
@@ -20,9 +19,6 @@ export interface TranscodeOptions {
   useGpu?: boolean
   encoder?: string
   crf?: number
-  measuredRateControlMode?: import('./OptimizationEncoderPolicy').MeasuredRateControlMode
-  measuredEncoderControl?: import('./OptimizationEncoderPolicy').MeasuredEncoderControl
-  measuredBitDepth?: 8 | 10
   preset?: string
   customArgs?: string
   gpuId?: string
@@ -38,19 +34,11 @@ export interface TranscodeOptions {
   targetContainerSelection?: 'automatic' | 'user-selected'
   targetAudioCodec?: 'aac' | 'ac3' | 'eac3'
   audioConversions?: Array<{ sourceIndex: number; codec: string; bitrateKbps: number; channels: number }>
-  /** Internal: the measurement candidate decodes an FFV1 lossless reference. */
-  measurementReferenceInput?: boolean
-  /** Internal isolated QSV diagnosis only; never an automatic production fallback. */
-  qsvDiagnosticSoftwareDecode?: boolean
   targetHdrFormat?: 'SDR' | 'HDR10'
   targetConversion?: TargetTranscodePlan
-  /** Internal calibration control; normal optimization uses the configured sample duration. */
-  measurementSampleDurationSeconds?: number
-  /** Internal calibration control; normal optimization uses the configured search budget. */
-  measurementCandidateBudget?: number
-  measurementSamplePositions?: readonly number[]
 }
 
+
 export interface ITranscodeCommandBuilder {
-  buildFFmpegArgs(input: string, output: string, options: TranscodeOptions, analysis: FileAnalysisResult): string[]
+  buildFFmpegArgs(input: string, output: string, options: TranscodeOptions, analysis: import('../MediaFileAnalyzer').FileAnalysisResult): string[]
 }

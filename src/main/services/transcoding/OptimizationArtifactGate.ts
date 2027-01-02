@@ -16,7 +16,7 @@ export function beginOptimizationArtifactCleanup(): () => void {
 }
 
 export function assertOptimizationTaskAdmission(type: string): void {
-  if (type === 'optimization-preflight' || type === 'optimization-calibration' || type === 'transcode') {
+  if (type === 'optimization-preflight' || type === 'transcode') {
     assertOptimizationArtifactsAvailable()
   }
 }

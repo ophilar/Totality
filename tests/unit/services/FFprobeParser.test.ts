@@ -43,7 +43,7 @@ describe('shared FFprobe parser', () => {
     })
     expect(result.video).toMatchObject({ hdrFormat: 'Dolby Vision', dolbyVisionProfile: 5 })
     const encoding = () => TranscodeCommandFactory.buildCommandTemplate(undefined, { targetCodec: 'av1', encoder: 'svt_av1' }, result, '.mkv')
-    expect(encoding).toThrow('Dolby Vision Profile 5 transcoding is not supported')
+    expect(encoding).toThrow('Local FFmpeg execution supports remux, stream copy, and audio conversion only')
     expect(TranscodeCommandFactory.buildCommandTemplate(undefined, { optimizationMode: 'remux_only' }, result, '.mp4'))
       .toContain('dvh1')
   })

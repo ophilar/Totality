@@ -1,12 +1,9 @@
 import { availableOptimStreamEntry, requireOptimStreamEntry, optimStreamProcessOptions } from './OptimStreamRuntimeService'
-import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup, isOptimizationArtifactCleanupInProgress } from './transcoding/OptimizationArtifactGate'
+import { assertOptimizationArtifactsAvailable, beginOptimizationArtifactCleanup } from './transcoding/OptimizationArtifactGate'
 
-import { OptimStreamTerminationError } from './transcoding/OptimStreamMediaProcess'
+import { OptimStreamTerminationError, runOptimStreamMediaProcess } from './transcoding/OptimStreamMediaProcess'
+import { withOptimStreamCpuBudget } from './transcoding/FfmpegCpuBudget'
 import { boundedOptimStreamDiscoveryRequest, resolveOptimStreamPreviewSelection, validOptimStreamPreviewReport, runOptimStreamDiscovery, runOptimStreamSelectedExecution, runOptimStreamSelectedPreview, OptimStreamProcessUnconfirmedError, type OptimStreamSelectedPreviewRequest, type OptimStreamSelectedExecutionReport } from './transcoding/OptimStreamVerificationProcess.mjs'
-import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
-export { TranscodeError } from './transcoding/FullFileEncoder'
-import { assessOptimizationMetricBasis } from './OptimizationMetricBasis'
-import { ensureOptimStreamWindowsAffinity } from './transcoding/FfmpegCpuBudget'
 import * as fs from 'fs/promises'
 import { existsSync } from 'fs'
 import { app, shell } from 'electron'
@@ -20,59 +17,45 @@ import { getLoggingService } from '@main/services/LoggingService'
 import { getMediaFileAnalyzer } from '@main/services/MediaFileAnalyzer'
 import { PathUtils } from '@main/services/utils/PathUtils'
 import { TranscodeCommandFactory } from './transcoding/TranscodeCommandFactory'
-import { assertGrainPolicySource, grainPolicy, grainReferenceFilter, supportsGrainPolicyEncoder } from './transcoding/GrainPolicy'
+import { assertGrainPolicySource, grainPolicy } from './transcoding/GrainPolicy'
 import type { TranscodeOptions } from './transcoding/types'
-import { validateHdrTranscode } from './transcoding/HdrTranscodingPolicy'
-import { verifyCompletedOutputMetadata, verifyCompletedOutputStreams, verifyPlannedVideo } from './transcoding/VerifyPlannedStreams'
-import { ENCODER_PROBES, getHardwareEncoder, type TranscodingCapabilities } from './TranscodingCapabilities'
+import { verifyCompletedOutputMetadata, verifyCompletedOutputStreams, type MeasurementProcessRunner } from './transcoding/VerifyPlannedStreams'
 import type { FileAnalysisResult } from './MediaFileAnalyzer'
 import type { StreamSelectionPolicy } from './transcoding/StreamSelectionPlan'
 import { buildStreamSelectionPlan, getPlannedAudioStreams, type PlannedAudioStream } from './transcoding/StreamSelectionPlan'
 import { MediaPathAuthorization } from './MediaPathAuthorization'
 import { TaskType, MediaItem } from '@main/types/database'
-import type { QueuedTask } from '@main/types/taskQueue'
 import { getStatsCacheService } from './StatsCacheService'
 import { getQualityAnalyzer } from './QualityAnalyzer'
 import { OptimizationCandidateService, type OptimizationCandidateReason } from './OptimizationCandidateService'
 import { assertLiveOptimizationEncoderPolicy } from '../../shared/optimizationEncoderPolicies'
 import { matchesOptimizationScope, resolveOptimizationScope, validateOptimizationScope } from './transcoding/OptimizationMediaScope'
 import type { MediaSourceTier } from './transcoding/TrashSourceClassifier'
-import { buildCandidateLadder, buildJointComparisonLadder, buildMeasuredSearchCatalogue, isOptimStreamCatalogueCoordinate, buildOptimStreamControlCatalogue, createOptimStreamControlVerification, countResolvedOptimizationCoordinates, candidateDeviceKey, candidateEncodingKey, summarizeMeasuredOptimizationQualityChoices, selectMeasuredCandidate, rankAlternativeMeasuredFinalists, configuredOptimStreamComputeValue, optimStreamEconomicSearch, optimStreamGrainRankingBasis, MeasuredQualityError, MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, SHOW_PREFLIGHT_SETTING_PREFIX, MEASUREMENT_SETTING_PREFIX, scopedCalibrationEntries, eligibleCalibrationSeeds, inBudgetOptimStreamChoices, type CalibrationPriorApplicability, type CachedMeasurement, type CandidateEncodingParameters, type OptimizationQualityProfile, type OptimizationCalibrationEntry, type EncoderRateLimits } from './MeasuredOptimizationPolicy'
-import { mergeOptimizationCalibrationProfile, readOptimizationCalibrationProfile, writeOptimizationCalibrationProfile } from './OptimizationCalibrationProfile'
-import { buildTargetTranscodePlan } from './transcoding/TargetTranscodePlan'
-import type { OptimStreamSizeLowerBound } from './OptimStreamObjective'
-import type { MeasuredCandidate, MeasuredCandidateSample, OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
-import { isOptimizationSearchComplete, MeasuredSearchIncompleteError } from './OptimizationStoppingDecision'
-import { CandidateMeasurementError, isSampledSavingsImpossible, planMeasuredSampleWindows, ChildProcessMeasurementRunner, MeasuredOptimizationService, createMeasurementReferenceCache, type MeasurementSourcePreparation } from './MeasuredOptimizationService'
+import { SHOW_PREFLIGHT_SETTING_PREFIX, SETTING_KEYS } from '@shared/settingKeys'
+import { FfmpegFullFileEncoder, TranscodeError, type FullFileEncoder } from './transcoding/FullFileEncoder'
+export { TranscodeError } from './transcoding/FullFileEncoder'
 import { getErrorMessage } from '@main/services/utils/errorUtils'
 import { evaluatePlaybackTarget, getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetEvaluation, type PlaybackTargetProfile } from '@main/types/playbackTarget'
 import { getTaskQueueService } from './TaskQueueService'
 import { getSourceManager } from './SourceManager'
-import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, projectMeasuredSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
+import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, sumMeasuredStreamBytes, type OptimizationSavingsCoverage, type OptimizationSavingsOperation } from './OptimizationSavingsService'
 import { normalizeAudioCodec, normalizeVideoCodec } from './MediaNormalizer'
-import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, getOptimizationVideoCodec, isSameVideoCodec, assertVideoCodecConversion, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
+import { DEFAULT_OPTIMIZATION_VIDEO_CODEC, type OptimizationVideoCodec } from './transcoding/OptimizationCodecPolicy'
 import { optimStreamDataDirectory } from './transcoding/OptimStreamDataDirectory.mjs'
 import { createOptimStreamScratch, cleanOptimStreamScratch } from './transcoding/OptimStreamScratch.mjs'
-import { createCanonicalOptimStreamObservationStore, optimStreamWarmSource } from './transcoding/OptimStreamObservationStore'
 import { resolveFilesystemIdentity } from './utils/FilesystemIdentity.mjs'
-import { hashOptimStreamSourceIdentity, sameOptimStreamSourceStat, optimStreamMeasurementScope } from './transcoding/OptimStreamSourceIdentity.mjs'
 import { sha256File } from './utils/FileHash.mjs'
-import { isMeasuredSoftwareEncoder, measuredOptimizationEncoderSpec, verifiedOptimizationDevices, getSoftwareSourceRateLimitKbps } from './transcoding/OptimizationEncoderPolicy'
 import { ValidatedFileAnalysisCache } from './transcoding/ValidatedFileAnalysisCache'
 import { OperationFileHasher } from './transcoding/OperationFileHasher'
-import { assertCurrentMeasurementCacheEvidence, hasQualifiedCachedCandidate } from './transcoding/MeasuredCacheEvidence'
 import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
 import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
-import { collectProtectedSampleKeys, discardOwnedReviewSamples, hasOwnedReviewSampleDirectory, pruneAbandonedCalibrationSamples, pruneMeasuredSampleCache, transientReviewSampleDirectory } from './transcoding/MeasuredSampleCacheRetention'
 import { aggregateShowOptimizationMetrics } from './ShowOptimizationMetricsService'
-import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX, CALIBRATION_CHECKPOINT_SETTING_PREFIX } from '@shared/settingKeys'
 import { resolveActivationJob, parsePublicationJournal, PUBLICATION_JOURNAL_PREFIX, publicationJournalKey, type ActivationJournal, type SiblingCopyJournal } from './transcoding/ActivationJournal'
 import { MediaPublicationService } from './transcoding/MediaPublicationService'
 import { assertSelectedExecutionOutputFingerprint } from './transcoding/PublicationEvidence'
 import { reserveTranscodeOutput } from './transcoding/reserveTranscodeOutput'
-import { createCandidatePacketCollisionObserver } from './CandidatePacketCollisionObserver'
-import { createOptimizationEngine, createOptimizationDeviceScheduler } from './OptimizationEngine'
-import { independentValidationPlan, isAbortFrom, createOptimizationTimeBudget, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS, createIndependentFinalistPanel } from './OptimizationFinalistValidation.mjs'
+import { createOptimizationDeviceScheduler } from './OptimizationEngine'
+import type { TranscodingCapabilities } from './TranscodingCapabilities'
 import { assertOptimizationReviewAvailable, isOptimizationReviewDiscardPending, applyOptimStreamReviewSelection, isOptimizationReviewQueueable, sameOptimStreamReviewSelection } from '@shared/optimizationReviewEligibility'
 import { createAppEncoderCapabilityService, getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
@@ -94,8 +77,6 @@ export interface QueuedTranscodePayload {
   params?: TranscodingParams
   sourceAnalysis?: FileAnalysisResult
   targetProfile?: PlaybackTargetProfile
-  samplePaths?: string[]
-  sampleRepresentativeMediaItemId?: number
   capabilityFingerprint?: string
 }
 
@@ -117,7 +98,6 @@ export interface TranscodingParams {
   encoder?: string
   crf?: number
   preset?: string
-  measuredCandidate?: MeasuredCandidate
   sourceHdrFormat?: string
   expectedAudioCount?: number
   expectedSubtitleCount?: number
@@ -132,7 +112,6 @@ export interface ShowTranscodeRequest {
   representativeMediaItemId?: number
   representativeMediaItemIds?: Record<string, number>
   selectedMediaItemIds?: number[]
-  remeasure?: boolean
   seriesTitle?: string
   seriesIdentityKey?: string
   sourceId: string
@@ -174,55 +153,6 @@ export interface ShowOptimizationDiscovery {
   groups: OptimizationDiscoveryGroup[]
   otherOperationMediaItemIds: number[]
   otherOperationCandidates: OtherOperationCandidate[]
-}
-
-function getPreflightSamplingProfileKey(episode: MediaItem, options: TranscodeOptions, analysis?: FileAnalysisResult): string | undefined {
-  // Grain content varies within technical cohorts. Qualify each transformed source.
-  if (grainPolicy(options) === 'remove') return undefined
-  const video = analysis?.video
-  const seasonNumber = episode.season_number
-  const codec = video?.codec ?? episode.video_codec
-  const width = video?.width ?? episode.width
-  const height = video?.height ?? episode.height
-  const bitDepth = video?.bitDepth ?? episode.color_bit_depth
-  const frameRate = video?.frameRate ?? episode.video_frame_rate
-  const colorSpace = video?.colorSpace ?? episode.color_space
-  const rawHdrFormat = video?.hdrFormat ?? episode.hdr_format
-  const normalizedHdrFormat = rawHdrFormat?.trim().toLowerCase()
-  const knownSdrTransfer = ['bt709', 'smpte170m', 'gamma22', 'gamma28'].includes(video?.colorTransfer?.toLowerCase() ?? '')
-  const hdrFormat = normalizedHdrFormat && ['none', 'sdr'].includes(normalizedHdrFormat)
-    ? 'sdr'
-    : normalizedHdrFormat ?? (colorSpace?.toLowerCase().includes('bt709') || knownSdrTransfer ? 'sdr' : undefined)
-  const container = analysis?.container ?? episode.container
-  if (!Number.isInteger(seasonNumber) || !codec?.trim() || !width || width <= 0 || !height || height <= 0 || !bitDepth || bitDepth <= 0 || !frameRate || frameRate <= 0 || !hdrFormat || !container?.trim()) return undefined
-
-  const normalizedContainer = container.split(',')[0].trim().toLowerCase()
-  const containerFamily = normalizedContainer === 'mkv' || normalizedContainer === 'matroska' ? 'matroska'
-    : normalizedContainer === 'm4v' || normalizedContainer === 'mov' || normalizedContainer === 'mp4' ? 'mp4'
-      : normalizedContainer
-  return JSON.stringify([
-    seasonNumber,
-    normalizeVideoCodec(codec),
-    (video?.profile ?? episode.video_profile ?? '').toLowerCase(),
-    video?.level ?? episode.video_level ?? null,
-    width,
-    height,
-    bitDepth,
-    Math.round(frameRate * 100) / 100,
-    hdrFormat,
-    (colorSpace ?? '').toLowerCase(),
-    containerFamily,
-    options.targetCodec,
-    options.encoderPolicy,
-    options.gpuId ?? null,
-    options.targetConversion && {
-      width: options.targetConversion.width,
-      height: options.targetConversion.height,
-      bitDepth: options.targetConversion.bitDepth,
-      hdrFormat: options.targetConversion.hdrFormat,
-      videoFilter: options.targetConversion.videoFilter,
-    },
-  ])
 }
 
 function isCompatibleWithPlaybackPolicy(
@@ -273,59 +203,7 @@ function estimateAudioConversionSavings(analysis: FileAnalysisResult, conversion
 
 export type PlannedOptimizationOperation = 'video_transcode' | 'audio_transcode' | 'stream_pruning' | 'subtitle_pruning' | 'container_change'
 
-export type { OptimizationQualityChoice } from './MeasuredOptimizationPolicy'
-
-function getVideoTransformation(options: TranscodeOptions) {
-  if (grainPolicy(options) === 'remove') return { grainPolicy: 'remove', videoFilter: grainReferenceFilter(options) }
-  const plan = options.targetConversion
-  return plan && {
-    width: plan.width,
-    height: plan.height,
-    bitDepth: plan.bitDepth,
-    profile: plan.profile,
-    level: plan.level,
-    hdrFormat: plan.hdrFormat,
-    videoFilter: plan.videoFilter,
-    inputArgs: plan.inputArgs,
-    maximumVideoBitrate: plan.maximumVideoBitrate,
-  }
-}
-
-function plannedNonVideoBytesPerSecond(analysis: FileAnalysisResult, options: TranscodeOptions): number {
-  const plan = buildStreamSelectionPlan(analysis, options)
-  const conversions = options.targetConversion?.audio ?? options.audioConversions ?? []
-  const durationSeconds = analysis.durationMs! / 1000
-  const totalBytes = [...plan.audioStreamIndexes, ...plan.subtitleStreamIndexes].reduce((total, index) => {
-    const conversion = conversions.find(track => track.sourceIndex === index)
-    const bytes = conversion?.bitrateKbps !== undefined
-      ? conversion.bitrateKbps * 1000 * durationSeconds / 8
-      : analysis.streamBytes?.[index]
-    if (bytes === undefined) throw new Error(`Measured stream byte accounting is required for retained stream ${index}`)
-    return total + bytes
-  }, 0)
-  return totalBytes / durationSeconds
-}
-
-export function getOptimizationQualityChoices(
-  sourceSize: number,
-  sourceDurationSeconds: number,
-  nonVideoBytesPerSecond: number,
-  cachedMeasurement?: CachedMeasurement,
-  searchedProfile?: OptimizationQualityProfile,
-): OptimizationQualityChoice[] {
-  if (!cachedMeasurement) return []
-  return summarizeMeasuredOptimizationQualityChoices({
-    candidates: cachedMeasurement.candidates,
-    complete: cachedMeasurement.complete && searchedProfile !== undefined,
-    sourceSize, sourceDurationSeconds, nonVideoBytesPerSecond, searchedProfile,
-  })
-}
-
 export interface ShowTranscodePreflight {
-  measurementVersion?: number
-  searchVersion?: number
-  /** Read historical reports; new aggregate reviews do not assert one model across episodes. */
-  measurementModel?: string
   preflightId: string
   batchId: string
   createdAt?: string
@@ -333,13 +211,9 @@ export interface ShowTranscodePreflight {
   episodeCount: number
   compatible: boolean
   capabilityFingerprint?: string
-  /** Identifies the calibration snapshot consumed by this preflight. */
-  calibrationFingerprint?: string
   userApproved?: boolean
   approvedAt?: string
   approvalFingerprint?: string
-  sampleGroupApprovalFingerprints?: Record<string, string>
-  approvedSampleGroupIds?: string[]
   episodes: Array<{
     mediaItemId: number
     label: string
@@ -349,17 +223,15 @@ export interface ShowTranscodePreflight {
     sourceSize: number
     sourceMtimeMs: number
     operations: PlannedOptimizationOperation[]
-    decisionStatus?: 'actionable' | 'already_optimized' | 'sample_required' | 'insufficient_evidence' | 'incompatible' | 'quality_threshold_unmet' | 'no_positive_savings' | 'no_savings' | 'measurement_failed'
+    decisionStatus?: 'actionable' | 'already_optimized' | 'insufficient_evidence' | 'incompatible'
     evidenceStatus?: 'measured' | 'estimated' | 'insufficient'
     savingsCoverage?: OptimizationSavingsCoverage
     confidence?: 'high' | 'medium' | 'low' | 'none'
     estimatedSavingsBytes?: number | null
-    qualityChoices?: OptimizationQualityChoice[]
     savingsBasis?: string
     sourceTier?: MediaSourceTier
     adviceReason?: string
     targetCompatibility?: PlaybackTargetEvaluation
-    measuredParameters?: Pick<TranscodingParams, 'encoder' | 'crf' | 'preset'> & Pick<TranscodeOptions, 'gpuId' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>
     sourceSha256?: string
     optimStreamSelection?: QueuedTranscodePayload['optimStreamSelection']
     optimStreamDiscovery?: import('./transcoding/OptimStreamVerificationProcess.mjs').OptimStreamDiscoveryReport
@@ -370,17 +242,11 @@ export interface ShowTranscodePreflight {
     sourceCambiMean?: number
     sourceSelfVmaf?: number
     targetProfile?: PlaybackTargetProfile
-    samplingRole?: 'measured' | 'projected'
-    samplingGroupKey?: string
-    sampleRepresentativeMediaItemId?: number
-    sampleRepresentativeLabel?: string
-    samplePaths?: string[]
-    sampleHashes?: string[]
     changes?: string[]
   }>
   estimatedSavingsBytes?: number | null
   savingsCoverage?: OptimizationSavingsCoverage
-  savingsBasis?: 'sample_based_projection' | 'mixed_sample_projection' | 'representative_sample_projection' | 'mixed_representative_sample_projection' | 'planned_operations'
+  savingsBasis?: 'planned_operations'
   queuedAt?: string
   queuedMediaItemIds?: number[]
   queuedTaskIds?: string[]
@@ -408,24 +274,9 @@ export class TranscodingService {
   })
   private initializedPromise: Promise<void> | null = null
   private analysisCache = new ValidatedFileAnalysisCache<Awaited<ReturnType<ReturnType<typeof getMediaFileAnalyzer>['analyzeFile']>>>()
-  private measuredOptimizationService = new MeasuredOptimizationService({
-    async getFFmpegPath() {
-      const analyzer = getMediaFileAnalyzer()
-      if (!await analyzer.isFFmpegAvailable()) throw new Error('FFmpeg is unavailable for measured optimization')
-      return analyzer.getFFmpegPath()
-    },
-    log: {
-      debug: (...args) => getLoggingService().debug(...args),
-      info: (...args) => getLoggingService().info(...args),
-      error: (...args) => getLoggingService().error(...args),
-    },
-  })
   private readonly optimizationDeviceScheduler = createOptimizationDeviceScheduler()
   private optimizationCandidateService = new OptimizationCandidateService()
   private activePreflights = 0
-  private sampleCacheLastPrunedAt = 0
-  private sampleCachePrunePromise: Promise<void> | null = null
-  private readonly sampleCacheUsers = new Map<string, number>()
 
   constructor(private readonly capabilityService = createAppEncoderCapabilityService(),
     private readonly fullFileEncoder: FullFileEncoder = new FfmpegFullFileEncoder()) {
@@ -499,7 +350,7 @@ export class TranscodingService {
       const item = candidate.item
       const hasBitrate = Number.isFinite(item.video_bitrate_kbps) && item.video_bitrate_kbps! > 0
       const targetCodec = candidate.targetCodec ?? request.options.targetCodec ?? 'hevc'
-      const technicalProfile = item.type === 'movie' || !hasBitrate ? undefined : getPreflightSamplingProfileKey(item, { ...request.options, targetCodec })
+      const technicalProfile = item.type === 'movie' || !hasBitrate ? undefined : undefined
       const id = `${targetCodec}:${technicalProfile ?? `media-item:${item.id}`}`
       groups.set(id, [...(groups.get(id) ?? []), item])
     }
@@ -514,10 +365,7 @@ export class TranscodingService {
       const findings = members.map(member => candidateById.get(member.id)!)
       const reasonCodes = findings[0].reasons.filter(reason => findings.every(finding => finding.reasons.includes(reason)))
       const targetCodec = findings[0].targetCodec
-      const hasBitrate = Number.isFinite(first.video_bitrate_kbps) && first.video_bitrate_kbps! > 0
-      const technicalProfileKey = first.type === 'movie' || !hasBitrate
-        ? undefined
-        : getPreflightSamplingProfileKey(first, { ...request.options, targetCodec: targetCodec ?? request.options.targetCodec ?? 'hevc' })
+      const technicalProfileKey = undefined
       const savings = findings.map(finding => finding.estimatedSavingsBytes)
       const estimatedSavingsBytes = savings.every(value => value !== null)
         ? savings.reduce<number>((sum, value) => sum + value!, 0)
@@ -600,113 +448,6 @@ export class TranscodingService {
     }
   }
 
-  /** At most once per day, prune old completed or orphaned sample artifacts.
-   * Cached files referenced by reviews or active work must remain available.
-   */
-  async pruneMeasuredSamples(failOnError = false): Promise<void> {
-    const isBusy = () => isOptimizationArtifactCleanupInProgress() || this.activePreflights > 0 || this.activeJobs.size > 0 ||
-      getTaskQueueService().getTasks().some(task => task.type === 'optimization-calibration' || task.type === 'optimization-preflight' || task.type === TaskType.Transcode)
-    if (isBusy()) return
-    if (Date.now() - this.sampleCacheLastPrunedAt < APP_CONFIG.transcoding.measuredSampleCache.pruneIntervalMs) return
-    if (this.sampleCachePrunePromise) return this.sampleCachePrunePromise
-    const prune = (async () => {
-      const db = getDatabase()
-      const root = path.join(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', 'cache')
-      const [records, reviews, checkpoints] = await Promise.all([
-        db.getSettingsByPrefix(MEASUREMENT_SETTING_PREFIX),
-        db.getSettingsByPrefix(SHOW_PREFLIGHT_SETTING_PREFIX),
-        db.getSettingsByPrefix(PREFLIGHT_CHECKPOINT_SETTING_PREFIX),
-      ])
-      const queuedSamples = getTaskQueueService().getTasks().flatMap(task =>
-        (task.options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload?.samplePaths ?? [])
-      const protectedKeys = collectProtectedSampleKeys(root, reviews, checkpoints, queuedSamples)
-      const removed = await pruneMeasuredSampleCache({
-        root, records, protectedKeys,
-        settingPrefix: MEASUREMENT_SETTING_PREFIX,
-        deleteRecord: async key => { await db.deleteSetting(key) },
-        isActive: key => isBusy() || (this.sampleCacheUsers.get(key) ?? 0) > 0,
-      })
-      const abandoned = await pruneAbandonedCalibrationSamples(path.dirname(root), isBusy)
-      if (abandoned.removed) getLoggingService().info('[TVOptimization]', `Pruned ${abandoned.removed} abandoned calibration directories (${abandoned.reclaimedBytes} bytes)`)
-      if (!isBusy()) this.sampleCacheLastPrunedAt = Date.now()
-      if (removed.removed) getLoggingService().info('[TVOptimization]', `Pruned ${removed.removed} unused sample-cache entries (${removed.reclaimedBytes} bytes)`)
-    })().catch(error => {
-      getLoggingService().warn('[TVOptimization]', `Sample-cache retention deferred: ${getErrorMessage(error)}`)
-      if (failOnError) throw error
-    }).finally(() => {
-      this.sampleCachePrunePromise = null
-    })
-    this.sampleCachePrunePromise = prune
-    return this.sampleCachePrunePromise
-  }
-
-  private transientSampleDirectory(preflightId: string): string {
-    return transientReviewSampleDirectory(path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples'), preflightId)
-  }
-
-  async cleanupMeasuredSamples(): Promise<void> {
-    assertOptimizationArtifactsAvailable()
-    if (this.activePreflights > 0 || this.activeJobs.size > 0) throw new Error('Optimization artifacts cannot be cleaned while an optimization review or execution is running')
-    const activeOptimizationTask = getTaskQueueService().getTasks().find(task => task.type === 'optimization-preflight' || task.type === 'optimization-calibration' || task.type === TaskType.Transcode)
-    if (activeOptimizationTask) throw new Error(`Optimization artifacts cannot be cleaned while ${activeOptimizationTask.label.toLowerCase()} is running`)
-    const releaseCleanup = beginOptimizationArtifactCleanup()
-    try {
-    if (this.sampleCachePrunePromise) await this.sampleCachePrunePromise
-    const db = getDatabase()
-    const root = path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples')
-    const cacheRoot = path.join(root, 'cache')
-    const records = await db.getSettingsByPrefix(MEASUREMENT_SETTING_PREFIX)
-    const removedCache = await pruneMeasuredSampleCache({
-      root: cacheRoot,
-      records,
-      protectedKeys: new Set(),
-      settingPrefix: MEASUREMENT_SETTING_PREFIX,
-      deleteRecord: async key => { await db.deleteSetting(key) },
-      isActive: key => (this.sampleCacheUsers.get(key) ?? 0) > 0,
-      force: true,
-    })
-    let removedTransientEntries = 0
-    try {
-      const entries = await fs.readdir(root, { withFileTypes: true })
-      for (const entry of entries) {
-        await fs.rm(path.join(root, entry.name), { recursive: true, force: true })
-        removedTransientEntries += 1
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    const settings = await db.getAllSettings()
-    const artifactSettingPrefixes = [
-      MEASUREMENT_SETTING_PREFIX,
-      SHOW_PREFLIGHT_SETTING_PREFIX,
-      CALIBRATION_CHECKPOINT_SETTING_PREFIX,
-      BACKGROUND_PREFLIGHT_SETTING_PREFIX,
-      PREFLIGHT_CHECKPOINT_SETTING_PREFIX,
-    ]
-    const artifactSettings = Object.keys(settings).filter(key => artifactSettingPrefixes.some(prefix => key.startsWith(prefix)))
-    for (const key of artifactSettings) await db.deleteSetting(key)
-    await writeOptimizationCalibrationProfile(path.join(optimStreamDataDirectory(app.getPath('userData')), 'optimization-profile.json'), [])
-    this.sampleCacheUsers.clear()
-    this.sampleCacheLastPrunedAt = 0
-    getLoggingService().info('[TVOptimization]', 'Optimization artifacts cleaned', {
-      cacheEntries: removedCache.removed,
-      reclaimedBytes: removedCache.reclaimedBytes,
-      transientEntries: removedTransientEntries,
-      settings: artifactSettings.length,
-    })
-    } finally {
-      releaseCleanup()
-    }
-  }
-
-  async mergeOptimizationCalibration(entries: OptimizationCalibrationEntry[]): Promise<void> {
-    await mergeOptimizationCalibrationProfile(path.join(optimStreamDataDirectory(app.getPath('userData')), 'optimization-profile.json'), entries)
-  }
-
-  private async loadOptimizationCalibration(): Promise<OptimizationCalibrationEntry[]> {
-    return readOptimizationCalibrationProfile(path.join(optimStreamDataDirectory(app.getPath('userData')), 'optimization-profile.json'))
-  }
-
   async preflightShowTranscode(request: ShowTranscodeRequest, operation?: {
     signal: AbortSignal
     beginCommit: () => void
@@ -716,23 +457,16 @@ export class TranscodingService {
     batchId?: string
     loadEpisodeCheckpoint?: (mediaItemId: number) => Promise<ShowTranscodeEpisodeCheckpoint | undefined>
     saveEpisodeCheckpoint?: (mediaItemId: number, checkpoint: ShowTranscodeEpisodeCheckpoint) => Promise<void>
-    calibration?: boolean
-    onMeasuredCandidates?: (candidates: MeasuredCandidate[], complete: boolean, calibrationScopeKey?: string, maximumRate?: number, rateLimits?: EncoderRateLimits,
-      deviceFingerprints?: Readonly<Record<string, string>>) => Promise<void>
   }): Promise<ShowTranscodePreflight> {
     assertOptimizationArtifactsAvailable()
     assertLiveOptimizationEncoderPolicy(request.options.encoderPolicy)
-    if (operation?.preflightId !== undefined) this.transientSampleDirectory(operation.preflightId)
-    // Run cache maintenance after preflight, never on the critical response path.
-    // If a prior maintenance sweep is deleting entries, wait for it before reading.
-    if (this.sampleCachePrunePromise) await this.sampleCachePrunePromise
     assertOptimizationArtifactsAvailable()
     this.activePreflights++
     try {
     operation?.signal.throwIfAborted()
     // A crash after review publication but before queue completion must not
-    // remeasure or replace an already published and potentially approved plan.
-    if (operation?.preflightId && !operation.calibration) {
+    // rerun discovery or replace an already published and potentially approved plan.
+    if (operation?.preflightId) {
       const saved = await this.getShowPreflight(operation.preflightId)
       operation.signal.throwIfAborted()
       if (saved) {
@@ -760,10 +494,8 @@ export class TranscodingService {
     const batchId = operation?.batchId ?? `batch_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
     const preflightId = operation?.preflightId ?? `${batchId}_preflight`
     const needsHardwareSnapshot = request.options.optimizationMode !== 'remux_only'
-    const activeCalibration = operation?.calibration || request.options.optimizationMode === 'remux_only' ? [] : await this.loadOptimizationCalibration()
-    const calibrationFingerprint = createHash('sha256').update(JSON.stringify(activeCalibration)).digest('hex')
     const queuedMediaIds = new Set((await getTaskQueueService().getTasks()).filter(task => task.type === TaskType.Transcode && ['queued', 'running'].includes(task.status)).map(task => task.mediaItemId).filter((id): id is number => id !== undefined))
-    const sourceHasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
+    const sourceHasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.maxConcurrentFileHashReads)
     // The hash is reused only inside this preflight, keyed by complete file identity.
     // Recheck identity on every reuse; queue/execute still require fresh verification.
     const hashSource = (filePath: string, expected: Stats) => sourceHasher.hashStable(filePath, fileIdentity(expected))
@@ -797,14 +529,6 @@ export class TranscodingService {
     type PreparedEpisode =
       | { episode: typeof episodes[number]; status: 'ready'; stat: Stats; analysis: FileAnalysisResult & { video: NonNullable<FileAnalysisResult['video']> } }
       | { episode: typeof episodes[number]; status: 'failed'; error: unknown }
-    type SamplingGroupState = {
-      attemptedMediaItemIds: Set<number>
-      sampleAttemptedEpisodeLabel?: string
-      sampleAttemptedPlan?: ShowTranscodePreflight['episodes'][number]
-      representative?: { plan: ShowTranscodePreflight['episodes'][number]; profileKey?: string }
-      representativeMeasurement?: CachedMeasurement
-    }
-
     const inspectEpisode = async (episode: typeof episodes[number]): Promise<PreparedEpisode> => {
       activeEpisodeSteps.set(episode.id ?? 0, `${formatMediaDisplayName(episode, request.seriesTitle)}: Inspecting source and playback compatibility`)
       publishInspectionProgress()
@@ -815,7 +539,7 @@ export class TranscodingService {
         if (queuedMediaIds.has(episode.id)) throw new Error(`Episode "${formatMediaDisplayName(episode, request.seriesTitle)}" already has a queued or running transcode`)
         await this.assertAuthorizedItem(episode.id)
         const stat = await fs.stat(episode.file_path)
-        const { analysis } = await getQualityAnalyzer().analyzeMediaItemFileEvidence(episode, operation?.signal, operation?.calibration ? { persist: false } : {})
+        const { analysis } = await getQualityAnalyzer().analyzeMediaItemFileEvidence(episode, operation?.signal)
         const video = analysis.video
         operation?.signal.throwIfAborted()
         if (await validatePersistedFileAnalysis(analysis, episode.file_path, stat) !== null || analysis.fileSizeBytes !== stat.size || !video ||
@@ -851,67 +575,28 @@ export class TranscodingService {
       : undefined
     const capabilityFingerprint = capabilities ? this.capabilityService.getCapabilitySnapshotFingerprint(capabilities) : undefined
     const resolvedGpuId = request.options.gpuId ?? (request.options.encoderPolicy === 'hardware' ? capabilities?.selectedGpuId ?? undefined : undefined)
-    // Keep the original probe and reserve one extra for a conclusive hardware miss.
-    const primaryCohortProbeBudget = 1
-    const hardwareMissContinuationBudget = 1
-    const optionsFingerprint = createHash('sha256').update(JSON.stringify({ measurementVersion: MEASUREMENT_VERSION, searchVersion: OPTIMIZATION_SEARCH_VERSION, calibrationFingerprint, primaryCohortProbeBudget, hardwareMissContinuationBudget, qualityGates: APP_CONFIG.transcoding.qualityGates, sampleQualityDomains: APP_CONFIG.transcoding.sampleQualityDomains, samplePositions: APP_CONFIG.transcoding.samplePositions, sampleDurationSeconds: APP_CONFIG.transcoding.searchSampleDurationSeconds, options: { ...request.options, gpuId: resolvedGpuId }, representativeMediaItemId: request.representativeMediaItemId, representativeMediaItemIds: request.representativeMediaItemIds, selectedMediaItemIds: request.selectedMediaItemIds })).digest('hex')
+    const optionsFingerprint = createHash('sha256').update(JSON.stringify({ options: { ...request.options, gpuId: resolvedGpuId }, targetProfile, selectedMediaItemIds: request.selectedMediaItemIds })).digest('hex')
 
-    const samplingGroups = new Map<string, PreparedEpisode[]>()
-    let unclassifiedSamplingProfiles = 0
-    for (const prepared of preparedEpisodes) {
-      const profileKey = prepared.status === 'ready' ? getPreflightSamplingProfileKey(prepared.episode, request.options, prepared.analysis) : undefined
-      if (!profileKey) unclassifiedSamplingProfiles++
-      const key = profileKey ?? `unclassified:${prepared.episode.id ?? prepared.episode.file_path}`
-      samplingGroups.set(key, [...(samplingGroups.get(key) ?? []), prepared])
-    }
-    getLoggingService().info('[TVOptimization]', 'Sampling groups selected', {
-      preflightId,
-      candidateCount: episodes.length,
-      samplingGroups: [...samplingGroups].map(([profileKey, group]) => ({
-        profileKey,
-        mediaItemIds: group.map(prepared => prepared.episode.id),
-        selectedRepresentativeMediaItemId: request.representativeMediaItemIds?.[profileKey] ?? (group.some(prepared => prepared.episode.id === request.representativeMediaItemId) ? request.representativeMediaItemId : undefined),
-        policy: 'one-per-season-and-technical-profile',
-      })),
-      unclassifiedProfiles: unclassifiedSamplingProfiles,
-    })
-
-    const processEpisode = async (prepared: PreparedEpisode, samplingState: SamplingGroupState): Promise<ShowTranscodePreflight['episodes'][number]> => {
+    const processEpisode = async (prepared: PreparedEpisode): Promise<ShowTranscodePreflight['episodes'][number]> => {
       const episode = prepared.episode
       const label = formatMediaDisplayName(episode, request.seriesTitle)
       const fallbackMediaItemId = episode.id || 0
       const mediaItemId = episode.id ?? fallbackMediaItemId
-      const samplingGroupKey = prepared.status === 'ready'
-        ? getPreflightSamplingProfileKey(episode, request.options, prepared.analysis) ?? `unclassified:${mediaItemId}`
-        : `unclassified:${mediaItemId}`
-      let cachedMeasurement: CachedMeasurement | undefined
       let reviewedSourceSha256: string | undefined
       let audioPlan: PlannedAudioStream[] | undefined
       const toInsufficientPlan = (error: unknown): ShowTranscodePreflight['episodes'][number] => {
         if (operation?.signal?.aborted) throw error
         const errorMsg = getErrorMessage(error)
-        const decisionStatus = error instanceof MeasuredSearchIncompleteError ? 'insufficient_evidence' : error instanceof MeasuredQualityError ? error.decisionStatus : 'measurement_failed'
-        const measuredOutcome = error instanceof MeasuredQualityError
-        getLoggingService().warn('[TVOptimization]', `Episode preflight outcome: preflight=${preflightId}, mediaItem=${mediaItemId}, label="${label}", outcome=${decisionStatus}, reason=${errorMsg}`)
+        getLoggingService().warn('[TVOptimization]', `Episode preflight outcome: preflight=${preflightId}, mediaItem=${mediaItemId}, label="${label}", outcome=insufficient_evidence, reason=${errorMsg}`)
         return {
-          mediaItemId: fallbackMediaItemId,
-          label,
-          samplingGroupKey,
-          audioPlan,
-          compatible: measuredOutcome && decisionStatus !== 'incompatible',
-          reason: errorMsg,
-          hdrFormat: 'Unknown',
+          mediaItemId: fallbackMediaItemId, label, audioPlan, compatible: false, reason: errorMsg,
+          hdrFormat: prepared.status === 'ready' ? prepared.analysis.video.hdrFormat || 'SDR' : 'Unknown',
           sourceSize: prepared.status === 'ready' ? prepared.stat.size : 0,
           sourceMtimeMs: prepared.status === 'ready' ? prepared.stat.mtimeMs : 0,
           sourceSha256: reviewedSourceSha256, targetProfile,
           sourceAnalysis: prepared.status === 'ready' ? prepared.analysis : undefined,
-          operations: [],
-          decisionStatus,
-          qualityChoices: prepared.status === 'ready' && cachedMeasurement ? getOptimizationQualityChoices(prepared.stat.size, prepared.analysis.durationMs! / 1000, plannedNonVideoBytesPerSecond(prepared.analysis, request.options), cachedMeasurement, request.options.qualityProfile) : undefined,
-          evidenceStatus: measuredOutcome ? 'measured' : 'insufficient',
-          confidence: measuredOutcome ? 'high' : 'none',
-          savingsCoverage: measuredOutcome ? 'complete' : 'insufficient',
-          savingsBasis: measuredOutcome ? 'video_sample_encode' : 'insufficient_data',
+          operations: [], decisionStatus: 'insufficient_evidence', evidenceStatus: 'insufficient',
+          confidence: 'none', savingsCoverage: 'insufficient', savingsBasis: 'insufficient_data',
         }
       }
       if (prepared.status === 'failed') return toInsufficientPlan(prepared.error)
@@ -920,15 +605,6 @@ export class TranscodingService {
         operation?.signal?.throwIfAborted()
         const { stat, analysis } = prepared
         publishPreflightProgress(episode, 'Planning streams and target compatibility')
-        const actualSamplingProfileKey = getPreflightSamplingProfileKey(episode, request.options, analysis)
-        const representativePlan = samplingState.representative
-        let reusableRepresentativePlan = !request.remeasure && !operation?.calibration && representativePlan && actualSamplingProfileKey !== undefined && representativePlan.profileKey === actualSamplingProfileKey &&
-          representativePlan.plan.compatible &&
-          representativePlan.plan.decisionStatus === 'sample_required' &&
-          representativePlan.plan.params?.measuredCandidate &&
-          representativePlan.plan.measuredParameters
-          ? representativePlan.plan
-          : undefined
         const advice = await getQualityAnalyzer().getOptimizationAdvice(episode, analysis, request.options.targetCodec)
         const sourcePlan = buildStreamSelectionPlan(analysis, request.options)
         audioPlan = getPlannedAudioStreams(analysis, sourcePlan)
@@ -982,15 +658,10 @@ export class TranscodingService {
         const preserveDynamicHdr = ['Dolby Vision', 'HDR10+'].includes(analysis.video.hdrFormat ?? '')
         const externalOptimizer = availableOptimStreamEntry()
         const needsTargetConversion = Boolean(targetProfile && request.options.playbackPolicy !== 'allow-transcoding' && request.options.targetProfileMode !== 'advisory')
-        const protocol2Eligible = Boolean(request.options.targetCodec && normalizeVideoCodec(analysis.video.codec) && !operation?.calibration &&
+        const protocol2Eligible = Boolean(request.options.targetCodec && normalizeVideoCodec(analysis.video.codec) &&
           (!streamsChanged || request.options.streamSelection !== undefined) && !needsTargetConversion && !request.options.customArgs?.trim())
         const useProtocol2 = Boolean(externalOptimizer && protocol2Eligible)
-        // Explicit registered same-codec optimization is video work even
-        // when the required standalone engine is not configured. Smart and
-        // remux requests retain their existing preservation advice.
-        const explicitSameCodecOptimization = request.options.optimizationMode === 'transcode' && request.options.targetCodec !== undefined &&
-          normalizeVideoCodec(analysis.video.codec) === getOptimizationVideoCodec(request.options.targetCodec).normalizedCodec
-        const preserveSameCodec = isSameVideoCodec(analysis.video.codec, request.options.targetCodec) && !explicitSameCodecOptimization
+        const preserveSameCodec = normalizeVideoCodec(analysis.video.codec) === normalizeVideoCodec(request.options.targetCodec)
         const removeGrain = grainPolicy(request.options) === 'remove'
         if (removeGrain) {
           assertGrainPolicySource(request.options, analysis.video)
@@ -1003,13 +674,8 @@ export class TranscodingService {
           return { mediaItemId, label, compatible, audioPlan, reason: compatible ? undefined : preserveSameCodec ? 'Same-codec video recompression is prohibited; select another codec or compatible playback target' : 'Retained streams do not satisfy the selected playback profile', hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, operations: [], decisionStatus: compatible ? 'already_optimized' : 'incompatible', targetCompatibility: sourceCompatibility, sourceTier: advice.sourceTier, adviceReason: preserveSameCodec ? 'Existing video is preserved; same-codec recompression is prohibited.' : advice.reason }
         }
         if (shouldEncode) {
-          if (!operation?.calibration) {
-            if (!protocol2Eligible) throw new Error('OptimStream protocol 2 does not support this requested video transformation; combined stream, audio, target-profile or custom video transformations require explicit OptimStream support')
-            if (!externalOptimizer) requireOptimStreamEntry()
-          } else {
-            assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
-            if (targetProfile && needsTargetConversion) options.targetConversion = buildTargetTranscodePlan(analysis, targetProfile, options)
-          }
+          if (!protocol2Eligible) throw new Error('OptimStream protocol 2 does not support this requested video transformation; combined stream, audio, target-profile or custom video transformations require explicit OptimStream support')
+          if (!externalOptimizer) requireOptimStreamEntry()
           options.maxOutputBytes = stat.size
         }
         if (shouldEncode && useProtocol2 && externalOptimizer) {
@@ -1042,47 +708,6 @@ export class TranscodingService {
             if (!terminationUnconfirmed) await cleanOptimStreamScratch(directory)
           }
         }
-        if (shouldEncode && reusableRepresentativePlan) {
-          // The measured video transform and output container must match even
-          // when the request-level sampling profile happens to be identical.
-          const videoContext = (value: TranscodeOptions) => JSON.stringify([value.targetCodec, value.targetContainer, getVideoTransformation(value), value.streamSelection, value.audioConversions ?? []])
-          if (!reusableRepresentativePlan.options || videoContext(options) !== videoContext(reusableRepresentativePlan.options)) {
-            reusableRepresentativePlan = undefined
-          }
-        }
-        const previousDecision = samplingState.sampleAttemptedPlan?.decisionStatus
-        const conclusiveMiss = previousDecision === 'quality_threshold_unmet' || previousDecision === 'no_positive_savings' || previousDecision === 'no_savings'
-        const hardwareOnly = options.encoderPolicy === 'hardware' || (options.encoderPolicy === 'automatic' &&
-          options.targetCodec !== undefined && capabilities !== undefined &&
-          verifiedOptimizationDevices(options.targetCodec, capabilities).some(device => device.gpuId !== undefined))
-        const probeBudget = primaryCohortProbeBudget + (conclusiveMiss && hardwareOnly && !operation?.calibration ? hardwareMissContinuationBudget : 0)
-        if (shouldEncode && !reusableRepresentativePlan && samplingState.attemptedMediaItemIds.size >= probeBudget) {
-          const representativePlan = samplingState.sampleAttemptedPlan
-          const outcome = representativePlan?.decisionStatus ? ` Its recorded outcome was ${representativePlan.decisionStatus}.` : ''
-          const detail = representativePlan?.reason ? ` Representative reason: ${representativePlan.reason}.` : ''
-          const reason = `Not sampled: the season/profile sample attempt was made from "${samplingState.sampleAttemptedEpisodeLabel}".${outcome}${detail} The cohort probe budget is exhausted. The sampled result does not establish the outcome for this episode.`
-          return {
-            mediaItemId,
-            label,
-            compatible: false,
-            audioPlan,
-            reason,
-            hdrFormat: analysis.video.hdrFormat || 'SDR',
-            sourceSize: stat.size,
-            sourceMtimeMs: stat.mtimeMs,
-            operations: [],
-            samplingGroupKey,
-            decisionStatus: 'insufficient_evidence',
-            evidenceStatus: 'insufficient',
-            savingsCoverage: 'insufficient',
-            confidence: 'none',
-            savingsBasis: 'insufficient_data',
-            sourceTier: advice.sourceTier,
-            targetCompatibility: sourceCompatibility,
-            sourceAnalysis: analysis,
-            targetProfile,
-          }
-        }
         const audioConversions = options.targetConversion?.audio.flatMap(track => track.bitrateKbps === undefined ? [] : [{ sourceIndex: track.sourceIndex, codec: track.codec, bitrateKbps: track.bitrateKbps, channels: track.channels }]) ?? options.audioConversions ?? []
         audioPlan = getPlannedAudioStreams(analysis, sourcePlan, audioConversions)
         const audioConversionSavings = estimateAudioConversionSavings(analysis, audioConversions)
@@ -1091,274 +716,10 @@ export class TranscodingService {
         await operation?.waitUntilRunning()
         const sourceSha256 = await hashSource(episode.file_path, stat)
         reviewedSourceSha256 = sourceSha256
-        const measurementOptions = {
-          targetCodec: options.targetCodec,
-          qualityProfile: options.qualityProfile,
-          ...(grainPolicy(options) === 'remove' ? { grainPolicy: 'remove' } : {}),
-          targetProfileId: options.targetProfileId,
-          playbackPolicy: options.playbackPolicy,
-          maxOutputBytes: options.maxOutputBytes,
-          encoderPolicy: options.encoderPolicy,
-          gpuId: options.gpuId,
-          customArgs: options.customArgs,
-          targetHdrFormat: options.targetHdrFormat,
-          targetProfileMode: options.targetProfileMode,
-          measurementCandidateBudget: options.measurementCandidateBudget,
-          targetContainer: options.targetContainer,
-          streamSelection: options.streamSelection,
-          audioConversions: options.targetConversion?.audio ?? options.audioConversions,
-          videoTransformation: getVideoTransformation(options),
-        }
-        const measurementFingerprint = shouldEncode
-          ? await this.measuredOptimizationService.getMeasurementFingerprint()
-          : undefined
-        const measurementCacheKey = shouldEncode
-          ? createHash('sha256').update(JSON.stringify({
-              version: MEASUREMENT_VERSION,
-              searchVersion: OPTIMIZATION_SEARCH_VERSION,
-              sourceSha256,
-              sourceId: episode.source_id,
-              libraryId: episode.library_id,
-              mediaType: episode.type,
-              qualityGates: APP_CONFIG.transcoding.qualityGates,
-              targetProfile,
-              options: measurementOptions,
-              capabilityFingerprint,
-              calibrationFingerprint,
-              measurementFingerprint,
-              metricEvidence: { color: analysis.video.colorTransfer === 'bt709' && analysis.video.colorPrimaries === 'bt709' && analysis.video.colorSpace === 'bt709' ? 'embedded' : 'inferred', range: analysis.video.colorRange ?? 'unknown' },
-              nativeSourceDimensions: { width: analysis.video.width, height: analysis.video.height },
-              screeningModel: 'vmaf_v1.0.16_3d0h-native',
-              validationModel: 'vmaf_v1.0.16_3d0h',
-              validationScaling: 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black',
-              samplePlan: {
-                positions: options.measurementSamplePositions ?? APP_CONFIG.transcoding.samplePositions,
-                durationSeconds: options.measurementSampleDurationSeconds ?? APP_CONFIG.transcoding.searchSampleDurationSeconds,
-              },
-              sampleQualityDomains: APP_CONFIG.transcoding.sampleQualityDomains,
-              ...(request.remeasure ? { remeasurement: preflightId } : {}),
-            })).digest('hex')
-          : undefined
-        const sampleDirectory = operation?.calibration
-          ? path.join(this.transientSampleDirectory(preflightId), String(episode.id))
-          : measurementCacheKey
-          ? path.join(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', 'cache', measurementCacheKey)
-          : path.join(this.transientSampleDirectory(preflightId), String(episode.id))
-        if (measurementCacheKey && !operation?.calibration) {
-          analysis.optimizationMeasurement = {
-            preflightId,
-            cacheKey: reusableRepresentativePlan ? reusableRepresentativePlan.sourceAnalysis!.optimizationMeasurement!.cacheKey : measurementCacheKey,
-            qualityProfile: options.qualityProfile!, targetCodec: options.targetCodec!, nonVideoBytesPerSecond: plannedNonVideoBytesPerSecond(analysis, options), sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs,
-            samplingRole: reusableRepresentativePlan ? 'projected' : 'measured',
-          }
-        }
-        let params: TranscodingParams
-        let verifiedSampleHashes: string[] | undefined
-        let targetCompatibility = sourceCompatibility
-        let measurementCacheHit = false
-        let measurementCacheStored = false
-        if (measurementCacheKey) this.sampleCacheUsers.set(measurementCacheKey, (this.sampleCacheUsers.get(measurementCacheKey) ?? 0) + 1)
-        try {
-          if (shouldEncode) {
-            if (reusableRepresentativePlan) {
-              publishPreflightProgress(episode, `Using measured settings from ${reusableRepresentativePlan.label}`)
-              const reference = reusableRepresentativePlan.sourceAnalysis?.optimizationMeasurement
-              if (!reference || !reusableRepresentativePlan.sourceSha256) throw new Error('Representative review has no measured source identity')
-              samplingState.representativeMeasurement ??= await this.getCachedMeasurement(
-                reference.cacheKey,
-                reusableRepresentativePlan.sourceSha256,
-                path.join(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', 'cache', reference.cacheKey),
-                (options.measurementSamplePositions ?? APP_CONFIG.transcoding.samplePositions).length,
-              )
-              cachedMeasurement = samplingState.representativeMeasurement
-              if (!cachedMeasurement?.complete) throw new Error('Representative candidate catalogue is missing or incomplete; review it again')
-              Object.assign(options, reusableRepresentativePlan.measuredParameters)
-            } else {
-              samplingState.attemptedMediaItemIds.add(mediaItemId)
-              samplingState.sampleAttemptedEpisodeLabel = label
-              cachedMeasurement = request.remeasure
-                ? undefined
-                : await this.getCachedMeasurement(measurementCacheKey!, sourceSha256, sampleDirectory, (options.measurementSamplePositions ?? APP_CONFIG.transcoding.samplePositions).length)
-              if (cachedMeasurement?.complete) {
-                measurementCacheHit = true
-                publishPreflightProgress(episode, 'Reusing verified encode samples from cache')
-                Object.assign(options, await this.selectMeasuredParameters(
-                  episode.file_path,
-                  options,
-                  sampleDirectory,
-                  operation?.signal,
-                  async phase => {
-                    publishPreflightProgress(episode, phase)
-                    await operation?.waitUntilRunning()
-                  },
-                  async () => undefined,
-                  cachedMeasurement.candidates,
-                  true,
-                  cachedMeasurement.partialSamples,
-                  undefined,
-                  cachedMeasurement.sourcePreparation,
-                  undefined,
-                  { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration },
-                  sourceSha256,
-                  analysis,
-                ))
-              } else {
-                publishPreflightProgress(episode, 'Measuring encode samples for this episode')
-                let partialSamples = cachedMeasurement?.partialSamples ?? []
-                let sourcePreparation = cachedMeasurement?.sourcePreparation ?? { samples: [] }
-                let calibrationApplicability: CalibrationPriorApplicability | undefined = cachedMeasurement?.calibrationApplicability
-                const persistMeasurement = async (candidates: MeasuredCandidate[], complete: boolean, samples: MeasuredCandidateSample[], rewrittenPath?: string) => {
-                  if (operation?.calibration) return
-                  const savedHashes = new Map<string, string>()
-                  cachedMeasurement?.candidates.forEach((candidate, candidateIndex) => {
-                    candidate.samplePaths?.forEach((samplePath, index) => {
-                      savedHashes.set(samplePath, cachedMeasurement!.sampleHashes[candidateIndex][index])
-                    })
-                  })
-                  cachedMeasurement?.partialSamples.forEach((sample, index) => {
-                    savedHashes.set(sample.samplePath, cachedMeasurement!.partialSampleHashes[index])
-                  })
-                  if (rewrittenPath !== undefined) savedHashes.delete(rewrittenPath)
-                  const hashSnapshot = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
-                  const getSampleHash = (samplePath: string) => savedHashes.get(samplePath) ?? hashSnapshot.hashStable(samplePath)
-                  const completedPaths = new Set(candidates.flatMap(candidate => candidate.samplePaths ?? []))
-                  const pendingSamples = samples.filter(sample => !completedPaths.has(sample.samplePath))
-                  const checkpoint = { preflightId, mediaItemId, cacheKey: measurementCacheKey, candidates: candidates.length, pendingSamples: pendingSamples.length, complete }
-                  getLoggingService().debug('[TVOptimization]', 'Hashing measurement checkpoint', checkpoint)
-                  const cacheRecord: CachedMeasurement = {
-                    version: MEASUREMENT_VERSION,
-                    searchVersion: OPTIMIZATION_SEARCH_VERSION,
-                    cacheKey: measurementCacheKey!,
-                    sourceSha256,
-                    complete,
-                    candidates,
-                    sampleHashes: await Promise.all(candidates.map(candidate => Promise.all((candidate.samplePaths ?? []).map(getSampleHash)))),
-                    sourcePreparation,
-                    calibrationApplicability,
-                    partialSamples: pendingSamples,
-                    partialSampleHashes: await Promise.all(pendingSamples.map(sample => getSampleHash(sample.samplePath))),
-                  }
-                  getLoggingService().debug('[TVOptimization]', 'Writing measurement checkpoint', checkpoint)
-                  await getDatabase().setSetting(`${MEASUREMENT_SETTING_PREFIX}${measurementCacheKey}`, JSON.stringify(cacheRecord))
-                  getLoggingService().debug('[TVOptimization]', 'Measurement checkpoint saved', checkpoint)
-                  cachedMeasurement = cacheRecord
-                  measurementCacheStored = true
-                }
-                const measuredParameters = await this.selectMeasuredParameters(
-                  episode.file_path,
-                  options,
-                  sampleDirectory,
-                  operation?.signal,
-                  async phase => {
-                    publishPreflightProgress(episode, phase)
-                    await operation?.waitUntilRunning()
-                  },
-                  async (candidates, complete, calibrationScopeKey, maximumRate, rateLimits, deviceFingerprints) => {
-                    await operation?.onMeasuredCandidates?.(candidates, complete, calibrationScopeKey, maximumRate, rateLimits, deviceFingerprints)
-                    await persistMeasurement(candidates, complete, partialSamples)
-                    if (!operation?.calibration) getLoggingService().info('[TVOptimization]', `Measured candidates cached: mediaItem=${episode.id}, cacheKey=${measurementCacheKey}, candidates=${candidates.length}`)
-                  },
-                  cachedMeasurement?.candidates,
-                  false,
-                  partialSamples,
-                  async sample => {
-                    partialSamples = [...partialSamples.filter(existing => existing.samplePath !== sample.samplePath), sample]
-                    await persistMeasurement(cachedMeasurement?.candidates ?? [], false, partialSamples, sample.samplePath)
-                    const index = cachedMeasurement?.partialSamples.findIndex(saved => saved.samplePath === sample.samplePath) ?? -1
-                    return index < 0 ? undefined : cachedMeasurement?.partialSampleHashes[index]
-                  },
-                  sourcePreparation,
-                  async preparation => {
-                    sourcePreparation = preparation
-                    await persistMeasurement(cachedMeasurement?.candidates ?? [], false, partialSamples)
-                  },
-                  { preflightId, batchId, mediaItemId, groupKey: actualSamplingProfileKey, sourceId: episode.source_id, libraryId: episode.library_id, mediaType: episode.type, activeCalibration, calibration: operation?.calibration, onCalibrationApplicability: evidence => { calibrationApplicability = evidence } },
-                  sourceSha256,
-                  analysis,
-                )
-                Object.assign(options, measuredParameters)
-              }
-            }
-            options.useGpu = !isMeasuredSoftwareEncoder(options.encoder ?? '')
-            if (!options.useGpu) options.gpuId = undefined
-          }
-          params = await this.getTranscodeParameters(episode.file_path, options, analysis, reusableRepresentativePlan?.params?.measuredCandidate ?? (options as TranscodeOptions & { measuredCandidate?: MeasuredCandidate }).measuredCandidate)
-          if (shouldEncode) {
-            params.measuredCandidate = reusableRepresentativePlan
-              ? { ...reusableRepresentativePlan.params!.measuredCandidate!, samplePaths: undefined }
-              : (options as TranscodeOptions & { measuredCandidate?: MeasuredCandidate }).measuredCandidate
-            const samplePaths = reusableRepresentativePlan?.samplePaths ?? params.measuredCandidate!.samplePaths ?? []
-            const cachedCandidateIndex = cachedMeasurement?.candidates.findIndex(candidate => candidateEncodingKey(candidate) === candidateEncodingKey(params.measuredCandidate!) && JSON.stringify(candidate.samplePaths) === JSON.stringify(samplePaths)) ?? -1
-            if (!operation?.calibration && !hasQualifiedCachedCandidate(cachedMeasurement, cachedCandidateIndex, params.measuredCandidate!, samplePaths)) {
-              throw new Error('Selected sample has no complete cached measurement identity')
-            }
-            if (samplePaths.length && !reusableRepresentativePlan) verifiedSampleHashes = []
-            for (let sampleIndex = 0; sampleIndex < samplePaths.length; sampleIndex++) {
-              const samplePath = samplePaths[sampleIndex]
-              await operation?.waitUntilRunning()
-              publishPreflightProgress(episode, `Verifying measured sample ${sampleIndex + 1} of ${samplePaths.length}`)
-              operation?.signal.throwIfAborted()
-              const sampleIdentity = fileIdentity(await fs.stat(samplePath))
-              const sampleHash = await sourceHasher.hashStable(samplePath, sampleIdentity)
-              if (!operation?.calibration && cachedMeasurement?.sampleHashes[cachedCandidateIndex]?.[sampleIndex] !== sampleHash) throw new Error('Selected sample bytes no longer match measured evidence')
-              if (reusableRepresentativePlan && reusableRepresentativePlan.sampleHashes?.[sampleIndex] !== sampleHash) throw new Error('Representative sample bytes no longer match the reviewed evidence')
-              const sample = await getMediaFileAnalyzer().analyzeCompleteFile(samplePath, { scanBitrate: true, detectVolume: false, signal: operation?.signal })
-              if (!matchesFileIdentity(sampleIdentity, await fs.stat(samplePath))) throw new Error('Selected sample changed during playback validation')
-              verifiedSampleHashes?.push(sampleHash)
-              verifyPlannedVideo(sample, options)
-              if (targetProfile) {
-                targetCompatibility = evaluatePlaybackTarget(targetProfile, this.withPlannedSampleStreams(analysis, sample, options))
-                if (!isCompatibleWithPlaybackPolicy(options.playbackPolicy ?? 'allow-transcoding', targetCompatibility)) throw new Error(`Measured sample is incompatible: ${Object.values(targetCompatibility.findings).filter(finding => finding.status === 'incompatible').map(finding => finding.rule).join('; ')}`)
-              }
-            }
-            if (!operation?.calibration && !reusableRepresentativePlan && !measurementCacheHit && !measurementCacheStored) {
-              throw new Error(`Measured candidates were not cached for ${formatMediaDisplayName(episode, request.seriesTitle)}`)
-            }
-          }
-        } catch (error) {
-          if (!(error instanceof OptimStreamTerminationError) && !measurementCacheHit && !measurementCacheStored) await fs.rm(sampleDirectory, { recursive: true, force: true })
-          throw error
-        } finally {
-          if (measurementCacheKey) {
-            const users = this.sampleCacheUsers.get(measurementCacheKey) ?? 1
-            if (users <= 1) this.sampleCacheUsers.delete(measurementCacheKey)
-            else this.sampleCacheUsers.set(measurementCacheKey, users - 1)
-          }
-        }
-        // Bind all source measurements to the file inspected at the start, not a replacement.
+        const params = await this.getTranscodeParameters(episode.file_path, options, analysis)
         if (!matchesFileIdentity(stat, await fs.stat(episode.file_path))) throw new Error('Source file changed during preflight; review it again')
-        const measuredPlanSavingsBytes = shouldEncode
-          ? projectMeasuredSavingsBytes(
-              stat.size, analysis.durationMs! / 1000,
-              params.measuredCandidate!.outputBytes + plannedNonVideoBytesPerSecond(analysis, options) * params.measuredCandidate!.sampledDurationSeconds,
-              params.measuredCandidate!.sampledDurationSeconds,
-            )
-          : undefined
-        if (!reusableRepresentativePlan && cachedMeasurement?.complete) samplingState.representativeMeasurement = cachedMeasurement
-        const qualityChoices = shouldEncode
-          ? getOptimizationQualityChoices(stat.size, analysis.durationMs! / 1000, plannedNonVideoBytesPerSecond(analysis, options), cachedMeasurement, request.options.qualityProfile)
-          : undefined
-        if (shouldEncode && measuredPlanSavingsBytes !== undefined && measuredPlanSavingsBytes <= 0) {
-          return {
-            mediaItemId, label, compatible: playbackCompatible, audioPlan, hdrFormat: analysis.video.hdrFormat || 'SDR',
-            samplingGroupKey,
-            sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, sourceSha256, sourceAnalysis: analysis, sourceCambiMean: reusableRepresentativePlan ? undefined : params.measuredCandidate?.sourceCambiMean, sourceSelfVmaf: reusableRepresentativePlan ? undefined : params.measuredCandidate?.sourceSelfVmaf, targetProfile,
-            qualityChoices,
-            options, params, operations: [], decisionStatus: 'no_savings', estimatedSavingsBytes: 0,
-            evidenceStatus: 'estimated', confidence: 'medium', savingsCoverage: reusableRepresentativePlan ? 'partial' : 'complete', savingsBasis: reusableRepresentativePlan ? 'representative_video_sample_projection' : 'video_sample_encode',
-            samplingRole: reusableRepresentativePlan ? 'projected' : 'measured',
-            sampleRepresentativeMediaItemId: reusableRepresentativePlan?.mediaItemId,
-            sampleRepresentativeLabel: reusableRepresentativePlan?.label,
-            samplePaths: params.measuredCandidate?.samplePaths,
-            sampleHashes: verifiedSampleHashes,
-            reason: 'The tested encodes that meet the selected quality requirement do not project storage savings. Other encoders or settings may differ.',
-          }
-        }
-        if (!operation?.calibration && targetCompatibility && !isCompatibleWithPlaybackPolicy(options.playbackPolicy ?? 'allow-transcoding', targetCompatibility)) throw new Error('Selected streams are incompatible with the playback policy')
         const plannedSavingsOperations: OptimizationSavingsOperation[] = [
-          ...(shouldEncode ? ['video_transcode' as const] : []),
           ...(audioStreamsChanged ? ['audio_pruning' as const] : []),
-          ...(subtitleStreamsChanged ? ['subtitle_pruning' as const] : []),
           ...(audioConversions.length > 0 ? ['audio_transcode' as const] : []),
         ]
         const savingsBreakdown = buildOptimizationSavingsBreakdown({
@@ -1368,56 +729,39 @@ export class TranscodingService {
           audioTranscodeBytes: audioConversionSavings,
           subtitlePruningBytes: subtitlePruningSavings,
           plannedOperations: plannedSavingsOperations,
-          measuredPlanSavingsBytes,
         })
         const evidenceStatus = savingsBreakdown.coverage === 'insufficient'
           ? 'insufficient'
-          : shouldEncode || audioConversions.length > 0 ? 'estimated' : 'measured'
-        const savingsBasis = shouldEncode
-          ? reusableRepresentativePlan ? 'representative_video_sample_projection' : 'video_sample_encode'
-          : plannedSavingsOperations.length === 0 ? 'insufficient_data'
+          : audioConversions.length > 0 ? 'estimated' : 'measured'
+        const savingsBasis = plannedSavingsOperations.length === 0 ? 'insufficient_data'
           : audioConversions.length > 0 ? 'audio_transcode_model'
           : 'audio_stream_removal'
-        getLoggingService().debug('[TVOptimization]', `Episode planned: mediaItem=${episode.id}, label="${label}", compatible=true, container=${plannedContainer}, containerSelection=${request.options.targetContainerSelection ?? 'explicit'}, dynamicHdrPreserved=${preserveDynamicHdr && !shouldEncode}, operations=${plannedSavingsOperations.join(',') || 'none'}, decision=${shouldEncode ? 'sample_required' : 'actionable'}, savingsBytes=${savingsBreakdown.totalEstimatedSavingsBytes ?? 'unknown'}, coverage=${savingsBreakdown.coverage}, encoder=${params.encoder}`)
-        const samplePaths = params.measuredCandidate?.samplePaths
+        getLoggingService().debug('[TVOptimization]', `Episode planned: mediaItem=${episode.id}, label="${label}", compatible=true, container=${plannedContainer}, containerSelection=${request.options.targetContainerSelection ?? 'explicit'}, dynamicHdrPreserved=${preserveDynamicHdr}, operations=${plannedSavingsOperations.join(',') || 'none'}, decision=actionable, savingsBytes=${savingsBreakdown.totalEstimatedSavingsBytes ?? 'unknown'}, coverage=${savingsBreakdown.coverage}, encoder=${params.encoder}`)
         return {
-          mediaItemId, label, compatible: true, audioPlan, hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, sourceSha256, sourceCambiMean: reusableRepresentativePlan ? undefined : params.measuredCandidate?.sourceCambiMean, sourceSelfVmaf: reusableRepresentativePlan ? undefined : params.measuredCandidate?.sourceSelfVmaf,
+          mediaItemId, label, compatible: true, audioPlan, hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, sourceSha256,
           operations: [
             ...(audioStreamsChanged ? ['stream_pruning' as const] : []),
             ...(subtitleStreamsChanged ? ['subtitle_pruning' as const] : []),
             ...(containerChanged ? ['container_change' as const] : []),
-            ...(shouldEncode ? ['video_transcode' as const] : []),
             ...(audioConversions.length > 0 ? ['audio_transcode' as const] : []),
           ],
-          decisionStatus: shouldEncode ? 'sample_required' : 'actionable', evidenceStatus, savingsCoverage: reusableRepresentativePlan ? 'partial' : savingsBreakdown.coverage, confidence: evidenceStatus === 'measured' ? 'high' : evidenceStatus === 'estimated' ? 'medium' : 'none',
-          samplingGroupKey,
-          estimatedSavingsBytes: savingsBreakdown.totalEstimatedSavingsBytes,
-          qualityChoices,
-          savingsBasis, sourceTier: advice.sourceTier, adviceReason: preserveDynamicHdr && !shouldEncode
-            ? playbackCompatible ? 'Dynamic HDR source video is preserved; only the container or selected streams are remuxed.' : 'Dynamic HDR source video is preserved, but the selected playback policy is not satisfied by the source and allowed remux operations.'
-            : shouldEncode
-              ? reusableRepresentativePlan
-                ? `Representative sample from ${reusableRepresentativePlan.label} passed the selected quality gates; savings are projected for this episode.`
-                : 'Measured encoding passed the selected quality gates. Review the samples before approval.'
-              : preserveSameCodec ? 'Existing video is preserved; only selected stream or container changes are applied.' : advice.reason,
-          targetCompatibility, options, params, sourceAnalysis: analysis, targetProfile,
-          samplingRole: shouldEncode ? reusableRepresentativePlan ? 'projected' : 'measured' : undefined,
-          sampleRepresentativeMediaItemId: reusableRepresentativePlan?.mediaItemId,
-          sampleRepresentativeLabel: reusableRepresentativePlan?.label,
-          samplePaths, sampleHashes: verifiedSampleHashes, changes: [...(grainPolicy(options) === 'remove' ? ['Apply explicit spatial grain reduction'] : []), ...(options.targetConversion?.changes ?? []), ...audioConversions.map(track => `Convert audio stream ${track.sourceIndex} to ${track.codec.toUpperCase()} at ${track.bitrateKbps} kbps`), ...(removedSubtitleTracks.length ? [`Remove ${removedSubtitleTracks.length} subtitle stream${removedSubtitleTracks.length === 1 ? '' : 's'} excluded by the selected language policy`] : [])],
-          measuredParameters: { encoder: params.encoder, crf: params.crf, preset: params.preset, gpuId: options.gpuId, measuredRateControlMode: options.measuredRateControlMode,
-            measuredBitDepth: options.measuredBitDepth, measuredEncoderControl: options.measuredEncoderControl },
-        }
-      } catch (error) {
+          decisionStatus: 'actionable', evidenceStatus, savingsCoverage: savingsBreakdown.coverage,
+          confidence: evidenceStatus === 'measured' ? 'high' : evidenceStatus === 'estimated' ? 'medium' : 'none',
+          estimatedSavingsBytes: savingsBreakdown.totalEstimatedSavingsBytes, savingsBasis,
+          sourceTier: advice.sourceTier,
+          adviceReason: preserveDynamicHdr
+            ? 'Dynamic HDR source video is preserved; only the container or selected streams are remuxed.'
+            : preserveSameCodec ? 'Existing video is preserved; only selected stream or container changes are applied.' : advice.reason,
+          targetCompatibility: sourceCompatibility, options, params, sourceAnalysis: analysis, targetProfile,
+          changes: [...(options.targetConversion?.changes ?? []), ...audioConversions.map(track => `Convert audio stream ${track.sourceIndex} to ${track.codec.toUpperCase()} at ${track.bitrateKbps} kbps`), ...(removedSubtitleTracks.length ? [`Remove ${removedSubtitleTracks.length} subtitle stream${removedSubtitleTracks.length === 1 ? '' : 's'} excluded by the selected language policy`] : [])],
+        }      } catch (error) {
         // Selection can legitimately reject every candidate for one quality profile.
-        // Do not turn that outcome into valid calibration evidence if the source
-        // changed during measurement, including when candidate selection throws.
+        // Recheck the source identity before accepting the reviewed plan.
         if (prepared.status === 'ready' && reviewedSourceSha256) {
           try {
             if (!matchesFileIdentity(prepared.stat, await fs.stat(episode.file_path!))) throw new Error('Source file changed during preflight; review it again')
           } catch (identityError) {
             reviewedSourceSha256 = undefined
-            delete prepared.analysis.optimizationMeasurement
             return toInsufficientPlan(identityError)
           }
         }
@@ -1425,105 +769,31 @@ export class TranscodingService {
       }
     }
 
-    const episodeResults = new Map<number, ShowTranscodePreflight['episodes'][number]>()
-    const orderedSamplingGroups = [...samplingGroups.values()].flatMap(group => {
-      const withBitrate = group.filter((prepared): prepared is Extract<PreparedEpisode, { status: 'ready' }> =>
-        prepared.status === 'ready' && Number.isFinite(prepared.analysis.video.bitrateKbps) && prepared.analysis.video.bitrateKbps! > 0)
-      const withoutBitrate = group.filter(prepared => prepared.status !== 'ready' || !Number.isFinite(prepared.analysis.video.bitrateKbps) || prepared.analysis.video.bitrateKbps! <= 0)
-      if (!withBitrate.length) return group.map(prepared => [prepared])
-      const ordered = [...withBitrate].sort((left, right) =>
-        (left.episode.episode_number ?? left.episode.id ?? 0) - (right.episode.episode_number ?? right.episode.id ?? 0)
-      )
-      const bitrates = withBitrate.map(prepared => prepared.analysis.video.bitrateKbps!).sort((left, right) => left - right)
-      const medianBitrate = bitrates[Math.floor((bitrates.length - 1) / 2)]
-      const orderedByMedian = [...ordered].sort((left, right) =>
-        Math.abs(left.analysis.video.bitrateKbps! - medianBitrate) - Math.abs(right.analysis.video.bitrateKbps! - medianBitrate) ||
-        (left.episode.episode_number ?? left.episode.id ?? 0) - (right.episode.episode_number ?? right.episode.id ?? 0)
-      )
-      const profileKey = getPreflightSamplingProfileKey(ordered[0].episode, request.options, ordered[0].analysis)
-      const requestedRepresentativeId = profileKey ? request.representativeMediaItemIds?.[profileKey] : undefined
-      const selectedRepresentative = ordered.find(prepared => prepared.episode.id === (requestedRepresentativeId ?? request.representativeMediaItemId))
-      const representative = selectedRepresentative ?? orderedByMedian[0]
-      return [[representative, ...ordered.filter(prepared => prepared !== representative)], ...withoutBitrate.map(prepared => [prepared])]
-    })
-    const requestedRepresentatives = new Set([request.representativeMediaItemId, ...Object.values(request.representativeMediaItemIds ?? {})].filter((id): id is number => id !== undefined))
-    for (const representativeMediaItemId of requestedRepresentatives) if (!preparedEpisodes.some(prepared => prepared.status === 'ready' && prepared.episode.id === representativeMediaItemId)) {
-      throw new Error(`Selected representative episode ${representativeMediaItemId} is not available for sampling in this scope`)
-    }
-    const processSamplingGroup = async (group: PreparedEpisode[]) => {
-      const samplingState: SamplingGroupState = { attemptedMediaItemIds: new Set() }
-      for (const prepared of group) {
-        const { episode } = prepared
-        let plan: ShowTranscodePreflight['episodes'][number] | undefined
-        if (prepared.status === 'ready' && episode.id && operation?.loadEpisodeCheckpoint) {
-          const saved = await operation.loadEpisodeCheckpoint(episode.id)
-          if (saved && saved.plan.samplingRole !== 'projected' && saved.optionsFingerprint === optionsFingerprint && saved.capabilityFingerprint === capabilityFingerprint && saved.plan.sourceSha256 &&
+    const results: ShowTranscodePreflight['episodes'] = []
+    for (const prepared of preparedEpisodes) {
+      const episode = prepared.episode
+      let plan: ShowTranscodePreflight['episodes'][number] | undefined
+      if (prepared.status === 'ready' && episode.id && operation?.loadEpisodeCheckpoint) {
+        const saved = await operation.loadEpisodeCheckpoint(episode.id)
+        if (saved && saved.optionsFingerprint === optionsFingerprint && saved.capabilityFingerprint === capabilityFingerprint && saved.plan.sourceSha256 &&
             saved.plan.sourceSize === prepared.stat.size && saved.plan.sourceMtimeMs === prepared.stat.mtimeMs &&
             matchesFileIdentity(saved.plan.sourceAnalysis?.fileAnalysisFingerprint, prepared.stat) &&
             JSON.stringify(saved.plan.targetProfile) === JSON.stringify(targetProfile)) {
-            const sourceHash = await hashSource(episode.file_path!, prepared.stat)
-            const samples = saved.plan.samplePaths ?? []
-            let sampleHashes: string[] = []
-            try {
-              sampleHashes = samples.length ? await Promise.all(samples.map(sample => sourceHasher.hashStable(sample))) : []
-            } catch (error) {
-              if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
-              getLoggingService().warn('[TVOptimization]', `Discarding preflight checkpoint with missing sample: mediaItem=${episode.id}`)
-            }
-            if (sourceHash === saved.plan.sourceSha256 && sampleHashes.length === (saved.plan.sampleHashes?.length ?? 0) &&
-              sampleHashes.every((hash, index) => hash === saved.plan.sampleHashes![index])) plan = saved.plan
-            else getLoggingService().info('[TVOptimization]', `Preflight checkpoint no longer matches source or samples: mediaItem=${episode.id}`)
-          } else if (saved) {
-            getLoggingService().info('[TVOptimization]', `Preflight checkpoint invalidated by options, source, profile, or capability changes: mediaItem=${episode.id}`)
-          }
-        }
-        plan ??= await processEpisode(prepared, samplingState)
-        if (plan.samplingRole !== 'projected' && (plan.samplingRole === 'measured' || plan.sourceAnalysis?.optimizationMeasurement)) {
-          samplingState.attemptedMediaItemIds.add(plan.mediaItemId)
-          samplingState.sampleAttemptedEpisodeLabel = plan.label
-        }
-        if (samplingState.sampleAttemptedEpisodeLabel === plan.label) samplingState.sampleAttemptedPlan = plan
-        episodeResults.set(episode.id ?? 0, plan)
-        if (!samplingState.representative && samplingState.sampleAttemptedEpisodeLabel === plan.label && plan.compatible &&
-          plan.decisionStatus === 'sample_required' && plan.params?.measuredCandidate && plan.measuredParameters) {
-          samplingState.representative = {
-            plan,
-            profileKey: plan.sourceAnalysis ? getPreflightSamplingProfileKey(episode, request.options, plan.sourceAnalysis) : undefined,
-          }
-        }
-        completedEpisodes++
-        if (episode.id && operation?.saveEpisodeCheckpoint) {
-          await operation.saveEpisodeCheckpoint(episode.id, { version: 1, optionsFingerprint, capabilityFingerprint, plan })
-        }
-        activeEpisodeSteps.delete(episode.id ?? 0)
-        operation?.update({
-          phase: `Reviewed ${completedEpisodes} of ${episodes.length} episodes`,
-          progress: { current: completedEpisodes, total: episodes.length, currentItem: 'Episode checks complete for this sample group' },
-        })
-      operation?.signal.throwIfAborted()
+          const sourceHash = await hashSource(episode.file_path!, prepared.stat)
+          if (sourceHash === saved.plan.sourceSha256) plan = saved.plan
+          else getLoggingService().info('[TVOptimization]', `Preflight checkpoint no longer matches source: mediaItem=${episode.id}`)
+        } else if (saved) getLoggingService().info('[TVOptimization]', `Preflight checkpoint invalidated by options, source, profile, or capability changes: mediaItem=${episode.id}`)
       }
+      plan ??= await processEpisode(prepared)
+      results.push(plan)
+      completedEpisodes++
+      if (episode.id && operation?.saveEpisodeCheckpoint) await operation.saveEpisodeCheckpoint(episode.id, { version: 1, optionsFingerprint, capabilityFingerprint, plan })
+      activeEpisodeSteps.delete(episode.id ?? 0)
+      operation?.update({ phase: `Reviewed ${completedEpisodes} of ${episodes.length} episodes`, progress: { current: completedEpisodes, total: episodes.length, currentItem: 'Episode checks complete' } })
+      operation?.signal.throwIfAborted()
     }
-    for (let offset = 0; offset < orderedSamplingGroups.length; offset += CONCURRENCY) {
-      const groups = orderedSamplingGroups.slice(offset, offset + CONCURRENCY)
-      const firstEpisode = completedEpisodes + 1
-      const lastEpisode = completedEpisodes + groups.reduce((count, group) => count + group.length, 0)
-      operation?.update({
-        phase: `Starting sample groups for episodes ${firstEpisode}–${lastEpisode} of ${episodes.length}`,
-        progress: { current: completedEpisodes, total: episodes.length, currentItem: 'Preparing episode plans and measured samples' },
-      })
-      const results = await Promise.allSettled(groups.map(processSamplingGroup))
-      const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-      if (rejected) throw rejected.reason
-    }
-
-    const results = episodes.map(episode => {
-      const result = episodeResults.get(episode.id ?? 0)
-      if (!result) throw new Error(`Preflight did not produce a result for episode ${formatMediaDisplayName(episode, request.seriesTitle)}`)
-      return result
-    })
-
     const planMetrics = aggregateShowOptimizationMetrics(results
-      .filter(episode => episode.compatible && (episode.operations.length > 0 || episode.decisionStatus === 'no_savings' || episode.decisionStatus === 'no_positive_savings'))
+      .filter(episode => episode.compatible && (episode.operations.length > 0 || episode.decisionStatus === 'actionable'))
       .map(episode => ({
         sizeBytes: episode.sourceSize,
         estimatedSavingsBytes: episode.estimatedSavingsBytes,
@@ -1531,11 +801,9 @@ export class TranscodingService {
       })))
     operation?.update({
       phase: 'Saving optimization review',
-      progress: { percentage: 100, currentItem: 'Writing the measured review plan' },
+      progress: { percentage: 100, currentItem: 'Writing the optimization review' },
     })
     const result: ShowTranscodePreflight = {
-      measurementVersion: MEASUREMENT_VERSION,
-      searchVersion: OPTIMIZATION_SEARCH_VERSION,
       preflightId,
       batchId,
       createdAt: new Date().toISOString(),
@@ -1543,32 +811,17 @@ export class TranscodingService {
       episodeCount: episodes.length,
       compatible: results.some(episode => episode.compatible),
       capabilityFingerprint,
-      calibrationFingerprint,
       userApproved: false,
       episodes: results,
       estimatedSavingsBytes: planMetrics.totalEstimatedSavingsBytes,
       savingsCoverage: planMetrics.coverage,
-      savingsBasis: results.some(episode => episode.savingsBasis === 'representative_video_sample_projection')
-        ? results.some(episode => episode.savingsBasis === 'video_sample_encode')
-          ? 'mixed_representative_sample_projection'
-          : 'representative_sample_projection'
-        : results.some(episode => episode.savingsBasis === 'video_sample_encode')
-          ? results.filter(episode => episode.compatible && episode.operations.length > 0).every(episode => episode.savingsBasis === 'video_sample_encode')
-            ? 'sample_based_projection'
-            : 'mixed_sample_projection'
-          : 'planned_operations',
+      savingsBasis: 'planned_operations',
     }
     if (capabilityFingerprint && capabilityFingerprint !== await this.getCurrentCapabilityFingerprint({ verifyEnvironment: true })) throw new Error('Transcoding capabilities changed during preflight; review it again')
-    if (operation?.calibration) return result
-    const priorReview = await this.findLatestShowPreflight({ sourceId: request.sourceId, libraryId: request.libraryId, seriesIdentityKey: request.seriesIdentityKey, seriesTitle: request.seriesTitle, mediaItemId: request.mediaItemId, seasonNumber: request.seasonNumber })
-    if (priorReview) {
-      const priorApprovals = priorReview.result.sampleGroupApprovalFingerprints ?? {}
-      result.sampleGroupApprovalFingerprints = Object.fromEntries([...this.getSampleGroupFingerprints(result)].filter(([groupId, fingerprint]) => priorApprovals[groupId] === fingerprint))
-    }
     await operation?.waitUntilRunning()
       operation?.signal.throwIfAborted()
     operation?.beginCommit()
-    const measuredResults = results.filter(plan => plan.sourceAnalysis && (plan.samplingRole || plan.decisionStatus === 'quality_threshold_unmet' || plan.decisionStatus === 'measurement_failed' || plan.decisionStatus === 'incompatible'))
+    const measuredResults = results.filter(plan => plan.sourceAnalysis)
     for (const plan of measuredResults) {
       const analysis = plan.sourceAnalysis!
       await getDatabase().media.updateDeepAnalysisByPath(analysis.filePath, analysis, new Date().toISOString())
@@ -1577,15 +830,10 @@ export class TranscodingService {
     }
     if (measuredResults.length) getStatsCacheService().invalidate()
     await getDatabase().setSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, JSON.stringify({ request, result }))
-    getLoggingService().info('[TVOptimization]', `Preflight completed: preflight=${preflightId}, batch=${batchId}, series=${request.seriesIdentityKey ?? 'episode'}, episodes=${episodes.length}, samplingGroupsSelected=${samplingGroups.size}, unclassifiedProfiles=${unclassifiedSamplingProfiles}, measuredSampleRepresentatives=${results.filter(episode => episode.samplingRole === 'measured').length}, projectedEpisodes=${results.filter(episode => episode.samplingRole === 'projected').length}, insufficientEvidence=${results.filter(episode => episode.decisionStatus === 'insufficient_evidence').length}, compatible=${results.filter(episode => episode.compatible).length}, actionable=${results.filter(episode => episode.compatible && episode.operations.length > 0).length}, savingsBytes=${planMetrics.totalEstimatedSavingsBytes ?? 'unknown'}, coverage=${planMetrics.coverage}`)
+    getLoggingService().info('[TVOptimization]', `Preflight completed: preflight=${preflightId}, batch=${batchId}, series=${request.seriesIdentityKey ?? 'episode'}, episodes=${episodes.length}, insufficientEvidence=${results.filter(episode => episode.decisionStatus === 'insufficient_evidence').length}, compatible=${results.filter(episode => episode.compatible).length}, actionable=${results.filter(episode => episode.compatible && episode.operations.length > 0).length}, savingsBytes=${planMetrics.totalEstimatedSavingsBytes ?? 'unknown'}, coverage=${planMetrics.coverage}`)
     return result
     } finally {
-      try {
-        if (operation?.calibration && operation.preflightId) await fs.rm(this.transientSampleDirectory(operation.preflightId), { recursive: true, force: true })
-      } finally {
-        this.activePreflights--
-        if (this.activePreflights === 0) void this.pruneMeasuredSamples()
-      }
+       this.activePreflights--
     }
   }
 
@@ -1609,7 +857,7 @@ export class TranscodingService {
     const retainedAudioIndexes = retained
     const options: TranscodeOptions = { optimizationMode: 'remux_only', outputMode: 'quarantine-replace', useGpu: false, gpuId: '', encoder: 'copy', preset: '', customArgs: '', transcodingEngine: 'ffmpeg', targetSize: '', streamSelection }
     const id = `remux_${Date.now()}_${randomUUID()}`
-    const fingerprint = await new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads).hashStable(file, fileIdentity(stat))
+    const fingerprint = await new OperationFileHasher(sha256File, APP_CONFIG.transcoding.maxConcurrentFileHashReads).hashStable(file, fileIdentity(stat))
     const result: ShowTranscodePreflight = {
       preflightId: id,
       batchId: id,
@@ -1631,7 +879,6 @@ export class TranscodingService {
   async queueShowTranscode(preflightId: string): Promise<{ batchId: string; queuedMediaItemIds: number[]; queuedTaskIds: string[] }> {
     assertOptimizationArtifactsAvailable()
     const preflight = await this.requireSavedReview(preflightId)
-    if ((preflight.result.measurementVersion !== MEASUREMENT_VERSION || preflight.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION) && preflight.result.episodes.some(episode => episode.params?.measuredCandidate)) throw new Error('Measurement or search policy changed; run preflight again before queuing this plan')
     const retryableMediaItemIds = preflight.result.queuedAt
       ? (() => {
           const state = getTaskQueueService().getQueueState()
@@ -1656,16 +903,15 @@ export class TranscodingService {
       if (currentFingerprint !== preflight.result.capabilityFingerprint) throw new Error('Hardware capabilities changed after review; run preflight again')
     }
     const queueableEpisodes = preflight.result.episodes.filter(episode =>
-      isOptimizationReviewQueueable(episode) && (episode.decisionStatus !== 'sample_required' || preflight.result.userApproved === true) &&
+      isOptimizationReviewQueueable(episode) && (preflight.result.userApproved === true || Boolean(episode.optimStreamSelection)) &&
       (retryableMediaItemIds === undefined || retryableMediaItemIds.has(episode.mediaItemId))
     )
     for (const episode of queueableEpisodes) this.assertOptimStreamVideoExecution(episode)
-    this.assertSampleApprovals(preflight.result)
     if (queueableEpisodes.length === 0) {
       throw new Error('No episodes have sufficient evidence for a safe optimization action.')
     }
     if (preflight.result.userApproved && preflight.result.approvalFingerprint !== this.preflightFingerprint(preflight.result)) throw new Error('Approved show plan changed; run preflight again')
-    const hasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
+    const hasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.maxConcurrentFileHashReads)
     const occupied = new Set(getTaskQueueService().getTasks().filter(task => task.type === TaskType.Transcode).map(task => task.mediaItemId))
     for (const episode of queueableEpisodes) {
       if (occupied.has(episode.mediaItemId)) throw new Error(`An optimization is already queued for ${episode.label}`)
@@ -1714,7 +960,7 @@ export class TranscodingService {
 
   private reviewedExecutionOptions(result: ShowTranscodePreflight, episode: ShowTranscodePreflight['episodes'][number]): TranscodeOptions & { queuePayload: QueuedTranscodePayload } {
     assertLiveOptimizationEncoderPolicy(episode.options?.encoderPolicy)
-    return { ...episode.options, queuePayload: { batchId: result.batchId, preflightId: result.preflightId, sourceSize: episode.sourceSize, sourceMtimeMs: episode.sourceMtimeMs, sourceSha256: episode.sourceSha256, ...(episode.optimStreamSelection ? { optimStreamSelection: episode.optimStreamSelection } : {}), params: episode.params, sourceAnalysis: episode.sourceAnalysis, targetProfile: episode.targetProfile, samplePaths: episode.samplePaths, sampleRepresentativeMediaItemId: episode.sampleRepresentativeMediaItemId ?? episode.mediaItemId, capabilityFingerprint: result.capabilityFingerprint } }
+    return { ...episode.options, queuePayload: { batchId: result.batchId, preflightId: result.preflightId, sourceSize: episode.sourceSize, sourceMtimeMs: episode.sourceMtimeMs, sourceSha256: episode.sourceSha256, ...(episode.optimStreamSelection ? { optimStreamSelection: episode.optimStreamSelection } : {}), params: episode.params, sourceAnalysis: episode.sourceAnalysis, targetProfile: episode.targetProfile, capabilityFingerprint: result.capabilityFingerprint } }
   }
 
   private async requireSavedReview(preflightId: string): Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight }> {
@@ -1738,29 +984,16 @@ export class TranscodingService {
     if (!raw) return undefined
     const preflight = this.parseSavedReview(raw, preflightId)
     assertOptimizationReviewAvailable(preflight)
-    return { ...preflight, result: this.withCurrentSampleApprovals(preflight.result) }
+    return preflight
   }
 
-  private getReviewedSampleGroup(result: ShowTranscodePreflight, episode: ShowTranscodePreflight['episodes'][number]) {
-    const representativeId = episode.sampleRepresentativeMediaItemId ?? episode.mediaItemId
-    const representative = result.episodes.find(plan => plan.mediaItemId === representativeId)
-    if (!representative?.compatible || representative.decisionStatus !== 'sample_required' || representative.samplingRole !== 'measured' ||
-        !representative.params?.measuredCandidate || !episode.params?.measuredCandidate ||
-        !representative.samplePaths?.length || representative.sampleHashes?.length !== representative.samplePaths.length || representative.sampleHashes.some(hash => !hash)) return undefined
-    if (episode.mediaItemId !== representativeId && (episode.samplingRole !== 'projected' || !episode.samplingGroupKey || episode.samplingGroupKey !== representative.samplingGroupKey ||
-        JSON.stringify({ ...episode.params.measuredCandidate, samplePaths: undefined }) !== JSON.stringify({ ...representative.params.measuredCandidate, samplePaths: undefined }))) return undefined
-    return { representative, id: JSON.stringify([representativeId, representative.sampleHashes]) }
-  }
-
-  /** Only standalone receipt-based video work may be published. Calibration
-   * measures samples; its saved reviews do not authorize local full encoding. */
   private assertOptimStreamVideoExecution(episode: Partial<Pick<ShowTranscodePreflight['episodes'][number],
     'decisionStatus' | 'operations' | 'options' | 'params' | 'optimStreamSelection'>>): void {
     if (episode.optimStreamSelection) return
-    if (episode.decisionStatus === 'sample_required' || episode.operations?.includes('video_transcode') ||
+    if (episode.operations?.includes('video_transcode') ||
         episode.options?.optimizationMode === 'transcode' ||
         (episode.options?.encoder && !['copy', 'remux'].includes(episode.options.encoder)) ||
-        (episode.params && episode.params.encoder !== 'copy') || episode.params?.measuredCandidate) {
+        (episode.params && episode.params.encoder !== 'copy')) {
       throw new Error('Video optimization requires a selected OptimStream recommendation; run a new optimization review')
     }
   }
@@ -1778,69 +1011,6 @@ export class TranscodingService {
         !sameOptimStreamReviewSelection(selection.audioConversions ?? [], episode.options?.audioConversions ?? []) ||
         !['audited-staging-recommendation', 'calibrated-full-file-recommendation'].includes(selection.qualification))
       throw new Error('Selected recommendation does not match the saved OptimStream evidence')
-  }
-
-  private assertSampleApprovals(result: ShowTranscodePreflight): void {
-    for (const episode of result.episodes) {
-      if (episode.optimStreamSelection) this.assertOptimStreamSelection(episode)
-      if (episode.compatible && episode.decisionStatus === 'sample_required' && !episode.optimStreamSelection && (!episode.params?.measuredCandidate || !this.getReviewedSampleGroup(result, episode))) throw new Error('A measured episode has no complete representative sample evidence; run preflight again')
-    }
-    const approved = new Set(this.withCurrentSampleApprovals(result).approvedSampleGroupIds)
-    if ([...this.getSampleGroupFingerprints(result).keys()].some(id => !approved.has(id))) throw new Error('Review and approve every measured sample group before proceeding')
-  }
-
-  private getSampleGroupFingerprints(result: ShowTranscodePreflight): Map<string, string> {
-    const groups = new Map<string, ShowTranscodePreflight['episodes']>()
-    for (const episode of result.episodes) {
-      if (episode.optimStreamSelection || episode.decisionStatus !== 'sample_required' || !episode.params?.measuredCandidate) continue
-      const group = this.getReviewedSampleGroup(result, episode)
-      if (group) groups.set(group.id, [...(groups.get(group.id) ?? []), episode])
-    }
-    return new Map([...groups].map(([groupId, episodes]) => {
-      const fingerprintContent = [...episodes].sort((left, right) => left.mediaItemId - right.mediaItemId).map(episode => ({
-        mediaItemId: episode.mediaItemId,
-        sourceSha256: episode.sourceSha256,
-        ...(episode.optimStreamSelection ? { optimStreamSelection: episode.optimStreamSelection } : {}),
-        params: episode.params,
-        options: episode.options,
-        targetProfile: episode.targetProfile,
-        operations: episode.operations,
-        changes: episode.changes,
-      }))
-      return [groupId, createHash('sha256').update(JSON.stringify(fingerprintContent)).digest('hex')]
-    }))
-  }
-
-  private withCurrentSampleApprovals(result: ShowTranscodePreflight): ShowTranscodePreflight {
-    const current = this.getSampleGroupFingerprints(result)
-    const approvedSampleGroupIds = [...current].filter(([groupId, fingerprint]) => result.sampleGroupApprovalFingerprints?.[groupId] === fingerprint).map(([groupId]) => groupId)
-    return { ...result, approvedSampleGroupIds }
-  }
-
-  async setShowSampleApproval(preflightId: string, groupId: string, approved: boolean): Promise<string[]> {
-    assertOptimizationArtifactsAvailable()
-    const preflight = await this.requireSavedReview(preflightId)
-    assertOptimizationArtifactsAvailable()
-    const fingerprint = this.getSampleGroupFingerprints(preflight.result).get(groupId)
-    if (!fingerprint) throw new Error('The sample group is no longer part of this review')
-    const sampleGroupApprovalFingerprints = { ...preflight.result.sampleGroupApprovalFingerprints }
-    if (approved) sampleGroupApprovalFingerprints[groupId] = fingerprint
-    else delete sampleGroupApprovalFingerprints[groupId]
-    const result = { ...preflight.result, sampleGroupApprovalFingerprints }
-    if (!approved && result.userApproved) {
-      result.userApproved = false
-      delete result.approvedAt
-      delete result.approvalFingerprint
-    }
-    getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected: JSON.stringify(preflight), value: JSON.stringify({ ...preflight, result }) })
-    getLoggingService().info('[TVOptimization]', 'Sample group approval updated', {
-      event: approved ? 'sample-group.approved' : 'sample-group.approval-revoked',
-      preflightId,
-      batchId: result.batchId,
-      groupId,
-      memberMediaItemIds: result.episodes.filter(episode => this.getReviewedSampleGroup(result, episode)?.id === groupId).map(episode => episode.mediaItemId),
-    })
-    return this.withCurrentSampleApprovals(result).approvedSampleGroupIds ?? []
   }
 
   async findLatestShowPreflight(identity: Pick<ShowTranscodeRequest, 'sourceId' | 'libraryId' | 'seriesIdentityKey' | 'seriesTitle' | 'mediaItemId' | 'seasonNumber'>): Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight } | undefined> {
@@ -1868,7 +1038,6 @@ export class TranscodingService {
       : [getDatabase().getMediaItem(identity.mediaItemId)].filter((item): item is MediaItem => item !== null && matchesOptimizationScope(item, identity))
     let capabilityFingerprint: string | undefined
     for (const preflight of matches.sort((left, right) => (right.result.createdAt ?? '').localeCompare(left.result.createdAt ?? ''))) {
-      if ((preflight.result.measurementVersion !== MEASUREMENT_VERSION || preflight.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION) && preflight.request.options.optimizationMode !== 'remux_only') continue
       const expectedEpisodes = preflight.request.selectedMediaItemIds
         ? episodes.filter(episode => episode.id !== undefined && preflight.request.selectedMediaItemIds!.includes(episode.id))
         : episodes
@@ -1910,7 +1079,7 @@ export class TranscodingService {
         const stat = await fs.stat(item.file_path!)
         sameData = matchesOptimizationScope(item, identity) && stat.size === plan.sourceSize && Math.abs(stat.mtimeMs - plan.sourceMtimeMs) <= 1000
       }
-      if (sameData) return { ...preflight, result: this.withCurrentSampleApprovals(preflight.result) }
+      if (sameData) return preflight
       getLoggingService().info('[TVOptimization]', `Saved preflight does not match current episode data: preflight=${preflight.result.preflightId}`)
     }
     return undefined
@@ -1966,7 +1135,7 @@ export class TranscodingService {
   }
 
   /**
-   * Build transcoding parameters from explicit settings or measured samples.
+   * Build local parameters for remux, stream copy, and audio conversion.
    */
   private async getPlanningAnalysis(filePath: string, reviewed?: FileAnalysisResult): Promise<FileAnalysisResult> {
     if (reviewed && !PathUtils.arePathsEqual(reviewed.filePath, filePath)) {
@@ -1976,7 +1145,7 @@ export class TranscodingService {
       reviewed ? { identity: reviewed.fileAnalysisFingerprint, value: reviewed } : undefined)
   }
 
-  async getTranscodeParameters(filePath: string, options: TranscodeOptions = {}, reviewedAnalysis?: FileAnalysisResult, reviewedCandidate?: MeasuredCandidate): Promise<TranscodingParams> {
+  async getTranscodeParameters(filePath: string, options: TranscodeOptions = {}, reviewedAnalysis?: FileAnalysisResult, ): Promise<TranscodingParams> {
     assertLiveOptimizationEncoderPolicy(options.encoderPolicy)
     const explicitCopy = options.optimizationMode === 'remux_only' || (options.optimizationMode === undefined && (options.encoder === 'copy' || options.encoder === 'remux'))
     // The public parameter preview has no reviewed source/coordinate. Video
@@ -2035,126 +1204,9 @@ export class TranscodingService {
       }
     }
 
-    validateHdrTranscode(analysis, effectiveOptions)
-    const targetCodec = effectiveOptions.targetCodec
-    if (!targetCodec) throw new Error('Target video codec must be explicitly selected.')
-    assertVideoCodecConversion(analysis.video?.codec, targetCodec)
-    if (!effectiveOptions.qualityProfile) throw new Error('Quality profile must be explicitly selected.')
-    if (!effectiveOptions.encoderPolicy) throw new Error('Encoder policy must be explicitly selected.')
-    if (!effectiveOptions.encoder || effectiveOptions.crf === undefined || !effectiveOptions.preset) {
-      throw new Error('Local video command construction requires explicit selected coordinates; prepare an OptimStream review')
-    }
-    const measuredParameters = { encoder: effectiveOptions.encoder, crf: effectiveOptions.crf, preset: effectiveOptions.preset }
-
-    let selectedVendor: 'NVIDIA' | 'Intel' | 'AMD' | 'Apple' | 'Unknown' = 'Unknown'
-    let selectedGpuIdForOptions: string | undefined
-    let capabilitiesForOptions: TranscodingCapabilities | undefined
-    if (effectiveOptions.useGpu || effectiveOptions.gpuId) {
-      const capabilities = await this.getCapabilities()
-      capabilitiesForOptions = capabilities
-      const selectedGpuId = effectiveOptions.gpuId || capabilities.selectedGpuId
-      selectedGpuIdForOptions = selectedGpuId || undefined
-      if (!selectedGpuId) {
-        throw new Error('GPU acceleration requested, but no GPU is selected. Select a verified GPU or disable GPU acceleration.')
-      }
-      const matchedGpu = capabilities.gpus.find(gpu => gpu.id === selectedGpuId)
-      if (!matchedGpu) {
-        throw new Error(`Requested GPU ID "${selectedGpuId}" is not available on the machine.`)
-      }
-      selectedVendor = matchedGpu.vendor
-      if (selectedVendor === 'Unknown') {
-        throw new Error(`GPU acceleration is not supported for GPU: "${matchedGpu.name}".`)
-      }
-    }
-
-    let expectedEncoder = ''
-    if (effectiveOptions.useGpu || effectiveOptions.gpuId) {
-      expectedEncoder = getHardwareEncoder(selectedVendor, targetCodec) ?? ''
-      if (!expectedEncoder) throw new Error(`${selectedVendor} hardware encoding does not support ${targetCodec.toUpperCase()} in this workflow.`)
-    } else {
-      const requested = measuredParameters.encoder
-      const defaultEncoder = getOptimizationVideoCodec(targetCodec).softwareEncoder
-      expectedEncoder = requested && isMeasuredSoftwareEncoder(requested) && ENCODER_PROBES[requested].codec === targetCodec ? requested : defaultEncoder
-      if (expectedEncoder !== defaultEncoder && !(await this.getCapabilities()).deviceEncoders.software?.includes(expectedEncoder)) {
-        throw new Error('The selected software encoder is unavailable')
-      }
-    }
-    if (capabilitiesForOptions && !capabilitiesForOptions.deviceEncoders[selectedGpuIdForOptions ?? '']?.includes(expectedEncoder)) {
-      throw new Error(`The selected device does not support ${targetCodec.toUpperCase()} encoding.`)
-    }
-
-    const summary = 'Explicit measured transcoding parameters'
-    const videoCodec = measuredParameters.encoder
-    const crf = measuredParameters.crf
-    const preset = measuredParameters.preset
-    const expectedSizeReduction: string | undefined = undefined
-    const warnings: string[] = []
-
-    if (!videoCodec) throw new Error('Video encoder must be explicitly selected.')
-    if (crf === undefined) throw new Error('Video quality value must be explicitly selected.')
-    if (!preset) throw new Error('Encoder preset must be explicitly selected.')
-
-    const measuredEvidence = reviewedCandidate
-    if (measuredEvidence) {
-      const point = { encoder: videoCodec, gpuId: selectedGpuIdForOptions, preset, quality: crf,
-        measuredRateControlMode: effectiveOptions.measuredRateControlMode, measuredBitDepth: effectiveOptions.measuredBitDepth,
-        measuredEncoderControl: effectiveOptions.measuredEncoderControl }
-      const key = candidateEncodingKey(point)
-      if (key !== candidateEncodingKey(measuredEvidence) ||
-          !isOptimStreamCatalogueCoordinate(targetCodec, point)) {
-        throw new Error('Reviewed measured encoder coordinates do not match the current command; run preflight again')
-      }
-    } else {
-      if (effectiveOptions.measuredRateControlMode || effectiveOptions.measuredBitDepth !== undefined || effectiveOptions.measuredEncoderControl) {
-        throw new Error('A measured encoder setting requires reviewed sample evidence')
-      }
-      const encoderSpec = measuredOptimizationEncoderSpec(videoCodec, targetCodec)
-      const qualityDomain = APP_CONFIG.transcoding.sampleQualityDomains[encoderSpec.qualityDomain]
-      if (!Number.isInteger(crf) || crf < Math.min(...qualityDomain) || crf > Math.max(...qualityDomain)) throw new Error('Invalid video quality value: ' + String(crf))
-      if (!encoderSpec.presets.includes(preset)) throw new Error('Invalid encoder preset: ' + preset)
-    }
-    if (videoCodec !== expectedEncoder) throw new Error(`Selected encoder "${videoCodec}" does not match the verified ${targetCodec} encoder "${expectedEncoder}".`)
-    const finalCrf = crf
-    const finalPreset = preset
-    const usesSelectedHardwareEncoder = Boolean(selectedGpuIdForOptions)
-
-    const resolvedOptions: TranscodeOptions = {
-      ...effectiveOptions,
-      targetCodec,
-      useGpu: usesSelectedHardwareEncoder,
-      gpuId: usesSelectedHardwareEncoder ? selectedGpuIdForOptions : undefined,
-      gpuDeviceSelector: usesSelectedHardwareEncoder ? capabilitiesForOptions?.gpus.find(gpu => gpu.id === selectedGpuIdForOptions)?.encoderDeviceSelector : undefined,
-      encoder: videoCodec,
-      crf: finalCrf,
-      preset: finalPreset
-    }
-
-    const ffmpegArgs = TranscodeCommandFactory.buildCommandTemplate(usesSelectedHardwareEncoder ? selectedVendor : undefined, resolvedOptions, analysis, resolveOutputExtension(filePath, resolvedOptions))
-
-    const plan = buildStreamSelectionPlan(analysis, resolvedOptions)
-    const expectedAudioCount = plan.audioStreamIndexes.length
-    const expectedSubtitleCount = plan.subtitleStreamIndexes.length
-
-    return {
-      summary,
-      ffmpegArgs,
-      expectedSizeReduction,
-      warnings,
-      encoder: videoCodec,
-      crf: finalCrf,
-      preset: finalPreset,
-      measuredCandidate: measuredEvidence,
-      sourceHdrFormat: analysis.video?.hdrFormat,
-      expectedAudioCount,
-      expectedSubtitleCount,
-      audioTracks: analysis.audioTracks,
-      subtitleTracks: analysis.subtitleTracks
-    }
+    throw new Error('Local FFmpeg execution supports remux, stream copy, and audio conversion only')
   }
 
-  /**
-   * Run a transcode job
-   */
   async transcode(
     mediaItemId: number,
     options: TranscodeOptions = {},
@@ -2211,7 +1263,7 @@ export class TranscodingService {
         batchId: queuePayload.batchId,
         preflightId: queuePayload.preflightId,
         mediaItemId,
-        sampleRepresentativeMediaItemId: queuePayload.sampleRepresentativeMediaItemId,
+
         sourcePath: inputPath,
         sourceBytes: sourceStat.size,
         encoder: queuePayload.params?.encoder ?? options.encoder ?? 'planned',
@@ -2229,12 +1281,9 @@ export class TranscodingService {
         if (!queuePayload.preflightId) throw new Error('Optimization execution requires a saved review identity')
         const review = await this.requireSavedReview(queuePayload.preflightId)
         const episode = review.result.episodes.find(plan => plan.mediaItemId === mediaItemId)
-        if (!matchesOptimizationScope(item, review.request) || !episode?.compatible || !['actionable', 'sample_required'].includes(episode.decisionStatus ?? '') || (!episode.optimStreamSelection && !episode.sourceSha256) || JSON.stringify(this.reviewedExecutionOptions(review.result, episode)) !== JSON.stringify(options)) throw new Error('Queued optimization no longer matches its saved reviewed plan')
+        if (!matchesOptimizationScope(item, review.request) || !episode?.compatible || episode.decisionStatus !== 'actionable' || (!episode.optimStreamSelection && !episode.sourceSha256) || JSON.stringify(this.reviewedExecutionOptions(review.result, episode)) !== JSON.stringify(options)) throw new Error('Queued optimization no longer matches its saved reviewed plan')
         this.assertOptimStreamVideoExecution(episode)
-        if (episode.decisionStatus === 'sample_required') {
-          if (review.result.userApproved !== true || review.result.approvalFingerprint !== this.preflightFingerprint(review.result)) throw new Error('Measured optimization approval is stale; run preflight again')
-          this.assertSampleApprovals(review.result)
-        }
+        if (episode.optimStreamSelection && (review.result.userApproved !== true || review.result.approvalFingerprint !== this.preflightFingerprint(review.result))) throw new Error('OptimStream selection approval is stale; approve the reviewed recommendation again')
       } else if (options.optimizationMode === 'transcode' || options.optimizationMode === 'smart') throw new Error('Optimization execution requires a reviewed library preflight')
       if (selection) {
         requireOptimStreamEntry()
@@ -2251,9 +1300,10 @@ export class TranscodingService {
         audioTracks: sourceAnalysis.audioTracks, subtitleTracks: sourceAnalysis.subtitleTracks,
         sourceHdrFormat: sourceAnalysis.video?.hdrFormat,
       } : queuePayload?.params ?? await this.getTranscodeParameters(inputPath, options)
+      if (!selection && params.encoder !== 'copy') throw new Error('Non-copy video encoding requires an OptimStream selection receipt')
       this.assertOptimStreamVideoExecution({ params, optimStreamSelection: selection })
       const hasTiming = (stream: { durationMs?: number; timestampPrecisionMs?: number } | undefined): boolean => Boolean(stream && Number.isFinite(stream.durationMs) && stream.durationMs! > 0 && Number.isFinite(stream.timestampPrecisionMs) && stream.timestampPrecisionMs! > 0)
-      // Re-measure legacy review evidence if it lacks stream timing; keep the
+      // Refresh legacy file analysis if it lacks stream timing; keep the
       // approved plan unchanged and verify source identity before publication.
       const needsTiming = !hasTiming(sourceAnalysis.video) || sourceAnalysis.audioTracks.some(track => !hasTiming(track))
       const currentAnalysis = queuePayload?.sourceAnalysis
@@ -2356,17 +1406,14 @@ export class TranscodingService {
           if (error instanceof OptimStreamProcessUnconfirmedError) throw new OptimStreamTerminationError(error)
           throw error
         }
-      } else success = await this.fullFileEncoder.encode({ binary: getMediaFileAnalyzer().getFFmpegPath(),
-        inputPath, outputPath: tempPath, template: params.ffmpegArgs ?? [], outputMode: 'reserved',
-        maxOutputBytes: options.maxOutputBytes, signal: controller.signal, durationMs: timingAnalysis.durationMs, onProgress: (p) => {
-          onProgress?.({
-            percent: p.percent,
-            fps: p.fps,
-            speed: p.speed,
-            eta: p.eta,
-            status: 'encoding'
-          })
-        } })
+      } else {
+        if (params.encoder !== 'copy') throw new Error('Non-copy video encoding requires an OptimStream selection receipt')
+        success = await this.fullFileEncoder.encode({ binary: getMediaFileAnalyzer().getFFmpegPath()!,
+          inputPath, outputPath: tempPath, template: params.ffmpegArgs ?? [], outputMode: 'reserved',
+          maxOutputBytes: options.maxOutputBytes, signal: controller.signal, durationMs: timingAnalysis.durationMs, onProgress: p => {
+            onProgress?.({ percent: p.percent, fps: p.fps, speed: p.speed, eta: p.eta, status: 'encoding' })
+          } })
+      }
 
       if (!success) {
         if (controller.signal.aborted) {
@@ -2406,7 +1453,7 @@ export class TranscodingService {
         verifyCompletedOutputMetadata({ ...outputStreamPolicy, codecDecision: 'optimstream-receipt' })
       } else {
         await verifyCompletedOutputStreams({
-          ...outputStreamPolicy, runner: new ChildProcessMeasurementRunner(),
+          ...outputStreamPolicy, runner: { run: async (binary, args, signal, cwd) => { const result = await runOptimStreamMediaProcess(PathUtils.resolveExecutablePath(binary), withOptimStreamCpuBudget(args), signal, cwd); return result.stdout + result.stderr } } satisfies MeasurementProcessRunner,
           binary: getMediaFileAnalyzer().getFFmpegPath()!, outputPath: tempPath, signal: controller.signal,
         })
       }
@@ -2463,7 +1510,7 @@ export class TranscodingService {
         batchId: queuePayload.batchId,
         preflightId: queuePayload.preflightId,
         mediaItemId,
-        sampleRepresentativeMediaItemId: queuePayload.sampleRepresentativeMediaItemId,
+
         sourceBytes: sourceStat.size,
         outputBytes: stats.size,
         encodedReductionBytes: sourceStat.size - stats.size,
@@ -2500,7 +1547,7 @@ export class TranscodingService {
         batchId: failedQueuePayload.batchId,
         preflightId: failedQueuePayload.preflightId,
         mediaItemId,
-        sampleRepresentativeMediaItemId: failedQueuePayload.sampleRepresentativeMediaItemId,
+
         reason: msg,
       })
       if (optimizationJobId !== null && !activated && !activation && !copyJournal) await db.mediaRemuxJobs.update(optimizationJobId, { status: 'failed', error: msg })
@@ -2518,634 +1565,6 @@ export class TranscodingService {
     }
   }
 
-  /** Samples contain video only; combine observed video with the explicit retained-stream plan. */
-  private withPlannedSampleStreams(source: FileAnalysisResult, sample: FileAnalysisResult, options: TranscodeOptions): FileAnalysisResult {
-    const streams = buildStreamSelectionPlan(source, options)
-    const conversions = options.targetConversion?.audio ?? options.audioConversions ?? []
-    if (sample.overallBitrateKbps === undefined) throw new Error('Measured sample bitrate is required')
-    return {
-      ...sample,
-      overallBitrateKbps: sample.overallBitrateKbps + plannedNonVideoBytesPerSecond(source, options) * 8 / 1000,
-      audioTracks: source.audioTracks.filter(track => streams.audioStreamIndexes.includes(track.index)).map(track => {
-        const conversion = conversions.find(candidate => candidate.sourceIndex === track.index)
-        return conversion ? { ...track, codec: conversion.codec, bitrateKbps: conversion.bitrateKbps ?? track.bitrateKbps } : track
-      }),
-      subtitleTracks: source.subtitleTracks.filter(track => streams.subtitleStreamIndexes.includes(track.index)),
-    }
-  }
-
-  async selectMeasuredParameters(
-    filePath: string,
-    options: TranscodeOptions,
-    sampleDirectory?: string,
-    signal?: AbortSignal,
-    onProgress?: (phase: string) => Promise<void> | void,
-    onMeasuredCandidates?: (candidates: MeasuredCandidate[], complete: boolean, calibrationScopeKey?: string, maximumRate?: number, rateLimits?: EncoderRateLimits,
-      deviceFingerprints?: Readonly<Record<string, string>>) => Promise<void>,
-    previouslyMeasured: MeasuredCandidate[] = [],
-    measurementComplete = false,
-    previouslyMeasuredSamples: MeasuredCandidateSample[] = [],
-    onMeasuredSample?: (sample: MeasuredCandidateSample) => Promise<string | void>,
-    sourcePreparation: MeasurementSourcePreparation = { samples: [] },
-    onSourcePrepared?: (preparation: MeasurementSourcePreparation) => Promise<void>,
-    searchContext?: { preflightId: string; batchId: string; mediaItemId: number; groupKey?: string; sourceId?: string; libraryId?: string; mediaType?: MediaItem['type']; activeCalibration?: OptimizationCalibrationEntry[]; calibration?: boolean; onCalibrationApplicability?: (evidence: CalibrationPriorApplicability) => void },
-    sourceSha256?: string,
-    reviewedAnalysis?: FileAnalysisResult,
-  ): Promise<Pick<TranscodingParams, 'encoder' | 'crf' | 'preset' | 'measuredCandidate'> & Pick<TranscodeOptions, 'gpuId' | 'useGpu' | 'measuredRateControlMode' | 'measuredBitDepth' | 'measuredEncoderControl'>> {
-    if (!options.targetCodec) throw new Error('Measurement requires a target codec')
-    if (!options.qualityProfile) throw new Error('Measurement requires a quality profile')
-    if (!options.encoderPolicy) throw new Error('Measurement requires an encoder policy')
-    signal?.throwIfAborted()
-    await ensureOptimStreamWindowsAffinity()
-    signal?.throwIfAborted()
-    const analysis = await this.getPlanningAnalysis(filePath, reviewedAnalysis)
-    if (!analysis.success || !analysis.video || !analysis.durationMs) throw new Error(analysis.error || 'Complete media analysis is required for measurement')
-    const durationMs = analysis.durationMs
-    assertGrainPolicySource(options, analysis.video)
-    assertVideoCodecConversion(analysis.video.codec, options.targetCodec)
-    if (!analysis.video.frameRate) throw new Error('A source frame rate is required for measured quality analysis')
-    const activeCalibration = searchContext?.activeCalibration ?? await this.loadOptimizationCalibration()
-    const media = !searchContext && activeCalibration.length ? await getDatabase().media.getItemByPath(filePath) : undefined
-    const sourceId = searchContext?.sourceId ?? media?.source_id
-    const libraryId = searchContext?.libraryId ?? media?.library_id
-    const mediaType = searchContext?.mediaType ?? media?.type
-    const capabilities = await this.getCapabilities()
-    const devices = verifiedOptimizationDevices(options.targetCodec, capabilities)
-      .filter(device => supportsGrainPolicyEncoder(device.encoder, grainPolicy(options)))
-    const software = devices.find(device => device.gpuId === undefined)
-    const hardware = devices.filter((device): device is { encoder: string; gpuId: string } => device.gpuId !== undefined)
-    const selectedHardware = hardware.find(device => device.gpuId === (options.gpuId || capabilities.selectedGpuId))
-    if (options.encoderPolicy === 'hardware') {
-      if (!selectedHardware) throw new Error(`Select verified hardware supporting ${options.targetCodec.toUpperCase()} for measurement`)
-    }
-    if (options.encoderPolicy === 'software' && !software) throw new Error(`Verified software encoding for ${options.targetCodec.toUpperCase()} is unavailable`)
-    const measuredCandidates = [...previouslyMeasured]
-    // A direct job needs measured parameters, not persisted review artifacts.
-    const ephemeral = !searchContext?.calibration && !sampleDirectory && !onMeasuredCandidates &&
-      !onMeasuredSample && !onSourcePrepared && !previouslyMeasuredSamples.length
-    let measuredSamples = [...previouslyMeasuredSamples]
-    let probeAdmission: ReturnType<typeof createOptimStreamControlVerification> | undefined
-    const scratchOptions = { candidateRoots: [app.getPath('userData')], mode: searchContext?.calibration ? 'system' as const : 'auto' as const }
-    const outputDirectory = sampleDirectory ?? await createOptimStreamScratch(scratchOptions)
-    const referenceDirectory = !searchContext?.calibration && sampleDirectory ? await createOptimStreamScratch(scratchOptions) : outputDirectory
-    const referenceClips = searchContext?.calibration ? undefined : createMeasurementReferenceCache(referenceDirectory)
-    let referenceTerminationUnconfirmed = false
-    const observeCandidatePackets = searchContext?.calibration || ephemeral ? undefined : createCandidatePacketCollisionObserver(
-      samplePath => getMediaFileAnalyzer().getGeneratedSampleVideoPacketIdentity(samplePath, outputDirectory, signal),
-    )
-    try {
-      const sourceStat = await fs.stat(filePath, { bigint: true })
-      const stat = await fs.stat(filePath)
-      await fs.mkdir(outputDirectory, { recursive: true })
-      const sampleDurationSeconds = options.measurementSampleDurationSeconds ?? APP_CONFIG.transcoding.searchSampleDurationSeconds
-      const samplePositions = options.measurementSamplePositions ?? APP_CONFIG.transcoding.samplePositions
-      const sampleSeconds = Math.min(analysis.durationMs / 1000, sampleDurationSeconds * samplePositions.length)
-      const maximumOutputBytesPerSecond = Math.min(options.maxOutputBytes ?? stat.size, stat.size) / (durationMs / 1000) - plannedNonVideoBytesPerSecond(analysis, options)
-      const plannedBitrate = options.targetConversion?.maximumVideoBitrate
-      const sourceSoftwareRate = getSoftwareSourceRateLimitKbps(analysis)
-      const rateLimits: EncoderRateLimits = Object.fromEntries(devices.map(device => [device.encoder,
-        plannedBitrate ?? (device.gpuId === undefined && sourceSoftwareRate !== undefined ? sourceSoftwareRate * 1000 : undefined)]))
-      const measurementFingerprint = await this.measuredOptimizationService.getMeasurementFingerprint(signal)
-      const legacyCapabilityFingerprint = this.capabilityService.getCapabilitySnapshotFingerprint(capabilities)
-      const deviceFingerprints = Object.fromEntries(devices.map(device => {
-        const gpu = device.gpuId === undefined ? undefined : capabilities.gpus.find(entry => entry.id === device.gpuId)
-        if (device.gpuId !== undefined && !gpu) throw new Error(`Verified encoder device ${device.gpuId} disappeared while building calibration identity`)
-        const runtime = gpu ? {
-          id: gpu.id, name: gpu.name, vendor: gpu.vendor, driverVersion: gpu.driverVersion,
-          encoderDeviceSelector: gpu.encoderDeviceSelector, renderDevicePath: gpu.renderDevicePath,
-          encoders: capabilities.deviceEncoders[gpu.id] ?? [],
-        } : { software: true, platform: process.platform, architecture: process.arch }
-        return [candidateDeviceKey(device), createHash('sha256').update(JSON.stringify({ encoder: device.encoder, runtime, measurementFingerprint })).digest('hex')]
-      }))
-      const outputExtension = resolveOutputExtension(filePath, options)
-      const targetProfile = options.targetProfileId ? await getDatabase().playbackTargetProfiles.get(options.targetProfileId) : undefined
-      const calibrationScopeKey = sourceId && libraryId && mediaType ? JSON.stringify({
-        sourceId,
-        libraryId,
-        mediaType,
-        sourceCodec: normalizeVideoCodec(analysis.video.codec),
-        hdrFormat: analysis.video.hdrFormat ?? 'SDR',
-        bitDepth: analysis.video.bitDepth,
-        dolbyVisionProfile: analysis.video.dolbyVisionProfile,
-        targetCodec: options.targetCodec,
-        playbackPolicy: options.playbackPolicy ?? 'allow-transcoding',
-        targetProfileMode: options.targetProfileMode,
-        targetProfile,
-        sourceWidth: analysis.video.width,
-        sourceHeight: analysis.video.height,
-        sourceFrameRate: analysis.video.frameRate,
-        sourceColorSpace: analysis.video.colorSpace,
-        sourceColorTransfer: analysis.video.colorTransfer,
-        sourceColorPrimaries: analysis.video.colorPrimaries,
-        sourcePixelFormat: analysis.video.pixelFormat,
-        measurementVersion: MEASUREMENT_VERSION,
-        searchVersion: OPTIMIZATION_SEARCH_VERSION,
-        measurementFingerprint,
-        sampleDurationSeconds,
-        samplePositions,
-        qualityGates: APP_CONFIG.transcoding.qualityGates,
-        sampleQualityDomains: APP_CONFIG.transcoding.sampleQualityDomains,
-        outputExtension,
-        targetHdrFormat: options.targetHdrFormat,
-        customArgs: options.customArgs,
-        videoFilter: grainReferenceFilter(options),
-        ...(grainPolicy(options) === 'remove' ? { grainPolicy: 'remove' } : {}),
-        inputArgs: options.targetConversion?.inputArgs,
-        rateControl: plannedBitrate === undefined ? 'encoder-source-dependent' : 'target-bounded',
-        targetWidth: options.targetConversion?.width,
-        targetHeight: options.targetConversion?.height,
-        targetBitDepth: options.targetConversion?.bitDepth,
-        targetVideoProfile: options.targetConversion?.profile,
-        targetVideoLevel: options.targetConversion?.level,
-        targetConversionHdr: options.targetConversion?.hdrFormat,
-      }) : undefined
-      const calibration = scopedCalibrationEntries(activeCalibration, calibrationScopeKey, rateLimits, deviceFingerprints, legacyCapabilityFingerprint)
-      const calibrationPrior = { entries: calibration, targetCodec: options.targetCodec, maximumOutputBytesPerSecond }
-      const scopedDevices = options.encoderPolicy === 'automatic' ? devices : devices.filter(device =>
-        options.encoderPolicy !== 'hardware' && device.gpuId === undefined ||
-        options.encoderPolicy !== 'software' && device.gpuId !== undefined && device.gpuId === selectedHardware?.gpuId)
-      const nativeDepth = options.targetConversion?.bitDepth ?? analysis.video.bitDepth
-      const measurementDepth: 8 | 10 | undefined = nativeDepth === 8 || nativeDepth === 10 ? nativeDepth : undefined
-      const baseLadder: CandidateEncodingParameters[] = searchContext?.calibration
-        ? devices.flatMap(device => buildCandidateLadder(options.targetCodec!, device.gpuId === undefined ? 'software' : 'hardware', device.encoder).map(candidate => ({ ...candidate, gpuId: device.gpuId, measuredBitDepth: measurementDepth })))
-        : buildMeasuredSearchCatalogue(buildJointComparisonLadder(options.targetCodec, scopedDevices, true))
-          .filter(point => !point.measuredRateControlMode || !options.targetConversion)
-          .map(point => ({ ...point, measuredBitDepth: measurementDepth }))
-      const searchWindows = await this.measuredOptimizationService.planTuningWindows({ inputPath: filePath, durationMs,
-        positions: samplePositions, windowSeconds: sampleDurationSeconds, signal })
-      const controlWindow = searchWindows[0]
-      const smoke = (candidate: CandidateEncodingParameters, requestSignal: AbortSignal) => {
-        const options = optionsForCandidate(candidate)
-        const args = TranscodeCommandFactory.buildMeasuredAdmissionTemplate(options, analysis)
-        return this.measuredOptimizationService.verifyEncoderFrameProduction(candidate, args, filePath, controlWindow, requestSignal)
-      }
-      const metricEligibility = assessOptimizationMetricBasis(analysis.video)
-      const ladder = searchContext?.calibration || !measurementDepth || options.targetConversion || !baseLadder.length || metricEligibility.status !== 'supported'
-        ? baseLadder
-        : buildOptimStreamControlCatalogue(baseLadder, measurementDepth, metricEligibility.metricBasis.domain === 'sdr', grainPolicy(options))
-      const calibrationSeeds = eligibleCalibrationSeeds(ladder, calibrationPrior.entries, options.qualityProfile, calibrationPrior.targetCodec, calibrationPrior.maximumOutputBytesPerSecond, measurementDepth, metricEligibility.status === 'supported' ? metricEligibility.metricBasis : undefined)
-      if (!ladder.length) throw new Error('No verified optimization candidates are available')
-      if (!searchContext?.calibration && searchContext?.onCalibrationApplicability) {
-        searchContext.onCalibrationApplicability({
-          scopeFingerprint: calibrationScopeKey === undefined ? undefined : createHash('sha256').update(calibrationScopeKey).digest('hex'),
-          scopeMatchedCount: calibrationScopeKey === undefined ? 0 : activeCalibration.filter(entry => entry.scopeKey === calibrationScopeKey).length,
-          scopedPriorCount: calibration.length,
-          rateLimits,
-          maximumOutputBytesPerSecond,
-          eligibleSeeds: calibrationSeeds,
-        })
-      }
-      const optimSourceIdentity = await hashOptimStreamSourceIdentity(filePath, sourceStat, signal)
-      const observationScope = !searchContext?.calibration && !options.targetConversion && !options.customArgs?.length &&
-        metricEligibility.status === 'supported' ? optimStreamMeasurementScope({
-          sourceSha256: optimSourceIdentity.sha256, measurementVersion: MEASUREMENT_VERSION,
-          capabilityFingerprint: legacyCapabilityFingerprint, measurementFingerprint,
-          metricBasis: metricEligibility.metricBasis,
-          windows: searchWindows,
-          outputExtension, grainPolicy: grainPolicy(options), referenceFilter: grainReferenceFilter(options),
-        }) : undefined
-      const sizeRejectionSource = observationScope && metricEligibility.status === 'supported'
-        ? optimStreamWarmSource(optimSourceIdentity.sha256, analysis.video,
-          [MEASUREMENT_VERSION, legacyCapabilityFingerprint, measurementFingerprint, metricEligibility.metricBasis, outputExtension,
-            ...(grainPolicy(options) === 'remove' ? [grainPolicy(options), grainReferenceFilter(options)] : [])],
-          stat.size * 1000 / durationMs) : undefined
-      const warmSource = grainPolicy(options) === 'preserve' ? sizeRejectionSource : undefined
-      const observationStore = observationScope ? createCanonicalOptimStreamObservationStore(app.getPath('userData')) : undefined
-      // Exact pathless metrics are shared with CLI, but never replace the
-      // review's verified sample artifacts or current playback evidence.
-      const warmStarts = !measurementComplete && observationStore && maximumOutputBytesPerSecond > 0
-        ? await observationStore.readSameSourceWarmStarts(optimSourceIdentity.sha256, maximumOutputBytesPerSecond) : []
-      const transferHistory = warmSource && observationStore && !measurementComplete && maximumOutputBytesPerSecond > 0
-        ? await observationStore.readTransferObservations(warmSource, 'desktop-review', maximumOutputBytesPerSecond) : []
-      const attemptLimit = options.measurementCandidateBudget
-      if (attemptLimit !== undefined && (!Number.isInteger(attemptLimit) || attemptLimit <= 0)) throw new Error('Measured candidate budget must be a positive integer')
-      const maximumCandidates = searchContext?.calibration ? ladder.length : Math.min(ladder.length, attemptLimit ?? ladder.length)
-      const { tuningDeadline: deadline, searchSignal, validationSignal } =
-        createOptimizationTimeBudget(undefined, { parentSignal: signal })
-      const search = createOptimizationEngine(deadline)
-      const candidateDomain = [...new Map(ladder.map(candidate => [candidateDeviceKey(candidate), candidate])).values()].map(device => {
-        const candidates = ladder.filter(candidate => candidateDeviceKey(candidate) === candidateDeviceKey(device))
-        return {
-          encoder: device.encoder,
-          gpuId: device.gpuId,
-          presets: [...new Set(candidates.map(candidate => candidate.preset))],
-          qualities: [...new Set(candidates.map(candidate => candidate.quality))].sort((left, right) => left - right),
-          candidateCount: candidates.length,
-        }
-      })
-      getLoggingService().info('[TVOptimization]', 'Measured candidate search started', {
-        event: 'candidate-search.started',
-        qualityProfile: options.qualityProfile,
-        encoderPolicy: options.encoderPolicy,
-        targetCodec: options.targetCodec,
-        sourcePath: filePath,
-        preflightId: searchContext?.preflightId,
-        batchId: searchContext?.batchId,
-        mediaItemId: searchContext?.mediaItemId,
-        groupKey: searchContext?.groupKey,
-        scratchDevice: String((await fs.stat(referenceDirectory, { bigint: true })).dev),
-        sampleDevice: String((await fs.stat(outputDirectory, { bigint: true })).dev),
-        candidateDomain,
-        previouslyMeasuredCount: measuredCandidates.length,
-        scopedPriorCount: calibration.length,
-        automaticPresetSelection: options.encoderPolicy === 'automatic' && !searchContext?.calibration ? candidateDomain.map(device => ({ encoder: device.encoder, gpuId: device.gpuId, presets: device.presets })) : undefined,
-      })
-      const attempted = new Set(measuredCandidates.map(candidateEncodingKey))
-      const probeWallMs = new Map<string, number>()
-      let failedProbes = 0
-      function optionsForCandidate(candidate: CandidateEncodingParameters): TranscodeOptions {
-        return TranscodeCommandFactory.resolveMeasuredCandidateOptions(candidate, capabilities.gpus, options)
-      }
-      const sizeLowerBounds: OptimStreamSizeLowerBound[] = []
-      if (ephemeral && !measurementComplete && observationStore && observationScope && metricEligibility.status === 'supported') {
-        const exact = await observationStore.readExact(observationScope, ladder, metricEligibility.metricBasis, 'desktop-review',
-          maximumOutputBytesPerSecond, point => TranscodeCommandFactory.buildMeasuredCandidateTemplate(optionsForCandidate(point), analysis, outputExtension), attempted)
-        for (const { candidate, dispatchWallMs } of exact.measurements) {
-          measuredCandidates.push(candidate)
-          const key = candidateEncodingKey(candidate)
-          attempted.add(key)
-          if (dispatchWallMs !== undefined) probeWallMs.set(key, dispatchWallMs)
-        }
-        for (const bound of exact.sizeLowerBounds) {
-          sizeLowerBounds.push(bound)
-          attempted.add(candidateEncodingKey(bound))
-        }
-      }
-      const admission = probeAdmission = createOptimStreamControlVerification(smoke, measuredCandidates, measurementDepth, outcome => {
-        getLoggingService().info('[TVOptimization]', 'Encoder combination verification', { event: 'candidate-search.combination-preflight', ...outcome })
-      })
-      const budgetReached = () => !searchContext?.calibration && (search.noProbeFits || !admission.hasMeasurementSlot(maximumCandidates) && attempted.size < ladder.length)
-      const buildCandidates = (parameters: CandidateEncodingParameters[]) => parameters.map(candidate => {
-        const candidateOptions = optionsForCandidate(candidate)
-        return { ...candidate, outputBytes: 0, sampledDurationSeconds: 0, encodingDurationMs: 0, vmafMean: 0, vmafP5: 0, cambiMean: 0, ffmpegArgs: TranscodeCommandFactory.buildMeasuredCandidateTemplate(candidateOptions, analysis, resolveOutputExtension(filePath, candidateOptions)) }
-      })
-      const validateSample = async (samplePath: string, requestSignal = searchSignal): Promise<string[]> => {
-        const sample = await getMediaFileAnalyzer().analyzeCompleteFile(samplePath, { scanBitrate: true, detectVolume: false, signal: requestSignal })
-        requestSignal?.throwIfAborted()
-        if (!sample.success) throw new Error(sample.error || 'Sample playback analysis failed')
-        const blockers: string[] = []
-        try { verifyPlannedVideo(sample, options) } catch (error) { blockers.push(getErrorMessage(error)) }
-        if (targetProfile && options.playbackPolicy !== 'allow-transcoding' && options.targetProfileMode !== 'advisory') {
-          const evaluation = evaluatePlaybackTarget(targetProfile, this.withPlannedSampleStreams(analysis, sample, options))
-          const findings = options.playbackPolicy === 'direct-play' ? Object.values(evaluation.findings) : [evaluation.findings.container, evaluation.findings.video, evaluation.findings.hdr, evaluation.findings.network, evaluation.findings.subtitle]
-          for (const finding of findings) {
-            if (finding.status === 'incompatible') blockers.push(`${finding.rule}: ${finding.evidence}`)
-          }
-        }
-        return blockers
-      }
-      for (const candidate of previouslyMeasured) {
-        if (candidate.qualityRejectedReason || candidate.incompleteMeasurement) continue
-        const blockers = new Set<string>()
-        for (const samplePath of candidate.samplePaths ?? []) for (const blocker of await validateSample(samplePath)) blockers.add(blocker)
-        candidate.playbackBlockers = [...blockers]
-      }
-      const auditPlan = searchContext?.calibration ? undefined : independentValidationPlan(
-        { planMeasuredSampleWindows }, durationMs, FINALIST_VALIDATION_POSITIONS, FINALIST_VALIDATION_WINDOW_SECONDS,
-        searchWindows.map((window, index) => ({ ...window, label: `tuning-${index + 1}` })),
-      )
-      const auditPreparation: MeasurementSourcePreparation = { samples: [] }
-      const measureFinalist = async (candidate: MeasuredCandidate) => {
-        const result = await this.optimizationDeviceScheduler.run(candidate.gpuId, validationSignal, () => this.measuredOptimizationService.measure({
-          inputPath: filePath, sourceSha256, durationMs, outputExtension,
-          outputDirectory: path.join(referenceDirectory, 'finalist-validation'),
-          captureQualityWindows: true,
-          referenceFilter: grainReferenceFilter(options),
-          referenceInputArgs: options.targetConversion?.inputArgs,
-          sourcePreparation: auditPreparation, referenceClips,
-          candidates: buildCandidates([candidate]),
-          qualityProfile: options.qualityProfile,
-          retainSamples: false,
-          allowSdrBitDepthChange: !options.targetConversion,
-          signal: validationSignal,
-          onProgress,
-          validateSample: samplePath => validateSample(samplePath, validationSignal),
-          samplePositions: auditPlan!.positions,
-          sampleDurationSeconds: FINALIST_VALIDATION_WINDOW_SECONDS,
-          maximumSampleOutputBytesPerSecond: maximumOutputBytesPerSecond,
-        })).catch(error => {
-          if (validationSignal.aborted || !(error instanceof CandidateMeasurementError)) throw error
-          getLoggingService().warn('[TVOptimization]', 'Finalist left unscored', { event: 'candidate-search.finalist-unscored', coordinate: candidateEncodingKey(candidate), reason: error.message })
-          return undefined
-        })
-        return result
-      }
-      const finalistPanel = createIndependentFinalistPanel(validationSignal, measureFinalist)
-      const fromCompletedCache = measurementComplete
-      const stoppingEvidence = () => search.stoppingEvidence(ladder.length, resolvedCoordinateCount(),
-        budgetReached() && !search.noProbeFits)
-      const resolvedCoordinateCount = () => countResolvedOptimizationCoordinates(ladder, measuredCandidates, sizeLowerBounds, search.unsupportedKeys)
-      const finishMeasurement = async (complete: boolean) => {
-        measurementComplete = complete
-        for (const candidate of measuredCandidates) {
-          candidate.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, catalogueSize: ladder.length,
-            resolvedCount: resolvedCoordinateCount(), budgetReached: budgetReached(), stopping: stoppingEvidence() }
-        }
-        await onMeasuredCandidates?.(measuredCandidates, complete, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
-      }
-      if (!measurementComplete) await search.run({
-        deviceScheduler: this.optimizationDeviceScheduler,
-        catalogue: ladder, measurements: measuredCandidates, attempted, admission,
-        profile: options.qualityProfile, maximumOutputBytesPerSecond, nativeBitDepth: measurementDepth,
-        signal: searchSignal, ordered: Boolean(searchContext?.calibration), enforceBudget: false,
-        maximumCandidates: searchContext?.calibration ? undefined : maximumCandidates, probeWallMs, warmStarts, sizeLowerBounds,
-        feasibilityPolicy: { history: transferHistory, economics: searchContext?.calibration ? undefined : optimStreamEconomicSearch(durationMs / 1000) },
-        onDecision: decision => {
-          if (decision.economicAssessment || decision.resolution?.unresolvedAttempted.length || decision.resolution?.unsupportedCount)
-            getLoggingService().info('[TVOptimization]', 'Economic search convergence assessment', {
-              event: 'candidate-search.economic-assessment', ...decision.economicAssessment, resolution: decision.resolution,
-            })
-          if (decision.prediction) getLoggingService().info('[TVOptimization]',
-            'Estimated untested candidate outcomes', { event: 'candidate-search.prediction', point: decision.point, prediction: decision.prediction })
-          if (decision.reason === 'objective-warm-start') getLoggingService().info('[TVOptimization]',
-            'Probing a prior winner from compatible media', { event: 'candidate-search.warm-start', point: decision.point })
-        },
-        onDispatchBlocked: (_point, reason, remainingMs, dispatchEstimateMs) => getLoggingService().info('[TVOptimization]',
-          'Candidate dispatch blocked by measurement budget', { event: 'candidate-search.dispatch-blocked', reason, remainingMs, dispatchEstimateMs }),
-        onAdmissionRejected: (_point, status) => { if (status === 'unverified') failedProbes += 1 },
-        measure: async (point, roundStartedAt) => {
-          const candidates = buildCandidates([point])
-          const coordinate = candidateEncodingKey(point)
-          let probeStarted = roundStartedAt
-          await onProgress?.(`Measuring candidate ${measuredCandidates.length + 1} of at most ${maximumCandidates}: ${candidates[0].encoder}/${candidates[0].preset} q${candidates[0].quality}`)
-          const roundCandidates = candidates.map(({ encoder, gpuId, preset, quality }) => ({ encoder, gpuId, preset, quality }))
-          const estimatedCandidateSampleBytes = Math.ceil((plannedBitrate
-            ? plannedBitrate / 8 * sampleSeconds
-            : (options.maxOutputBytes ?? stat.size) * sampleSeconds / (durationMs / 1000)) * candidates.length)
-          const rateControlBufferBytes = (options.targetConversion?.maximumVideoBitrate ?? 0) / 4
-          const estimatedRequiredBytes = Math.ceil(estimatedCandidateSampleBytes + rateControlBufferBytes)
-          const space = await fs.statfs(outputDirectory)
-          const availableBytes = Number(space.bavail) * Number(space.bsize)
-          if (availableBytes < estimatedRequiredBytes) throw new Error(`Estimated disk headroom is insufficient for episode sampling: volume=${path.parse(outputDirectory).root}, availableBytes=${availableBytes}, estimatedRequiredBytes=${estimatedRequiredBytes}, estimatedCandidateSampleBytes=${estimatedCandidateSampleBytes}, estimatedRateControlBufferBytes=${Math.ceil(rateControlBufferBytes)}, candidateCount=${candidates.length}, sampleDurationSeconds=${sampleSeconds}`)
-          const roundStart = measuredCandidates.length
-          const measured = await this.measuredOptimizationService.measure({
-            inputPath: filePath,
-            sourceSha256,
-            outputDirectory,
-            durationMs,
-            outputExtension,
-            referenceFilter: grainReferenceFilter(options),
-            referenceInputArgs: options.targetConversion?.inputArgs,
-            sourcePreparation, referenceClips,
-            onSourcePrepared: async preparation => {
-              await onSourcePrepared?.(preparation)
-              probeStarted = performance.now()
-            },
-            qualityProfile: searchContext?.calibration ? 'maximum_savings' : options.qualityProfile,
-            retainSamples: !searchContext?.calibration && !ephemeral,
-            ...(ephemeral ? { maximumSampleOutputBytesPerSecond: maximumOutputBytesPerSecond } : {}),
-            allowSdrBitDepthChange: !options.targetConversion,
-            candidates,
-            signal: searchSignal,
-            onProgress,
-            validateSample,
-            previouslyMeasuredSamples: measuredSamples,
-            onSampleMeasured: searchContext?.calibration || ephemeral ? undefined : async sample => {
-              measuredSamples = [...measuredSamples.filter(existing => candidateEncodingKey(existing) !== candidateEncodingKey(sample) || existing.sampleIndex !== sample.sampleIndex), sample]
-              const checkpointHash = await onMeasuredSample?.(sample)
-              const collision = await observeCandidatePackets?.observeWindow(sample, checkpointHash || undefined)
-              if (collision) getLoggingService().info('[TVOptimization]', 'Same video packets observed in one scored hardware window', {
-                event: 'candidate-search.sample-packet-collision',
-                preflightId: searchContext?.preflightId, batchId: searchContext?.batchId, mediaItemId: searchContext?.mediaItemId,
-                encoder: sample.encoder, gpuId: sample.gpuId, preset: sample.preset,
-                ...collision, scope: 'sample-window-only', fullPlanIdentity: 'unknown',
-              })
-            },
-            onCandidateMeasured: ephemeral ? undefined : async roundCandidates => onMeasuredCandidates?.([...measuredCandidates.slice(0, roundStart), ...roundCandidates], false, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints),
-            sampleDurationSeconds,
-            samplePositions,
-            sampleWindows: searchWindows,
-          }).catch(error => {
-            if (searchSignal?.aborted || !(error instanceof CandidateMeasurementError)) throw error
-            failedProbes += 1
-            getLoggingService().warn('[TVOptimization]', 'Candidate left unscored', {
-              event: 'candidate-search.candidate-unscored', coordinate, reason: error.message,
-            })
-            return undefined
-          })
-          if (!measured) return
-          const probeDuration = performance.now() - probeStarted
-          const dispatchWallMs = performance.now() - roundStartedAt
-          probeWallMs.set(coordinate, dispatchWallMs)
-          if (observationStore && observationScope) {
-            if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true }))) throw new Error('Source changed before storing OptimStream observations')
-            if (sizeRejectionSource) for (const rejection of measured.sampledSavingsRejections ?? []) {
-              if (isSampledSavingsImpossible(rejection.prefixOutputBytes, rejection.plannedSampleDurationSeconds, sizeRejectionSource.maximumVideoRate))
-                await observationStore.upsertSizeRejection(observationScope, sizeRejectionSource, rejection, 'desktop-review', candidates[0].ffmpegArgs)
-            }
-            for (const candidate of measured.candidates) {
-              await observationStore.upsertMeasured(observationScope, candidate, { warmSource, probeWallMs: probeDuration, dispatchWallMs,
-                timingMode: 'desktop-review' }, () => candidates[0].ffmpegArgs)
-            }
-          }
-          measuredCandidates.push(...measured.candidates)
-          sizeLowerBounds.push(...measured.sampledSavingsRejections ?? [])
-          signal?.throwIfAborted()
-          if (observeCandidatePackets && sourceSha256 && /^[a-f0-9]{64}$/.test(sourceSha256) &&
-              sourcePreparation.samples.length === samplePositions.length) {
-            const frameCounts = sourcePreparation.samples.map(sample => sample.reference.frames)
-            for (const candidate of measured.candidates) {
-              const identity = await observeCandidatePackets.observeCompleteCandidate(candidate, frameCounts, async artifacts => {
-                try {
-                  signal?.throwIfAborted()
-                  if (!matchesFileIdentity(stat, await fs.stat(filePath))) return false
-                  const directory = await fs.realpath(outputDirectory)
-                  const checked = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
-                  const matches = await Promise.all(artifacts.map(async artifact => {
-                    const samplePath = await fs.realpath(artifact.samplePath)
-                    return path.relative(directory, path.dirname(samplePath)) === '' &&
-                      await checked.hashStable(samplePath) === artifact.sha256
-                  }))
-                  signal?.throwIfAborted()
-                  return matches.every(Boolean) && matchesFileIdentity(stat, await fs.stat(filePath))
-                } catch {
-                  signal?.throwIfAborted()
-                  return false
-                }
-              })
-              if (identity) getLoggingService().info('[TVOptimization]', 'Same video packets verified across all planned hardware sample windows', {
-                event: 'candidate-search.full-plan-packet-identity',
-                preflightId: searchContext?.preflightId, batchId: searchContext?.batchId, mediaItemId: searchContext?.mediaItemId,
-                encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset,
-                ...identity, scope: 'all-planned-sample-windows',
-              })
-            }
-          }
-          for (const candidate of measured.candidates) getLoggingService().info('[TVOptimization]', 'Measured candidate gate evidence', {
-            event: 'candidate-search.candidate-measured',
-            preflightId: searchContext?.preflightId,
-            batchId: searchContext?.batchId,
-            mediaItemId: searchContext?.mediaItemId,
-            groupKey: searchContext?.groupKey,
-            sourcePath: filePath,
-            qualityProfile: options.qualityProfile,
-            encoder: candidate.encoder,
-            gpuId: candidate.gpuId,
-            preset: candidate.preset,
-            quality: candidate.quality,
-            outputBytes: candidate.outputBytes,
-            sampledDurationSeconds: candidate.sampledDurationSeconds,
-            encodingDurationMs: candidate.encodingDurationMs,
-            vmafMean: candidate.vmafMean,
-            vmafP5: candidate.vmafP5,
-            cambiMean: candidate.cambiMean,
-            qualityRejectedReason: candidate.qualityRejectedReason,
-            playbackBlockers: candidate.playbackBlockers,
-            incompleteMeasurement: candidate.incompleteMeasurement,
-          })
-          getLoggingService().info('[TVOptimization]', 'Measured candidate search round completed', {
-            event: 'candidate-search.round-completed',
-            round: admission.liveProbeCount,
-            selectedCandidates: roundCandidates,
-            outcome: 'measured',
-            durationMs: Math.round(performance.now() - roundStartedAt),
-            sourcePath: filePath,
-            preflightId: searchContext?.preflightId,
-            batchId: searchContext?.batchId,
-            mediaItemId: searchContext?.mediaItemId,
-            groupKey: searchContext?.groupKey,
-            measuredCandidateCount: measuredCandidates.length,
-          })
-        },
-        // Negative capability receipts are run-local; do not persist an
-        // exhaustive checkpoint without their scope/evidence.
-        onExhausted: () => finishMeasurement(!budgetReached() && failedProbes === 0 &&
-          search.unsupportedKeys.size === 0 && resolvedCoordinateCount() === ladder.length),
-      }).catch(async error => {
-        // Explicit cancellation preserves completed observations and the incomplete
-        // checkpoint, but never proceeds to selection or output validation.
-        if (signal && isAbortFrom(error, signal) && !measurementComplete) await finishMeasurement(false)
-        throw error
-      })
-      signal?.throwIfAborted()
-      if (fromCompletedCache) await onMeasuredCandidates?.(measuredCandidates, true, calibrationScopeKey, maximumOutputBytesPerSecond, rateLimits, deviceFingerprints)
-      const stopping = stoppingEvidence()
-      const economics = { sourceDurationSeconds: durationMs / 1000, sourceSizeBytes: stat.size, bytesPerComputeSecond: configuredOptimStreamComputeValue() }
-      getLoggingService().info('[TVOptimization]', 'Measured candidate search stopping evidence', {
-        event: 'candidate-search.stop', ...stopping, economicStop: search.economicStop, unsupportedCount: search.unsupportedKeys.size,
-        diagnosticChoices: inBudgetOptimStreamChoices(measuredCandidates, maximumOutputBytesPerSecond, economics),
-      })
-      const candidatesForSelection = measuredCandidates
-      const diagnostics = auditPlan?.independent ? await finalistPanel.auditProfiles({ inBudgetOptimStreamChoices },
-          maximumOutputBytesPerSecond, economics, candidatesForSelection,
-          inBudgetOptimStreamChoices(candidatesForSelection, maximumOutputBytesPerSecond, economics)) : undefined
-      const panel = diagnostics?.panel
-      if (diagnostics) {
-        const { heldOutChoices } = diagnostics
-        getLoggingService().info('[TVOptimization]', 'Independent profile diagnostics', {
-          event: 'candidate-search.profile-validation', plan: auditPlan, ...panel, heldOutChoices,
-        })
-      }
-      signal?.throwIfAborted()
-      let selected: MeasuredCandidate
-      try {
-        selected = selectMeasuredCandidate(options.qualityProfile, candidatesForSelection, maximumOutputBytesPerSecond, economics)
-      } catch (error) {
-        if (!stopping.optimalityCertified && stopping.reason !== 'catalogue-exhausted' &&
-            error instanceof MeasuredQualityError && error.decisionStatus !== 'incompatible') {
-          throw new MeasuredSearchIncompleteError(stopping, error)
-        }
-        throw error
-      }
-      if (!searchContext?.calibration) {
-        if (!auditPlan?.independent) throw new MeasuredQualityError('Independent finalist validation windows overlap tuning evidence.', 'incompatible')
-        const outcome = await finalistPanel.qualify({ selectMeasuredCandidate, MeasuredQualityError },
-          options.qualityProfile, maximumOutputBytesPerSecond, economics, panel,
-          () => rankAlternativeMeasuredFinalists(candidatesForSelection, maximumOutputBytesPerSecond, options.qualityProfile, economics))
-        signal?.throwIfAborted()
-        getLoggingService().info('[TVOptimization]', 'Independent finalist validation completed', { event: 'candidate-search.finalist-validation', plan: auditPlan, ...outcome })
-        if (outcome.status !== 'validated') throw new MeasuredQualityError(`Independent finalist validation did not qualify a candidate: ${outcome.status}`, 'incompatible')
-        const tuningCandidate = candidatesForSelection.find(candidate => candidateEncodingKey(candidate) === candidateEncodingKey(outcome.winner))
-        if (!tuningCandidate) throw new Error('Validated finalist is missing its tuning evidence')
-        selected = { ...tuningCandidate, finalistValidation: { plan: auditPlan, measurement: outcome.winner } }
-      }
-      const reachedBudget = budgetReached()
-      selected.searchSummary = { measuredCount: measuredCandidates.length, maximumCandidates, catalogueSize: ladder.length,
-        resolvedCount: resolvedCoordinateCount(), budgetReached: reachedBudget, stopping,
-        grainRankingBasis: optimStreamGrainRankingBasis(rankAlternativeMeasuredFinalists(measuredCandidates, maximumOutputBytesPerSecond)) }
-      const progressMessage = stopping.reason === 'catalogue-exhausted'
-        ? `Search catalogue exhausted: compared ${measuredCandidates.length} measured candidates; no global-optimum guarantee`
-        : stopping.reason === 'near-optimal-certified'
-          ? `Calibrated near-optimality bound met after ${measuredCandidates.length} measurements`
-          : stopping.reason === 'operational-budget' || stopping.reason === 'no-probe-fits-remaining-budget'
-            ? `Search budget reached: recommending the best validated candidate from ${measuredCandidates.length} measurements`
-            : `Search incomplete (${stopping.reason}): recommending a validated candidate from ${measuredCandidates.length} measurements`
-      await onProgress?.(progressMessage)
-      const searchIsComplete = isOptimizationSearchComplete(stopping)
-      getLoggingService()[searchIsComplete ? 'info' : 'warn']('[TVOptimization]', searchIsComplete
-        ? 'Measured candidate search completed' : 'Measured candidate search stopped without convergence', {
-        event: searchIsComplete ? 'candidate-search.completed' : 'candidate-search.incomplete',
-        qualityProfile: options.qualityProfile,
-        encoderPolicy: options.encoderPolicy,
-        targetCodec: options.targetCodec,
-        sourcePath: filePath,
-        preflightId: searchContext?.preflightId,
-        batchId: searchContext?.batchId,
-        mediaItemId: searchContext?.mediaItemId,
-        groupKey: searchContext?.groupKey,
-        rounds: probeAdmission?.liveProbeCount ?? 0,
-        measuredCandidateCount: measuredCandidates.length,
-        failedProbes,
-        budgetReached: reachedBudget,
-        maximumCandidates,
-        selectedCandidate: { encoder: selected.encoder, gpuId: selected.gpuId, preset: selected.preset, quality: selected.quality, outputBytes: selected.outputBytes, encodingDurationMs: selected.encodingDurationMs, vmafMean: selected.vmafMean, vmafP5: selected.vmafP5, cambiMean: selected.cambiMean },
-        candidates: measuredCandidates.map(candidate => ({ encoder: candidate.encoder, gpuId: candidate.gpuId, preset: candidate.preset, quality: candidate.quality, outputBytes: candidate.outputBytes, encodingDurationMs: candidate.encodingDurationMs, vmafMean: candidate.vmafMean, vmafP5: candidate.vmafP5, cambiMean: candidate.cambiMean, qualityRejectedReason: candidate.qualityRejectedReason, playbackBlockers: candidate.playbackBlockers })),
-      })
-      if (!sameOptimStreamSourceStat(sourceStat, await fs.stat(filePath, { bigint: true }))) throw new Error('Source changed during measured optimization')
-      if (!onMeasuredCandidates && !sampleDirectory) {
-        await fs.rm(outputDirectory, { recursive: true, force: true })
-        selected.samplePaths = undefined
-      }
-      return { encoder: selected.encoder, crf: selected.quality, preset: selected.preset, gpuId: selected.gpuId, useGpu: selected.gpuId !== undefined, measuredRateControlMode: selected.measuredRateControlMode,
-        measuredBitDepth: selected.measuredBitDepth, measuredEncoderControl: selected.measuredEncoderControl, measuredCandidate: selected }
-    } catch (error) {
-      getLoggingService().warn('[TVOptimization]', 'Measured candidate search failed', {
-        event: 'candidate-search.failed',
-        preflightId: searchContext?.preflightId,
-        batchId: searchContext?.batchId,
-        mediaItemId: searchContext?.mediaItemId,
-        groupKey: searchContext?.groupKey,
-        qualityProfile: options.qualityProfile,
-        encoderPolicy: options.encoderPolicy,
-        targetCodec: options.targetCodec,
-        rounds: probeAdmission?.liveProbeCount ?? 0,
-        measuredCandidateCount: measuredCandidates.length,
-        outcome: signal?.aborted || error instanceof Error && error.name === 'AbortError'
-          ? 'cancelled'
-          : error instanceof MeasuredSearchIncompleteError ? 'insufficient_evidence'
-            : error instanceof MeasuredQualityError ? error.decisionStatus : 'measurement_failed',
-        errorName: error instanceof Error ? error.name : 'UnknownError',
-        errorMessage: getErrorMessage(error),
-      })
-      referenceTerminationUnconfirmed = error instanceof OptimStreamTerminationError
-      if (!referenceTerminationUnconfirmed && !onMeasuredCandidates) await fs.rm(outputDirectory, { recursive: true, force: true })
-      throw error
-    } finally {
-      if (!referenceTerminationUnconfirmed) {
-        await referenceClips?.dispose()
-        if (referenceDirectory !== outputDirectory) await cleanOptimStreamScratch(referenceDirectory)
-      }
-    }
-  }
-
-  async discardTaskSamples(task: QueuedTask): Promise<void> {
-    const payload = (task.options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload
-    if (!payload?.preflightId) return
-    assertOptimizationArtifactsAvailable()
-    const directory = this.transientSampleDirectory(payload.preflightId)
-    for (const sample of payload.samplePaths ?? []) {
-      const relative = path.relative(directory, path.resolve(sample))
-      if (relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) await fs.rm(sample, { force: true })
-    }
-  }
-
-  async discardBatchSamples(task: QueuedTask): Promise<void> {
-    const payload = (task.options as TranscodeOptions & { queuePayload?: QueuedTranscodePayload } | undefined)?.queuePayload
-    if (!payload?.preflightId) return
-    this.assertReviewDiscardable(payload.preflightId)
-    await fs.rm(this.transientSampleDirectory(payload.preflightId), { recursive: true, force: true })
-  }
-
   private assertReviewDiscardable(preflightId: string): void {
     assertOptimizationArtifactsAvailable()
     if (this.activePreflights > 0) throw new Error('Cannot discard a review while preflight is running')
@@ -3156,77 +1575,17 @@ export class TranscodingService {
   }
 
   async discardShowPreflight(preflightId: string): Promise<void> {
-    const directory = this.transientSampleDirectory(preflightId)
     this.assertReviewDiscardable(preflightId)
     const raw = await getDatabase().getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     this.assertReviewDiscardable(preflightId)
     if (!raw) return
     this.parseSavedReview(raw, preflightId)
-    await discardOwnedReviewSamples(getDatabase(), path.dirname(directory), preflightId, raw)
+    await getDatabase().deleteSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`)
     getLoggingService().info('[TVOptimization]', `Preflight discarded: preflight=${preflightId}`)
   }
 
   /** Startup recovery runs after the task queue is restored and before
    * background preflights or external endpoints can admit new work. */
-  async recoverDiscardedPreflights(): Promise<void> {
-    const reviews = await getDatabase().getSettingsByPrefix(SHOW_PREFLIGHT_SETTING_PREFIX)
-    for (const [key, raw] of Object.entries(reviews)) {
-      const preflightId = key.slice(SHOW_PREFLIGHT_SETTING_PREFIX.length)
-      try {
-        const review = this.parseSavedReview(raw, preflightId)
-        if (isOptimizationReviewDiscardPending(review)) await this.discardShowPreflight(preflightId)
-      } catch (error) {
-        getLoggingService().error('[TVOptimization]', `Could not recover discarded review ${preflightId}: ${getErrorMessage(error)}`)
-      }
-    }
-  }
-
-  private async getCachedMeasurement(cacheKey: string, sourceSha256: string, sampleDirectory: string, sampleCount: number): Promise<CachedMeasurement | undefined> {
-    if (!/^[a-f0-9]{64}$/.test(cacheKey) || path.resolve(sampleDirectory) !== path.resolve(optimStreamDataDirectory(app.getPath('userData')), 'transcoding-samples', 'cache', cacheKey)) throw new Error('Invalid measured sample cache directory')
-    const settingKey = `${MEASUREMENT_SETTING_PREFIX}${cacheKey}`
-    const raw = await getDatabase().getSetting(settingKey)
-    if (!raw) return undefined
-    try {
-      const cached = JSON.parse(raw) as CachedMeasurement
-      assertCurrentMeasurementCacheEvidence(cached, sampleCount, sampleDirectory, cacheKey, sourceSha256)
-      // Each cache validation reads current bytes afresh. Shared paths are
-      // hashed once, but concurrent disk reads are bounded for slow NAS volumes.
-      const hasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
-      const readSample = async (filePath: string) => {
-        const stat = await fs.lstat(filePath)
-        if (!stat.isFile() || stat.size <= 0) throw new Error('Cached sample is not an ordinary file')
-        return { bytes: stat.size, sha256: await hasher.hashStable(filePath, fileIdentity(stat)) }
-      }
-      const actual = await Promise.all(cached.candidates.map(candidate => Promise.all((candidate.samplePaths ?? []).map(readSample))))
-      if (actual.some((samples, candidateIndex) =>
-        samples.some((sample, index) => sample.sha256 !== cached.sampleHashes[candidateIndex][index]) ||
-        samples.reduce((total, sample) => total + sample.bytes, 0) !== cached.candidates[candidateIndex].outputBytes)) {
-        throw new Error('Cached sample content or byte total changed')
-      }
-      const actualPartial = await Promise.all(cached.partialSamples.map(sample => readSample(sample.samplePath)))
-      if (actualPartial.some((sample, index) => sample.sha256 !== cached.partialSampleHashes[index] || sample.bytes !== cached.partialSamples[index].outputBytes)) {
-        throw new Error('Cached partial sample content or byte total changed')
-      }
-      const searchComplete = cached.complete
-      // Record actual reuse time so eligible unreferenced entries age out last.
-      await fs.utimes(sampleDirectory, new Date(), new Date()).catch(error => {
-        getLoggingService().warn('[TVOptimization]', `Could not update sample cache recency: ${getErrorMessage(error)}`)
-      })
-      getLoggingService().info('[TVOptimization]', 'Measured candidate cache reused', {
-        event: 'measurement-cache.reused',
-        cacheKey,
-        candidates: cached.candidates.length,
-        sourceSamples: cached.sourcePreparation?.samples.length ?? 0,
-        searchVersion: cached.searchVersion,
-        searchComplete,
-      })
-      return cached
-    } catch (error) {
-      getLoggingService().warn('[TVOptimization]', `Ignoring invalid measured encode cache: cacheKey=${cacheKey}, reason=${getErrorMessage(error)}`)
-      return undefined
-    }
-  }
-
   private preflightFingerprint(result: ShowTranscodePreflight): string {
     return createHash('sha256').update(JSON.stringify(result.episodes)).digest('hex')
   }
@@ -3249,13 +1608,12 @@ export class TranscodingService {
       if (!matchesOptimizationScope(item,saved.request)) throw new Error('Media item no longer belongs to the reviewed optimization scope')
       const sourcePath = PathUtils.sanitizeAbsolutePath(item.file_path!)
       await resolveFilesystemIdentity(sourcePath,{expectedSourceKey:selection.sourceKey})
-      const directory = this.transientSampleDirectory(preflightId)
+        const directory = path.join(optimStreamDataDirectory(app.getPath('userData')), 'reviews', preflightId, 'previews')
       const root = path.dirname(directory)
       await fs.mkdir(root,{recursive:true})
       if (!(await fs.lstat(root)).isDirectory()) throw new Error('Preview root is not an ordinary directory')
       await fs.mkdir(directory,{recursive:true})
-      if (!await hasOwnedReviewSampleDirectory(root,directory))
-        throw new Error('Review preview workspace is not an ordinary owned directory')
+      if ((await fs.lstat(root)).isSymbolicLink()) throw new Error('Review preview root cannot be a symbolic link')
       const artifactKey = createHash('sha256').update(JSON.stringify([selection,sampleIndex])).digest('hex')
       const outputPath = path.join(directory,`preview-${artifactKey}.${selection.outputContainer}`)
       const receiptPath = path.join(directory,`preview-${artifactKey}.json`)
@@ -3296,7 +1654,7 @@ export class TranscodingService {
       if(!validOptimStreamPreviewReport(previewReport,request))
         throw new Error('Preview receipt differs from the saved recommendation or audit window')
       const actual=await fs.lstat(outputPath)
-      const hasher=new OperationFileHasher(sha256File,APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
+      const hasher=new OperationFileHasher(sha256File,APP_CONFIG.transcoding.maxConcurrentFileHashReads)
       if(!actual.isFile()||actual.size!==previewReport.preview.outputBytes||
           await hasher.hashStable(outputPath,fileIdentity(actual))!==previewReport.preview.sha256)
         throw new Error('Preview bytes differ from the confirmed receipt')
@@ -3340,11 +1698,8 @@ export class TranscodingService {
     let preflight = await this.requireSavedReview(preflightId)
     assertOptimizationArtifactsAvailable()
     const expected = JSON.stringify(preflight)
-    if ((preflight.result.measurementVersion !== MEASUREMENT_VERSION || preflight.result.searchVersion !== OPTIMIZATION_SEARCH_VERSION) && preflight.result.episodes.some(episode => episode.params?.measuredCandidate)) throw new Error('Measurement or search policy changed; run preflight again before approving this plan')
-    preflight = { ...preflight, result: this.withCurrentSampleApprovals(preflight.result) }
-    this.assertSampleApprovals(preflight.result)
     const approved = { ...preflight.result, userApproved: true, approvedAt: new Date().toISOString(), approvalFingerprint: this.preflightFingerprint(preflight.result) }
-    getLoggingService().info('[TVOptimization]', `Preflight approved: preflight=${preflightId}, batch=${approved.batchId}, sampleRequiredEpisodes=${approved.episodes.filter(episode => episode.compatible && episode.decisionStatus === 'sample_required').length}`)
+    getLoggingService().info('[TVOptimization]', `Preflight approved: preflight=${preflightId}, batch=${approved.batchId}`)
     getDatabase().compareAndSetOptimizationReview({ key: `${SHOW_PREFLIGHT_SETTING_PREFIX}${preflightId}`, expected, value: JSON.stringify({ ...preflight, result: approved }) })
     return approved
   }
@@ -3385,7 +1740,7 @@ export class TranscodingService {
     return getSourceManager().withExclusiveSourceOperation(sourceId, async () => {
       assertOptimizationArtifactsAvailable()
       if (this.activeJobs.size > 0 || this.activePreflights > 0 || getTaskQueueService().getTasks().some(task =>
-        task.type === TaskType.Transcode || task.type === 'optimization-preflight' || task.type === 'optimization-calibration')) {
+        task.type === TaskType.Transcode || task.type === 'optimization-preflight')) {
         throw new Error('Finish or cancel active optimization work before deleting original backups')
       }
       const releaseCleanup = beginOptimizationArtifactCleanup()
@@ -3401,7 +1756,7 @@ export class TranscodingService {
         const journals = Object.entries(await db.getSettingsByPrefix(PUBLICATION_JOURNAL_PREFIX))
           .map(([key, value]) => parsePublicationJournal(key, value as string))
         const jobs = await db.mediaRemuxJobs.getQuarantines([...new Set(files.map(file => file.mediaItemId))])
-        const hasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.measuredSampleCache.maxConcurrentHashReads)
+        const hasher = new OperationFileHasher(sha256File, APP_CONFIG.transcoding.maxConcurrentFileHashReads)
         const verified: Array<{ file: QuarantinedShowFile; backup: Stats; currentPath: string; current: Stats }> = []
         // Verify the entire batch before deleting any original. A historical
         // backup may belong to an older promoted job; the current replacement

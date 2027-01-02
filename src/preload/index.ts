@@ -771,7 +771,6 @@ const electronAPI = {
   // Optimization
   optimizationGetPending: () => ipcRenderer.invoke(IPC_CHANNELS.optimizationGetPending),
   optimizationGetDecision: (mediaItemId: number) => ipcRenderer.invoke(IPC_CHANNELS.optimizationGetDecision, mediaItemId),
-  cleanupOptimizationArtifacts: () => ipcRenderer.invoke(IPC_CHANNELS.transcodingCleanupArtifacts),
 
   // TV Show Optimization & Preflight
   seriesGetEpisodesByIdentity: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.seriesGetEpisodes, ...RPC_ARGUMENTS.seriesGetEpisodesByIdentity(seriesTitle, sourceId, seriesIdentityKey, libraryId)),
@@ -782,12 +781,10 @@ const electronAPI = {
   startPreflightShow: (request: ShowTranscodeRequest & { requestId: string }) => ipcRenderer.invoke(IPC_CHANNELS.transcodingStartPreflightShow, request),
   getShowPreflight: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingGetShowPreflight, preflightId),
   findShowPreflight: (seriesIdentityKey: string, sourceId: string, libraryId: string, seriesTitle: string, mediaItemId?: number, seasonNumber?: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingFindShowPreflight, seriesIdentityKey, sourceId, libraryId, seriesTitle, mediaItemId, seasonNumber),
-  setShowSampleApproval: (preflightId: string, groupId: string, approved: boolean) => ipcRenderer.invoke(IPC_CHANNELS.transcodingSetShowSampleApproval, preflightId, groupId, approved),
   queueShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingQueueShow, preflightId),
   selectRecommendation: (preflightId: string, mediaItemId: number, candidateKey: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingSelectRecommendation, preflightId, mediaItemId, candidateKey),
   approveShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingApproveShow, preflightId),
   discardShow: (preflightId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingDiscardShow, preflightId),
-  openShowSample: (preflightId: string, mediaItemId: number, index: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingOpenShowSample, preflightId, mediaItemId, index),
   openOptimStreamPreview: (preflightId: string, mediaItemId: number, candidateKey: string, sampleIndex: number) => ipcRenderer.invoke(IPC_CHANNELS.transcodingOpenOptimStreamPreview, preflightId, mediaItemId, candidateKey, sampleIndex),
   listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => ipcRenderer.invoke(IPC_CHANNELS.transcodingListShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId),
   purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => ipcRenderer.invoke(IPC_CHANNELS.transcodingPurgeShowQuarantine, seriesTitle, sourceId, seriesIdentityKey, libraryId, confirmed),
@@ -1826,15 +1823,12 @@ interface ExistingElectronAPI {
   preflightShow: (request: ShowTranscodeRequest & { requestId: string }) => Promise<ShowTranscodePreflight>
   discoverShowOptimization: (request: ShowTranscodeRequest & { requestId: string }) => Promise<ShowOptimizationDiscovery>
   startPreflightShow: (request: ShowTranscodeRequest & { requestId: string }) => Promise<{ requestId: string; taskId: string }>
-  cleanupOptimizationArtifacts: () => Promise<{ cleaned: true }>
   getShowPreflight: (preflightId: string) => Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight } | undefined>
   findShowPreflight: (seriesIdentityKey: string, sourceId: string, libraryId: string, seriesTitle: string, mediaItemId?: number, seasonNumber?: number) => Promise<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight } | undefined>
-  setShowSampleApproval: (preflightId: string, groupId: string, approved: boolean) => Promise<string[]>
   queueShow: (preflightId: string) => Promise<{ batchId: string; queuedMediaItemIds: number[]; queuedTaskIds: string[] }>
   selectRecommendation: (preflightId: string, mediaItemId: number, candidateKey: string) => Promise<ShowTranscodePreflight>
   approveShow: (preflightId: string) => Promise<ShowTranscodePreflight>
   discardShow: (preflightId: string) => Promise<void>
-  openShowSample: (preflightId: string, mediaItemId: number, index: number) => Promise<void>
   openOptimStreamPreview: (preflightId: string, mediaItemId: number, candidateKey: string, sampleIndex: number) => Promise<void>
   listShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string) => Promise<QuarantinedShowFile[]>
   purgeShowQuarantine: (seriesTitle: string, sourceId: string, seriesIdentityKey: string, libraryId: string, confirmed: QuarantinePurgeSelection[]) => Promise<{ purged: number }>

@@ -217,69 +217,6 @@ describe('TaskQueueService', () => {
       expect(await db.getSetting(unrelated)).toBe('saved')
     })
 
-    it('preserves historical calibration checkpoints and fails retired interrupted work on recovery', async () => {
-      const db = getDatabase()
-      const prefix = 'optimization.calibration.'
-      const statuses = ['completed', 'partial', 'failed', 'cancelled', 'interrupted']
-      // Create a persisted legacy row through the actual queue storage, not retired admission.
-      const ids = statuses.map((_, index) => `task_1234567890_terminal${index}`)
-      db.savePendingTasks([{ taskId: ids[4], type: 'optimization-calibration', label: 'interrupted', createdAt: new Date().toISOString() }], true)
-      expect(new Set(ids).size).toBe(statuses.length)
-      const unrelated = prefix + ids[0] + '.unrelated'
-      for (const key of [...ids.map(id => prefix + id), unrelated]) await db.setSetting(key, 'saved')
-      const terminal = statuses.map((status, index) => ({
-        taskId: ids[index], type: 'optimization-calibration', label: status, status, createdAt: new Date().toISOString(),
-      }))
-      const pending = db.getPendingTasks().map(task => ({
-        taskId: task.taskId, type: task.type, label: task.label, createdAt: task.createdAt,
-        payload: JSON.parse(task.payloadJson!),
-      })).filter(task => task.taskId === ids[4])
-      database.exec("CREATE TRIGGER reject_pending BEFORE INSERT ON pending_tasks BEGIN SELECT RAISE(ABORT, 'pending rejected'); END")
-      expect(() => db.savePendingTasks(pending, true, terminal)).toThrow('pending rejected')
-      for (const id of ids) expect(await db.getSetting(prefix + id)).toBe('saved')
-      expect(db.getTaskHistory()).toHaveLength(0)
-      database.exec('DROP TRIGGER reject_pending')
-      db.savePendingTasks(pending, true, terminal)
-      for (const id of ids) expect(await db.getSetting(prefix + id)).toBe('saved')
-      expect(await db.getSetting(prefix + ids[4])).toBe('saved')
-      expect(await db.getSetting(unrelated)).toBe('saved')
-      expect(db.getTaskHistory().map(task => task.taskId).sort()).toEqual([...ids].sort())
-      expect(db.getPendingTasks().map(task => task.taskId)).toEqual([ids[4]])
-      // Restore the committed test snapshot into a fresh service, as on application restart.
-      service = new TaskQueueService()
-      await service.loadPersistedHistory(undefined, true)
-      expect(service.getQueueState().queue).toEqual([])
-      expect(db.getPendingTasks()).toEqual([])
-      expect(db.getTaskHistory().find(task => task.taskId === ids[4])).toMatchObject({ status: 'failed' })
-      for (const id of ids) expect(await db.getSetting(prefix + id)).toBe('saved')
-    })
-
-    it('never deletes historical calibration checkpoints or unrelated settings on queue save', async () => {
-      const db = getDatabase()
-      const prefix = 'optimization.calibration.'
-      const live = 'task_1234567890_pending'
-      db.savePendingTasks([{ taskId: live, type: 'optimization-calibration', label: 'Pending calibration', createdAt: new Date().toISOString() }], true)
-      const old = 'task_1234567890_abcd'
-      const unknown = prefix + old + '.diagnostics'
-      const unrelated = 'transcoding.preflight.keep'
-      for (const key of [prefix + live, prefix + old, unknown, unrelated]) await db.setSetting(key, 'saved')
-      db.saveTaskHistory({ taskId: old, type: 'optimization-calibration', label: 'Old calibration', status: 'failed', createdAt: new Date().toISOString() })
-      const pending = db.getPendingTasks().map(task => ({
-        taskId: task.taskId, type: task.type, label: task.label, createdAt: task.createdAt,
-        payload: JSON.parse(task.payloadJson!),
-      }))
-      database.exec("CREATE TRIGGER reject_checkpoint_delete BEFORE DELETE ON settings WHEN OLD.key = 'optimization.calibration.task_1234567890_abcd' BEGIN SELECT RAISE(ABORT, 'checkpoint deletion rejected'); END")
-      expect(() => db.savePendingTasks(pending, true)).not.toThrow()
-      expect(await db.getSetting(prefix + old)).toBe('saved')
-      expect(db.getPendingTasks().map(task => task.taskId)).toEqual([live])
-      database.exec('DROP TRIGGER reject_checkpoint_delete')
-      db.savePendingTasks(pending, true)
-      expect(await db.getSetting(prefix + old)).toBe('saved')
-      for (const key of [prefix + live, unknown, unrelated]) expect(await db.getSetting(key)).toBe('saved')
-      expect(db.getTaskHistory().map(task => task.taskId)).toContain(old)
-      expect(db.getPendingTasks().map(task => task.taskId)).toEqual([live])
-    })
-
     it('preserves every queued task when a reorder contains duplicate or missing IDs', () => {
       const first = service.addTask({ type: 'source-scan', sourceId: 'a', label: 'A' })
       const second = service.addTask({ type: 'source-scan', sourceId: 'b', label: 'B' })
@@ -429,12 +366,6 @@ describe('TaskQueueService', () => {
       expect(service.getQueueState().queue.map(task => task.id)).toEqual([first, second])
     })
 
-    it('rejects all new retired calibration admissions without disturbing other queued work', () => {
-      const first = service.addTask({ type: 'quality-analysis', label: 'Existing analysis' })
-      expect(() => service.addTask({ type: 'optimization-calibration', label: 'HEVC' })).toThrow('Legacy local optimization calibration is retired')
-      expect(() => service.addTasks([{ type: 'optimization-calibration', label: 'AV1' }])).toThrow('Legacy local optimization calibration is retired')
-      expect(service.getQueueState().queue.map(task => task.id)).toEqual([first])
-    })
   })
 
   it('fails a library scan when the provider returns an unsuccessful result without errors', async () => {
@@ -640,7 +571,6 @@ describe('TaskQueueService', () => {
     it('rejects optimization admissions during artifact cleanup while preserving unrelated tasks', () => {
       const release = beginOptimizationArtifactCleanup()
       try {
-        expect(() => service.addTask({ type: 'optimization-calibration', label: 'Calibration' })).toThrow('Optimization artifact cleanup is in progress')
         expect(() => service.addTasks([
           { type: 'transcode', mediaItemId: 1, label: 'Film' },
         ])).toThrow('Optimization artifact cleanup is in progress')
@@ -651,7 +581,6 @@ describe('TaskQueueService', () => {
         release()
       }
       expect(service.addTask({ type: 'optimization-preflight', label: 'Preflight after cleanup', options: { requestId: 'after-cleanup' } })).toBeTruthy()
-      expect(() => service.addTask({ type: 'optimization-calibration', label: 'Calibration' })).toThrow('Legacy local optimization calibration is retired')
     })
 
     it('rejects admission of tasks targeting a source under mutation', () => {
@@ -666,38 +595,6 @@ describe('TaskQueueService', () => {
         expect(getDatabase().getPendingTasks()).toEqual([])
       } finally {
         sourceMutations.delete('retiring')
-      }
-    })
-
-    it('requests artifact maintenance only after startup recovery releases the empty queue', async () => {
-      const restored = new TaskQueueService()
-      const prune = vi.spyOn(getTranscodingService(), 'pruneMeasuredSamples').mockResolvedValue(undefined)
-      try {
-        await restored.loadPersistedHistory(undefined, true)
-        expect(prune).not.toHaveBeenCalled()
-        restored.startRecoveredQueue()
-        expect(prune).toHaveBeenCalledOnce()
-        service = restored
-      } finally {
-        prune.mockRestore()
-      }
-    })
-
-    it('requests artifact maintenance after the final optimization task is durably complete', async () => {
-      const id = service.addTask({ type: 'optimization-preflight', label: 'Review', options: { requestId: 'maintenance' } })
-      const internal = service as unknown as { executeTask(task: unknown): Promise<void> }
-      const execute = vi.spyOn(internal, 'executeTask').mockResolvedValue(undefined)
-      const prune = vi.spyOn(getTranscodingService(), 'pruneMeasuredSamples').mockImplementation(async () => {
-        expect(service.getQueueState().currentTask).toBeNull()
-        expect(getDatabase().getPendingTasks()).toEqual([])
-      })
-      try {
-        service.resumeQueue()
-        expect((await service.waitForTask(id)).status).toBe('completed')
-        await vi.waitFor(() => expect(prune).toHaveBeenCalledOnce())
-      } finally {
-        prune.mockRestore()
-        execute.mockRestore()
       }
     })
 

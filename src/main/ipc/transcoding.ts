@@ -1,6 +1,6 @@
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { z } from 'zod'
-import { shell, dialog } from 'electron'
+import { dialog } from 'electron'
 import { getWindowFromEvent } from './utils/safeSend'
 import { installOrUpdateManagedOptimStream, managedOptimStreamConfigurationSeed, optimStreamRuntimeStatus, saveConfirmedOptimStreamRuntime } from '@main/services/OptimStreamRuntimeService'
 import { OPTIMSTREAM_SCORER_BACKENDS, validateOptimStreamRuntimeBinding } from '@main/services/transcoding/OptimStreamRuntimeBinding.mjs'
@@ -15,7 +15,7 @@ import { MediaPathAuthorization } from '@main/services/MediaPathAuthorization'
 import { getErrorMessage } from './utils'
 import { getTaskQueueService } from '@main/services/TaskQueueService'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
-import { SHOW_PREFLIGHT_SETTING_PREFIX } from '@main/services/MeasuredOptimizationPolicy'
+import { SHOW_PREFLIGHT_SETTING_PREFIX } from '@shared/settingKeys'
 import { BACKGROUND_PREFLIGHT_SETTING_PREFIX } from '@shared/settingKeys'
 import { assertOptimizationReviewAvailable, backgroundPreflightIdentity } from '@shared/optimizationReviewEligibility'
 
@@ -167,10 +167,6 @@ export function registerTranscodingHandlers(): void {
     await saveConfirmedOptimStreamRuntime(binding)
     return {saved:true,restartRequired:true}
   })
-  createIpcHandler(IPC_CHANNELS.transcodingCleanupArtifacts, async () => {
-    await getTranscodingService().cleanupMeasuredSamples()
-    return { cleaned: true }
-  })
 
   createIpcHandler(IPC_CHANNELS.transcodingCheckAvailability, async () => {
     return await getTranscodingService().checkAvailability()
@@ -216,18 +212,7 @@ export function registerTranscodingHandlers(): void {
   createValidatedIpcHandler(IPC_CHANNELS.transcodingPreflightRemux, z.number().int().positive(), async (mediaItemId) => getTranscodingService().preflightRemux(mediaItemId))
   createValidatedIpcHandler(IPC_CHANNELS.transcodingGetShowPreflight, NonEmptyStringSchema, async (preflightId) => getTranscodingService().getShowPreflight(preflightId))
   createValidatedIpcHandler(IPC_CHANNELS.transcodingFindShowPreflight, FindShowPreflightSchema, async (seriesIdentityKey, sourceId, libraryId, seriesTitle, mediaItemId, seasonNumber) => getTranscodingService().findLatestShowPreflight({ seriesIdentityKey, sourceId, libraryId, seriesTitle, mediaItemId, seasonNumber }))
-  createValidatedIpcHandler(IPC_CHANNELS.transcodingSetShowSampleApproval, z.tuple([NonEmptyStringSchema, NonEmptyStringSchema, z.boolean()]), async (preflightId, groupId, approved) => getTranscodingService().setShowSampleApproval(preflightId, groupId, approved))
-
   createValidatedIpcHandler(IPC_CHANNELS.transcodingDiscardShow, QueueShowTranscodeSchema, async (preflightId) => getTranscodingService().discardShowPreflight(preflightId))
-  createValidatedIpcHandler(IPC_CHANNELS.transcodingOpenShowSample, z.tuple([NonEmptyStringSchema, z.number().int().positive(), z.number().int().nonnegative()]), async (preflightId, mediaItemId, index) => {
-    const plan = await getTranscodingService().getShowPreflight(preflightId)
-    if (!plan) throw new Error('Sample plan no longer exists')
-    const sample = plan.result.episodes.find(episode => episode.mediaItemId === mediaItemId)?.samplePaths?.[index]
-    if (!sample) throw new Error('Sample is not part of the reviewed plan')
-    const error = await shell.openPath(sample)
-    if (error) throw new Error(error)
-  })
-
   createValidatedIpcHandler(IPC_CHANNELS.transcodingOpenOptimStreamPreview,
     z.tuple([NonEmptyStringSchema,z.number().int().positive(),NonEmptyStringSchema,z.number().int().nonnegative()]),
     async (preflightId,mediaItemId,candidateKey,sampleIndex) =>

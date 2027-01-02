@@ -1,16 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, calculateBytesAtBitrateKbps, projectMeasuredOutputBytes, projectMeasuredSavingsBytes, projectSavingsRate, sumMeasuredStreamBytes } from '@main/services/OptimizationSavingsService'
+import { buildOptimizationSavingsBreakdown, calculateBitrateSavingsBytes, calculateBytesAtBitrateKbps, sumMeasuredStreamBytes } from '@main/services/OptimizationSavingsService'
 
 describe('shared savings calculations', () => {
   it('converts bitrate and duration to bytes consistently', () => {
     expect(calculateBytesAtBitrateKbps(1_000, 60)).toBe(7_500_000)
     expect(calculateBitrateSavingsBytes(1_000, 128, 60)).toBe(6_540_000)
-  })
-
-  it('projects measured sample output across a representative episode and show', () => {
-    const representativeSavings = projectMeasuredSavingsBytes(1_000_000_000, 3_600, 80_000_000, 300)
-    expect(representativeSavings).toBe(40_000_000)
-    expect(projectSavingsRate(1_000_000_000, representativeSavings, 2_000_000_000)).toBe(80_000_000)
   })
 
   it('sums only selected removed streams and leaves missing byte evidence unknown', () => {
@@ -132,38 +126,4 @@ describe('buildOptimizationSavingsBreakdown', () => {
     expect(result.coverage).toBe('complete')
   })
 
-  it('uses a full-output sample once for the complete plan', () => {
-    const result = buildOptimizationSavingsBreakdown({
-      totalBytes: 1_000,
-      videoSavingsBytes: 500,
-      audioPruningBytes: 200,
-      audioTranscodeBytes: 100,
-      subtitlePruningBytes: 50,
-      plannedOperations: ['video_transcode', 'audio_pruning', 'audio_transcode', 'subtitle_pruning'],
-      measuredPlanSavingsBytes: 1_200,
-    })
-
-    expect(result.totalEstimatedSavingsBytes).toBe(1_000)
-    expect(result.coverage).toBe('complete')
-  })
-
-  it('replaces the modeled plan total with the whole-output sample projection', () => {
-    const result = buildOptimizationSavingsBreakdown({
-      totalBytes: 1_000,
-      videoSavingsBytes: 400,
-      audioPruningBytes: 100,
-      audioTranscodeBytes: 50,
-      subtitlePruningBytes: 25,
-      plannedOperations: ['video_transcode', 'audio_pruning', 'audio_transcode', 'subtitle_pruning'],
-      measuredPlanSavingsBytes: 200,
-    })
-    expect(result.totalEstimatedSavingsBytes).toBe(200)
-    expect(result.coverage).toBe('complete')
-  })
-})
-
-it('uses the same measured-output projection for job and savings estimates', () => {
-  expect(projectMeasuredOutputBytes(60, 150, 30)).toBe(300)
-  expect(projectMeasuredSavingsBytes(500, 60, 150, 30)).toBe(200)
-  expect(() => projectMeasuredOutputBytes(60, 150, 0)).toThrow('valid bytes and durations')
 })

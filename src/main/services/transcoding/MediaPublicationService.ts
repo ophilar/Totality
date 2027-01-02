@@ -98,7 +98,7 @@ export class MediaPublicationService {
     const output: FileAnalysisResult = {
       ...analysis, filePath: journal.targetPath, fileSizeBytes: verified.size,
       sourceFingerprint: { ...analysis.sourceFingerprint!, size: verified.size, mtimeMs: verified.mtimeMs },
-      fileAnalysisFingerprint: fileIdentity(verified), optimizationMeasurement: undefined,
+      fileAnalysisFingerprint: fileIdentity(verified),
     }
     const parent = db.getMediaItem(journal.mediaItemId)
     if (!parent) throw new Error('Media publication requires an existing canonical media record')

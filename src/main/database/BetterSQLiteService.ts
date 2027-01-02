@@ -22,7 +22,7 @@ import type { ShowTranscodePreflight, ShowTranscodeRequest } from '../services/T
 import { assertOptimizationReviewAvailable, backgroundPreflightIdentity, isOptimizationReviewDiscardPending, PREFLIGHT_REQUEST_ID_MAX_LENGTH, PREFLIGHT_REQUEST_ID_PATTERN } from '../../shared/optimizationReviewEligibility'
 import type { FileAnalysisResult } from '../services/MediaFileAnalyzer'
 import { buildPublishedMediaMetadata } from '../services/transcoding/PublicationEvidence'
-import { SHOW_PREFLIGHT_SETTING_PREFIX } from '../services/MeasuredOptimizationPolicy'
+import { SHOW_PREFLIGHT_SETTING_PREFIX } from '@shared/settingKeys'
 import { getCredentialEncryptionService } from '../services/CredentialEncryptionService'
 import { getErrorMessage } from '../services/utils/errorUtils'
 import { getVideoResolutionRank, getVideoResolutionTier } from '../services/VideoResolutionTier'
@@ -6835,7 +6835,6 @@ export class BetterSQLiteService {
       tasks.forEach((t, i) => {
         insert.run(i, t.taskId, t.type, t.label, t.sourceId ?? null, t.libraryId ?? null, t.artistId ?? null, t.createdAt, t.payload === undefined ? null : JSON.stringify(t.payload))
       })
-      // Retired calibration checkpoints are historical evidence. Queue transitions must not erase them.
     })
     save()
   }

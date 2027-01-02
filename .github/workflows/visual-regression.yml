@@ -10,7 +10,6 @@ on:
       - 'scripts/visual-regression.mjs'
       - 'data/timelines/**'
       - 'scripts/benchmark-*.mjs'
-      - 'scripts/calibration-output-evaluation*.mjs'
       - '.node-version'
       - 'package.json'
       - 'package-lock.json'

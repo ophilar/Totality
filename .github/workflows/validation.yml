@@ -8,7 +8,6 @@ on:
       - 'src/**'
       - 'scripts/**'
       - 'tests/**'
-      - 'vendor/fluxcommon/**'
       - '.npmrc'
       - 'package.json'
       - 'package-lock.json'
@@ -123,4 +122,3 @@ jobs:
         run: |
           node node_modules/vitest/vitest.mjs run tests/unit/services/transcoding/TargetTranscodePlanBuilders.test.ts -t 'writes native AV1 grain parameters|uses reproducible native-depth grain reduction'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test --test-name-pattern='^(real |public file CLI)' scripts/optimization-replay.test.mjs

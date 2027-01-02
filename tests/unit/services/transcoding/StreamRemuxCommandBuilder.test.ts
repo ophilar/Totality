@@ -46,29 +46,29 @@ describe('StreamRemuxCommandBuilder', () => {
     const template = TranscodeCommandFactory.buildCommandTemplate(undefined, options, analysis, '.mp4')
     expect(template).toContain('dvh1')
     expect(template).toContain('+faststart')
-    expect(template.at(-1)).toBe('<output>')
+    expect(template.at(-1)).toBe('<output>.mp4')
     expect(template).toContain('<input>')
     expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, options, { ...analysis, video: { ...analysis.video!, dolbyVisionProfile: undefined } }, '.mp4')).toThrow(/Profile 5/)
   })
 
-  it('applies custom output arguments consistently and rejects unmeasured encoder overrides', () => {
-    const options: TranscodeOptions = { optimizationMode: 'transcode', targetCodec: 'hevc', encoder: 'x265', crf: 22, preset: 'medium', customArgs: '-metadata "title=Example Title"' }
+  it('rejects local video encoding and custom command arguments', () => {
     const source = { ...mockAnalysis, video: { ...mockAnalysis.video!, codec: 'h264' } }
-    const template = TranscodeCommandFactory.buildCommandTemplate(undefined, options, source, '.mkv')
-    expect(template.slice(-3)).toEqual(['-metadata', 'title=Example Title', '<output>'])
-    expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, customArgs: '-crf 35' }, source, '.mkv')).toThrow('not supported by measured optimization')
-    expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, options, mockAnalysis, '.mkv')).toThrow('Same-codec video recompression is prohibited')
-    expect(() => TranscodeCommandFactory.assertEncodingCommand(template, 'x265', 'hevc')).not.toThrow()
-    expect(() => TranscodeCommandFactory.assertEncodingCommand([...template.slice(0, -1), '-c:v:0', 'libx265', '<output>'], 'x265', 'hevc')).toThrow('approved video encoder')
+    expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined,
+      { optimizationMode: 'transcode', targetCodec: 'hevc', encoder: 'x265', crf: 22, preset: 'medium' }, source, '.mkv'))
+      .toThrow('Local FFmpeg execution supports remux, stream copy, and audio conversion only')
+    expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined,
+      { optimizationMode: 'remux_only', customArgs: '-metadata title=Example' }, source, '.mkv'))
+      .toThrow('Custom FFmpeg arguments are not supported for local stream-copy operations')
   })
 
   it('allows same-codec remux but rejects custom video encoder overrides', () => {
     const options: TranscodeOptions = { optimizationMode: 'remux_only', targetCodec: 'hevc' }
     expect(TranscodeCommandFactory.buildCommandTemplate(undefined, options, mockAnalysis, '.mkv')).toContain('copy')
     for (const customArgs of ['-c:v libx265', '-vcodec libx265', '-codec:0 libx265', '-c libx265', '-map 0:v']) {
-      expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, customArgs }, mockAnalysis, '.mkv')).toThrow('stream-copy policy')
+      expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, customArgs }, mockAnalysis, '.mkv')).toThrow('Custom FFmpeg arguments are not supported')
     }
-    expect(TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, customArgs: '-metadata "title=Example"' }, mockAnalysis, '.mkv')).toContain('title=Example')
+    expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, { ...options, customArgs: '-metadata "title=Example"' }, mockAnalysis, '.mkv'))
+      .toThrow('Custom FFmpeg arguments are not supported for local stream-copy operations')
   })
 
   it('refuses a Dolby Vision MP4 remux when profile evidence is absent', () => {
@@ -134,29 +134,5 @@ describe('StreamRemuxCommandBuilder', () => {
     expect(args).toContain('0:5')
     expect(args).toContain('0:6')
     expect(args[args.length - 1]).toBe('out.mkv')
-  })
-})
-
-describe('TranscodeCommandFactory with remux options', () => {
-  it('returns StreamRemuxCommandBuilder when optimizationMode is remux_only', () => {
-    const builder = TranscodeCommandFactory.getBuilder('NVIDIA', {
-      useGpu: true,
-      optimizationMode: 'remux_only'
-    })
-    expect(builder).toBeInstanceOf(StreamRemuxCommandBuilder)
-  })
-
-  it('returns StreamRemuxCommandBuilder when encoder is remux or copy', () => {
-    const builderRemux = TranscodeCommandFactory.getBuilder('NVIDIA', {
-      useGpu: true,
-      encoder: 'remux'
-    })
-    expect(builderRemux).toBeInstanceOf(StreamRemuxCommandBuilder)
-
-    const builderCopy = TranscodeCommandFactory.getBuilder('Intel', {
-      useGpu: true,
-      encoder: 'copy'
-    })
-    expect(builderCopy).toBeInstanceOf(StreamRemuxCommandBuilder)
   })
 })

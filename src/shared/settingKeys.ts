@@ -26,7 +26,6 @@ export const SETTING_KEYS = {
   dashboard_person_sort: 'dashboard_person_sort',
   optimstream_runtime_binding: 'optimstream_runtime_binding',
   optimization_quality_preferences: 'optimization_quality_preferences',
-  optimization_calibration: 'optimization_calibration',
   optimization_quality_reanalysis_pending: 'optimization.quality_reanalysis_pending',
   optimization_savings_reanalysis_pending: 'optimization.savings_reanalysis_pending',
   task_queue_paused_on_shutdown: 'task_queue_paused_on_shutdown',
@@ -114,7 +113,6 @@ export const SETTING_KEYS = {
 /** Persisted optimization request namespaces shared by queue, recovery and cleanup. */
 export const BACKGROUND_PREFLIGHT_SETTING_PREFIX = 'transcoding.backgroundPreflight.'
 export const PREFLIGHT_CHECKPOINT_SETTING_PREFIX = 'transcoding.preflightCheckpoint.'
-export const CALIBRATION_CHECKPOINT_SETTING_PREFIX = 'optimization.calibration.'
 
 export type SettingKey = typeof SETTING_KEYS[keyof typeof SETTING_KEYS]
 
@@ -125,3 +123,5 @@ export const CREDENTIAL_SETTING_KEYS: ReadonlySet<string> = new Set([
   SETTING_KEYS.musicbrainz_api_token,
   SETTING_KEYS.web_access_pin,
 ])
+
+export const SHOW_PREFLIGHT_SETTING_PREFIX = 'transcoding.preflight.'

@@ -17,11 +17,10 @@ import type { GpuInfo, PlannedOptimizationOperation, SavedShowPreflight, ShowTra
 import { EncoderPolicySelector } from './transcoding/EncoderPolicySelector'
 import { formatLanguage, getOptimizationContainer, isSameLanguage, LANGUAGE_OPTIONS, parseLanguageWhitelist } from './mediaUtils'
 import { describeDiagnosticError, logOptimizationDiagnostic } from './optimizationDiagnostics'
-import { EstimatedSavingsDisplay } from './EstimatedSavingsDisplay'
 import { getTVShowIdentity } from './tv/showIdentity'
 import type { QueuedTask } from '@main/types/taskQueue'
 import { getPlaybackTargetContainers, recommendPlaybackTargetContainer, type PlaybackTargetProfile } from '@main/types/playbackTarget'
-import type { OptimizationQualityProfile } from '@main/services/MeasuredOptimizationPolicy'
+import type { OptimizationQualityProfile } from '@shared/optimizationQualityProfiles'
 import { getHardwareEncoder } from '@main/services/TranscodingCapabilities'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 import { TaskType } from '@main/types/database'
@@ -32,7 +31,6 @@ import { availableOptimizationEncoders, supportedOptimizationCodecs, unsupported
 import { OptimizationDialogShell } from './transcoding/OptimizationDialogShell'
 import { optimizationAudioCodecOptions, optimizationContainerOptions } from './transcoding/optimizationOptions'
 import { optimizationCandidateReasonLabel } from './transcoding/optimizationCandidateLabels'
-import { buildSampleApprovalGroups } from './tv/sampleApprovalGroups'
 import { useOptimizationWorkflow } from './transcoding/useOptimizationWorkflow'
 import { describeMissingOptimizationSettings, getMissingOptimizationSettings } from './transcoding/readiness'
 import { buildEffectiveOptimizationOptions } from './transcoding/buildEffectiveOptimizationOptions'
@@ -231,7 +229,6 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
   const [busy, setBusy] = useState(false)
   const [optimizationDiscovery, setOptimizationDiscovery] = useState<ShowOptimizationDiscovery | null>(null)
   const automaticCandidateDiscoveryStarted = useRef(false)
-  const remeasureOnPreview = useRef(false)
   const [selectedDiscoveryGroups, setSelectedDiscoveryGroups] = useState<string[]>([])
   const [representativeMediaItemIds, setRepresentativeMediaItemIds] = useState<Record<string, number>>({})
   const [includeOtherOperationItems, setIncludeOtherOperationItems] = useState(false)
@@ -243,13 +240,12 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
 
   const handleQueueError = useCallback((error: unknown) => addToast({ type: 'error', title: 'Show queue state', message: String(error) }), [addToast])
   const workflow = useOptimizationWorkflow(handleQueueError)
-  const { queueState, stage, setStage, review: preflightData, reviewedSampleGroups, setReviewedSampleGroups, batchId: activeBatchId, submittedMediaItemIds, submittedTaskIds, queueControlState: batchQueueControlState, preparationTermination: preflightTermination, setPreparationTermination: setPreflightTermination, preparationProgress: preflightProgress, setPreparationProgress: setPreflightProgress, preparationState: preflightOperationState, setPreparationState: setPreflightOperationState, activePreparationRequestId: activePreflightRequestId, activePreparationTaskId: activePreflightTaskId, rejectPreparation: rejectPreflightWait, preparationMovedToBackground: backgroundPreflight, preparationStartedHere: startedPreflightHere, batchSummary, reviewMatches, replaceReview, clearReview, submitBatch, toggleQueuePause, retryFailedTasks, reconcilePreparationQueue } = workflow
+  const { queueState, stage, setStage, review: preflightData, batchId: activeBatchId, submittedMediaItemIds, submittedTaskIds, queueControlState: batchQueueControlState, preparationTermination: preflightTermination, setPreparationTermination: setPreflightTermination, preparationProgress: preflightProgress, setPreparationProgress: setPreflightProgress, preparationState: preflightOperationState, setPreparationState: setPreflightOperationState, activePreparationRequestId: activePreflightRequestId, activePreparationTaskId: activePreflightTaskId, rejectPreparation: rejectPreflightWait, preparationMovedToBackground: backgroundPreflight, preparationStartedHere: startedPreflightHere, batchSummary, reviewMatches, replaceReview, clearReview, submitBatch, toggleQueuePause, retryFailedTasks, reconcilePreparationQueue } = workflow
   const mode = stage === 'options' ? optimizationDiscovery ? 'candidates' : 'config' : stage === 'review' ? 'preview' : 'monitoring'
   const setMode = useCallback((nextMode: 'config' | 'preview' | 'monitoring') => {
     if (nextMode === 'config') setOptimizationDiscovery(null)
     setStage(nextMode === 'config' ? 'options' : nextMode === 'preview' ? 'review' : 'results')
   }, [setStage])
-  const sampleApprovalGroups = useMemo(() => buildSampleApprovalGroups(preflightData), [preflightData])
 
   useEffect(() => {
     if (!busy || preparationStartedAt === undefined) return
@@ -571,13 +567,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
   }
 
   const currentOptions = getCleanOptions()
-  const currentOptionsFingerprint = JSON.stringify(currentOptions)
   const reviewMatchesCurrentSettings = reviewMatches(currentOptions)
-  useEffect(() => {
-    if (preflightData && !reviewMatchesCurrentSettings && reviewedSampleGroups.length > 0) {
-      setReviewedSampleGroups([])
-    }
-  }, [preflightData, currentOptionsFingerprint, reviewMatchesCurrentSettings, reviewedSampleGroups.length, setReviewedSampleGroups])
 
   const getMissingSettings = (overrides: { removeUnnecessaryStreams?: boolean; targetProfileId?: string } = {}) => {
     const shouldRemoveStreams = overrides.removeUnnecessaryStreams ?? removeUnnecessaryStreams
@@ -625,7 +615,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
     }
     logOptimizationDiagnostic('TVOptimizationUI', 'info', 'preflight.requested', { ...settings, stage: 'preparation.requested' })
     if (missingSettings.length > 0) {
-      const error = `Complete these settings before measuring samples: ${missingSettings.join(', ')}.`
+      const error = `Complete these settings before optimization: ${missingSettings.join(', ')}.`
       logOptimizationDiagnostic('TVOptimizationUI', 'warn', 'preflight.validation.failed', { ...settings, missingSettings })
       throw new Error(error)
     }
@@ -653,11 +643,9 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
         representativeMediaItemId,
         representativeMediaItemIds,
         selectedMediaItemIds,
-        remeasure: remeasureOnPreview.current,
         options: getCleanOptions(optionOverrides)
       })
       if (started.requestId !== requestId) throw new Error('The background preflight returned a different request identity')
-      remeasureOnPreview.current = false
       activePreflightTaskId.current = started.taskId
       preflight = await new Promise<ShowTranscodePreflight>((resolve, reject) => {
         let settled = false
@@ -691,7 +679,6 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
         preflightId: preflight.preflightId,
         batchId: preflight.batchId,
         compatible: preflight.compatible,
-        measurementVersion: preflight.measurementVersion,
         capabilityFingerprint: preflight.capabilityFingerprint,
         episodes: preflight.episodes.map(item => ({
           mediaItemId: item.mediaItemId,
@@ -705,12 +692,8 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
           savingsCoverage: item.savingsCoverage,
           estimatedSavingsBytes: item.estimatedSavingsBytes,
           savingsBasis: item.savingsBasis,
-          samplingRole: item.samplingRole,
-          samplingGroupKey: item.samplingGroupKey,
-          sampleRepresentativeMediaItemId: item.sampleRepresentativeMediaItemId,
           sourceTier: item.sourceTier,
           targetCompatibility: item.targetCompatibility,
-          measuredParameters: item.measuredParameters,
         })),
       })
       if (!backgroundPreflight.current) replaceReview(preflight, getCleanOptions(optionOverrides))
@@ -736,7 +719,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
     }
   }
 
-  const handleDiscoverCandidates = async (remeasure = false) => {
+  const handleDiscoverCandidates = async () => {
     setBusy(true)
     setMessage('')
     setPreflightProgress(null)
@@ -753,7 +736,6 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
         options: getCleanOptions({ removeUnnecessaryStreams: optimizationAudioLanguageIsKnown(language) && removeUnnecessaryStreams }),
       })
       setOptimizationDiscovery(result)
-      remeasureOnPreview.current = remeasure
       setSelectedDiscoveryGroups(result.groups.map(group => group.id))
       setIncludeOtherOperationItems(false)
       setRepresentativeMediaItemIds(Object.fromEntries(result.groups.map(group => [group.id, group.representativeMediaItemId])))
@@ -792,7 +774,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
       const preflight = await runPreflight(selection)
       if (backgroundPreflight.current) return
       setMode('preview')
-      logOptimizationDiagnostic('TVOptimizationUI', 'info', 'review.opened', { preflightId: preflight.preflightId, batchId: preflight.batchId, episodeCount: preflight.episodes.length, sampleReviewCount: preflight.episodes.filter(item => item.compatible && item.samplePaths?.length).length })
+      logOptimizationDiagnostic('TVOptimizationUI', 'info', 'review.opened', { preflightId: preflight.preflightId, batchId: preflight.batchId, episodeCount: preflight.episodes.length, optimStreamReviewCount: preflight.episodes.filter(item => item.optimStreamDiscovery).length })
       const hasIncompatibleEpisodes = preflight.episodes.some(item => item.decisionStatus === 'incompatible')
       const hasInsufficientEvidence = preflight.episodes.some(item => item.decisionStatus === 'insufficient_evidence')
       if (hasIncompatibleEpisodes && hasInsufficientEvidence) setMessage('Some episodes are incompatible and others need more evidence.')
@@ -814,17 +796,6 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
     }
   }
 
-  const prepareAlternateRepresentative = async (item: ShowTranscodePreflight['episodes'][number]) => {
-    if (!preflightData || !item.samplingGroupKey) throw new Error('The saved sample group identity is unavailable. Discover candidates and analyze the group again.')
-    const saved = await window.electronAPI.getShowPreflight(preflightData.preflightId) as SavedShowPreflight | undefined
-    if (!saved) throw new Error('The saved optimization review could not be found')
-    const selectedMediaItemIds = saved.request.selectedMediaItemIds ?? saved.result.episodes.map(episode => episode.mediaItemId)
-    const representativeMediaItemIds = {
-      ...saved.request.representativeMediaItemIds,
-      [item.samplingGroupKey]: item.mediaItemId,
-    }
-    await runPreflight({ selectedMediaItemIds, representativeMediaItemIds, representativeMediaItemId: saved.request.representativeMediaItemId })
-  }
 
   const handleQueueFromPreview = async () => {
     if (!preflightData) return
@@ -832,10 +803,8 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
     setMessage('')
     try {
       if (!reviewMatchesCurrentSettings) throw new Error('Optimization settings changed. Prepare a new review before queueing.')
-      const requiresApproval = preflightData.episodes.some(episode => episode.compatible && episode.decisionStatus === 'sample_required')
-      logOptimizationDiagnostic('TVOptimizationUI', 'info', 'queue.requested', { preflightId: preflightData.preflightId, batchId: preflightData.batchId, requiresSampleApproval: requiresApproval, reviewedSampleGroupCount: reviewedSampleGroups.length })
-      if (sampleApprovalGroups.some(group => !reviewedSampleGroups.includes(group.id))) throw new Error('Play and approve the measured sample for every representative group.')
-      if (requiresApproval) await window.electronAPI.approveShow(preflightData.preflightId)
+      logOptimizationDiagnostic('TVOptimizationUI', 'info', 'queue.requested', { preflightId: preflightData.preflightId, batchId: preflightData.batchId })
+      await window.electronAPI.approveShow(preflightData.preflightId)
       if (qualityProfile) {
         const raw = await window.electronAPI.getSetting(SETTING_KEYS.optimization_quality_preferences)
         const preferences = raw ? JSON.parse(raw) as Record<string, OptimizationQualityProfile> : {}
@@ -936,14 +905,11 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
   ) as Partial<Record<OptimizationVideoCodec, string>>
   const missingSettings = getMissingSettings()
   const queueableEpisodeCount = preflightData?.episodes.filter(isOptimizationReviewQueueable).length ?? 0
-  const unreviewedSampleGroup = sampleApprovalGroups.some(group => !reviewedSampleGroups.includes(group.id))
   const queueDisabledReason = !preflightData?.compatible
     ? 'No episodes are compatible with the selected optimization plan.'
     : queueableEpisodeCount === 0
       ? 'No episodes have an actionable optimization plan. Change settings and prepare a new review.'
-      : unreviewedSampleGroup
-        ? 'Review and approve each measured sample group before queueing.'
-        : undefined
+      : undefined
   const isSubmittedTask = (task: QueuedTask) => task.batchId === activeBatchId && (submittedTaskIds.length > 0 ? submittedTaskIds.includes(task.id) : submittedMediaItemIds.includes(task.mediaItemId ?? -1))
   const batchQueue = queueState.queue.filter(isSubmittedTask)
   const batchCompletedTasks = queueState.completedTasks.filter(isSubmittedTask)
@@ -1022,7 +988,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
         <div className="h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${preflightProgress.percentage}%` }} />
       </div> : <Activity className="h-4 w-4 animate-pulse text-primary" aria-label="Preparation progress unavailable" />}
       <p className="text-xs text-muted-foreground break-words">{preflightProgress.currentItem || 'Preparing episode checks…'}</p>
-      <p className="text-[11px] text-muted-foreground">Pause stops the active sample and keeps completed work. Close this window to leave the task in the queue.</p>
+      <p className="text-[11px] text-muted-foreground">Pause stops the active task and keeps completed work. Close this window to leave the task in the queue.</p>
     </div>
   ) : null
 
@@ -1052,7 +1018,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
       status={missingSettings.length ? describeMissingOptimizationSettings(missingSettings) : undefined}
       primaryAction={{
         label: busy ? <><RefreshCw className="h-4 w-4 animate-spin" />Finding candidates…</> : <><Sparkles className="h-4 w-4" />Find candidates</>,
-        onClick: () => void handleDiscoverCandidates(true),
+        onClick: () => void handleDiscoverCandidates(),
         disabled: busy || targetProfilesLoading || missingSettings.length > 0,
       }}
     /> : mode === 'candidates' ? <OptimizationDialogFooter
@@ -1202,19 +1168,19 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
           <div className="p-5 sm:p-6 space-y-4">
             {message && <div role={isSuccess ? 'status' : 'alert'} className={`rounded-xl border p-3 text-xs ${isSuccess ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400' : 'border-destructive/20 bg-destructive/10 text-destructive'}`}>{message}</div>}
             {/* Summary card */}
-            <OptimizationReviewSummary title="Review" estimatedSavingsBytes={preflightData.estimatedSavingsBytes} coverage={preflightData.savingsCoverage ?? 'insufficient'} scopeSummary={`${preflightData.episodes.length} episodes · ${preflightData.episodes.filter(ep => ep.samplingRole === 'measured').length} measured`}>
+            <OptimizationReviewSummary title="Review" estimatedSavingsBytes={preflightData.estimatedSavingsBytes} coverage={preflightData.savingsCoverage ?? 'insufficient'} scopeSummary={`${preflightData.episodes.length} episodes`}>
               <div className="divide-y divide-border/40 rounded-xl border border-border/40 bg-background/40" aria-label="Plan summary">
                 <div className="p-3 text-xs text-muted-foreground">Playback target: {targetProfile?.name ?? 'None selected'}</div>
                 <div className="p-3 text-xs text-muted-foreground">{preflightData.episodes.filter(e => e.operations.includes('stream_pruning') || e.operations.includes('subtitle_pruning')).length} episodes will have streams removed</div>
                 <div className="p-3 text-xs text-muted-foreground">{preflightData.episodes.filter(e => e.operations.includes('video_transcode') || e.operations.includes('audio_transcode') || e.operations.includes('container_change')).length} episodes need output changes</div>
                 <details className="group">
                   <summary className="flex cursor-pointer list-none items-center gap-3 p-3">
-                    <span className="text-emerald-400">✓</span><span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Up to date</span><span className="block text-xs text-muted-foreground">{preflightData.episodes.filter(e => e.decisionStatus === 'already_optimized').length} episodes need no changes</span></span>
+                    <span className="text-emerald-400">?</span><span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Up to date</span><span className="block text-xs text-muted-foreground">{preflightData.episodes.filter(e => e.decisionStatus === 'already_optimized').length} episodes need no changes</span></span>
                   </summary>
                 </details>
                 <details className="group">
                   <summary className="flex cursor-pointer list-none items-center gap-3 p-3">
-                    <span className="text-amber-300">?</span><span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Needs attention</span><span className="block text-xs text-muted-foreground">{preflightData.episodes.filter(e => e.decisionStatus === 'insufficient_evidence').length} need analysis · {preflightData.episodes.filter(e => e.decisionStatus === 'measurement_failed').length} failed · {preflightData.episodes.filter(e => e.decisionStatus === 'quality_threshold_unmet').length} below quality target · {preflightData.episodes.filter(e => e.decisionStatus === 'no_savings').length} with no savings</span></span>
+                    <span className="text-amber-300">?</span><span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Needs attention</span><span className="block text-xs text-muted-foreground">{preflightData.episodes.filter(e => e.decisionStatus === 'insufficient_evidence').length} need analysis</span></span>
                   </summary>
                 </details>
               </div>
@@ -1238,7 +1204,7 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
                 })
                 .finally(() => setBusy(false))
             }}>Analyze show using series analysis</button>
-            <p className="text-xs">Ready {preflightData.episodes.filter(ep => ep.compatible && ep.decisionStatus === 'actionable').length} · Samples {preflightData.episodes.filter(ep => ep.compatible && ep.decisionStatus === 'sample_required').length} · Needs analysis {preflightData.episodes.filter(ep => ep.decisionStatus === 'insufficient_evidence').length} · Blocked {preflightData.episodes.filter(ep => !ep.compatible && ep.decisionStatus !== 'insufficient_evidence' && ep.decisionStatus !== 'measurement_failed').length}</p>
+            <p className="text-xs">Ready {preflightData.episodes.filter(ep => ep.compatible && ep.decisionStatus === 'actionable').length} · · Needs analysis {preflightData.episodes.filter(ep => ep.decisionStatus === 'insufficient_evidence').length} · Blocked {preflightData.episodes.filter(ep => !ep.compatible && ep.decisionStatus !== 'insufficient_evidence').length}</p>
             {/* Episodes breakdown */}
             <div className="space-y-2">
               <div className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
@@ -1255,29 +1221,12 @@ export function SeriesOptimizationFlow({ scope, show, episode, seasonNumber, onC
                     badges={<>{getSourceTierBadge(ep.sourceTier)}{getAdvisoryBadges(ep.operations, ep.compatible, ep.decisionStatus)}</>}
                   >
                     <p className="text-[11px] text-muted-foreground">{formatBytes(ep.sourceSize)} · {ep.hdrFormat}</p>
-                    {ep.samplingRole === 'projected' && <p className="text-xs text-amber-300">Savings projected from {ep.sampleRepresentativeLabel}.</p>}
-                    {ep.decisionStatus === 'insufficient_evidence' && ep.reason?.startsWith('Not sampled:') && ep.sourceAnalysis?.video && <button className="text-xs underline" disabled={busy} onClick={() => { logOptimizationDiagnostic('TVOptimizationUI', 'info', 'preflight.representative.reselected', { preflightId: preflightData.preflightId, mediaItemId: ep.mediaItemId, samplingGroupKey: ep.samplingGroupKey }); void prepareAlternateRepresentative(ep).catch(error => { const message = error instanceof Error ? error.message : String(error); setMessage(message); addToast({ type: 'error', title: 'Could not retry representative sample', message }) }) }}>Use this episode as the sample for its technical group</button>}
                     {ep.sourceAnalysis?.video ? <details className="text-[11px]"><summary className="cursor-pointer text-muted-foreground">Source technical evidence</summary><p>{ep.sourceAnalysis.video.codec} · {ep.sourceAnalysis.video.width}×{ep.sourceAnalysis.video.height} · {ep.sourceAnalysis.video.frameRate} fps · {ep.sourceAnalysis.video.bitDepth}-bit · {ep.sourceAnalysis.video.bitrateKbps ? `${Math.round(ep.sourceAnalysis.video.bitrateKbps)} kb/s` : 'bitrate unavailable'} · {ep.hdrFormat} · {ep.sourceCambiMean === undefined ? 'source banding metric unavailable' : `source CAMBI ${ep.sourceCambiMean.toFixed(2)}`} · {ep.sourceSelfVmaf === undefined ? 'source-self control unavailable' : `source-self VMAF ${ep.sourceSelfVmaf.toFixed(2)}`}</p></details> : null}
-                    {ep.qualityChoices?.length ? <details className="text-[11px]"><summary className="cursor-pointer text-muted-foreground">Quality measurements</summary><div className="mt-2 grid gap-2">{ep.qualityChoices.map(choice => <div key={choice.profile}><p><strong>{choice.profile === 'transparent' ? 'Higher fidelity' : choice.profile === 'balanced' ? 'Balanced' : 'Smaller file'}:</strong> {choice.status === 'available' ? `${(choice.estimatedSavingsBytes == null ? 'Not measured' : formatBytes(choice.estimatedSavingsBytes))} estimated savings · ${choice.candidate?.encoder}/${choice.candidate?.preset} q${choice.candidate?.quality} · ${choice.candidate?.sampledDurationSeconds.toFixed(0)}s sampled · VMAF ${choice.candidate?.vmafMean.toFixed(1)} mean, ${choice.candidate?.vmafP5.toFixed(1)} p5 · CAMBI ${choice.candidate?.cambiMean.toFixed(2)} output / ${choice.candidate?.sourceCambiMean?.toFixed(2) ?? 'source unavailable'} source · source-self VMAF ${choice.candidate?.sourceSelfVmaf?.toFixed(2) ?? 'unavailable'} · ${((choice.candidate?.encodingDurationMs ?? 0) / 1000).toFixed(1)}s sample encode` : choice.status === 'measurement_incomplete' ? 'Measurements are incomplete' : choice.status === 'incompatible' ? 'Does not meet playback requirements' : choice.status === 'no_positive_savings' ? 'No space saved' : 'No candidate meets this quality setting'}</p>{choice.alternatives && choice.alternatives.length > 1 ? <details className="mt-1"><summary className="cursor-pointer">Compare {choice.alternatives.length} settings</summary><ul className="ml-4 list-disc">{choice.alternatives.map(candidate => <li key={`${candidate.encoder}/${candidate.preset}/${candidate.quality}`}>{candidate.encoder}/{candidate.preset} q{candidate.quality} · {formatBytes(candidate.outputBytes)} / {candidate.sampledDurationSeconds.toFixed(0)}s sampled · VMAF {candidate.vmafMean.toFixed(1)} mean / {candidate.vmafP5.toFixed(1)} p5 · CAMBI {candidate.cambiMean.toFixed(2)} · {((candidate.encodingDurationMs ?? 0) / 1000).toFixed(1)}s</li>)}</ul></details> : null}</div>)}</div></details> : null}
-                    {ep.samplePaths?.length && <p className="text-xs text-muted-foreground">Measured sample is shown in its representative group below.</p>}
                     {(ep.evidenceStatus || ep.adviceReason) && <details className="text-[11px]"><summary className="cursor-pointer text-muted-foreground">Analysis details</summary>{ep.evidenceStatus && <p>{ep.evidenceStatus}</p>}{ep.adviceReason && <p>{ep.adviceReason}</p>}</details>}
                   </OptimizationReviewItem>
                 ))}
               </div>
             </div>
-
-            {sampleApprovalGroups.map(group => <section key={group.id} className="space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3">
-              <h4 className="text-sm font-semibold">Measured sample group · {group.representativeLabel}</h4>
-              <p className="text-xs text-muted-foreground">Other episodes use these settings; their savings are projected.</p>
-              <ul className="space-y-1 text-xs">{group.episodes.map(item => <li key={item.mediaItemId} className="flex justify-between gap-3"><span>{item.label}{item.mediaItemId === group.representativeMediaItemId ? ' · measured representative' : ' · uses representative settings'}</span><span>{item.mediaItemId === group.representativeMediaItemId ? 'Sample-based projection: ' : 'Representative-based projection: '}<EstimatedSavingsDisplay bytes={item.estimatedSavingsBytes} /></span></li>)}</ul>
-              <div className="flex flex-wrap gap-2">{group.samplePaths.map((sample, index) => <button key={`${sample}-${index}`} type="button" className="underline text-xs" onClick={() => { const mediaItemId = group.representativeMediaItemId; void window.electronAPI.openShowSample(preflightData.preflightId, mediaItemId, index).catch(error => { const message = error instanceof Error ? error.message : String(error); setMessage(message); addToast({ type: 'error', title: 'Could not open measured sample', message }) }) }}>Play representative sample {index + 1}</button>)}</div>
-              <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={reviewedSampleGroups.includes(group.id)} disabled={busy} onChange={event => {
-                const approved = event.target.checked
-                void window.electronAPI.setShowSampleApproval(preflightData.preflightId, group.id, approved)
-                  .then(setReviewedSampleGroups)
-                  .catch(error => setMessage(error instanceof Error ? error.message : String(error)))
-              }} /><span>I reviewed and approve this measured sample group.</span></label>
-            </section>)}
 
             {preflightData.episodes.some(episode => !episode.compatible) && (
               <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center gap-2">

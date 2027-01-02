@@ -106,30 +106,20 @@ export interface OptimizationReviewItemModel {
   compatible: boolean
   decisionStatus?: string
   reason?: string | null
-  params?: { summary?: string; measuredCandidate?: { searchSummary?: {
-    measuredCount: number
-    maximumCandidates: number
-    catalogueSize?: number
-    resolvedCount?: number
-    budgetReached: boolean
-    stopping?: { reason: string; optimalityCertified: boolean }
-  } } }
+  params?: { summary?: string }
   changes?: string[]
   targetCompatibility?: PlaybackTargetEvaluation
   targetProfile?: { name?: string }
-  samplePaths?: string[]
-  samplingRole?: string
   savingsBasis?: string
   estimatedSavingsBytes?: number | null
   audioPlan?: PlannedAudioStream[]
   sourceAnalysis?: Pick<FileAnalysisResult, 'audioTracks'>
 }
 
-export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ item, targetSelected, badges, onOpenSample, onSelectRecommendation, onOpenRecommendationPreview, children }: {
+export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ item, targetSelected, badges, onSelectRecommendation, onOpenRecommendationPreview, children }: {
   item: T
   targetSelected: boolean
   badges?: ReactNode
-  onOpenSample?: (index: number) => void
   onSelectRecommendation?: (candidateKey: string) => void
   onOpenRecommendationPreview?: (candidateKey: string, sampleIndex: number) => Promise<void>
   children?: ReactNode
@@ -224,22 +214,6 @@ export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ 
       </fieldset>
     })()}
     {item.params?.summary && <p className="text-xs text-muted-foreground">{item.params.summary}</p>}
-    {item.params?.measuredCandidate?.searchSummary && (() => {
-      const summary = item.params.measuredCandidate.searchSummary
-      const reason = summary.stopping?.reason
-      const status = reason === 'catalogue-exhausted'
-        ? `Catalogue exhausted (${summary.catalogueSize ?? summary.maximumCandidates} settings); no global-optimum guarantee.`
-        : reason === 'near-optimal-certified' && summary.stopping?.optimalityCertified
-          ? 'Calibrated near-optimality bound met.'
-          : reason === 'operational-budget' || reason === 'no-probe-fits-remaining-budget' || summary.budgetReached
-            ? 'Search budget reached; best validated candidate, not a global optimum.'
-            : reason === 'unresolved-measurements'
-              ? 'Search incomplete: some settings remain unresolved; this recommendation is provisional.'
-              : 'Search status unavailable; optimality is not established.'
-      const coverage = summary.resolvedCount !== undefined && summary.catalogueSize !== undefined
-        ? `${summary.resolvedCount}/${summary.catalogueSize} catalogue settings resolved; ` : ''
-      return <p className="text-xs text-muted-foreground" role="note">{coverage}{summary.measuredCount} candidate settings measured. {status}</p>
-    })()}
     {item.audioPlan?.length ? <details className="text-xs">
       <summary className="cursor-pointer font-medium">Audio track decisions</summary>
       {!item.compatible && <p className="pt-1 text-muted-foreground">Proposed selections only; optimization is blocked.</p>}
@@ -247,7 +221,7 @@ export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ 
         {item.audioPlan.map(({ index, action, targetCodec }) => {
           const track = item.sourceAnalysis?.audioTracks.find(candidate => candidate.index === index)
           return <li key={index} className="flex justify-between gap-3">
-            <span>{formatLanguage(track?.language)}{track?.title ? ` · ${track.title}` : ''} · {track?.codec || 'Unknown codec'} · {track?.channelLayout || (track?.channels ? `${track.channels}ch` : 'Unknown channels')}</span>
+            <span>{formatLanguage(track?.language)}{track?.title ? ` ? ${track.title}` : ''} ? {track?.codec || 'Unknown codec'} ? {track?.channelLayout || (track?.channels ? `${track.channels}ch` : 'Unknown channels')}</span>
             <span>{action === 'convert' ? `Convert to ${targetCodec?.toUpperCase()}` : action === 'remove' ? 'Remove' : 'Keep'}</span>
           </li>
         })}
@@ -255,9 +229,8 @@ export function OptimizationReviewItem<T extends OptimizationReviewItemModel>({ 
     </details> : null}
     {item.changes?.map(change => <p key={change} className="text-xs text-muted-foreground">{change}</p>)}
     {item.targetCompatibility && <PlaybackCompatibilityFindings evaluation={item.targetCompatibility} targetName={item.targetProfile?.name} />}
-    {item.samplePaths?.map((sample, index) => onOpenSample && <button key={sample} type="button" className="mr-3 text-xs underline" onClick={() => onOpenSample(index)}>Open sample {index + 1}</button>)}
     <div className="flex justify-end border-t border-border/30 pt-2 text-xs text-muted-foreground">
-      <span>{item.samplingRole === 'projected' ? 'Representative-based projection' : item.samplingRole === 'measured' || item.savingsBasis === 'video_sample_encode' ? 'Sample-based projection' : 'Estimated savings'}: <EstimatedSavingsDisplay bytes={item.estimatedSavingsBytes} /></span>
+      <span>Estimated savings: <EstimatedSavingsDisplay bytes={item.estimatedSavingsBytes} /></span>
     </div>
     {children}
   </section>

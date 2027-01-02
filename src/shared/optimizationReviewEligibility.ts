@@ -1,6 +1,6 @@
 /** Playback compatibility alone does not qualify an optimization action. */
 export function isOptimizationReviewQueueable(item: { compatible: boolean; decisionStatus?: string } | null | undefined): boolean {
-  return item?.compatible === true && (item.decisionStatus === 'actionable' || item.decisionStatus === 'sample_required')
+  return item?.compatible === true && item.decisionStatus === 'actionable'
 }
 
 /** Saved producer receipts use the exact persisted identity, not just a
@@ -17,7 +17,7 @@ type SelectionState = {
 }
 
 export function isAppliedOptimStreamReviewSelection(item: SelectionState, selection: unknown): boolean {
-  return item.compatible === true && item.decisionStatus === 'sample_required' && item.reason === undefined &&
+  return item.compatible === true && item.decisionStatus === 'actionable' && item.reason === undefined &&
     sameOptimStreamReviewSelection(item.optimStreamSelection, selection)
 }
 
@@ -35,7 +35,7 @@ export function applyOptimStreamReviewSelection<Result extends {
   if (isAppliedOptimStreamReviewSelection(episode, selection)) return result
   return { ...result, userApproved: false, approvedAt: undefined, approvalFingerprint: undefined,
     episodes: result.episodes.map(plan => plan.mediaItemId === mediaItemId
-      ? { ...plan, optimStreamSelection: selection, compatible: true, decisionStatus: 'sample_required', reason: undefined } : plan) }
+      ? { ...plan, optimStreamSelection: selection, compatible: true, decisionStatus: 'actionable', reason: undefined } : plan) }
 }
 
 /** A pending discard retains exact review ownership but is no longer usable. */
