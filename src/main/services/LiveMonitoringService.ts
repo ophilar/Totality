@@ -129,7 +129,7 @@ export class LiveMonitoringService {
   private static readonly FILE_CHANGE_DEBOUNCE_MS = 2000 // Wait 2s after last file change
   private static readonly STARTUP_DELAY_MS = 5000 // Delay before starting monitoring on app launch
   private static readonly FIRST_POLL_DELAY_MS = 5000 // Delay before first poll after starting
-  private static readonly NETWORK_POLL_INTERVAL_MS = 10000 // 10s polling interval for network paths
+  private static readonly NETWORK_POLL_INTERVAL_MS = 60000 // 60s polling interval for network paths
   private static readonly WRITE_STABILITY_THRESHOLD_MS = 2000 // Wait for file writes to stabilize
   private static readonly CHOKIDAR_POLL_INTERVAL_MS = 500 // Poll interval for chokidar awaitWriteFinish
   private static readonly MAX_REASONABLE_CHANGES = 50 // Max file changes to process at once

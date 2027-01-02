@@ -173,7 +173,7 @@
     "calibrationRepresentativesPerGroup": 4,
     "calibrationRepresentativeConcurrency": 2,
     "measuredSampleCache": {
-      "maxBytes": 5368709120,
+      "maxBytes": 1073741824,
       "maxAgeMs": 2592000000,
       "minEvictionAgeMs": 604800000,
       "pruneIntervalMs": 86400000,
