@@ -127,7 +127,7 @@ describe('ShowOptimizationQueueAndPersistence', () => {
       expect(copy.encoder).toBe('copy')
       expect(copy.ffmpegArgs.slice(copy.ffmpegArgs.indexOf('-c:v'), copy.ffmpegArgs.indexOf('-c:v') + 2)).toEqual(['-c:v', 'copy'])
       expect(copy.ffmpegArgs).toContain('<input>')
-      expect(copy.ffmpegArgs.at(-1)).toBe('<output>.mkv')
+      expect(copy.ffmpegArgs.at(-1)).toBe('<output>')
       expect(analysis).toHaveBeenCalledOnce()
     } finally {
       analysis.mockRestore()
