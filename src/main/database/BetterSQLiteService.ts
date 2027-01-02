@@ -336,13 +336,6 @@ export class BetterSQLiteService {
 
       if (dbExists) {
         console.log('[BetterSQLite] Database loaded from:', path.basename(this.dbPath))
-
-        // Verify integrity
-        const result = this.db.pragma('integrity_check') as Array<{ integrity_check: string }>
-        if (result[0]?.integrity_check !== 'ok') {
-          console.error('[BetterSQLite] Integrity check failed:', result)
-          throw new Error('Database integrity check failed')
-        }
       } else {
         console.log('[BetterSQLite] New database created')
       }

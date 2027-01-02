@@ -580,9 +580,6 @@ app.whenReady().then(async () => {
     )
     console.log('Credential migration completed')
 
-    // Note: BetterSQLiteService runs PRAGMA integrity_check during initialize().
-    // If integrity fails, it logs an error but continues (data is still usable).
-
     // Inject database getter into logging service (replaces dynamic require)
     getLoggingService().setDatabaseGetter(() => getDatabase())
 
