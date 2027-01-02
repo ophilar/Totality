@@ -11,7 +11,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { replayOptimizationEvidence, replayOptimizationFixture, replayOptimStreamBenchmark, replayOptimStreamCapture, replaySingleFamilyBenchmark, replayOptimStreamStopping, replayOptimStreamSeed, compareOptimStreamSeedPolicies, optimizationResultExitCode } from './optimization-replay.mjs'
 
-const fixtureResult = await replayOptimizationFixture()
+let fixtureResultPromise
+const loadFixtureResult = () => (fixtureResultPromise ??= replayOptimizationFixture())
 
 test('external benchmark requires distinct tools, pinned revisions and content identities', async () => {
   const { parseExternalComparison, upstreamRevisions } = await import('./optimstream-external-comparison.mjs')
@@ -188,8 +189,9 @@ test('seeded replay uses the full domain and reports the first missing observati
   const observation = { ...p, sampledDurationSeconds: 1, outputBytes: 50, encodingDurationMs: 100,
     vmafP5: 95, vmafMean: 97, cambiMean: 0 }
   const start = { event: 'search-start', sourceIdentity, measurementScope, catalogueSize: 2 }
-  const seed = { event: 'search-replay-seed', sourceIdentity, measurementScope, measurementVersion: fixtureResult.policy.measurementVersion,
-    searchVersion: fixtureResult.policy.searchVersion, timingMode: 'isolated', ordered: false, solverKind: 'current-adaptive',
+  const { policy: fixturePolicy } = await loadFixtureResult()
+  const seed = { event: 'search-replay-seed', sourceIdentity, measurementScope, measurementVersion: fixturePolicy.measurementVersion,
+    searchVersion: fixturePolicy.searchVersion, timingMode: 'isolated', ordered: false, solverKind: 'current-adaptive',
     searchBudgetMs: null, maximumOutputBytesPerSecond: 100, sourceDurationSeconds: 100,
     bytesPerComputeSecond: 0, qualityProfile: 'balanced', catalogueRuns: [{point: {encoder: p.encoder, preset: p.preset}, qualities: [20,21]}],
     measurements: [observation], attempted: [candidateEncodingKey(p)], probeWallMs: [[candidateEncodingKey(p), 100]],
@@ -379,10 +381,8 @@ test('OS benchmark replays the production first probe and keeps current-model re
   assert.equal(result.optimStream.best.metricBasis.model, metricBasis.model)
 })
 
-const { policy } = fixtureResult
-
-test('quality-first replay reports a better candidate at the same capped probe count', () => {
-  const result = fixtureResult
+test('quality-first replay reports a better candidate at the same capped probe count', async () => {
+  const result = await loadFixtureResult()
   assert.equal(result.evidenceKind, 'synthetic-fixture')
   assert.equal(result.runtimeMeasured, false)
   assert.equal(result.calibrationPriors, 1)
@@ -401,14 +401,14 @@ const measurement = (quality, other = {}) => ({
   ...hardware, preset: 'p6', quality, outputBytes: 22000, sampledDurationSeconds: 30,
   vmafMean: 98, vmafP5: 95, cambiMean: 2, incompleteMeasurement: false, playbackBlockers: [], ...other,
 })
-const input = measurements => ({
-  ...policy, evidenceKind: 'synthetic-fixture', scopeKey: 'fixture-scope', measuredAt: '2026-12-03T00:00:00Z',
+const input = async measurements => ({
+  ...(await loadFixtureResult()).policy, evidenceKind: 'synthetic-fixture', scopeKey: 'fixture-scope', measuredAt: '2026-12-03T00:00:00Z',
   targetCodec: 'hevc', qualityProfile: 'balanced', maximumOutputBytesPerSecond: 1000,
   hardwareDevices: [hardware], calibrationEvidence: [], measurements,
 })
 
 test('a missing requested observation stops the arm instead of implicitly dropping work', async () => {
-  const result = await replayOptimizationEvidence(input([measurement(18)]))
+  const result = await replayOptimizationEvidence(await input([measurement(18)]))
   assert.equal(result.baseline.decision, 'missing-replay-evidence')
   assert.equal(result.baseline.missing.quality, 30)
   assert.equal(result.calibrated.decision, 'missing-replay-evidence')
@@ -417,16 +417,16 @@ test('a missing requested observation stops the arm instead of implicitly droppi
 
 test('canonical playback and positive savings gates still reject nonqualifying outputs', async () => {
   const values = Array.from({ length: 30 }, (_, index) => index + 1)
-  const blocked = await replayOptimizationEvidence(input(values.map(quality =>
+  const blocked = await replayOptimizationEvidence(await input(values.map(quality =>
     measurement(quality, { playbackBlockers: ['fixture: incompatible playback'] }))))
   assert.equal(blocked.baseline.decision, 'incompatible')
-  const tooLarge = await replayOptimizationEvidence(input(values.map(quality => measurement(quality, { outputBytes: 30001 }))))
+  const tooLarge = await replayOptimizationEvidence(await input(values.map(quality => measurement(quality, { outputBytes: 30001 }))))
   assert.equal(tooLarge.baseline.decision, 'no_positive_savings')
 })
 
 test('old or duplicate evidence is rejected rather than silently reused', async () => {
-  await assert.rejects(() => replayOptimizationEvidence({ ...input([measurement(18)]), searchVersion: 0 }), /versions do not match/)
-  await assert.rejects(() => replayOptimizationEvidence(input([measurement(18), measurement(18)])), /Duplicate measurement candidate identity/)
+  await assert.rejects(async () => replayOptimizationEvidence({ ...await input([measurement(18)]), searchVersion: 0 }), /versions do not match/)
+  await assert.rejects(async () => replayOptimizationEvidence(await input([measurement(18), measurement(18)])), /Duplicate measurement candidate identity/)
 })
 
 const allEncoderDevices = [
@@ -435,8 +435,8 @@ const allEncoderDevices = [
   { encoder: 'qsv_h265', gpuId: 'intel', preset: 'slow', seed: 14, low: 6, high: 26 },
   { encoder: 'hevc_amf', gpuId: 'amd', preset: 'balanced', seed: 24, low: 18, high: 30 },
 ]
-const snapshotInput = () => {
-  const { hardwareDevices: _, ...evidence } = input([])
+const snapshotInput = async () => {
+  const { hardwareDevices: _, ...evidence } = await input([])
   return {
     ...evidence,
     capabilitySnapshot: {
@@ -460,7 +460,7 @@ const snapshotInput = () => {
 }
 
 test('all eligible hardware and software seed before any refinement; no raw quality comparison', async () => {
-  const result = await replayOptimizationEvidence(snapshotInput())
+  const result = await replayOptimizationEvidence(await snapshotInput())
   assert.equal(result.mode, 'all-eligible-encoders-replay')
   assert.equal(result.runtimeMeasured, false)
   assert.deepEqual(result.eligibleDevices.map(row => row.encoder), allEncoderDevices.map(row => row.encoder))
@@ -473,7 +473,7 @@ test('all eligible hardware and software seed before any refinement; no raw qual
 })
 
 test('missing timings leave the timed frontier unknown but do not invent a work estimate', async () => {
-  const evidence = snapshotInput()
+  const evidence = await snapshotInput()
   delete evidence.measurements.find(row => row.encoder === 'x265' && row.quality === 22).encodingDurationMs
   const result = await replayOptimizationEvidence(evidence)
   assert.equal(result.baseline.decision, 'qualified-in-replay')
