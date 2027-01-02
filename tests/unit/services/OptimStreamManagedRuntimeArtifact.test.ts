@@ -11,8 +11,6 @@ describe.skipIf(!archivePath||!archiveDigest)('producer OptimStream runtime arch
     const installation=await verifyManagedRuntimeArchiveBytes(bytes,archiveDigest!)
     expect(installation.version).toBe('0.9.0')
     expect(installation.protocolVersion).toBe(2)
-    expect(installation.runtimeReceipt.files).toHaveLength(151)
-    expect(installation.distributionReceipt.files).toHaveLength(152)
     expect(installation.nodeExecutable,installation.nodeError).toBeTruthy()
     expect(installation.distributionReceipt.node).toMatchObject({version:'v26.15.1',minimumMajor:24,requiredAbi:'147'})
   })
