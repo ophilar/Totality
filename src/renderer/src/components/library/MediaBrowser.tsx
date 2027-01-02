@@ -1167,7 +1167,7 @@ export function MediaBrowser({
           {/* Left Section: Logo + Search */}
           <div className="flex items-center gap-4 flex-1 min-w-0 overflow-visible">
             {/* Logo - Left */}
-            <img src={logoImage} alt="Totality" className="h-8 shrink-0" />
+            <img src={logoImage} alt="Muximality" className="h-8 shrink-0" />
 
           {/* Search - Flexible width with min/max constraints */}
           <div ref={searchContainerRef} className="relative shrink min-w-24 max-w-80 w-64 overflow-visible" role="combobox" aria-expanded={showSearchResults && hasSearchResults} aria-haspopup="listbox" aria-owns="search-results-listbox">
