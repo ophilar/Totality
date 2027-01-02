@@ -1,12 +1,10 @@
 /**
  * SplashScreen Component
  *
- * Shows the animated logo on app launch (after first launch/onboarding).
- * Fades out after the animation completes.
+ * Shows the logo on app launch (after first launch/onboarding), then fades out.
  */
 
-import { useState, useRef, useEffect } from 'react'
-import logoAnimation from '../../assets/totality_anim.webm'
+import { useState, useEffect } from 'react'
 import logoImage from '../../assets/logo.png'
 
 interface SplashScreenProps {
@@ -14,41 +12,13 @@ interface SplashScreenProps {
 }
 
 export function SplashScreen({ onComplete }: SplashScreenProps) {
-  const [videoEnded, setVideoEnded] = useState(false)
   const [fadeOut, setFadeOut] = useState(false)
-  const [videoReady, setVideoReady] = useState(false)
-  const videoRef = useRef<HTMLVideoElement>(null)
 
-  // Start video playback after a delay to ensure window is fully visible
+  // Hold on the logo before fading out
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (videoRef.current) {
-        videoRef.current.play().catch(() => {
-          // If play fails, skip to end
-          setVideoEnded(true)
-          setFadeOut(true)
-        })
-      }
-      setVideoReady(true)
-    }, 500) // Wait 500ms for window to be fully ready
+    const timer = setTimeout(() => setFadeOut(true), 3000)
     return () => clearTimeout(timer)
   }, [])
-
-  // Handle video end
-  const handleVideoEnd = () => {
-    setVideoEnded(true)
-    // Hold on static logo for 3 seconds before fading out
-    setTimeout(() => {
-      setFadeOut(true)
-    }, 3000)
-  }
-
-  // Handle video error - skip to end
-  const handleVideoError = () => {
-    console.warn('Splash video failed to load, skipping')
-    setVideoEnded(true)
-    setFadeOut(true)
-  }
 
   // Call onComplete after fade out
   useEffect(() => {
@@ -69,32 +39,12 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
         transition: 'opacity 600ms ease-out',
       }}
     >
-      <div
-        className="relative flex items-center justify-center"
-        style={{ width: '400px', height: '400px', maxWidth: '80vw', maxHeight: '80vh' }}
-      >
-        <video
-          ref={videoRef}
-          src={logoAnimation}
-          muted
-          playsInline
-          preload="auto"
-          onEnded={handleVideoEnd}
-          onError={handleVideoError}
-          className="absolute inset-0 w-full h-full object-contain"
-          style={{
-            opacity: videoReady && !videoEnded ? 1 : 0,
-          }}
-        />
-        <img
-          src={logoImage}
-          alt="Totality application logo"
-          className="absolute inset-0 w-full h-full object-contain"
-          style={{
-            opacity: videoEnded ? 1 : 0,
-          }}
-        />
-      </div>
+      <img
+        src={logoImage}
+        alt="Muximality application logo"
+        className="object-contain"
+        style={{ width: '400px', maxWidth: '80vw', maxHeight: '80vh' }}
+      />
     </div>
   )
 }

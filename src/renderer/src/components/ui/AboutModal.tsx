@@ -126,7 +126,7 @@ function AboutTab() {
     <div className="space-y-6">
       {/* Logo and Version */}
       <div className="flex flex-col items-center">
-        <img src={effectiveIsDark ? logoImage : logoBlackImage} alt="Totality" className="h-24 w-auto object-contain mb-3" />
+        <img src={effectiveIsDark ? logoImage : logoBlackImage} alt="Muximality" className="h-24 w-auto object-contain mb-3" />
         <p className="text-sm text-muted-foreground">Version {version}</p>
       </div>
 
