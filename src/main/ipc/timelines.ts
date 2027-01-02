@@ -106,14 +106,14 @@ export function registerTimelinesHandlers(timelineProvider: ITimelineRecipeProvi
     }
   })
   createValidatedIpcHandler(IPC_CHANNELS.timelinesGetPlexPlaylists, z.string().min(1), async id => {
-    const plex = getSourceManager().getProvider(id)
+    const plex = await getSourceManager().getConnectedProvider(id)
     if (!(plex instanceof PlexProvider)) throw new Error(`Source '${id}' is not a connected Plex source.`)
     const server = plex.getSelectedServer()
     if (!server?.uri || !server.accessToken) throw new Error(`Plex source '${id}' has no selected server connection.`)
     return playlistSync.getExistingPlaylists(server.uri, server.accessToken)
   })
   createValidatedIpcHandler(IPC_CHANNELS.timelinesGetPlaylists, z.string().min(1), async id => {
-    const source = getSourceManager().getProvider(id)
+    const source = await getSourceManager().getConnectedProvider(id)
     if (source instanceof PlexProvider) {
       const server = source.getSelectedServer()
       if (!server?.uri || !server.accessToken) throw new Error(`Plex source '${id}' has no selected server connection.`)
@@ -136,7 +136,7 @@ export function registerTimelinesHandlers(timelineProvider: ITimelineRecipeProvi
       if (!raw) throw new Error('The reviewed timeline snapshot no longer exists; reopen the guide.')
       const resolved = JSON.parse(raw) as ResolvedTimelineResult
       assertReviewedTimeline(resolved, input, id => db.getMediaItemById(id))
-      const source = getSourceManager().getProvider(input.sourceId)
+      const source = await getSourceManager().getConnectedProvider(input.sourceId)
       operation.signal.throwIfAborted()
       if (source instanceof PlexProvider) {
         const server = source.getSelectedServer()

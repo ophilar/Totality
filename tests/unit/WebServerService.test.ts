@@ -397,7 +397,7 @@ describe('protected settings at the production RPC boundary', () => {
     const clientIp = '127.0.0.1'
     const sessions = (service as unknown as { sessions: Map<string, unknown> }).sessions
     sessions.set(sessionToken, { expiresAt: Date.now() + 60000, ip: clientIp, pinFingerprint: crypto.createHash('sha256').update(pin).digest('hex') })
-    const socket = Object.assign(new EventEmitter(), { send, readyState: 1, sessionToken, clientIp })
+    const socket = Object.assign(new EventEmitter(), { send, readyState: 1, OPEN: 1, sessionToken, clientIp })
     const rpc = async (channel: string, args: unknown[]) => {
       send.mockClear()
       await (service as unknown as { handleRpc: (ws: unknown, msg: unknown) => Promise<void> }).handleRpc(
@@ -560,7 +560,7 @@ describe('session limits per IP', () => {
 
 describe('web operation ownership', () => {
   function connection() {
-    return Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), clientIp: '127.0.0.1' })
+    return Object.assign(new EventEmitter(), { readyState: 1, OPEN: 1, send: vi.fn(), clientIp: '127.0.0.1' })
   }
 
   it('provides stable distinct owner IDs and cancels only the disconnected owner', () => {

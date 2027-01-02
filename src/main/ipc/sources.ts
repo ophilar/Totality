@@ -510,7 +510,7 @@ export function registerSourceHandlers(): void {
    */
   createIpcHandlerWithEvent(IPC_CHANNELS.kodiImportCollections, async (event, sourceId: unknown) => {
     const validSourceId = validateInput(SourceIdSchema, sourceId, 'kodi:importCollections')
-    const provider = manager.getProvider(validSourceId)
+    const provider = await manager.getConnectedProvider(validSourceId)
     if (!provider) {
       throw new Error(`Source not found: ${sourceId}`)
     }
@@ -733,7 +733,7 @@ export function registerSourceHandlers(): void {
     try {
       const validSourceId = validateInput(SourceIdSchema, sourceId, 'ffprobe:setEnabled')
       const validEnabled = validateInput(BooleanSchema, enabled, 'ffprobe:setEnabled')
-      const provider = manager.getProvider(validSourceId)
+      const provider = await manager.getConnectedProvider(validSourceId)
       if (!provider) {
         throw new Error(`Source not found: ${sourceId}`)
       }
@@ -757,7 +757,7 @@ export function registerSourceHandlers(): void {
   createIpcHandler(IPC_CHANNELS.ffprobeIsEnabled, async (sourceId: unknown) => {
     try {
       const validSourceId = validateInput(SourceIdSchema, sourceId, 'ffprobe:isEnabled')
-      const provider = manager.getProvider(validSourceId)
+      const provider = await manager.getConnectedProvider(validSourceId)
       if (!provider) {
         return false
       }
@@ -781,7 +781,7 @@ export function registerSourceHandlers(): void {
   createIpcHandler(IPC_CHANNELS.ffprobeIsAvailableForSource, async (sourceId: unknown) => {
     try {
       const validSourceId = validateInput(SourceIdSchema, sourceId, 'ffprobe:isAvailableForSource')
-      const provider = manager.getProvider(validSourceId)
+      const provider = await manager.getConnectedProvider(validSourceId)
       if (!provider || provider.providerType !== 'kodi-local') {
         return { available: false, reason: 'Source is not a Kodi local source' }
       }

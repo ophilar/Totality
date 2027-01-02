@@ -51,7 +51,7 @@ export class PlaybackCompatibilityService {
   private async getConfiguredPlexProvider(sourceId: string): Promise<PlaybackDecisionProvider | undefined> {
     const manager = getSourceManager()
     await manager.initialize()
-    const provider = manager.getPlexProvider(sourceId)
+    const provider = await manager.getPlexProvider(sourceId)
     return provider ? new PlexPlaybackDecisionProvider({ request: input => provider.requestPlaybackDecision(input.plexId, input.client!) }) : undefined
   }
 }
