@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { createTestDatabase, type TestDatabase } from '../helpers/testDatabase'
+import { createEmptyTestDatabase, type TestDatabase } from '../helpers/testDatabase'
 import { getDatabase } from '../../src/main/database/getDatabase'
 import { getSourceManager } from '../../src/main/services/SourceManager'
 import { getTranscodingService } from '../../src/main/services/TranscodingService'
@@ -58,7 +58,7 @@ describe('TaskQueueService', () => {
   let database: TestDatabase
 
   beforeEach(async () => {
-    database = await createTestDatabase()
+    database = await createEmptyTestDatabase()
     ;(getDatabase() as unknown as { db: TestDatabase }).db = database
     ;(getDatabase() as unknown as { runMigrations(): void }).runMigrations()
     service = new TaskQueueService()
@@ -66,6 +66,12 @@ describe('TaskQueueService', () => {
   })
 
   afterEach(async () => {
+    // A terminal task resolves its waiter before scheduling the next queue turn.
+    // Drain that real continuation and any already-owned maintenance before
+    // disposing this test's database or clearing spies.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const prune = (getTranscodingService() as unknown as { sampleCachePrunePromise: Promise<void> | null }).sampleCachePrunePromise
+    if (prune) await prune
     await service.persistInterruptedTasks()
     database.close()
     vi.clearAllMocks()

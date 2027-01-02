@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createTestDatabase } from '../helpers/testDatabase'
+import { createEmptyTestDatabase, createTestDatabase, type TestDatabase } from '../helpers/testDatabase'
 
 describe('test database FTS5 support', () => {
   it('creates an FTS5 index and returns MATCH results', async () => {
@@ -14,4 +14,23 @@ describe('test database FTS5 support', () => {
       db.close()
     }
   })
+})
+
+
+it('keeps fresh SQLite handles independent and leaves schema ownership explicit', async () => {
+  const opened: TestDatabase[] = []
+  try {
+    const empty = await createEmptyTestDatabase()
+    opened.push(empty)
+    expect(empty.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='settings'").get()).toBeUndefined()
+    const first = await createTestDatabase()
+    opened.push(first)
+    first.prepare("INSERT INTO settings (key, value) VALUES ('isolated_test_marker', 'first')").run()
+    const second = await createTestDatabase()
+    opened.push(second)
+    expect(second.prepare("SELECT value FROM settings WHERE key='isolated_test_marker'").get()).toBeUndefined()
+    expect(first.prepare("SELECT value FROM settings WHERE key='isolated_test_marker'").get()).toEqual({ value: 'first' })
+  } finally {
+    for (const db of opened) db.close()
+  }
 })

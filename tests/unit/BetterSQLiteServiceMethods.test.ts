@@ -7,8 +7,8 @@
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
-import { createTestDatabase, type TestDatabase } from '../helpers/testDatabase'
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
+import { createEmptyTestDatabase, createTestDatabase, type TestDatabase } from '../helpers/testDatabase'
 import type { QualityScore } from '@main/types/database'
 
 // Unmock sql.js — we need the real implementation
@@ -55,9 +55,17 @@ vi.mock('../../src/main/services/utils/errorUtils', () => ({
 
 import { BetterSQLiteService } from '@main/database/BetterSQLiteService'
 
-// Helper to create and initialize a fresh service
+// Close the previous fixture before replacing it. The settings suite deliberately
+// shares a beforeAll fixture, which remains open until its next replacement.
+async function replaceTestDatabase(create: () => Promise<TestDatabase>): Promise<void> {
+  testDb?.close()
+  testDb = await create()
+}
+afterAll(() => testDb?.close())
+
+// The production initialize() runs the schema and migrations; do not run schema twice.
 async function createService(): Promise<BetterSQLiteService> {
-  testDb = await createTestDatabase()
+  await replaceTestDatabase(createEmptyTestDatabase)
   const service = new BetterSQLiteService()
   service.initialize()
   return service
@@ -164,7 +172,7 @@ function makeMusicTrack(overrides: Record<string, any> = {}) {
 
 describe('BetterSQLiteService — upgrading older savings schemas', () => {
   it('adds the savings column when upgrading a 0.4.2 database that has neither column', async () => {
-    testDb = await createTestDatabase()
+    await replaceTestDatabase(createTestDatabase)
     testDb.exec('ALTER TABLE quality_scores DROP COLUMN video_savings_bytes')
 
     new BetterSQLiteService().initialize()
@@ -175,7 +183,7 @@ describe('BetterSQLiteService — upgrading older savings schemas', () => {
   })
 
   it('renames the legacy savings column rather than creating a duplicate', async () => {
-    testDb = await createTestDatabase()
+    await replaceTestDatabase(createTestDatabase)
     testDb.exec('ALTER TABLE quality_scores RENAME COLUMN video_savings_bytes TO storage_debt_bytes')
 
     new BetterSQLiteService().initialize()

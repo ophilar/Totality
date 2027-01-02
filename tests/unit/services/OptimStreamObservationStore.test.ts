@@ -4,9 +4,26 @@ import { promisify } from 'node:util'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { createOptimStreamObservationStore, type OptimStreamObservation } from '@main/services/transcoding/OptimStreamObservationStore'
 import { SDR_VMAF_V1_MODEL, sameOptimizationMetricContract, type OptimizationMetricBasis } from '@main/services/OptimizationMetricBasis'
+
+// Every disposable directory is owned by this test file's current case. Explicit
+// finally blocks and teardown share one removal function; no repeat or arbitrary paths.
+const ownedDirectories = new Set<string>()
+async function observationDirectory(prefix: string): Promise<string> {
+  const directory = await mkdtemp(path.join(os.tmpdir(), prefix))
+  ownedDirectories.add(directory)
+  return directory
+}
+async function removeObservationDirectory(directory: string): Promise<void> {
+  if (!ownedDirectories.has(directory)) throw new Error('Cannot remove an unowned test directory')
+  await rm(directory, { recursive: true, force: true })
+  ownedDirectories.delete(directory)
+}
+afterEach(async () => {
+  for (const directory of ownedDirectories) await removeObservationDirectory(directory)
+})
 
 const identity = 'a'.repeat(64)
 const candidate = {
@@ -23,7 +40,7 @@ const observation: OptimStreamObservation = { candidate, probeWallMs: 42 }
 
 describe('OptimStreamObservationStore', () => {
   it('round-trips complete evidence and replaces the same candidate identity', async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
+    const directory = await observationDirectory('optimstream-observations-')
     const store = createOptimStreamObservationStore(directory)
     await store.upsert(identity, observation)
     await store.upsert(identity, { ...observation, probeWallMs: 55 })
@@ -34,7 +51,7 @@ describe('OptimStreamObservationStore', () => {
   })
 
   it('reuses exact commands across callers but keeps timing context separate', async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-exact-'))
+    const directory = await observationDirectory('optimstream-exact-')
     try {
       const store = createOptimStreamObservationStore(directory)
       const command = ['-c:v', 'hevc_nvenc']
@@ -47,12 +64,12 @@ describe('OptimStreamObservationStore', () => {
       const sameMode = await store.readExact(identity, [candidate], candidate.metricBasis, 'isolated', 500, () => command)
       expect(sameMode.measurements[0]).toMatchObject({ compatibleTiming: true, dispatchWallMs: 50, candidate: { encodingDurationMs: 40 } })
     } finally {
-      await rm(directory, { recursive: true, force: true })
+      await removeObservationDirectory(directory)
     }
   })
 
   it('ranks the best under-cap hardware measurement from the closest compatible source', async () => {
-    const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-warm-')))
+    const store = createOptimStreamObservationStore(await observationDirectory('optimstream-warm-'))
     const context = 'f'.repeat(64)
     const source = (id: string, rate: number) => ({
       sourceSha256: id.repeat(64), compatibility: context, maximumVideoRate: rate,
@@ -74,7 +91,7 @@ describe('OptimStreamObservationStore', () => {
   })
 
   it('rejects paths and invalid numeric or enum evidence', async () => {
-    const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-')))
+    const store = createOptimStreamObservationStore(await observationDirectory('optimstream-observations-'))
     await expect(store.upsert(identity, { ...observation, candidate: { ...candidate, samplePaths: ['secret.mkv'] } } as never)).rejects.toThrow()
     await expect(store.upsert(identity, { ...observation, probeWallMs: 0 })).rejects.toThrow()
     await expect(store.upsert(identity, { ...observation, candidate: { ...candidate, measuredBitDepth: 12 } } as never)).rejects.toThrow()
@@ -85,7 +102,7 @@ describe('OptimStreamObservationStore', () => {
   })
 
   it('persists valid catalogue coverage without replacing it with impossible counts', async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
+    const directory = await observationDirectory('optimstream-observations-')
     try {
       const store = createOptimStreamObservationStore(directory)
       const summary = { ...candidate.searchSummary, catalogueSize: 10, resolvedCount: 7 }
@@ -98,12 +115,12 @@ describe('OptimStreamObservationStore', () => {
       }
       expect((await store.read(identity))[0].candidate.searchSummary).toEqual(summary)
     } finally {
-      await rm(directory, { recursive: true, force: true })
+      await removeObservationDirectory(directory)
     }
   })
 
   it('imports valid historical evidence once without relying on the old JSON afterward', async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
+    const directory = await observationDirectory('optimstream-observations-')
     const store = createOptimStreamObservationStore(directory, { maxBytes: 4096 })
     const file = path.join(directory, `observations-${identity}.json`)
     await writeFile(file, '{not-json')
@@ -119,7 +136,7 @@ describe('OptimStreamObservationStore', () => {
   })
 
   it('writes atomically and bounds the number of observations', async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
+    const directory = await observationDirectory('optimstream-observations-')
     const store = createOptimStreamObservationStore(directory, { maxEntries: 1 })
     const second = { ...observation, candidate: { ...candidate, quality: 20 } }
     await store.upsert(identity, observation)
@@ -127,7 +144,7 @@ describe('OptimStreamObservationStore', () => {
     expect((await store.read(identity))?.map(item => item.candidate.quality)).toEqual([20])
   })
   it('does not overwrite a current observation when importing a stale prior', async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-import-'))
+    const directory = await observationDirectory('optimstream-import-')
     const store = createOptimStreamObservationStore(directory)
     await writeFile(path.join(directory, 'observations-' + identity + '.json'), JSON.stringify({ version: 1, identity, observations: [observation] }))
     await Promise.all([store.read(identity), store.upsert(identity, { ...observation, probeWallMs: 55 })])
@@ -135,7 +152,7 @@ describe('OptimStreamObservationStore', () => {
   })
 
   it('preserves all independent concurrent candidate observations', async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-observations-'))
+    const directory = await observationDirectory('optimstream-observations-')
     const stores = Array.from({ length: 10 }, () => createOptimStreamObservationStore(directory))
     await Promise.all(stores.map((store, quality) => store.upsert(identity, {
       ...observation, candidate: { ...candidate, quality },
@@ -145,7 +162,7 @@ describe('OptimStreamObservationStore', () => {
   })
 
   it('keeps distinct evidence written by two processes to the same identity', async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-processes-'))
+    const directory = await observationDirectory('optimstream-processes-')
     // Each process loads and uses the actual store and its own native SQLite connection.
     const program = `
       import { createServer } from 'vite'
@@ -163,9 +180,12 @@ describe('OptimStreamObservationStore', () => {
       } finally { await vite.close() }
     `
     const run = promisify(execFile)
-    await Promise.all([0, 10].map(first => run(process.execPath,
+    const writes = await Promise.allSettled([0, 10].map(first => run(process.execPath,
       ['--input-type=module', '-e', program, directory, identity, JSON.stringify(observation), String(first)],
       { windowsHide: true })))
+    // Both real children must finish before the test-owned database can be removed.
+    const failed = writes.find(result => result.status === 'rejected')
+    if (failed?.status === 'rejected') throw failed.reason
     const result = await createOptimStreamObservationStore(directory).read(identity)
     expect(result.map(row => row.candidate.quality).sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i))
   }, 15_000)
@@ -182,7 +202,7 @@ it('uses the same metric contract for measured and persisted observations', () =
 })
 
 it('retains exact parallel observations without using their cost as an isolated warm start', async () => {
-  const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-timing-')))
+  const store = createOptimStreamObservationStore(await observationDirectory('optimstream-timing-'))
   const warmSource = { sourceSha256: identity, compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
   const parallel = { ...observation, warmSource, timingMode: 'parallel-devices' as const }
   await store.upsert(identity, parallel)
@@ -195,7 +215,7 @@ it('retains exact parallel observations without using their cost as an isolated 
 })
 
 it('retains more than 256 distinct observations and distinguishes command identities', async () => {
-  const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-full-history-')))
+  const store = createOptimStreamObservationStore(await observationDirectory('optimstream-full-history-'))
   await store.upsertMany(identity, Array.from({ length: 260 }, (_, quality) => ({
     ...observation, candidate: { ...candidate, quality },
   })))
@@ -206,7 +226,7 @@ it('retains more than 256 distinct observations and distinguishes command identi
 })
 
 it('rolls back a batch with invalid evidence', async () => {
-  const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-batch-')))
+  const store = createOptimStreamObservationStore(await observationDirectory('optimstream-batch-'))
   await store.upsert(identity, observation)
   await expect(store.upsertMany(identity, [
     { ...observation, candidate: { ...candidate, quality: 20 } },
@@ -217,7 +237,7 @@ it('rolls back a batch with invalid evidence', async () => {
 
 
 it('transfers scored and censored size observations without current-title leakage or invented quality', async () => {
-  const store = createOptimStreamObservationStore(await mkdtemp(path.join(os.tmpdir(), 'optimstream-transfer-')))
+  const store = createOptimStreamObservationStore(await observationDirectory('optimstream-transfer-'))
   const compatibility = 'f'.repeat(64)
   const source = (id: string) => ({ sourceSha256: id.repeat(64), compatibility, maximumVideoRate: 500 })
   await store.upsert('1'.repeat(64), { ...observation, warmSource: source('a'), candidate: { ...candidate, outputBytes: 1200 } })
@@ -232,17 +252,18 @@ it('transfers scored and censored size observations without current-title leakag
 })
 
 it.each([0, 1])('preserves unqualified legacy observations during schema %i migration and permits new probes', async version => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-legacy-metadata-'))
+  const directory = await observationDirectory('optimstream-legacy-metadata-')
   const store = createOptimStreamObservationStore(directory)
   await store.upsert(identity, observation)
-  const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
   const { colorEvidence: _colorEvidence, rangeEvidence: _rangeEvidence, ...oldBasis } = candidate.metricBasis
   const legacy = JSON.stringify({ ...observation, candidate: { ...candidate, metricBasis: oldBasis } })
   const legacyIdentity = 'd'.repeat(64)
-  db.prepare('INSERT INTO observations (identity, candidate_key, payload) VALUES (?, ?, ?)')
-    .run(legacyIdentity, 'historic-key', legacy)
-  db.pragma('user_version = ' + version)
-  db.close()
+  const db = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
+  try {
+    db.prepare('INSERT INTO observations (identity, candidate_key, payload) VALUES (?, ?, ?)')
+      .run(legacyIdentity, 'historic-key', legacy)
+    db.pragma('user_version = ' + version)
+  } finally { db.close() }
   // Even when an old JSON file exists, archived identities are not reimported.
   await writeFile(path.join(directory, 'observations-' + legacyIdentity + '.json'), '{legacy bytes}')
   expect(await store.read(legacyIdentity)).toEqual([])
@@ -251,16 +272,17 @@ it.each([0, 1])('preserves unqualified legacy observations during schema %i migr
   await store.upsert(legacyIdentity, observation)
   expect(await store.read(legacyIdentity)).toEqual([observation])
   const reopened = new Database(path.join(directory, 'optimstream-observations.sqlite3'))
-  expect(reopened.prepare('SELECT identity, candidate_key, payload, reason FROM archived_observations').all())
-    .toEqual([{ identity: legacyIdentity, candidate_key: 'historic-key', payload: legacy,
-      reason: 'legacy-missing-color-range-evidence' }])
-  expect(reopened.pragma('user_version', { simple: true })).toBe(2)
-  reopened.close()
+  try {
+    expect(reopened.prepare('SELECT identity, candidate_key, payload, reason FROM archived_observations').all())
+      .toEqual([{ identity: legacyIdentity, candidate_key: 'historic-key', payload: legacy,
+        reason: 'legacy-missing-color-range-evidence' }])
+    expect(reopened.pragma('user_version', { simple: true })).toBe(2)
+  } finally { reopened.close() }
 })
 
 it('reads same-title parameters across historical profiles without accepting obsolete scores as current evidence', async () => {
-  const old = await mkdtemp(path.join(os.tmpdir(), 'optimstream-old-profile-'))
-  const current = await mkdtemp(path.join(os.tmpdir(), 'optimstream-current-profile-'))
+  const old = await observationDirectory('optimstream-old-profile-')
+  const current = await observationDirectory('optimstream-current-profile-')
   const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
   const historic = createOptimStreamObservationStore(old)
   await historic.upsert(identity, { ...observation, warmSource: source, candidate: { ...candidate, quality: 31.5 } })
@@ -278,7 +300,7 @@ it('reads same-title parameters across historical profiles without accepting obs
 
 
 it('applies the same censored-size numeric contract to writes and persisted transfer receipts', async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-censored-contract-'))
+  const directory = await observationDirectory('optimstream-censored-contract-')
   const store = createOptimStreamObservationStore(directory)
   const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
   const current = { ...source, sourceSha256: 'c'.repeat(64) }
@@ -301,13 +323,13 @@ it('applies the same censored-size numeric contract to writes and persisted tran
       await expect(store.readTransferObservations(current)).rejects.toThrow('Invalid OptimStream censored size receipt')
     }
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await removeObservationDirectory(directory)
   }
 })
 
 
 it('validates indexed censored receipts on transfer and profile import without altering the original database', async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-indexed-receipts-'))
+  const directory = await observationDirectory('optimstream-indexed-receipts-')
   const previous = path.join(directory, 'previous')
   const current = path.join(directory, 'current')
   const source = { sourceSha256: 'b'.repeat(64), compatibility: 'f'.repeat(64), maximumVideoRate: 500 }
@@ -333,13 +355,13 @@ it('validates indexed censored receipts on transfer and profile import without a
       expect(original.prepare('SELECT payload FROM size_rejections WHERE identity = ?').get(identity)).toEqual({ payload: changed })
     } finally { original.close() }
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await removeObservationDirectory(directory)
   }
 })
 
 
 it('shares measured observation admission and removes run-local paths before persistence', async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-measured-admission-'))
+  const directory = await observationDirectory('optimstream-measured-admission-')
   const store = createOptimStreamObservationStore(directory)
   const command = ['-c:v', 'hevc_nvenc', '<output>']
   const { optimStreamCommandFingerprint } = await import('@main/services/transcoding/OptimStreamSourceIdentity.mjs')
@@ -358,12 +380,12 @@ it('shares measured observation admission and removes run-local paths before per
     expect(await store.upsertMeasured(identity, measured, { probeWallMs: 42, timingMode: 'desktop-review' }, () => command)).toBe(true)
     expect(await store.read(identity)).toEqual([{ candidate, probeWallMs: 42, timingMode: 'desktop-review', commandFingerprint: optimStreamCommandFingerprint(command) }])
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await removeObservationDirectory(directory)
   }
 })
 
 it('persists compact ranking evidence without raw noise vectors or recursive finalist reports', async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-compact-observation-'))
+  const directory = await observationDirectory('optimstream-compact-observation-')
   const store = createOptimStreamObservationStore(directory)
   const command = ['-c:v', 'hevc_nvenc']
   const measured = {
@@ -387,12 +409,12 @@ it('persists compact ranking evidence without raw noise vectors or recursive fin
       acceptanceEvaluated: false,
     })
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await removeObservationDirectory(directory)
   }
 })
 
 it('reuses exact censored observations only with command-bound evidence and the same scope', async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'optimstream-exact-size-'))
+  const directory = await observationDirectory('optimstream-exact-size-')
   try {
     const store = createOptimStreamObservationStore(directory)
     const source = { sourceSha256: 'b'.repeat(64), compatibility: 'c'.repeat(64), maximumVideoRate: 500 }
@@ -409,6 +431,6 @@ it('reuses exact censored observations only with command-bound evidence and the 
     expect(optimStreamObservationMatches(rows[0].commandFingerprint, [...command, '-preset', 'p7'])).toBe(false)
     expect(await store.readSizeRejections('d'.repeat(64))).toEqual([])
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await removeObservationDirectory(directory)
   }
 })

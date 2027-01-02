@@ -112,14 +112,33 @@ function createAdapter(db: SqliteDatabase): TestDatabase {
   }
 }
 
-/** Create an in-memory SQLite database with the full application schema. */
-export async function createTestDatabase(): Promise<TestDatabase> {
-  const sqlite3 = await sqlite3InitModule()
-  const db = new sqlite3.oo1.DB(':memory:')
-  db.exec('PRAGMA foreign_keys = ON')
-  db.exec(DATABASE_SCHEMA)
+// The installed factory creates a fresh WebAssembly module and memory each call.
+// Share the initialized engine within this isolated test module, never database handles or data.
+let sqliteRuntime: ReturnType<typeof sqlite3InitModule> | undefined
 
-  return createAdapter(db)
+/** A fresh real SQLite connection; callers whose production migration owns schema use this directly. */
+export async function createEmptyTestDatabase(): Promise<TestDatabase> {
+  const sqlite3 = await (sqliteRuntime ??= sqlite3InitModule())
+  const db = new sqlite3.oo1.DB(':memory:')
+  try {
+    db.exec('PRAGMA foreign_keys = ON')
+    return createAdapter(db)
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+/** Create an independent in-memory SQLite database with the full application schema. */
+export async function createTestDatabase(): Promise<TestDatabase> {
+  const db = await createEmptyTestDatabase()
+  try {
+    db.exec(DATABASE_SCHEMA)
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
 }
 
 /**
