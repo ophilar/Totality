@@ -6,7 +6,7 @@
  * key unification, unresolved record scoping, and trigger constraints.
  */
 
-import { describe, it, expect, beforeEach, beforeAll, vi } from 'vitest'
+import { describe, it, expect, beforeEach, beforeAll, afterEach, vi } from 'vitest'
 
 // Unmock sql.js to use real SQLite WebAssembly engine
 vi.unmock('sql.js')
@@ -77,7 +77,7 @@ function createSqlJsAdapter(db: Database) {
 }
 
 describe('SeriesIdentityMigration (Real SQLite via sql.js)', () => {
-  let rawDb: Database
+  let rawDb: Database | undefined
   let db: ReturnType<typeof createSqlJsAdapter>
 
   beforeEach(() => {
@@ -118,6 +118,12 @@ describe('SeriesIdentityMigration (Real SQLite via sql.js)', () => {
         series_identity_key TEXT
       );
     `)
+  })
+
+  afterEach(() => {
+    const owned = rawDb
+    rawDb = undefined
+    owned?.close()
   })
 
   it('deterministically selects richest summary as surviving winner and merges missing metadata', () => {
