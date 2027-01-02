@@ -4,6 +4,9 @@ productName: Totality
 # Local/manual-update distribution: no unsigned or upstream update feed metadata.
 # A managed release must explicitly provide its own signed publisher and manifest config.
 publish: null
+# The packaged stable electron-updater is v6 on every platform. Its update
+# metadata must use the compatible block-map format.
+electronUpdaterCompatibility: ">=6"
 directories:
   buildResources: resources
   output: release
@@ -58,7 +61,6 @@ electronLanguages:
   - en-US
 
 win:
-  electronUpdaterCompatibility: ">=6"
   target:
     - target: nsis
       arch:
