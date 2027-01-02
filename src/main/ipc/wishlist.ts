@@ -133,12 +133,14 @@ export function registerWishlistHandlers() {
   /**
    * Check if an item already exists in the wishlist
    */
-  createIpcHandler(IPC_CHANNELS.wishlistCheckExists, async (tmdbId?: unknown, musicbrainzId?: unknown, mediaItemId?: unknown) => {
+  createIpcHandler(IPC_CHANNELS.wishlistCheckExists, async (identity: unknown) => {
     try {
-      const validTmdbId = tmdbId !== undefined ? validateInput(z.string().max(20), tmdbId, 'wishlist:checkExists') : undefined
-      const validMusicbrainzId = musicbrainzId !== undefined ? validateInput(z.string().max(100), musicbrainzId, 'wishlist:checkExists') : undefined
-      const validMediaItemId = mediaItemId !== undefined ? validateInput(PositiveIntSchema, mediaItemId, 'wishlist:checkExists') : undefined
-      return db.wishlistItemExists(validTmdbId, validMusicbrainzId, validMediaItemId)
+      const validIdentity = validateInput(WishlistItemSchema.pick({
+        media_type: true, reason: true, media_item_id: true, tmdb_id: true, imdb_id: true,
+        musicbrainz_id: true, season_number: true, episode_number: true, series_title: true,
+        artist_name: true, album_title: true, title: true, year: true,
+      }).partial({ title: true }).required({ reason: true }), identity, 'wishlist:checkExists')
+      return db.wishlistItemExists(validIdentity)
     } catch (error) {
       console.error('Error checking wishlist existence:', error)
       throw error

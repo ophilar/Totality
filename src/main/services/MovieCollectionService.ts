@@ -1,7 +1,7 @@
 
 import { getDatabase } from '../database/getDatabase'
 import { getTMDBService } from './TMDBService'
-import { lookupCollectionCompleteness } from './MovieCollectionCompleteness'
+import { lookupCollectionCompleteness, beginCollectionAnalysisScope, finishCollectionAnalysisScope, qualifyCollectionInventory } from './MovieCollectionCompleteness'
 import { getLoggingService } from './LoggingService'
 import { getSourceManager } from './SourceManager'
 import {
@@ -251,12 +251,12 @@ export class MovieCollectionService extends CancellableOperation {
       const updatedMovies = db.getMediaItems({ type: 'movie' }) as MediaItem[]
       const deduplicated = this.deduplicateMoviesByTmdbId(updatedMovies)
       console.log(`[MovieCollectionService] After deduplication: ${deduplicated.length} unique movies`)
-      return deduplicated
+      return [...deduplicated, ...updatedMovies.filter(movie => !movie.tmdb_id)]
     }
 
     const deduplicated = this.deduplicateMoviesByTmdbId(allMovies)
     console.log(`[MovieCollectionService] After deduplication: ${deduplicated.length} unique movies`)
-    return deduplicated
+    return [...deduplicated, ...allMovies.filter(movie => !movie.tmdb_id)]
   }
 
   /**
@@ -291,12 +291,13 @@ export class MovieCollectionService extends CancellableOperation {
     const db = getDatabase()
     const tmdb = getTMDBService()
 
-    // If previous analysis was cancelled (incomplete), force full re-analysis
-    if (skipRecentlyAnalyzed && await db.getSetting('collection_analysis_incomplete') === 'true') {
+    // Mark this exact scope incomplete before doing work. A cancellation, outage,
+    // or process interruption must not authorize a later cached-result skip.
+    const analysisScope = await beginCollectionAnalysisScope(db, sourceId, libraryId, skipRecentlyAnalyzed)
+    if (skipRecentlyAnalyzed && !analysisScope.skipRecentlyAnalyzed) {
       console.log('[MovieCollectionService] Previous analysis was incomplete, forcing full re-analysis')
-      skipRecentlyAnalyzed = false
-      db.deleteSetting('collection_analysis_incomplete')
     }
+    skipRecentlyAnalyzed = analysisScope.skipRecentlyAnalyzed
 
     // Check if TMDB API key is configured
     const tmdbApiKey = await db.getSetting('tmdb_api_key')
@@ -335,7 +336,7 @@ export class MovieCollectionService extends CancellableOperation {
     if (sourceId) filters.sourceId = sourceId
     if (libraryId) filters.libraryId = libraryId
 
-    if (deduplicateByTmdbId && !sourceId) {
+    if (deduplicateByTmdbId && !sourceId && !libraryId) {
       console.log('[MovieCollectionService] Using cross-provider deduplication by TMDB ID')
       movies = await this.getMoviesDeduplicatedByTmdbId(onProgress)
 
@@ -377,18 +378,16 @@ export class MovieCollectionService extends CancellableOperation {
     }
 
     // Filter to only movies with TMDB IDs
-    const moviesWithTmdb = movies.filter(m => m.tmdb_id)
+    const { moviesWithTmdb, incomplete } = qualifyCollectionInventory(movies)
     console.log(`[MovieCollectionService] Found ${movies.length} movies, ${moviesWithTmdb.length} have TMDB IDs`)
 
-    if (moviesWithTmdb.length === 0) {
-      onProgress?.({
-        current: 0,
-        total: 0,
-        currentItem: '',
-        phase: 'complete',
-      })
-      return { completed: true, analyzed: 0, skipped: 0, failures: 0 }
+    // Unidentified movies might be members of a collection. Never claim complete
+    // ownership or retire existing rows on an inventory with unresolved identities.
+    if (incomplete) {
+      console.warn(`[MovieCollectionService] ${incomplete.failures} movies have unresolved TMDB identities; retaining prior collection evidence`)
+      return incomplete
     }
+    let failures = 0
 
     // Phase 1: Scan movies to find which collections they belong to
     onProgress?.({
@@ -407,7 +406,7 @@ export class MovieCollectionService extends CancellableOperation {
       // Check for cancellation
       if (this.isCancelled()) {
         console.log(`[MovieCollectionService] Analysis cancelled at ${scannedCount}/${moviesWithTmdb.length}`)
-        return { completed: false, analyzed: 0, skipped: 0, failures: 0 }
+        return { completed: false, analyzed: 0, skipped: 0, failures }
       }
 
       const batch = moviesWithTmdb.slice(i, i + BATCH_SIZE)
@@ -448,8 +447,10 @@ export class MovieCollectionService extends CancellableOperation {
             }
             collectionMap.get(collectionId)!.ownedMovies.push(movie)
           }
-        } else if (result.status === 'rejected') {
-          console.warn(`[MovieCollectionService] Failed to get TMDB details for "${movie.title}":`, result.reason)
+        } else {
+          failures++
+          console.warn(`[MovieCollectionService] Failed to get TMDB details for "${movie.title}":`,
+            result.status === 'rejected' ? result.reason : 'No movie details returned')
         }
 
         scannedCount++
@@ -464,14 +465,8 @@ export class MovieCollectionService extends CancellableOperation {
 
     console.log(`[MovieCollectionService] Found ${collectionMap.size} collections from TMDB`)
 
-    if (collectionMap.size === 0) {
-      onProgress?.({
-        current: moviesWithTmdb.length,
-        total: moviesWithTmdb.length,
-        currentItem: '',
-        phase: 'complete',
-      })
-      return { completed: true, analyzed: 0, skipped: 0, failures: 0 }
+    if (failures > 0 || this.isCancelled()) {
+      return { completed: false, analyzed: 0, skipped: 0, failures }
     }
 
     // Pre-fetch existing collections to check for recently analyzed
@@ -488,17 +483,12 @@ export class MovieCollectionService extends CancellableOperation {
       console.log(`[MovieCollectionService] Found ${existingCollections.size} existing collections for skip check`)
     }
 
-    // Clear existing collections to sync (only if not skipping)
-    // Scope to sourceId to preserve BoxSet-scanned collections from other sources
-    if (!skipRecentlyAnalyzed) {
-      db.clearMovieCollections(sourceId || undefined)
-    }
-
     // Phase 2: Fetch full collection details and calculate missing movies
     const collectionEntries = Array.from(collectionMap.values())
     let processedCount = 0
     let skipped = 0
-    let failures = 0
+    let analyzed = 0
+    const retainedIds = new Set<string>()
 
     // Start batch mode for efficient writes with checkpoints
     db.startBatch()
@@ -528,6 +518,7 @@ export class MovieCollectionService extends CancellableOperation {
               ![...existingOwned].some(id => existingMissing.has(id)) &&
               existingOwned.size === ownedTmdbIds.length &&
               ownedTmdbIds.every(id => existingOwned.has(id))) {
+            retainedIds.add(collectionInfo.tmdbCollectionId.toString())
             skipped++
             processedCount++
             continue
@@ -578,6 +569,8 @@ export class MovieCollectionService extends CancellableOperation {
         }
 
         await db.upsertMovieCollection(data)
+        retainedIds.add(data.tmdb_collection_id)
+        analyzed++
 
         getLoggingService().verbose('[MovieCollectionService]',
           `"${result.collectionName}" — ${result.ownedMovies}/${result.totalMovies} owned, ${result.missingMovies.length} missing (${result.completenessPercentage}%)`)
@@ -587,22 +580,7 @@ export class MovieCollectionService extends CancellableOperation {
         failures++
         console.error(`[MovieCollectionService] Failed to fetch collection "${collectionInfo.collectionName}":`, error)
 
-        // Store partial info without TMDB details
-        const data: Omit<MovieCollection, 'id' | 'created_at' | 'updated_at'> = {
-          tmdb_collection_id: collectionInfo.tmdbCollectionId.toString(),
-          collection_name: collectionInfo.collectionName,
-          source_id: sourceId,
-          library_id: libraryId,
-          total_movies: ownedTmdbIds.length,
-          owned_movies: ownedTmdbIds.length,
-          missing_movies: [],
-          owned_movie_ids: ownedTmdbIds,
-          completeness_percentage: 100, // Can't determine without TMDB
-          poster_url: collectionInfo.ownedMovies[0]?.poster_url,
-          backdrop_url: undefined,
-        }
-
-        await db.upsertMovieCollection(data)
+        // No authoritative membership was returned. Leave the previous row intact.
       }
 
       processedCount++
@@ -617,32 +595,11 @@ export class MovieCollectionService extends CancellableOperation {
       await db.endBatch()
     }
 
-    const wasCompleted = !this.isCancelled()
-
-    if (wasCompleted) {
-      // Clean up stale collections that no longer have any owned movies in this source
-      const currentCollectionTmdbIds = new Set(
-        collectionEntries.map(c => c.tmdbCollectionId.toString())
-      )
-      const allExistingCollections = db.getMovieCollections(sourceId)
-      let removedStale = 0
-      for (const existing of allExistingCollections) {
-        // Only clean up collections matching this library scope
-        if (libraryId && existing.library_id !== libraryId) continue
-        if (!currentCollectionTmdbIds.has(existing.tmdb_collection_id) && existing.id) {
-          db.deleteMovieCollection(existing.id)
-          removedStale++
-        }
-      }
-      if (removedStale > 0) {
-        console.log(`[MovieCollectionService] Removed ${removedStale} stale collections`)
-      }
-      // Clear incomplete flag on successful completion
-      db.deleteSetting('collection_analysis_incomplete')
-    } else {
-      // Mark analysis as incomplete so next run forces full re-analysis
-      db.setSetting('collection_analysis_incomplete', 'true')
-    }
+    const wasCompleted = !this.isCancelled() && failures === 0
+    // Scope matches the analysis row key (including empty aggregate scope).
+    // Provider-native BoxSets remain independently owned.
+    const removedStale = await finishCollectionAnalysisScope(db, analysisScope, retainedIds, wasCompleted)
+    if (removedStale > 0) console.log(`[MovieCollectionService] Removed ${removedStale} stale collections`)
 
     onProgress?.({
       current: collectionEntries.length,
@@ -653,9 +610,9 @@ export class MovieCollectionService extends CancellableOperation {
     })
 
     getLoggingService().verbose('[MovieCollectionService]',
-      `Analysis ${wasCompleted ? 'complete' : 'cancelled'}: ${processedCount - skipped} collections analyzed, ${skipped} skipped, ${failures} failed, ${collectionEntries.length} total found`)
-    console.log(`[MovieCollectionService] Analysis ${wasCompleted ? 'complete' : 'cancelled'}: ${processedCount - skipped} analyzed, ${skipped} skipped${failures > 0 ? `, ${failures} failed` : ''}`)
-    return { completed: wasCompleted, analyzed: processedCount - skipped, skipped, failures }
+      `Analysis ${wasCompleted ? 'complete' : 'incomplete'}: ${analyzed} collections analyzed, ${skipped} skipped, ${failures} failed, ${collectionEntries.length} total found`)
+    console.log(`[MovieCollectionService] Analysis ${wasCompleted ? 'complete' : 'incomplete'}: ${analyzed} analyzed, ${skipped} skipped${failures > 0 ? `, ${failures} failed` : ''}`)
+    return { completed: wasCompleted, analyzed, skipped, failures }
   }
 
   /**

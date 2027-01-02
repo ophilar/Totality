@@ -58,6 +58,9 @@ export interface DatabaseServiceInterface {
   getMediaItemsByTmdbIds(tmdbIds: string[]): Map<string, MediaItem>
   countMediaItems: BetterSQLiteService['countMediaItems']
   getMediaItemsCountBySource(sourceId: string): number
+  getPlexVideoRevisions: BetterSQLiteService['getPlexVideoRevisions']
+  clearPlexVideoRevision: BetterSQLiteService['clearPlexVideoRevision']
+  recordPlexVideoRevision: BetterSQLiteService['recordPlexVideoRevision']
   upsertMediaItem: BetterSQLiteService['upsertMediaItem']
   deleteMediaItem(id: number): void | Promise<void>
   deleteMediaItemsForSource(sourceId: string): void | Promise<void>
@@ -104,6 +107,7 @@ export interface DatabaseServiceInterface {
 
   // --- Library Stats ---
   getLibraryStats: BetterSQLiteService['getLibraryStats']
+  getDashboardLifecycle: BetterSQLiteService['getDashboardLifecycle']
   getStorageAnalytics: BetterSQLiteService['getStorageAnalytics']
   getDuplicateMedia: BetterSQLiteService['getDuplicateMedia']
   getLibraryHealthScores: BetterSQLiteService['getLibraryHealthScores']
@@ -199,7 +203,7 @@ export interface DatabaseServiceInterface {
   getWishlistCount(): number
   getWishlistCountsByReason(): Record<string, number>
   getActiveWishlistItems: BetterSQLiteService['getActiveWishlistItems']
-  wishlistItemExists(tmdbId?: string, musicbrainzId?: string, mediaItemId?: number): boolean
+  wishlistItemExists: BetterSQLiteService['wishlistItemExists']
 
   // --- Notifications ---
   createNotification: BetterSQLiteService['createNotification']

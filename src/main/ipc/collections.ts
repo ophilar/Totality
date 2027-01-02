@@ -52,7 +52,7 @@ export function registerCollectionHandlers() {
   // Get collection stats
   createIpcHandler(IPC_CHANNELS.collectionsGetStats, async (sourceId?: unknown) => {
     try {
-      const validSourceId = sourceId && typeof sourceId === 'string' ? sourceId : undefined
+      const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'collections:getStats.sourceId')
       return service.getStats(validSourceId)
     } catch (error) {
       console.error('Error getting collection stats:', error)

@@ -1,4 +1,5 @@
 import { resolveSourceId } from '../utils/SourceIdentity'
+import { plexVideoRevision } from './PlexVideoRevision'
 import { getErrorMessage } from '../../services/utils/errorUtils'
 import { parseDolbyVisionProfile } from '../../services/utils/dolbyVision'
 /**
@@ -487,7 +488,7 @@ export class PlexProvider implements MediaProvider {
     }
 
     try {
-      const items = await this.getPlexLibraryItems(libraryId, isIncremental ? sinceTimestamp : undefined)
+      const items = await this.getPlexLibraryItems(libraryId)
       const db = getDatabase()
       const analyzer = getQualityAnalyzer()
       await analyzer.loadThresholdsFromDatabase()
@@ -501,7 +502,7 @@ export class PlexProvider implements MediaProvider {
       const seasonCache = new Map<string, PlexMediaItem | null>()
 
       // First pass: count total items (including episodes for TV shows)
-      const itemsToProcess: Array<PlexMediaItem & { _showTmdbId?: string; _showTitleSort?: string }> = []
+      const inventory: Array<PlexMediaItem & { _showTmdbId?: string; _showTitleSort?: string }> = []
       // Fetch shows concurrently but with bounded requests. The previous serial
       // show/episode enumeration dominated scans of large TV libraries.
       const SHOW_DISCOVERY_CONCURRENCY = 6
@@ -536,7 +537,7 @@ export class PlexProvider implements MediaProvider {
         }))
         for (let index = 0; index < batch.length; index++) {
           if (libraryType === null) libraryType = batch[index].type === 'show' ? 'show' : 'movie'
-          itemsToProcess.push(...prepared[index])
+          inventory.push(...prepared[index])
         }
         onProgress?.({
           current: start + batch.length,
@@ -547,6 +548,19 @@ export class PlexProvider implements MediaProvider {
         })
       }
 
+      const inventoryIds = new Set<string>()
+      const revisions = isIncremental ? db.getPlexVideoRevisions(this.sourceId, libraryId) : new Map<string, string>()
+      const itemsToProcess = inventory.filter(item => {
+        if (!item.ratingKey || inventoryIds.has(item.ratingKey)) throw new Error('Incomplete Plex video inventory: missing or repeated item ID')
+        if (item.type !== (libraryType === 'show' ? 'episode' : 'movie')) throw new Error('Incomplete Plex video inventory: mixed or unexpected item type')
+        inventoryIds.add(item.ratingKey)
+        const revision = plexVideoRevision(item, item._showTmdbId, item._showTitleSort)
+        if (revision !== undefined && revision === revisions.get(item.ratingKey)) {
+          scannedProviderIds.add(item.ratingKey)
+          return false
+        }
+        return true
+      })
       totalItems = itemsToProcess.length
       console.log(`[PlexProvider ${this.sourceId}] Processing ${totalItems} items...`)
 
@@ -572,6 +586,7 @@ export class PlexProvider implements MediaProvider {
           }
 
           const batch = itemsToProcess.slice(i, i + BATCH_SIZE)
+          for (const item of batch) db.clearPlexVideoRevision(this.sourceId, libraryId, item.ratingKey)
 
           const metadataResults = await Promise.allSettled(
             batch.map(item => this.getPlexItemMetadata(item.ratingKey))
@@ -607,6 +622,11 @@ export class PlexProvider implements MediaProvider {
                 continue
               }
 
+              if (detailed.ratingKey !== item.ratingKey || detailed.type !== item.type) {
+                result.errors.push(`Plex metadata identity mismatch for ${item.ratingKey}; scan incomplete`)
+                continue
+              }
+
               // Fetch season metadata for episodes
               if (detailed.type === 'episode' && detailed.parentKey) {
                 const seasonKey = detailed.parentKey.split('/').pop()
@@ -624,10 +644,27 @@ export class PlexProvider implements MediaProvider {
               const itemExt = item as PlexMediaItem & { _showTmdbId?: string; _showTitleSort?: string }
               const showTmdbId = itemExt._showTmdbId
               const showTitleSort = itemExt._showTitleSort
+              const inventoryRevision = plexVideoRevision(item, showTmdbId, showTitleSort)
+              const detailedRevision = plexVideoRevision(detailed, showTmdbId, showTitleSort)
+              // A complete listing contradicting detail may be a partial response or a concurrent replacement.
+              // Neither can authorize version deletion or evidence publication; a later scan must reverify.
+              if (inventoryRevision !== undefined && inventoryRevision !== detailedRevision) {
+                result.errors.push(`Plex file inventory changed or became incomplete for ${item.ratingKey}; scan incomplete`)
+                continue
+              }
+              if (item.Media && item.Media.length > detailed.Media.length) {
+                result.errors.push(`Plex detailed inventory lost versions for ${item.ratingKey}; scan incomplete`)
+                continue
+              }
               const converted = this.convertToMediaItem(detailed, showTmdbId, showTitleSort)
 
               if (converted) {
                 const mediaItem = await this.persistVideoItem(db, analyzer, libraryId, converted)
+                if (inventoryRevision !== undefined && inventoryRevision === detailedRevision) {
+                  db.recordPlexVideoRevision(this.sourceId, libraryId, mediaItem.plex_id, detailedRevision, converted.versions)
+                } else {
+                  console.warn(`[PlexProvider ${this.sourceId}] Revision evidence unavailable for ${item.ratingKey}; must reverify on next scan`)
+                }
                 scannedProviderIds.add(mediaItem.plex_id)
 
                 scanned++
@@ -673,48 +710,17 @@ export class PlexProvider implements MediaProvider {
 
       // Do not treat an unexpected empty Plex inventory as permission to
       // reconcile/delete previously indexed media.
-      if (!isIncremental && items.length === 0 && existingPlexIds.size > 0) {
+      if (items.length === 0 && existingPlexIds.size > 0) {
         result.errors.push(`Plex inventory empty while ${existingPlexIds.size} stored media items exist; deletion skipped`)
         result.durationMs = Date.now() - startTime
         return result
       }
 
-      // Remove stale items
-      // If libraryType is null (Plex returned 0 items), detect from existing DB items
-      if (!isIncremental && !libraryType) {
-        const existingItems = db.getMediaItems({ sourceId: this.sourceId, libraryId })
-        if (existingItems.length > 0) {
-          libraryType = (existingItems[0] as { type: string }).type === 'episode' ? 'show' : 'movie'
-          console.log(`[PlexProvider ${this.sourceId}] Detected library type from DB: ${libraryType} (Plex returned 0 items)`)
-        }
-      }
-
-      if (!isIncremental && libraryType) {
-        // Full scan: fetch complete set of current Plex IDs to reconcile deletions
-        // We already loaded and validated the full provider inventory above.
-        // Avoid a second expensive show/episode traversal.
-        const currentPlexIds = scannedProviderIds
+      if (libraryType) {
+        // Reuse the complete inventory, including proven unchanged items.
+        if (scannedProviderIds.size !== inventoryIds.size) throw new Error('Plex video inventory was not fully verified')
         const itemType = libraryType === 'show' ? 'episode' : 'movie'
-        const removedCount = await this.removeStaleItems(currentPlexIds, itemType, libraryId)
-        result.itemsRemoved = removedCount
-      } else if (isIncremental) {
-        // Verify the full inventory before reconciling additions or deletions.
-        // Item counts alone cannot detect replacement of one item by another.
-        const libType = libraryType || await this.getPlexLibraryType(libraryId)
-        if (!libType) throw new Error(`Could not determine Plex library type for ${libraryId}`)
-        const itemType = libType === 'show' ? 'episode' : 'movie'
-        const currentPlexIds = await this.getPlexLibraryItemIds(libraryId, libType)
-        const dbItems = db.getMediaItems({ type: itemType, sourceId: this.sourceId, libraryId }) as Array<{ plex_id?: string }>
-        const dbIds = new Set(dbItems.map(item => item.plex_id).filter(Boolean))
-        const missingIds = [...currentPlexIds].filter(id => !dbIds.has(id))
-
-        if (!this.scanCancelled && missingIds.length > 0) {
-          const addedCount = await this.fetchAndProcessMissingItems(missingIds, libraryId, libType, analyzer, onProgress)
-          result.itemsAdded += addedCount
-        }
-
-        // An addition failure throws before any stale record is deleted.
-        if (!this.scanCancelled) result.itemsRemoved = await this.removeStaleItems(currentPlexIds, itemType, libraryId)
+        result.itemsRemoved = await this.removeStaleItems(inventoryIds, itemType, libraryId)
       }
 
       if (this.scanCancelled) {
@@ -793,101 +799,6 @@ export class PlexProvider implements MediaProvider {
     }
 
     return removedCount
-  }
-
-  /**
-   * Get library type from Plex metadata
-   */
-  private async getPlexLibraryType(libraryKey: string): Promise<'movie' | 'show' | null> {
-    if (!this.selectedServer) {
-      return null
-    }
-
-    try {
-      const sectionsResult = await fetchJSON<{ MediaContainer?: { Directory?: PlexMediaItem[] } }>(
-        `${this.selectedServer.uri}/library/sections`,
-        { headers: { ...this.defaultHeaders, 'X-Plex-Token': this.selectedServer.accessToken }, timeoutMs: 30_000 }
-      )
-      const directories = sectionsResult?.MediaContainer?.Directory || []
-      const library = directories.find((dir: PlexMediaItem) => dir.key === libraryKey)
-
-      if (library) {
-        return library.type === 'show' ? 'show' : library.type === 'movie' ? 'movie' : null
-      }
-      return null
-    } catch (error) {
-      console.error(`[PlexProvider ${this.sourceId}] Failed to get library type:`, error)
-      return null
-    }
-  }
-
-  /**
-   * Get all item IDs (ratingKeys) from a library - lightweight for deletion reconciliation
-   */
-  private async getPlexLibraryItemIds(libraryKey: string, libraryType: 'movie' | 'show'): Promise<Set<string>> {
-    if (!this.selectedServer) {
-      throw new Error('No server selected')
-    }
-
-    const url = `${this.selectedServer.uri}/library/sections/${libraryKey}/all`
-    const items = await this.paginatedPlexFetch<PlexMediaItem>(url)
-    const ids = new Set<string>()
-
-    for (const item of items) {
-      if (libraryType === 'show') {
-        // For TV, we need episode ratingKeys
-        const episodes = await this.getAllEpisodes(item.ratingKey)
-        if (episodes.length === 0) throw new Error(`Incomplete Plex episode inventory for show ${item.ratingKey}`)
-        for (const ep of episodes) {
-          ids.add(ep.ratingKey)
-        }
-      } else {
-        ids.add(item.ratingKey)
-      }
-    }
-
-    console.log(`[PlexProvider ${this.sourceId}] Got ${ids.size} item IDs for reconciliation`)
-    return ids
-  }
-
-  /**
-   * Fetch and process items that exist in Plex but not in our DB
-   */
-  private async fetchAndProcessMissingItems(
-    missingIds: string[],
-    libraryId: string,
-    libraryType: 'movie' | 'show',
-    analyzer: ReturnType<typeof getQualityAnalyzer>,
-    _onProgress?: ProgressCallback
-  ): Promise<number> {
-    const db = getDatabase()
-    let addedCount = 0
-
-    for (const ratingKey of missingIds) {
-      if (this.scanCancelled) break
-      try {
-        // Fetch the item metadata
-        const metadata = await this.getPlexItemMetadata(ratingKey)
-        if (this.scanCancelled) break
-        if (!metadata) throw new Error(`Metadata unavailable for ${ratingKey}`)
-
-        // Convert and add the item
-        const itemType = libraryType === 'show' ? 'episode' : 'movie'
-        const converted = this.convertToMediaItem(metadata)
-        if (converted) {
-          const mediaItem = await this.persistVideoItem(db, analyzer, libraryId, converted)
-
-          addedCount++
-          console.log(`[PlexProvider ${this.sourceId}] Added missing ${itemType}: "${mediaItem.title}"`)
-        } else {
-          throw new Error(`Could not convert Plex metadata for ${ratingKey}`)
-        }
-      } catch (error) {
-        throw new Error(`Failed to process Plex item ${ratingKey}: ${getErrorMessage(error)}`)
-      }
-    }
-
-    return addedCount
   }
 
   // ============================================================================
@@ -981,24 +892,10 @@ export class PlexProvider implements MediaProvider {
     return posters
   }
 
-  private async getPlexLibraryItems(libraryKey: string, sinceTimestamp?: Date): Promise<PlexMediaItem[]> {
-    if (!this.selectedServer) {
-      throw new Error('No server selected')
-    }
-
+  private async getPlexLibraryItems(libraryKey: string): Promise<PlexMediaItem[]> {
+    if (!this.selectedServer) throw new Error('No server selected')
     const url = `${this.selectedServer.uri}/library/sections/${libraryKey}/all`
-    const params: Record<string, unknown> = {}
-    if (sinceTimestamp) {
-      const unixSeconds = Math.floor(sinceTimestamp.getTime() / 1000)
-      params['addedAt>'] = unixSeconds
-      console.log(`[PlexProvider ${this.sourceId}] Incremental scan: fetching items added after ${sinceTimestamp.toISOString()}`)
-    }
-
-    const items = await this.paginatedPlexFetch<PlexMediaItem>(url, Object.keys(params).length > 0 ? params : undefined)
-    if (sinceTimestamp) {
-      console.log(`[PlexProvider ${this.sourceId}] Incremental scan found ${items.length} new/updated items`)
-    }
-    return items
+    return this.paginatedPlexFetch<PlexMediaItem>(url)
   }
 
   private async getPlexItemMetadata(ratingKey: string): Promise<PlexMediaItem | null> {
@@ -1150,12 +1047,22 @@ export class PlexProvider implements MediaProvider {
     const allMedia = item.Media || []
     if (allMedia.length === 0) return null
 
+    // The canonical version row represents one file per Plex Media entry.
+    // A multipart Media cannot safely replace previously persisted versions.
+    if (allMedia.some(media => (media.Part?.length ?? 0) > 1)) {
+      throw new Error(`Incomplete Plex edition inventory for ${item.title}: multipart media is unsupported`)
+    }
     // Missing paths in a mixed inventory cannot authorize deleting stored editions.
     if (allMedia.some(media => media.Part?.[0]?.file) &&
         allMedia.some(media => !media.Part?.[0]?.file?.trim())) {
       throw new Error(`Incomplete Plex edition inventory for ${item.title}: missing file path`)
     }
 
+    const mediaIds = allMedia.map(media => media.id)
+    const paths = allMedia.flatMap(media => media.Part?.[0]?.file ? [media.Part[0].file] : [])
+    if (new Set(mediaIds).size !== mediaIds.length || new Set(paths).size !== paths.length) {
+      throw new Error(`Incomplete Plex edition inventory for ${item.title}: repeated media identity or file path`)
+    }
     // Build version data for each Media entry
     type VersionData = Omit<MediaItemVersion, 'id' | 'media_item_id'>
     const versions: VersionData[] = []

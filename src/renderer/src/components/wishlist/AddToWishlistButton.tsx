@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo } from 'react'
 import { Star } from 'lucide-react'
+import { matchesActiveWishlistItem } from '@shared/wishlistIdentity'
 import { useWishlist, WishlistMediaType, WishlistReason } from '../../contexts/WishlistContext'
 
 interface AddToWishlistButtonProps {
@@ -55,47 +56,21 @@ export function AddToWishlistButton({
   const { addItem, removeItem, items } = useWishlist()
   const [isLoading, setIsLoading] = useState(false)
 
-  // For episodes, we add the season instead (can't buy individual episodes on physical media)
-  const isEpisode = mediaType === 'episode'
+  // A missing-episode purchase can target its season; an owned upgrade targets the exact item.
+  const isEpisode = mediaType === 'episode' && reason === 'missing'
   const effectiveMediaType: WishlistMediaType = isEpisode ? 'season' : mediaType
   const effectiveTitle = isEpisode ? (seriesTitle || title) : title
 
   // Find the matching wishlist item synchronously from the local items array.
   // Returns the item if found (for removal), or undefined if not in wishlist.
-  const wishlistMatch = useMemo(() => {
-    // Seasons: match by series_title + season_number (tmdb_id is shared across seasons)
-    if ((mediaType === 'season' || isEpisode) && seriesTitle && seasonNumber !== undefined) {
-      return items.find(
-        item => item.media_type === 'season' &&
-                item.series_title === seriesTitle &&
-                item.season_number === seasonNumber
-      )
-    }
-    // Match by strongest available identifier
-    if (tmdbId) {
-      const match = items.find(item => item.tmdb_id === tmdbId && item.media_type === effectiveMediaType)
-      if (match) return match
-    }
-    if (musicbrainzId) {
-      const match = items.find(item => item.musicbrainz_id === musicbrainzId)
-      if (match) return match
-    }
-    if (mediaItemId) {
-      const match = items.find(item => item.media_item_id === mediaItemId)
-      if (match) return match
-    }
-    // Music fallback: match by artist + title (handles items added without musicbrainz_id)
-    if ((effectiveMediaType === 'album' || effectiveMediaType === 'track') && artistName) {
-      const match = items.find(
-        item => item.media_type === effectiveMediaType &&
-                item.title.toLowerCase() === effectiveTitle.toLowerCase() &&
-                item.artist_name?.toLowerCase() === artistName.toLowerCase()
-      )
-      if (match) return match
-    }
-    // General fallback: match by title + media type (case-insensitive)
-    return items.find(item => item.title.toLowerCase() === effectiveTitle.toLowerCase() && item.media_type === effectiveMediaType)
-  }, [items, mediaType, isEpisode, seriesTitle, seasonNumber, tmdbId, musicbrainzId, mediaItemId, effectiveMediaType, effectiveTitle, artistName])
+  const wishlistMatch = useMemo(() => items.find(item => matchesActiveWishlistItem(item, {
+    media_type: effectiveMediaType, reason, title: effectiveTitle, year,
+    tmdb_id: tmdbId, imdb_id: imdbId, musicbrainz_id: musicbrainzId,
+    media_item_id: isEpisode ? undefined : mediaItemId,
+    series_title: seriesTitle, season_number: seasonNumber,
+    episode_number: isEpisode ? undefined : episodeNumber, artist_name: artistName, album_title: albumTitle,
+  })), [items, effectiveMediaType, reason, effectiveTitle, year, tmdbId, imdbId, musicbrainzId,
+    isEpisode, mediaItemId, seriesTitle, seasonNumber, episodeNumber, artistName, albumTitle])
 
   const isInWishlist = !!wishlistMatch
 

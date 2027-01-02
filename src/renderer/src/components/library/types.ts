@@ -191,20 +191,7 @@ export interface TVShowSummary {
 // Library Stats Types
 // ============================================================================
 
-export interface LibraryStats {
-  totalItems: number
-  totalMovies: number
-  totalEpisodes: number
-  totalShows: number
-  needsUpgradeCount: number
-  averageQualityScore: number | null
-  // Movie-specific stats
-  movieNeedsUpgradeCount: number
-  movieAverageQualityScore: number | null
-  // TV-specific stats
-  tvNeedsUpgradeCount: number
-  tvAverageQualityScore: number | null
-}
+export type { LibraryStats } from '@shared/libraryStateFlow'
 
 // ============================================================================
 // Completeness Types

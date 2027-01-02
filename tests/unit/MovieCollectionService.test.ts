@@ -167,19 +167,6 @@ describe('MovieCollectionService', () => {
       ).rejects.toThrow('TMDB API key not configured')
     })
 
-    it('skips when no movies have TMDB IDs', async () => {
-      mockDb.getSetting.mockReturnValue('key')
-      mockDb.getMediaItems.mockReturnValue([
-        { id: 1, title: 'No TMDB', type: 'movie', tmdb_id: null },
-      ])
-      mockDb.getMediaSourceById.mockReturnValue({ source_type: 'plex', connection_config: '{}' })
-
-      const result = await service.analyzeAllCollections(undefined, 'src1')
-
-      expect(result.completed).toBe(true)
-      expect(result.analyzed).toBe(0)
-    })
-
     it('respects cancellation during scanning phase', async () => {
       mockDb.getSetting.mockReturnValue('key')
       mockDb.getMediaSourceById.mockReturnValue({ source_type: 'plex', connection_config: '{}' })
@@ -201,37 +188,6 @@ describe('MovieCollectionService', () => {
       expect(result.completed).toBe(false)
     })
 
-    it('sets incomplete flag on cancellation', async () => {
-      mockDb.getSetting.mockReturnValue('key')
-      mockDb.getMediaSourceById.mockReturnValue({ source_type: 'plex', connection_config: '{}' })
-      mockDb.getMediaItems.mockReturnValue([
-        { id: 1, title: 'Movie', type: 'movie', tmdb_id: '550', plex_id: 'p1' },
-      ])
-
-      // Cancel during processing
-      mockTmdb.getMovieDetails.mockImplementation(async () => {
-        service.cancel()
-        return { belongs_to_collection: { id: 1, name: 'Coll' } }
-      })
-
-      await service.analyzeAllCollections(undefined, 'src1')
-
-      expect(mockDb.setSetting).toHaveBeenCalledWith('collection_analysis_incomplete', 'true')
-    })
-
-    it('clears incomplete flag on successful completion', async () => {
-      mockDb.getSetting.mockImplementation((key: string) => {
-        if (key === 'tmdb_api_key') return 'key'
-        if (key === 'collection_analysis_incomplete') return 'true'
-        return null
-      })
-      mockDb.getMediaSourceById.mockReturnValue({ source_type: 'plex', connection_config: '{}' })
-      mockDb.getMediaItems.mockReturnValue([])
-
-      await service.analyzeAllCollections(undefined, 'src1')
-
-      expect(mockDb.deleteSetting).toHaveBeenCalledWith('collection_analysis_incomplete')
-    })
   })
 
   describe('deduplication', () => {

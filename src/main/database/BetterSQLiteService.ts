@@ -17,6 +17,7 @@ import * as path from 'node:path'
 import { app } from 'electron'
 import { DATABASE_SCHEMA, PROVIDER_TYPES_SQL } from './schema'
 import type { QueueReviewUpdate } from './DatabaseInterface'
+import { wishlistIdentityFields, type WishlistIdentityInput } from '../../shared/wishlistIdentity'
 import type { ShowTranscodePreflight, ShowTranscodeRequest } from '../services/TranscodingService'
 import { assertOptimizationReviewAvailable, backgroundPreflightIdentity, isOptimizationReviewDiscardPending, PREFLIGHT_REQUEST_ID_MAX_LENGTH, PREFLIGHT_REQUEST_ID_PATTERN } from '../../shared/optimizationReviewEligibility'
 import type { FileAnalysisResult } from '../services/MediaFileAnalyzer'
@@ -61,7 +62,8 @@ import { MediaRemuxJobRepository } from './repositories/MediaRemuxJobRepository'
 import { backfillSeriesIdentityKeys } from './SeriesIdentityMigration'
 import { deriveSeriesIdentityKey } from '../services/SeriesIdentityService'
 import { QUALITY_MODEL_VERSION } from '../constants/qualityModelVersion'
-import { SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
+import { summarizeWishlistLifecycle, type DashboardLifecycleSnapshot, type LibraryStats, type ScopedWishlistBucket } from '../../shared/libraryStateFlow'
+import { SETTING_KEYS, CREDENTIAL_SETTING_KEYS, BACKGROUND_PREFLIGHT_SETTING_PREFIX, PREFLIGHT_CHECKPOINT_SETTING_PREFIX } from '../../shared/settingKeys'
 
 // Singleton instance
 let serviceInstance: BetterSQLiteService | null = null
@@ -895,7 +897,8 @@ export class BetterSQLiteService {
         const orphanedCollections = this.db!.prepare(
           'DELETE FROM media_item_collections WHERE media_item_id NOT IN (SELECT id FROM media_items)'
         ).run()
-        return orphanedScores.changes + orphanedVersions.changes + orphanedCollections.changes
+        const unlinkedWishes = this.unlinkWishlistMediaItems('media_item_id NOT IN (SELECT id FROM media_items)')
+        return orphanedScores.changes + orphanedVersions.changes + orphanedCollections.changes + unlinkedWishes
       })
       const total = cleanupOrphans()
       if (total > 0) {
@@ -1071,8 +1074,10 @@ export class BetterSQLiteService {
 
     if (!row) return null
 
-    // Decrypt sensitive settings
-    return await getCredentialEncryptionService().decryptSetting(key, row.value)
+    // The canonical credential predicate also guards lazy OS encryption initialization.
+    return CREDENTIAL_SETTING_KEYS.has(key)
+      ? await getCredentialEncryptionService().decryptSetting(key, row.value)
+      : row.value
   }
 
   /**
@@ -1081,8 +1086,10 @@ export class BetterSQLiteService {
   async setSetting(key: string, value: string): Promise<void> {
     if (!this.db) throw new Error('Database not initialized')
 
-    // Encrypt sensitive settings
-    const storedValue = await getCredentialEncryptionService().encryptSetting(key, value)
+    // Noncredential values are unchanged, exactly as in encryptSetting().
+    const storedValue = CREDENTIAL_SETTING_KEYS.has(key)
+      ? await getCredentialEncryptionService().encryptSetting(key, value)
+      : value
 
     const stmt = this.db.prepare(`
       INSERT INTO settings (key, value, updated_at)
@@ -1111,13 +1118,17 @@ export class BetterSQLiteService {
     const stmt = this.db.prepare('SELECT key, value FROM settings')
     const rows = stmt.all() as Array<{ key: string; value: string }>
 
-    const encryption = getCredentialEncryptionService()
+    return this.decryptSettingRows(rows)
+  }
+
+  /** Decrypt only credential-owned settings, including batched settings reads. */
+  private async decryptSettingRows(rows: Array<{ key: string; value: string }>): Promise<Record<string, string>> {
     const settings: Record<string, string> = {}
-
     for (const row of rows) {
-      settings[row.key] = await encryption.decryptSetting(row.key, row.value)
+      settings[row.key] = CREDENTIAL_SETTING_KEYS.has(row.key)
+        ? await getCredentialEncryptionService().decryptSetting(row.key, row.value)
+        : row.value
     }
-
     return settings
   }
 
@@ -1142,14 +1153,7 @@ export class BetterSQLiteService {
     const stmt = this.db.prepare('SELECT key, value FROM settings WHERE substr(key, 1, length(?)) = ?')
     const rows = stmt.all(prefix, prefix) as Array<{ key: string; value: string }>
 
-    const encryption = getCredentialEncryptionService()
-    const settings: Record<string, string> = {}
-
-    for (const row of rows) {
-      settings[row.key] = await encryption.decryptSetting(row.key, row.value)
-    }
-
-    return settings
+    return this.decryptSettingRows(rows)
   }
 
   // ============================================================================
@@ -1210,19 +1214,7 @@ export class BetterSQLiteService {
   /**
    * Get library statistics
    */
-  getLibraryStats(sourceId?: string): {
-    totalItems: number
-    totalMovies: number
-    totalEpisodes: number
-    totalShows: number
-    lowQualityCount: number
-    needsUpgradeCount: number
-    averageQualityScore: number | null
-    movieNeedsUpgradeCount: number
-    movieAverageQualityScore: number | null
-    tvNeedsUpgradeCount: number
-    tvAverageQualityScore: number | null
-  } {
+  getLibraryStats(sourceId?: string): LibraryStats {
     if (!this.db) throw new Error('Database not initialized')
 
     const sourceFilter = sourceId ? ' AND m.source_id = ?' : ''
@@ -1279,6 +1271,30 @@ export class BetterSQLiteService {
       tvNeedsUpgradeCount: row.tvNeedsUpgradeCount || 0,
       tvAverageQualityScore: row.tvAverageQualityScore == null ? null : Math.round(row.tvAverageQualityScore),
     }
+  }
+
+  /** Read inventory and all recorded wishlist states in one SQLite snapshot.
+   * A present exact media link and a registered source are the only source authority.
+   * Missing and historical unlinked wishes remain global; never join by title or external ID.
+   */
+  getDashboardLifecycle(sourceId?: string): DashboardLifecycleSnapshot {
+    if (!this.db) throw new Error('Database not initialized')
+    const db = this.db
+    return db.transaction(() => {
+      const libraryStats = this.getLibraryStats(sourceId)
+      const rows = db.prepare(`
+        SELECT CASE
+          WHEN s.source_id IS NULL THEN 'unassigned'
+          WHEN ? IS NULL OR s.source_id = ? THEN 'linked'
+          ELSE 'other'
+        END AS scope, w.media_type, w.reason, w.status, COUNT(*) AS count
+        FROM wishlist_items w
+        LEFT JOIN media_items m ON m.id = w.media_item_id
+        LEFT JOIN media_sources s ON s.source_id = m.source_id
+        GROUP BY scope, w.media_type, w.reason, w.status
+      `).all(sourceId ?? null, sourceId ?? null) as ScopedWishlistBucket[]
+      return { sourceId: sourceId ?? null, libraryStats, wishlist: summarizeWishlistLifecycle(rows) }
+    })()
   }
 
   /**
@@ -2013,6 +2029,41 @@ export class BetterSQLiteService {
   /**
    * Upsert media item
    */
+  getPlexVideoRevisions(sourceId: string, libraryId: string): Map<string, string> {
+    if (!this.db) throw new Error('Database not initialized')
+    const rows = this.db.prepare(`SELECT m.plex_id AS item_id, r.signature
+      FROM plex_video_revisions r JOIN media_items m ON m.id = r.media_item_id
+      WHERE m.source_type = 'plex' AND m.source_id = ? AND m.library_id = ?`).all(sourceId, libraryId) as Array<{ item_id: string; signature: string }>
+    return new Map(rows.map(row => [row.item_id, row.signature]))
+  }
+
+  clearPlexVideoRevision(sourceId: string, libraryId: string, itemId: string): void {
+    if (!this.db) throw new Error('Database not initialized')
+    this.db.prepare(`DELETE FROM plex_video_revisions WHERE media_item_id IN (
+      SELECT id FROM media_items WHERE source_type = 'plex' AND source_id = ? AND library_id = ? AND plex_id = ?
+    )`).run(sourceId, libraryId, itemId)
+  }
+
+  recordPlexVideoRevision(sourceId: string, libraryId: string, itemId: string, signature: string,
+    expectedVersions: ReadonlyArray<Pick<MediaItemVersion, 'version_source' | 'file_path' | 'file_size_bytes' | 'duration_ms'>>): void {
+    const db = this.db
+    if (!db) throw new Error('Database not initialized')
+    db.transaction(() => {
+      const parent = db.prepare(`SELECT id FROM media_items
+        WHERE source_type = 'plex' AND source_id = ? AND library_id = ? AND plex_id = ?`).get(sourceId, libraryId, itemId) as { id: number } | undefined
+      if (!parent) throw new Error('Cannot record Plex revision without its exact media identity')
+      const actual = db.prepare(`SELECT version_source, file_path, file_size_bytes, duration_ms
+        FROM media_item_versions WHERE media_item_id = ?`).all(parent.id) as typeof expectedVersions
+      const inventory = (versions: typeof expectedVersions) => versions.map(version =>
+        JSON.stringify([version.version_source, version.file_path, version.file_size_bytes, version.duration_ms])).sort()
+      if (expectedVersions.length === 0 || JSON.stringify(inventory(actual)) !== JSON.stringify(inventory(expectedVersions))) {
+        throw new Error('Cannot record Plex revision: persisted file inventory differs from detailed evidence')
+      }
+      db.prepare(`INSERT INTO plex_video_revisions (media_item_id, signature) VALUES (?, ?)
+        ON CONFLICT(media_item_id) DO UPDATE SET signature = excluded.signature`).run(parent.id, signature)
+    })()
+  }
+
   upsertMediaItem(item: MediaItemUpsert): number {
     if (!this.db) throw new Error('Database not initialized')
 
@@ -2187,6 +2238,7 @@ export class BetterSQLiteService {
         title?: string
       } | undefined
 
+      this.unlinkWishlistMediaItems('media_item_id = ?', id)
       if (item) {
         if (item.tmdb_id && item.type === 'movie') {
           this.reconcileCollectionOwnership({ sourceId: item.source_id, removedIds: new Set([String(item.tmdb_id)]), excludedItemId: id })
@@ -2270,6 +2322,7 @@ export class BetterSQLiteService {
         'DELETE FROM media_item_collections WHERE media_item_id NOT IN (SELECT id FROM media_items)'
       ).run().changes
 
+      cleaned += this.unlinkWishlistMediaItems('media_item_id NOT IN (SELECT id FROM media_items)')
       cleaned += this.reconcileCollectionOwnership()
 
       // Remove truly orphaned series — no matching episodes in source and library
@@ -2498,6 +2551,7 @@ export class BetterSQLiteService {
 
     const db = this.db
     const remove = () => {
+      this.unlinkWishlistMediaItems('media_item_id IN (SELECT id FROM media_items WHERE source_id = ?)', sourceId)
       for (const table of ['media_item_versions', 'quality_scores', 'media_item_collections']) {
         db.prepare(`DELETE FROM ${table} WHERE media_item_id IN (SELECT id FROM media_items WHERE source_id = ?)`).run(sourceId)
       }
@@ -3069,13 +3123,6 @@ export class BetterSQLiteService {
       // Delete exclusions BEFORE media items (subquery needs media_items to exist)
       db.prepare(`
         DELETE FROM exclusions WHERE exclusion_type = 'media_upgrade' AND reference_id IN (
-          SELECT id FROM media_items WHERE source_id = ?
-        )
-      `).run(sourceId)
-
-      // Delete wishlist items BEFORE media items (subquery needs media_items to exist)
-      db.prepare(`
-        DELETE FROM wishlist_items WHERE media_item_id IN (
           SELECT id FROM media_items WHERE source_id = ?
         )
       `).run(sourceId)
@@ -5099,10 +5146,25 @@ export class BetterSQLiteService {
     `)
   }
 
+  private unlinkWishlistMediaItems(
+    scope: 'media_item_id = ?' | 'media_item_id IN (SELECT id FROM media_items WHERE source_id = ?)' |
+      'media_item_id NOT IN (SELECT id FROM media_items)',
+    ...parameters: Array<number | string>
+  ): number {
+    // Preserve the wish and historical completion evidence; never retarget a deleted media link.
+    return this.db!.prepare(`UPDATE wishlist_items SET media_item_id = NULL WHERE ${scope}`).run(...parameters).changes
+  }
+
   private insertWishlistItem(stmt: Database.Statement, item: Partial<WishlistItem>): number {
-    if (item.tmdb_id && this.wishlistItemExists(item.tmdb_id)) return -1
-    if (item.musicbrainz_id && this.wishlistItemExists(undefined, item.musicbrainz_id)) return -1
-    if (item.media_item_id && this.wishlistItemExists(undefined, undefined, item.media_item_id)) return -1
+    // Use the same existing insertion defaults for identity and persisted values.
+    const identity = { ...item, media_type: item.media_type || 'movie', reason: item.reason || 'missing' } as WishlistIdentityInput
+    const existing = item.status !== 'completed' ? this.findActiveWishlistId(identity) : undefined
+    if (existing !== undefined) {
+      if (item.poster_url) this.db!.prepare(
+        "UPDATE wishlist_items SET poster_url = ? WHERE id = ? AND (poster_url IS NULL OR poster_url = '')"
+      ).run(item.poster_url, existing)
+      return -1
+    }
 
     const result = stmt.run(
       item.media_type || 'movie',
@@ -5114,8 +5176,8 @@ export class BetterSQLiteService {
       item.imdb_id || null,
       item.musicbrainz_id || null,
       item.series_title || null,
-      item.season_number || null,
-      item.episode_number || null,
+      item.season_number ?? null,
+      item.episode_number ?? null,
       item.collection_name || null,
       item.artist_name || null,
       item.album_title || null,
@@ -5147,17 +5209,9 @@ export class BetterSQLiteService {
     if (items.length === 0) return 0
 
     const insertStmt = this.prepareWishlistInsert()
-    const updatePosterStmt = this.db.prepare(
-      "UPDATE wishlist_items SET poster_url = ?, updated_at = datetime('now') WHERE tmdb_id = ? AND (poster_url IS NULL OR poster_url = '')"
-    )
-
     return this.db.transaction(() => {
       let added = 0
       for (const item of items) {
-        if (item.tmdb_id && item.poster_url && this.wishlistItemExists(item.tmdb_id)) {
-          updatePosterStmt.run(item.poster_url, item.tmdb_id)
-          continue
-        }
         if (this.insertWishlistItem(insertStmt, item) !== -1) added++
       }
       return added
@@ -5280,23 +5334,21 @@ export class BetterSQLiteService {
   /**
    * Check if wishlist item exists
    */
-  wishlistItemExists(tmdbId?: string, musicbrainzId?: string, mediaItemId?: number): boolean {
+  private findActiveWishlistId(item: WishlistIdentityInput): number | undefined {
+    const fields = wishlistIdentityFields(item)
+    if (!fields) return undefined
+    const entries = Object.entries(fields)
+    // The keys come exclusively from the shared identity implementation, not IPC input.
+    const where = entries.map(([key]) => `${key} IS ?`).join(' AND ')
+    const row = this.db!.prepare(
+      `SELECT id FROM wishlist_items WHERE status = 'active' AND ${where} ORDER BY id LIMIT 1`
+    ).get(...entries.map(([, value]) => value)) as { id: number } | undefined
+    return row?.id
+  }
+
+  wishlistItemExists(item: WishlistIdentityInput): boolean {
     if (!this.db) throw new Error('Database not initialized')
-
-    if (mediaItemId) {
-      const stmt = this.db.prepare('SELECT 1 FROM wishlist_items WHERE media_item_id = ?')
-      return !!stmt.get(mediaItemId)
-    }
-    if (tmdbId) {
-      const stmt = this.db.prepare('SELECT 1 FROM wishlist_items WHERE tmdb_id = ?')
-      return !!stmt.get(tmdbId)
-    }
-    if (musicbrainzId) {
-      const stmt = this.db.prepare('SELECT 1 FROM wishlist_items WHERE musicbrainz_id = ?')
-      return !!stmt.get(musicbrainzId)
-    }
-
-    return false
+    return this.findActiveWishlistId(item) !== undefined
   }
 
   /**
@@ -5576,7 +5628,6 @@ export class BetterSQLiteService {
     let removedCount = 0
     const deleteVersionsStmt = this.db.prepare('DELETE FROM media_item_versions WHERE media_item_id = ?')
     const deleteCollectionsStmt = this.db.prepare('DELETE FROM media_item_collections WHERE media_item_id = ?')
-    const deleteWishlistStmt = this.db.prepare('DELETE FROM wishlist_items WHERE media_item_id = ?')
     const deleteScoreStmt = this.db.prepare('DELETE FROM quality_scores WHERE media_item_id = ?')
     const deleteStmt = this.db.prepare('DELETE FROM media_items WHERE id = ?')
 
@@ -5585,7 +5636,7 @@ export class BetterSQLiteService {
         if (!validPlexIds.has(item.plex_id)) {
           deleteVersionsStmt.run(item.id)
           deleteCollectionsStmt.run(item.id)
-          deleteWishlistStmt.run(item.id)
+          this.unlinkWishlistMediaItems('media_item_id = ?', item.id)
           deleteScoreStmt.run(item.id)
           deleteStmt.run(item.id)
           removedCount++

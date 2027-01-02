@@ -94,7 +94,7 @@ export function registerSeriesHandlers() {
   createIpcHandler(IPC_CHANNELS.seriesGetStats, async (sourceId?: unknown) => {
     try {
       const db = getDatabase()
-      const validSourceId = sourceId && typeof sourceId === 'string' ? sourceId : undefined
+      const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'series:getStats.sourceId')
       return db.getSeriesCompletenessStats(validSourceId)
     } catch (error) {
       console.error('Error getting series stats:', error)

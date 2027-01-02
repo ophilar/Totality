@@ -6,7 +6,7 @@ export default defineConfig({
   resolve: { alias: buildAliases },
   test: {
     environment: 'node',
-    include: ['tests/database-upgrade-real.test.ts'],
+    include: ['tests/database-upgrade-real.test.ts', 'tests/plex-video-revision-real.test.ts'],
     testTimeout: 30_000,
   },
 })

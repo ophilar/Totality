@@ -16,6 +16,7 @@ import type {
   WishlistStatus,
 } from '@main/types/database'
 import type { StoreLink as SearchStoreLink, StoreRegion } from '@main/services/StoreSearchService'
+import type { WishlistIdentityInput } from '@shared/wishlistIdentity'
 
 // Types for wishlist
 export type { WishlistMediaType, WishlistPriority, WishlistReason, WishlistStatus }
@@ -52,7 +53,7 @@ interface WishlistContextType {
   removeItem: (id: number) => Promise<void>
   markCompleted: (id: number) => Promise<void>
   markActive: (id: number) => Promise<void>
-  checkExists: (tmdbId?: string, musicbrainzId?: string, mediaItemId?: number) => Promise<boolean>
+  checkExists: (identity: WishlistIdentityInput) => Promise<boolean>
   addBulk: (items: Omit<WishlistItem, 'id' | 'added_at' | 'updated_at'>[]) => Promise<number>
 
   // Store search
@@ -217,12 +218,12 @@ export function WishlistProvider({ children }: WishlistProviderProps) {
     }
   }, [loadWishlist])
 
-  const checkExists = useCallback(async (tmdbId?: string, musicbrainzId?: string, mediaItemId?: number): Promise<boolean> => {
+  const checkExists = useCallback(async (identity: WishlistIdentityInput): Promise<boolean> => {
     try {
-      return await window.electronAPI.wishlistCheckExists(tmdbId, musicbrainzId, mediaItemId)
+      return await window.electronAPI.wishlistCheckExists(identity)
     } catch (err) {
       console.error('Error checking wishlist existence:', err)
-      return false
+      throw err
     }
   }, [])
 

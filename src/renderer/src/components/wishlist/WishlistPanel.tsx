@@ -6,6 +6,7 @@ import { useToast } from '../../contexts/ToastContext'
 import { WishlistItemCard } from './WishlistItemCard'
 import { WishlistEmptyState } from './WishlistEmptyState'
 import { SETTING_KEYS } from '../../../../shared/settingKeys'
+import { matchesActiveWishlistItem } from '@shared/wishlistIdentity'
 
 interface SearchResult {
   id: string
@@ -107,10 +108,10 @@ function WishlistSearch() {
   }, [doSearch])
 
   const isInWishlist = useCallback((result: SearchResult) => {
-    if (result.tmdb_id) {
-      return items.some(w => w.tmdb_id === String(result.tmdb_id))
-    }
-    return items.some(w => w.title.toLowerCase() === result.title.toLowerCase() && w.media_type === (result.type === 'tv' ? 'season' : result.type))
+    return items.some(w => matchesActiveWishlistItem(w, {
+      media_type: result.type === 'tv' ? 'season' : 'movie', reason: 'missing',
+      title: result.title, year: result.year, tmdb_id: result.tmdb_id ? String(result.tmdb_id) : undefined,
+    }))
   }, [items])
 
   const handleAdd = useCallback(async (result: SearchResult) => {

@@ -4,7 +4,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { QualityScore } from '../src/main/types/database'
+import { matchesActiveWishlistItem } from '../src/shared/wishlistIdentity'
 import { BetterSQLiteService } from '../src/main/database/BetterSQLiteService'
+import { beginCollectionAnalysisScope, finishCollectionAnalysisScope, qualifyCollectionInventory } from '../src/main/services/MovieCollectionCompleteness'
 import { createOptimStreamObservationStore } from '../src/main/services/transcoding/OptimStreamObservationStore'
 import { LEGACY_VMAF_AUDIT } from '../src/main/services/OptimizationMetricBasis'
 
@@ -110,6 +112,51 @@ test('global TV search returns the series TMDB identity using production SQLite 
   }
 })
 
+
+test('dashboard lifecycle uses exact registered source links and includes old recorded completion', () => {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-lifecycle-'))
+  const databasePath = join(temporaryDirectory, 'lifecycle.db')
+  const service = new BetterSQLiteService(databasePath)
+  service.initialize()
+  const inspect = new Database(databasePath)
+  try {
+    for (const source of ['source-a', 'source-b']) {
+      inspect.prepare('INSERT INTO media_sources (source_id, source_type, display_name) VALUES (?, ?, ?)').run(source, 'plex', source)
+    }
+    const media = (source_id: string) => service.upsertMediaItem({
+      source_id, source_type: 'plex', library_id: 'films', plex_id: 'same-provider-item', title: 'Same title',
+      type: 'movie', file_path: '/' + source_id + '/movie.mkv', file_size_bytes: 10000, duration_ms: 1000,
+      resolution: '1080p', width: 1920, height: 1080, video_codec: 'h264', video_bitrate_kbps: 6000,
+      audio_codec: 'aac', audio_channels: 2, audio_bitrate_kbps: 192, tmdb_id: '42',
+    })
+    const a = media('source-a'), b = media('source-b')
+    const add = inspect.prepare(`INSERT INTO wishlist_items
+      (media_type,title,reason,tmdb_id,media_item_id,status,added_at,completed_at)
+      VALUES ('movie','Same title','upgrade','42',?,?, '2000-01-01',?)`)
+    add.run(a, 'active', null)
+    add.run(b, 'completed', '2000-01-02')
+    add.run(null, 'active', null)
+    add.run(999999, 'completed', '2000-01-02')
+    const selected = service.getDashboardLifecycle('source-a')
+    expect(selected.sourceId).toBe('source-a')
+    expect(selected.libraryStats.totalMovies).toBe(1)
+    expect(selected.wishlist.totals).toEqual({ missing: 0, upgrade: 4, active: 2, completed: 2, total: 4 })
+    expect(selected.wishlist.linked).toEqual([{ media_type: 'movie', reason: 'upgrade', status: 'active', count: 1 }])
+    expect(selected.wishlist.unassigned.reduce((n, row) => n + row.count, 0)).toBe(2)
+    expect(selected.wishlist.otherLinkedCount).toBe(1)
+    const other = service.getDashboardLifecycle('source-b')
+    expect(other.wishlist.linked).toEqual([{ media_type: 'movie', reason: 'upgrade', status: 'completed', count: 1 }])
+    expect(other.wishlist.otherLinkedCount).toBe(1)
+    const all = service.getDashboardLifecycle()
+    expect(all.sourceId).toBeNull()
+    expect(all.libraryStats.totalMovies).toBe(2)
+    expect(all.wishlist.linked.reduce((n, row) => n + row.count, 0)).toBe(2)
+    expect(all.wishlist.otherLinkedCount).toBe(0)
+  } finally {
+    inspect.close()
+    service.close()
+  }
+})
 
 test('commits reviewed queue admission and terminal outcomes on the production SQLite driver', () => {
   temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-native-queue-'))
@@ -342,4 +389,162 @@ test('importing a database cannot replace the locally authorized OptimStream run
     expect(service.getRawSetting('optimstream_runtime_binding')).toBe('ENC:existing-local-authority')
     expect(service.getRawSetting('ordinary_import_sentinel')).toBe('imported')
   } finally{service.close()}
+})
+
+test('retains authoritative collection rows after incomplete analysis and retires only exact completed scope', async () => {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-collection-scope-'))
+  const service = new BetterSQLiteService(join(temporaryDirectory, 'totality.db'))
+  try {
+    service.initialize()
+    const save = (id: string, source_id: string, library_id: string) => service.upsertMovieCollection({
+      tmdb_collection_id: id, collection_name: id, source_id, library_id,
+      total_movies: 2, owned_movies: 1, owned_movie_ids: ['42'],
+      missing_movies: [{ tmdb_id: '43', title: 'Other movie' }], completeness_percentage: 50,
+    })
+    save('101', 'source', 'library')
+    save('102', 'source', 'library')
+    save('103', 'source', 'other-library')
+    save('104', 'other-source', 'library')
+    save('jellyfin-boxset-real-id', 'source', 'library')
+    save('105', '', '')
+
+    // Actual native SQLite setting round trip and analysis scope ownership.
+    const scope = await beginCollectionAnalysisScope(service, 'source', 'library', true)
+    const other = await beginCollectionAnalysisScope(service, 'source', 'other-library', true)
+    const aggregate = await beginCollectionAnalysisScope(service, undefined, undefined, true)
+    expect(scope.skipRecentlyAnalyzed).toBe(true)
+    expect(scope.incompleteKey).toBe('collection_analysis_incomplete:["source","library"]')
+    expect(await service.getSetting(scope.incompleteKey)).toBe('true')
+    expect(await service.getSetting(other.incompleteKey)).toBe('true')
+    expect(await service.getSetting(aggregate.incompleteKey)).toBe('true')
+
+    const before = service.getMovieCollections()
+    // An incomplete/cancelled attempt leaves both persisted rows and its marker intact.
+    expect(await finishCollectionAnalysisScope(service, scope, new Set(['101']), false)).toBe(0)
+    expect(service.getMovieCollections()).toEqual(before)
+    expect(await service.getSetting(scope.incompleteKey)).toBe('true')
+    const retry = await beginCollectionAnalysisScope(service, 'source', 'library', true)
+    expect(retry.skipRecentlyAnalyzed).toBe(false)
+    expect(await finishCollectionAnalysisScope(service, retry, new Set(['101']), true)).toBe(1)
+    expect(await service.getSetting(scope.incompleteKey)).toBeNull()
+    expect(await service.getSetting(other.incompleteKey)).toBe('true')
+    expect(await service.getSetting(aggregate.incompleteKey)).toBe('true')
+    expect(service.getMovieCollections().map(row => row.tmdb_collection_id).sort())
+      .toEqual(['101', '103', '104', '105', 'jellyfin-boxset-real-id'])
+    expect(await finishCollectionAnalysisScope(service, aggregate, new Set(), true)).toBe(1)
+    expect(await service.getSetting(aggregate.incompleteKey)).toBeNull()
+    expect(await service.getSetting(other.incompleteKey)).toBe('true')
+    expect(service.getMovieCollections().map(row => row.tmdb_collection_id).sort())
+      .toEqual(['101', '103', '104', 'jellyfin-boxset-real-id'])
+
+    // Exercise the real source-scoped inventory used by analysis, without contacting TMDB.
+    const base = {
+      source_id: 'source', source_type: 'plex' as const, library_id: 'library',
+      title: 'Unknown identity', type: 'movie' as const, plex_id: 'unknown',
+      file_path: '/unknown.mkv', file_size_bytes: 1000, duration_ms: 1000,
+      resolution: '1080p', width: 1920, height: 1080, video_codec: 'h264', video_bitrate_kbps: 1000,
+      audio_codec: 'aac', audio_channels: 2, audio_bitrate_kbps: 128,
+    }
+    const unknown = service.upsertMediaItem(base)
+    const inventory = () => service.getMediaItems({ type: 'movie', sourceId: 'source', libraryId: 'library' })
+    expect(qualifyCollectionInventory(inventory()).incomplete).toEqual({
+      completed: false, analyzed: 0, skipped: 0, failures: 1,
+    })
+    service.updateMovieWithTMDBId(unknown, '42')
+    const qualified = qualifyCollectionInventory(inventory())
+    expect(qualified.incomplete).toBeNull()
+    expect(qualified.moviesWithTmdb.map(movie => movie.id)).toEqual([unknown])
+  } finally {
+    service.close()
+  }
+})
+
+
+test('exact wishlist identity preserves separate active and completed wishes in production SQLite', () => {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-wishlist-'))
+  const service = new BetterSQLiteService(join(temporaryDirectory, 'wishlist.db'))
+  try {
+    service.initialize()
+    const movie = { media_type: 'movie' as const, reason: 'missing' as const, title: 'Movie', tmdb_id: '42' }
+    const season = { media_type: 'season' as const, reason: 'missing' as const, title: 'Show', tmdb_id: '42', season_number: 0 }
+    const episode = { ...season, media_type: 'episode' as const, episode_number: 1 }
+    const album = { media_type: 'album' as const, reason: 'missing' as const, title: 'Album', musicbrainz_id: 'music-42' }
+    const ids = [
+      service.addWishlistItem(movie), service.addWishlistItem(season),
+      service.addWishlistItem({ ...season, season_number: 1 }),
+      service.addWishlistItem({ ...season, season_number: undefined }),
+      service.addWishlistItem(episode), service.addWishlistItem({ ...episode, episode_number: 2 }),
+      service.addWishlistItem(album), service.addWishlistItem({ ...album, media_type: 'track' }),
+    ]
+    expect(new Set(ids).size).toBe(8)
+    expect(ids.every(id => id > 0)).toBe(true)
+    expect(service.getWishlistItemById(ids[1])?.season_number).toBe(0)
+    expect(service.addWishlistItem(episode)).toBe(-1)
+    expect(service.addWishlistItemsBulk([{ ...season, poster_url: 'poster.jpg' }])).toBe(0)
+    expect(service.getWishlistItemById(ids[1])?.poster_url).toBe('poster.jpg')
+    expect(service.getWishlistItemById(ids[2])?.poster_url).toBeNull()
+    expect(service.getWishlistItemById(ids[0])?.poster_url).toBeNull()
+
+    service.updateWishlistItem(ids[4], { status: 'completed' })
+    const history = service.getWishlistItemById(ids[4])
+    expect(history?.completed_at).toBeTruthy()
+    expect(service.wishlistItemExists(episode)).toBe(false)
+    expect(service.getWishlistItems({}).some(wish => matchesActiveWishlistItem(wish, episode))).toBe(false)
+    const replacement = service.addWishlistItem(episode)
+    expect(replacement).toBeGreaterThan(0)
+    expect(service.wishlistItemExists(episode)).toBe(true)
+    expect(service.getWishlistItems({}).filter(wish => matchesActiveWishlistItem(wish, episode)).map(wish => wish.id)).toEqual([replacement])
+    expect(service.getWishlistItemById(ids[4])).toEqual(history)
+  } finally {
+    service.close()
+  }
+})
+
+test('media deletion unlinks wishes without losing completed history or touching another source', () => {
+  temporaryDirectory = mkdtempSync(join(tmpdir(), 'totality-wishlist-delete-'))
+  const databasePath = join(temporaryDirectory, 'wishlist.db')
+  const service = new BetterSQLiteService(databasePath)
+  service.initialize()
+  const inspect = new Database(databasePath)
+  try {
+    for (const source of ['source-a', 'source-b']) {
+      inspect.prepare('INSERT INTO media_sources (source_id, source_type, display_name) VALUES (?, ?, ?)').run(source, 'plex', source)
+    }
+    const media = (source_id: string, plex_id: string, type: 'movie' | 'episode' = 'movie') =>
+      service.upsertMediaItem({
+        source_id, source_type: 'plex', library_id: 'films', plex_id, title: plex_id, type,
+        file_path: '/' + source_id + '/' + plex_id + '.mkv', file_size_bytes: 10000, duration_ms: 1000,
+        resolution: '1080p', width: 1920, height: 1080, video_codec: 'h264', video_bitrate_kbps: 6000,
+        audio_codec: 'aac', audio_channels: 2, audio_bitrate_kbps: 192, tmdb_id: '42',
+        ...(type === 'episode' ? { series_title: 'Show', season_number: 1, episode_number: 1 } : {}),
+      })
+    const movieA = media('source-a', 'movie')
+    const movieB = media('source-b', 'movie')
+    const episodeA = media('source-a', 'episode', 'episode')
+    const movieOther = media('source-a', 'remaining')
+    const identity = (media_item_id: number, media_type: 'movie' | 'episode' = 'movie') =>
+      ({ media_type, reason: 'upgrade' as const, title: 'Wishlist', tmdb_id: '42', media_item_id })
+    const wishA = service.addWishlistItem(identity(movieA))
+    const wishB = service.addWishlistItem(identity(movieB))
+    const wishEpisode = service.addWishlistItem(identity(episodeA, 'episode'))
+    const wishOther = service.addWishlistItem(identity(movieOther))
+    expect([wishA, wishB, wishEpisode, wishOther].every(id => id > 0)).toBe(true)
+    expect(service.addWishlistItem(identity(movieB))).toBe(-1)
+    service.updateWishlistItem(wishA, { status: 'completed' })
+    const completedAt = service.getWishlistItemById(wishA)?.completed_at
+    service.deleteMediaItem(movieA)
+    service.deleteMediaItem(episodeA)
+    expect(service.getWishlistItemById(wishA)).toMatchObject({ status: 'completed', completed_at: completedAt, media_item_id: null })
+    expect(service.getWishlistItemById(wishEpisode)).toMatchObject({ status: 'active', media_item_id: null })
+    expect(service.getWishlistItemById(wishB)?.media_item_id).toBe(movieB)
+
+    service.deleteMediaSource('source-a')
+    expect(service.getWishlistItemById(wishOther)).toMatchObject({ status: 'active', media_item_id: null })
+    expect(service.getWishlistItemById(wishB)?.media_item_id).toBe(movieB)
+    expect(service.wishlistItemExists(identity(movieB))).toBe(true)
+    expect(inspect.pragma('integrity_check')).toEqual([{ integrity_check: 'ok' }])
+  } finally {
+    inspect.close()
+    service.close()
+  }
 })

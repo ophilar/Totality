@@ -258,6 +258,7 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
 
   // Statistics
   getLibraryStats: IPC_CHANNELS.dbGetLibraryStats,
+  getDashboardLifecycle: IPC_CHANNELS.dbGetDashboardLifecycle,
   getStorageAnalytics: IPC_CHANNELS.dbGetStorageAnalytics,
   getDuplicateMedia: IPC_CHANNELS.dbGetDuplicateMedia,
   getLibraryHealthScores: IPC_CHANNELS.dbGetLibraryHealthScores,

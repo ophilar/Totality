@@ -32,6 +32,8 @@ import {
   KodiMySQLTestConfigSchema,
   SafeUrlSchema,
   SourceIdSchema,
+  NonEmptyStringSchema,
+  PositiveIntSchema,
   ScanModeSchema,
   LibraryEnabledBatchSchema,
   BooleanSchema,
@@ -195,9 +197,10 @@ export function registerSourceHandlers(): void {
   /**
    * Check Plex auth PIN (poll for completion)
    */
-  createIpcHandler(IPC_CHANNELS.plexCheckAuth, async (pinId: number) => {
+  createIpcHandler(IPC_CHANNELS.plexCheckAuth, async (pinId: unknown) => {
     try {
-      return await manager.plexCompleteAuth(pinId)
+      const validPinId = validateInput(PositiveIntSchema, pinId, 'plex:checkAuth.pinId')
+      return await manager.plexCompleteAuth(validPinId)
     } catch (error: unknown) {
       console.error('Error checking Plex auth:', error)
       throw error
@@ -207,9 +210,11 @@ export function registerSourceHandlers(): void {
   /**
    * Authenticate with token and discover servers
    */
-  createIpcHandler(IPC_CHANNELS.plexAuthenticateAndDiscover, async (token: string, displayName: string) => {
+  createIpcHandler(IPC_CHANNELS.plexAuthenticateAndDiscover, async (token: unknown, displayName: unknown) => {
     try {
-      return await manager.plexAuthenticateAndDiscover(token, displayName)
+      const validToken = validateInput(NonEmptyStringSchema, token, 'plex:authenticateAndDiscover.token')
+      const validName = validateInput(NonEmptyStringSchema, displayName, 'plex:authenticateAndDiscover.displayName')
+      return await manager.plexAuthenticateAndDiscover(validToken, validName)
     } catch (error: unknown) {
       console.error('Error authenticating Plex:', error)
       throw error
@@ -217,12 +222,17 @@ export function registerSourceHandlers(): void {
   })
 
   /** Select a Plex server for a specific source. */
-  createIpcHandler(IPC_CHANNELS.plexSelectServer, async (sourceId: string, serverId: string) =>
-    manager.plexSelectServer(sourceId, serverId)
-  )
+  createIpcHandler(IPC_CHANNELS.plexSelectServer, async (sourceId: unknown, serverId: unknown) => {
+    const validSourceId = validateInput(SourceIdSchema, sourceId, 'plex:selectServer.sourceId')
+    const validServerId = validateInput(NonEmptyStringSchema, serverId, 'plex:selectServer.serverId')
+    return manager.plexSelectServer(validSourceId, validServerId)
+  })
 
   /** Get Plex servers for a specific source. */
-  createIpcHandler(IPC_CHANNELS.plexGetServers, async (sourceId: string) => manager.plexGetServers(sourceId))
+  createIpcHandler(IPC_CHANNELS.plexGetServers, async (sourceId: unknown) => {
+    const validSourceId = validateInput(SourceIdSchema, sourceId, 'plex:getServers.sourceId')
+    return manager.plexGetServers(validSourceId)
+  })
 
   // ============================================================================
   // LIBRARY OPERATIONS

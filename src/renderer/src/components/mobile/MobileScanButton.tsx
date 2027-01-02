@@ -1,4 +1,5 @@
-import { useState, useCallback, useRef, useEffect } from 'react'
+import { useState, useCallback } from 'react'
+import { useMenuClose } from '../../hooks/useMenuClose'
 import { RefreshCw } from 'lucide-react'
 
 interface MobileScanButtonProps {
@@ -12,19 +13,8 @@ interface MobileScanButtonProps {
 
 export function MobileScanButton({ sources, activeSourceId, currentLibraries, activeLibraryId, viewType: _viewType, isScanning }: MobileScanButtonProps) {
   const [showMenu, setShowMenu] = useState(false)
-  const menuRef = useRef<HTMLDivElement>(null)
-
-  // Close menu on outside tap
-  useEffect(() => {
-    if (!showMenu) return
-    const handler = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setShowMenu(false)
-      }
-    }
-    setTimeout(() => document.addEventListener('click', handler), 0)
-    return () => document.removeEventListener('click', handler)
-  }, [showMenu])
+  const closeMenu = useCallback(() => setShowMenu(false), [])
+  const menuRef = useMenuClose({ isOpen: showMenu, onClose: closeMenu })
 
   const scanLibrary = useCallback(async (sourceId: string, libraryId: string, libraryName: string, sourceName: string, libraryType: string) => {
     const taskType = libraryType === 'music' ? 'music-scan' : 'library-scan'

@@ -1,3 +1,4 @@
+import { posterGridStyle } from './posterGrid'
 import { useState, useEffect, useMemo, useCallback, memo, useRef } from 'react'
 import { Layers, RefreshCw, MoreVertical, Pencil, CircleFadingArrowUp, EyeOff, ArrowUpDown } from 'lucide-react'
 import { AnimatedNumber } from '../ui/AnimatedNumber'
@@ -62,23 +63,13 @@ export function MoviesView({
   isMobile?: boolean
   isTablet?: boolean
 }) {
-  // On mobile: fixed 3 columns. On tablet: fixed 4 columns. Desktop: auto-fill with scale.
-  const posterMinWidth = useMemo(() => {
-    const widthMap: Record<number, number> = {
-      1: 120, 2: 140, 3: 160, 4: 180, 5: 200, 6: 240, 7: 300
-    }
-    return widthMap[gridScale] || widthMap[5]
-  }, [gridScale])
-
   const gridClassName = isMobile
     ? 'grid grid-cols-3 gap-3 mt-4'
     : isTablet
-      ? 'grid grid-cols-4 gap-4 mt-4'
+      ? 'grid gap-4 mt-4'
       : `grid gap-8 mt-4`
 
-  const gridStyle = (!isMobile && !isTablet)
-    ? { gridTemplateColumns: `repeat(auto-fill, ${posterMinWidth}px)` }
-    : undefined
+  const gridStyle = posterGridStyle(gridScale, isMobile, isTablet)
 
   const movieSentinelRef = useRef<HTMLDivElement>(null)
 

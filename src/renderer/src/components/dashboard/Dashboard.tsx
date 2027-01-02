@@ -21,6 +21,8 @@ import {
 import { applyCollectionFilters, applySeriesFilters, applyArtistFilters, parseAutoRules, filterMissingMoviesByRules, filterMissingEpisodesByRules } from '../../utils/completenessFilters'
 import { AnimatedNumber } from '../ui/AnimatedNumber'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
+import { currentLibrarySnapshot, type DashboardLifecycleSnapshot, type ScopedLibrarySnapshot } from '@shared/libraryStateFlow'
+import { LibraryLifecycleSankey } from './LibraryLifecycleSankey'
 
 // Music album with quality info from the upgrade query
 interface MusicAlbumUpgrade extends MusicAlbum {
@@ -94,7 +96,6 @@ export function Dashboard({
   const [series, setSeries] = useState<SeriesCompletenessData[]>([])
   const [artists, setArtists] = useState<ArtistCompletenessData[]>([])
   const [duplicateCount, setDuplicateCount] = useState(0)
-  const [wishlistCounts, setWishlistCounts] = useState<{ missing: number; upgrade: number; active: number; completed: number; total: number }>({ missing: 0, upgrade: 0, active: 0, completed: 0, total: 0 })
   const [storageAnalytics, setStorageAnalytics] = useState<{
     totalSize: number; totalItems: number
     byCodec: Array<{ codec: string; count: number; size: number }>
@@ -120,8 +121,10 @@ export function Dashboard({
   const [isLoading, setIsLoading] = useState(true)
   const hasLoadedOnce = useRef(false)
   const [error, setError] = useState<string | null>(null)
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const [libraryStats, setLibraryStats] = useState<Record<string, any> | null>(null)
+  const [lifecycleSnapshot, setLifecycleSnapshot] = useState<ScopedLibrarySnapshot<DashboardLifecycleSnapshot> | null>(null)
+  const lifecycle = currentLibrarySnapshot(lifecycleSnapshot, activeSourceId)
+  const libraryStats = lifecycle?.libraryStats ?? null
+  const wishlistCounts = lifecycle?.wishlist.totals ?? null
   const [musicStats, setMusicStats] = useState<{ totalArtists: number; totalAlbums: number; totalTracks: number } | null>(null)
   const [qualityDistribution, setQualityDistribution] = useState<{
     byTier: { [tier: string]: { low: number; medium: number; high: number } }
@@ -201,7 +204,7 @@ export function Dashboard({
         movieUpgradesResult, tvUpgradesResult, musicUpgradesResult, collectionsResult, seriesResult, artistsResult,
         collectionExclusionsResult, seriesExclusionsResult, artistExclusionsResult, upgradeExclusionsResult, personMovieExclusionsResult,
         duplicatesResult, storageResult, peopleResult, autoRulesResult, personSortResult,
-        libraryStatsResult, musicStatsResult, qualityDistributionResult, wishlistCountsResult,
+        lifecycleResult, musicStatsResult, qualityDistributionResult,
       ] = await Promise.allSettled([
         window.electronAPI.getSetting(SETTING_KEYS.completeness_include_eps),
         window.electronAPI.getSetting(SETTING_KEYS.completeness_include_singles),
@@ -225,10 +228,9 @@ export function Dashboard({
         window.electronAPI.personGetCompleteness(),
         window.electronAPI.getSetting(SETTING_KEYS.auto_dismiss_rules),
         window.electronAPI.getSetting(SETTING_KEYS.dashboard_person_sort),
-        window.electronAPI.getLibraryStats(sourceId),
+        window.electronAPI.getDashboardLifecycle(sourceId),
         window.electronAPI.musicGetStats(sourceId),
         window.electronAPI.qualityGetDistribution(),
-        window.electronAPI.wishlistGetCountsByReason(),
       ])
 
       if (!isCurrent()) return
@@ -238,7 +240,7 @@ export function Dashboard({
         movieUpgradesResult, tvUpgradesResult, musicUpgradesResult, collectionsResult, seriesResult, artistsResult,
         collectionExclusionsResult, seriesExclusionsResult, artistExclusionsResult, upgradeExclusionsResult, personMovieExclusionsResult,
         duplicatesResult, storageResult, peopleResult, autoRulesResult, personSortResult,
-        libraryStatsResult, musicStatsResult, qualityDistributionResult, wishlistCountsResult,
+        lifecycleResult, musicStatsResult, qualityDistributionResult,
       }
       const failures = Object.entries(results).flatMap(([name, result]) =>
         result.status === 'rejected' ? [{ name, reason: result.reason }] : [])
@@ -298,17 +300,16 @@ export function Dashboard({
       const personSort = val(personSortResult, null) as string | null
       const effectivePersonSort = (personSort as 'completeness' | 'name') || 'completeness'
       setPersonSortBy(effectivePersonSort)
-      const statsData = val(libraryStatsResult, null)
+      const lifecycleData = val(lifecycleResult, null)
+      const scopedLifecycle = lifecycleData?.sourceId === (sourceId ?? null) ? lifecycleData : null
       const mStats = val(musicStatsResult, null) as typeof musicStats
       const qDistribution = val(qualityDistributionResult, null) as typeof qualityDistribution
-      const wCounts = val(wishlistCountsResult, { missing: 0, upgrade: 0, active: 0, completed: 0, total: 0 }) as typeof wishlistCounts
 
       setDuplicateCount(dupData.length)
       setStorageAnalytics(storData)
-      setLibraryStats(statsData as typeof libraryStats)
+      setLifecycleSnapshot(scopedLifecycle ? { sourceId: scopedLifecycle.sourceId, counts: scopedLifecycle } : null)
       setMusicStats(mStats)
       setQualityDistribution(qDistribution)
-      setWishlistCounts(wCounts)
       setExcludedPersonMovieSet(excludedPersonMovies)
       setPersonCompleteness(personData.filter(p => p.completeness_percentage < 100)
         .sort((a, b) => effectivePersonSort === 'completeness'
@@ -1397,6 +1398,12 @@ export function Dashboard({
         right: isMobile ? '8px' : '16px'
       }}
     >
+      {/* The lifecycle snapshot is independent of the presence of recommendations. */}
+      <div className="shrink-0 px-4 pt-2">
+        {lifecycle ? <LibraryLifecycleSankey snapshot={lifecycle} /> : (
+          <p className="text-xs text-muted-foreground" role="status">Library lifecycle snapshot unavailable.</p>
+        )}
+      </div>
       {/* Empty states */}
       {hasNothing && (
         <div className="flex-1 flex flex-col items-center justify-center py-20 text-center">
@@ -1430,9 +1437,9 @@ export function Dashboard({
 
       {/* ══════════════ BENTO CARDS ══════════════ */}
       {!hasNothing && (
-        <div className="shrink-0 p-4 pb-2 space-y-4">
+        <div className="shrink-0 max-h-[40vh] overflow-y-auto p-4 pb-2 space-y-4">
           {/* Row 1: Stats strip — 3 equal cards */}
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 18rem), 1fr))' }}>
             {/* Library Overview */}
             <div className="bg-sidebar-gradient rounded-2xl shadow-xl p-4">
               <div className="flex items-center gap-2 mb-3">
@@ -1444,6 +1451,7 @@ export function Dashboard({
                 <div>
                   <div className="text-xs text-muted-foreground font-medium uppercase tracking-wide mb-1.5">Owned</div>
                   <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+                    {!libraryStats && <span role="status">Video counts unavailable</span>}
                     {libraryStats && libraryStats.totalMovies > 0 && (
                       <span className="flex items-center gap-1.5"><Film className="w-3 h-3" /><AnimatedNumber value={libraryStats.totalMovies} locale /> movies</span>
                     )}
@@ -1469,19 +1477,21 @@ export function Dashboard({
                 </div>
                 {/* Wishlist */}
                 <div>
-                  <div className="text-xs text-muted-foreground font-medium uppercase tracking-wide mb-1.5">Wishlist</div>
+                  <div className="text-xs text-muted-foreground font-medium uppercase tracking-wide mb-1.5">Global wishlist</div>
                   <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-                    {wishlistCounts.active > 0 ? (
+                    {!wishlistCounts ? (
+                      <span role="status">Wishlist counts unavailable</span>
+                    ) : wishlistCounts.total > 0 ? (
                       <>
                         <span className="flex items-center gap-1.5"><Star className="w-3 h-3" /><AnimatedNumber value={wishlistCounts.active} /> active</span>
                         {wishlistCounts.missing > 0 && (
-                          <span className="flex items-center gap-1.5"><ListChecks className="w-3 h-3" /><AnimatedNumber value={wishlistCounts.missing} /> missing</span>
+                          <span className="flex items-center gap-1.5"><ListChecks className="w-3 h-3" /><AnimatedNumber value={wishlistCounts.missing} /> missing wishes</span>
                         )}
                         {wishlistCounts.upgrade > 0 && (
-                          <span className="flex items-center gap-1.5"><CircleFadingArrowUp className="w-3 h-3" /><AnimatedNumber value={wishlistCounts.upgrade} /> upgrades</span>
+                          <span className="flex items-center gap-1.5"><CircleFadingArrowUp className="w-3 h-3" /><AnimatedNumber value={wishlistCounts.upgrade} /> upgrade wishes</span>
                         )}
                         {wishlistCounts.completed > 0 && (
-                          <span className="flex items-center gap-1.5 text-muted-foreground/50"><AnimatedNumber value={wishlistCounts.completed} /> completed</span>
+                          <span className="flex items-center gap-1.5 text-muted-foreground/50"><AnimatedNumber value={wishlistCounts.completed} /> recorded complete</span>
                         )}
                       </>
                     ) : (

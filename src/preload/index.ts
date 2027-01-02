@@ -1,5 +1,6 @@
 import { IPC_CHANNELS } from '../shared/ipcChannels'
 import type { UpdateState } from '../shared/autoUpdateState'
+import type { DashboardLifecycleSnapshot, LibraryStats } from '../shared/libraryStateFlow'
 import { RPC_ARGUMENTS } from '../shared/ipcArguments'
 import { contextBridge, ipcRenderer } from 'electron'
 // Import shared types from main process (type-only, no runtime code)
@@ -15,6 +16,7 @@ import type { TranscodeOptions, TranscodeProgress, TranscodingParams } from '@ma
 import type { ShowTranscodeRequest, ShowTranscodePreflight, ShowOptimizationDiscovery, QuarantinedShowFile, QuarantinePurgeSelection } from '@main/services/TranscodingService'
 import type { OptimizationCandidateScanSummary } from '@main/services/TranscodingService'
 import type { MediaDuplicate, MediaItem, SeriesCompleteness, MediaSource as DatabaseMediaSource, WishlistFilters, WishlistItem } from '@main/types/database'
+import type { WishlistIdentityInput } from '../shared/wishlistIdentity'
 import type { OptimizationDecision } from '@main/services/OptimizationDecisionService'
 import type { PendingOptimizationRecord } from '@main/ipc/optimization'
 import type { ActivityLogEntry, QueueState, QueuedTask, TaskDefinition, TaskQueueHistory } from '@main/types/taskQueue'
@@ -481,6 +483,7 @@ const electronAPI = {
 
   // Database - Statistics
   getLibraryStats: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.dbGetLibraryStats, sourceId),
+  getDashboardLifecycle: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.dbGetDashboardLifecycle, sourceId),
   getStorageAnalytics: (sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.dbGetStorageAnalytics, sourceId),
   // Person filmography completeness
   personGetCompleteness: (personType?: string, sourceId?: string) => ipcRenderer.invoke(IPC_CHANNELS.personGetCompleteness, personType, sourceId),
@@ -521,8 +524,8 @@ const electronAPI = {
   wishlistGetAll: (filters?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.wishlistGetAll, filters),
   wishlistGetById: (id: number) => ipcRenderer.invoke(IPC_CHANNELS.wishlistGetById, id),
   wishlistGetCount: () => ipcRenderer.invoke(IPC_CHANNELS.wishlistGetCount),
-  wishlistCheckExists: (tmdbId?: string, musicbrainzId?: string, mediaItemId?: number) =>
-    ipcRenderer.invoke(IPC_CHANNELS.wishlistCheckExists, tmdbId, musicbrainzId, mediaItemId),
+  wishlistCheckExists: (identity: WishlistIdentityInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.wishlistCheckExists, identity),
   wishlistAddBulk: (items: unknown[]) => ipcRenderer.invoke(IPC_CHANNELS.wishlistAddBulk, items),
   wishlistGetCountsByReason: () => ipcRenderer.invoke(IPC_CHANNELS.wishlistGetCountsByReason),
 
@@ -1461,19 +1464,8 @@ interface ExistingElectronAPI {
   musicCancelScan: (sourceId: string) => Promise<{ success: boolean }>
 
   // Database - Statistics
-  getLibraryStats: (sourceId?: string) => Promise<{
-    totalItems: number
-    totalMovies: number
-    totalEpisodes: number
-    totalShows: number
-    lowQualityCount: number
-    needsUpgradeCount: number
-    averageQualityScore: number
-    movieNeedsUpgradeCount: number
-    movieAverageQualityScore: number
-    tvNeedsUpgradeCount: number
-    tvAverageQualityScore: number
-  }>
+  getLibraryStats: (sourceId?: string) => Promise<LibraryStats>
+  getDashboardLifecycle: (sourceId?: string) => Promise<DashboardLifecycleSnapshot>
 
   // Person filmography completeness
   personGetCompleteness: (personType?: string, sourceId?: string) => Promise<Array<{
@@ -1618,7 +1610,7 @@ interface ExistingElectronAPI {
   } | null>
   wishlistGetCount: () => Promise<number>
   wishlistGetCountsByReason: () => Promise<{ missing: number; upgrade: number; active: number; completed: number; total: number }>
-  wishlistCheckExists: (tmdbId?: string, musicbrainzId?: string, mediaItemId?: number) => Promise<boolean>
+  wishlistCheckExists: (identity: WishlistIdentityInput) => Promise<boolean>
   wishlistAddBulk: (items: Array<Omit<WishlistItem, 'id' | 'added_at' | 'updated_at'>>) => Promise<{ success: boolean; added: number }>
 
   // Store Search

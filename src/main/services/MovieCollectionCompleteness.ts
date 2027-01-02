@@ -1,5 +1,66 @@
 import { getTMDBService } from './TMDBService'
-import type { MissingMovie } from '../types/database'
+import type { MediaItem, MissingMovie } from '../types/database'
+import type { DatabaseServiceInterface } from '../database/DatabaseInterface'
+
+type CollectionScopeStore = Pick<DatabaseServiceInterface, 'getSetting' | 'setSetting' | 'deleteSetting' |
+  'getMovieCollections' | 'deleteMovieCollection'>
+
+export interface CollectionAnalysisScope {
+  sourceId?: string
+  libraryId?: string
+  incompleteKey: string
+  skipRecentlyAnalyzed: boolean
+}
+
+/** Persist the incompleteness marker before any work, preserving exact scope authority. */
+export async function beginCollectionAnalysisScope(
+  db: CollectionScopeStore, sourceId: string | undefined, libraryId: string | undefined, skipRecentlyAnalyzed: boolean,
+): Promise<CollectionAnalysisScope> {
+  const incompleteKey = sourceId || libraryId
+    ? `collection_analysis_incomplete:${JSON.stringify([sourceId || '', libraryId || ''])}`
+    : 'collection_analysis_incomplete'
+  const canSkip = skipRecentlyAnalyzed && await db.getSetting(incompleteKey) !== 'true'
+  await db.setSetting(incompleteKey, 'true')
+  return { sourceId, libraryId, incompleteKey, skipRecentlyAnalyzed: canSkip }
+}
+
+/** Unknown identities invalidate the inventory, not the retained collection evidence. */
+export function qualifyCollectionInventory(movies: readonly MediaItem[]) {
+  const moviesWithTmdb = movies.filter(movie => movie.tmdb_id)
+  const failures = movies.length - moviesWithTmdb.length
+  return {
+    moviesWithTmdb,
+    incomplete: failures > 0 ? { completed: false as const, analyzed: 0, skipped: 0, failures } : null,
+  }
+}
+
+/** Only a completed, reconciled scope may clear its incompleteness marker. */
+export async function finishCollectionAnalysisScope(
+  db: CollectionScopeStore, scope: CollectionAnalysisScope, retainedIds: ReadonlySet<string>, completed: boolean,
+): Promise<number> {
+  const removed = await reconcileCompletedCollectionScope(db, scope.sourceId, scope.libraryId, retainedIds, completed)
+  if (completed) await db.deleteSetting(scope.incompleteKey)
+  return removed
+}
+
+/** Retire only canonical rows in the exact scope of a fully authoritative analysis. */
+export async function reconcileCompletedCollectionScope(
+  db: Pick<DatabaseServiceInterface, 'getMovieCollections' | 'deleteMovieCollection'>,
+  sourceId: string | undefined,
+  libraryId: string | undefined,
+  retainedIds: ReadonlySet<string>,
+  completed: boolean,
+): Promise<number> {
+  if (!completed) return 0
+  let removed = 0
+  for (const row of db.getMovieCollections(sourceId)) {
+    if ((row.source_id || '') !== (sourceId || '') ||
+        (row.library_id || '') !== (libraryId || '') ||
+        !/^\d+$/.test(row.tmdb_collection_id)) continue
+    if (row.id && !retainedIds.has(row.tmdb_collection_id) && await db.deleteMovieCollection(row.id)) removed++
+  }
+  return removed
+}
 import type { TMDBCollection, TMDBCollectionPart } from '../types/tmdb'
 
 /** Partition the unique released TMDB members; physical editions never change membership counts. */

@@ -810,6 +810,11 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
             .map(m => m.ProviderIds?.Tmdb)
             .filter(Boolean) as string[])]
 
+          if (movieItems.some(movie => !movie.ProviderIds?.Tmdb)) {
+            result.errors.push(`Unresolved movie identity in BoxSet "${boxset.Name}"`)
+            continue
+          }
+
           if (ownedTmdbIds.length > 0) {
             let resolvedTmdbCollectionId = boxset.ProviderIds?.Tmdb
 
@@ -840,7 +845,10 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
                   console.log(`[${this.providerType}Provider] Derived TMDB collection ID ${resolvedTmdbCollectionId} for BoxSet "${boxset.Name}" from movie ${ownedTmdbIds[0]}`)
                 }
               } catch (error) {
-                console.warn(`[${this.providerType}Provider] Failed to derive TMDB collection ID for BoxSet "${boxset.Name}":`, error)
+                const message = `Failed to derive TMDB collection ID for BoxSet "${boxset.Name}": ${getErrorMessage(error)}`
+                console.warn(`[${this.providerType}Provider] ${message}`)
+                result.errors.push(message)
+                continue
               }
             }
 
@@ -851,7 +859,9 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
                   resolvedTmdbCollectionId,
                   ownedTmdbIds,
                 )
-                if (result) {
+                // A confirmed <=1 released-member collection is not an eligible canonical collection.
+                if (!result) continue
+                {
                   totalMovies = result.totalMovies
                   ownedCount = result.ownedMovies
                   ownedMovieIds = result.ownedMovieIds
@@ -861,7 +871,10 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
                   collectionBackdropUrl = result.backdropUrl
                 }
               } catch (error) {
-                console.warn(`[${this.providerType}Provider] Failed TMDB lookup for BoxSet "${boxset.Name}":`, error)
+                const message = `Failed TMDB lookup for BoxSet "${boxset.Name}": ${getErrorMessage(error)}`
+                console.warn(`[${this.providerType}Provider] ${message}`)
+                result.errors.push(message)
+                continue
               }
             }
 

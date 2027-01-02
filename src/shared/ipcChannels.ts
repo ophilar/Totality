@@ -42,6 +42,7 @@ export const IPC_CHANNELS = {
   dbGetLibraryHealthScores: 'db:getLibraryHealthScores',
   dbGetLibraryOverview: 'db:getLibraryOverview',
   dbGetLibraryStats: 'db:getLibraryStats',
+  dbGetDashboardLifecycle: 'db:getDashboardLifecycle',
   dbGetMediaItemById: 'db:getMediaItemById',
   dbGetMediaItemVersions: 'db:getMediaItemVersions',
   dbGetMediaItems: 'db:getMediaItems',

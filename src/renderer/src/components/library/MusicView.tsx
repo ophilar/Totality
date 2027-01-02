@@ -1,3 +1,4 @@
+import { posterGridStyle } from './posterGrid'
 import { useState, useEffect, useMemo, useCallback, memo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { List } from 'react-window'
@@ -284,22 +285,13 @@ export function MusicView({
     }
   }
 
-  const posterMinWidth = useMemo(() => {
-    const widthMap: Record<number, number> = {
-      1: 120, 2: 140, 3: 160, 4: 180, 5: 200, 6: 240, 7: 300
-    }
-    return widthMap[gridScale] || widthMap[5]
-  }, [gridScale])
-
   const gridClassName = isMobile
     ? 'grid grid-cols-3 gap-3'
     : isTablet
-      ? 'grid grid-cols-4 gap-4'
+      ? 'grid gap-4'
       : 'grid gap-8'
 
-  const gridStyle = (!isMobile && !isTablet)
-    ? { gridTemplateColumns: `repeat(auto-fill, ${posterMinWidth}px)` }
-    : undefined
+  const gridStyle = posterGridStyle(gridScale, isMobile, isTablet)
 
   // Create lookup maps for artist and album names
   const artistNameMap = useMemo(() => {

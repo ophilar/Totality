@@ -7,7 +7,7 @@ export default defineConfig({
     environment: 'node',
     setupFiles: ['./tests/setup.ts'],
     include: ['tests/**/*.test.ts'],
-    exclude: ['**/node_modules/**', '**/dist/**', '**/dist-electron/**', 'tests/database-upgrade-real.test.ts'],
+    exclude: ['**/node_modules/**', '**/dist/**', '**/dist-electron/**', 'tests/database-upgrade-real.test.ts', 'tests/plex-video-revision-real.test.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html', 'lcov'],

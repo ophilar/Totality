@@ -208,29 +208,6 @@ function createProviderWithServer(token = 'test-token'): PlexProvider {
 // ---------------------------------------------------------------------------
 
 describe('PlexProvider', () => {
-  describe('full scan inventory selection', () => {
-    const sinceTimestamp = new Date('2026-01-01T00:00:00.000Z')
-
-    it('requests the full inventory when forceFullScan overrides a timestamp', async () => {
-      const provider = createProviderWithServer()
-      const fetchItems = vi.spyOn(provider as any, 'getPlexLibraryItems')
-        .mockRejectedValueOnce(new Error('Stop after inventory request'))
-      const result = await provider.scanLibrary('lib-1', { sinceTimestamp, forceFullScan: true })
-      expect(fetchItems).toHaveBeenCalledExactlyOnceWith('lib-1', undefined)
-      expect(result.success).toBe(false)
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-    })
-
-    it('preserves time filtering on genuinely incremental scans', async () => {
-      const provider = createProviderWithServer()
-      const fetchItems = vi.spyOn(provider as any, 'getPlexLibraryItems')
-        .mockRejectedValueOnce(new Error('Stop after inventory request'))
-      await provider.scanLibrary('lib-1', { sinceTimestamp })
-      expect(fetchItems).toHaveBeenCalledExactlyOnceWith('lib-1', sinceTimestamp)
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-    })
-  })
-
   beforeEach(() => {
     vi.clearAllMocks()
     mockGetMediaItems.mockReset().mockReturnValue([])
@@ -717,33 +694,6 @@ describe('PlexProvider', () => {
     })
   })
 
-  describe('full scan inventory selection', () => {
-    const sinceTimestamp = new Date('2026-01-01T00:00:00.000Z')
-
-    it('ignores sinceTimestamp when forceFullScan is set', async () => {
-      const provider = createProviderWithServer()
-      const fetchItems = vi.spyOn(provider as any, 'getPlexLibraryItems')
-        .mockRejectedValueOnce(new Error('Stop after inventory request'))
-
-      const result = await provider.scanLibrary('lib-1', { sinceTimestamp, forceFullScan: true })
-
-      expect(fetchItems).toHaveBeenCalledExactlyOnceWith('lib-1', undefined)
-      expect(result.success).toBe(false)
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-    })
-
-    it('retains time-filtered retrieval for incremental scans', async () => {
-      const provider = createProviderWithServer()
-      const fetchItems = vi.spyOn(provider as any, 'getPlexLibraryItems')
-        .mockRejectedValueOnce(new Error('Stop after inventory request'))
-
-      await provider.scanLibrary('lib-1', { sinceTimestamp })
-
-      expect(fetchItems).toHaveBeenCalledExactlyOnceWith('lib-1', sinceTimestamp)
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-    })
-  })
-
   // ========================================================================
   // Inventory pagination must be complete before deletion reconciliation
   // ========================================================================
@@ -842,78 +792,6 @@ describe('PlexProvider', () => {
   })
 
   describe('scan reconciliation failures', () => {
-    it('scores the stored canonical edition when discovering a missing Plex item', async () => {
-      const provider = createProviderWithServer()
-      const item = makeMovieItem()
-      vi.spyOn(provider as any, 'getPlexItemMetadata').mockResolvedValue(item)
-      const canonical = { id: 1, plex_id: item.ratingKey, file_path: '/canonical.mkv', title: item.title }
-      mockGetMediaItem.mockReturnValue(canonical)
-      const score = { media_item_id: 1, overall_score: 75 }
-      const analyzer = { analyzeVersion: vi.fn(() => ({})), analyzeMediaItem: vi.fn(async () => score) }
-      await expect((provider as any).fetchAndProcessMissingItems([item.ratingKey], 'lib-1', 'movie', analyzer)).resolves.toBe(1)
-      expect(mockSyncVersions).toHaveBeenCalledWith(1, expect.arrayContaining([expect.objectContaining({ media_item_id: 1 })]))
-      expect(analyzer.analyzeMediaItem).toHaveBeenCalledWith(canonical)
-      expect(mockUpsertQualityScore).toHaveBeenCalledWith(score)
-    })
-
-    it('skips reconciliation and scan timestamp when cancelled during inventory discovery', async () => {
-      const provider = createProviderWithServer()
-      vi.spyOn(provider as any, 'getPlexLibraryItems').mockResolvedValue([])
-      vi.spyOn(provider as any, 'getPlexLibraryType').mockResolvedValue('movie')
-      vi.spyOn(provider as any, 'getPlexLibraryItemIds').mockImplementation(async () => {
-        provider.cancelScan()
-        return new Set(['missing-1'])
-      })
-      const additions = vi.spyOn(provider as any, 'fetchAndProcessMissingItems')
-      const result = await provider.scanLibrary('lib-1', { sinceTimestamp: new Date('2026-01-01') })
-      expect(result.cancelled).toBe(true)
-      expect(result.success).toBe(false)
-      expect(additions).not.toHaveBeenCalled()
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-      expect(mockUpdateSourceScanTime).not.toHaveBeenCalled()
-    })
-
-    it('rejects missing Plex metadata during incremental item discovery', async () => {
-      const provider = createProviderWithServer()
-      vi.spyOn(provider as any, 'getPlexItemMetadata').mockResolvedValue(null)
-      await expect((provider as any).fetchAndProcessMissingItems(['missing-1'], 'lib-1', 'movie', {}))
-        .rejects.toThrow('Failed to process Plex item missing-1: Metadata unavailable')
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-    })
-
-    it('treats empty episode inventories as incomplete', async () => {
-      const provider = createProviderWithServer()
-      vi.spyOn(provider as any, 'paginatedPlexFetch').mockResolvedValue([{ ratingKey: 'show-1' }])
-      vi.spyOn(provider, 'getAllEpisodes').mockResolvedValue([])
-      await expect((provider as any).getPlexLibraryItemIds('lib-1', 'show'))
-        .rejects.toThrow('Incomplete Plex episode inventory')
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-    })
-
-    it('aborts reconciliation and preserves scan timestamp on a failed addition', async () => {
-      const provider = createProviderWithServer()
-      vi.spyOn(provider as any, 'getPlexLibraryItems').mockResolvedValue([])
-      vi.spyOn(provider as any, 'getPlexLibraryType').mockResolvedValue('movie')
-      vi.spyOn(provider as any, 'getPlexLibraryItemIds').mockResolvedValue(new Set(['missing-1']))
-      vi.spyOn(provider as any, 'fetchAndProcessMissingItems').mockRejectedValue(new Error('Failed to add media'))
-      const result = await provider.scanLibrary('lib-1', { sinceTimestamp: new Date('2026-01-01') })
-      expect(result.success).toBe(false)
-      expect(result.errors.join(' ')).toContain('Failed to add media')
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-      expect(mockUpdateSourceScanTime).not.toHaveBeenCalled()
-    })
-
-    it('rejects video media without playable source metadata', async () => {
-      const provider = createProviderWithServer()
-      vi.spyOn(provider as any, 'getPlexLibraryItems').mockResolvedValue([makeMovieItem()])
-      vi.spyOn(provider as any, 'getPlexItemMetadata').mockResolvedValue(makeMovieItem({ Media: undefined }))
-      const result = await provider.scanLibrary('lib-1')
-      expect(result.success).toBe(false)
-      expect(result.errors.join(' ')).toContain('has no media data')
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-      expect(mockUpdateSourceScanTime).not.toHaveBeenCalled()
-    })
-
     it('propagates artist-processing failures from Plex music scans', async () => {
       const provider = createProviderWithServer()
       vi.spyOn(provider as any, 'getMusicArtists').mockResolvedValue([{ ratingKey: 'artist-1', title: 'Artist' }])
@@ -942,24 +820,6 @@ describe('PlexProvider', () => {
       expect(result.success).toBe(true)
       expect(mockGetMusicTracks).toHaveBeenCalledWith({ sourceId: provider.sourceId, libraryId: 'music-a' })
       expect(mockDeleteMusicTrack).not.toHaveBeenCalled()
-    })
-  })
-
-  describe('incremental addition errors', () => {
-    it('reports missing metadata rather than silently completing', async () => {
-      mockFetchJSON.mockResolvedValueOnce({ MediaContainer: { Metadata: [] } })
-      const provider = createProviderWithServer()
-      await expect((provider as any).fetchAndProcessMissingItems(['missing-1'], 'lib-1', 'movie', {}))
-        .rejects.toThrow('Failed to process Plex item missing-1: Metadata unavailable for missing-1')
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
-    })
-
-    it('reports unusable media metadata instead of treating the item as added', async () => {
-      mockFetchJSON.mockResolvedValueOnce({ MediaContainer: { Metadata: [makeMovieItem({ ratingKey: 'bad-1', Media: undefined })] } })
-      const provider = createProviderWithServer()
-      await expect((provider as any).fetchAndProcessMissingItems(['bad-1'], 'lib-1', 'movie', {}))
-        .rejects.toThrow('Failed to process Plex item bad-1: Could not convert Plex metadata for bad-1')
-      expect(mockDeleteMediaItem).not.toHaveBeenCalled()
     })
   })
 

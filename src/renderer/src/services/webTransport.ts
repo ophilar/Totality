@@ -59,6 +59,8 @@ function rewriteImageUrls(data: unknown): unknown {
 }
 
 let ws: WebSocket | null = null
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+let activeTransport: symbol | undefined
 let requestId = 0
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
 type EventListener = (...args: unknown[]) => void
@@ -73,11 +75,16 @@ function getWsUrl(): string {
   return `${protocol}//${location.host}`
 }
 
-function connect(): Promise<void> {
+function connect(endpoint: string, transport: symbol): Promise<void> {
   return new Promise((resolve, reject) => {
-    ws = new WebSocket(getWsUrl())
+    const socket = new WebSocket(endpoint)
+    ws = socket
 
-    ws.onopen = () => {
+    socket.onopen = () => {
+      if (ws !== socket) {
+        reject(new Error('WebSocket connection superseded'))
+        return
+      }
       // Try to restore session
       const stored = sessionStorage.getItem('web_session_token')
       if (stored) {
@@ -93,43 +100,62 @@ function connect(): Promise<void> {
       }
     }
 
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      if (ws !== socket) return
       try {
         const data = JSON.parse(event.data)
         handleMessage(data)
       } catch (error) {
-        console.error('[WebTransport] Failed to parse message:', error)
+        console.error('[WebTransport] Invalid incoming message:', error)
       }
     }
 
-    ws.onclose = (event) => {
+    socket.onclose = (event) => {
+      if (ws !== socket) return
       ws = null
       const error = new Error(`WebSocket connection closed (${event.code})`)
       reject(error)
-      for (const request of pending.values()) request.reject(error)
-      pending.clear()
-      authPromise?.reject(error)
-      authPromise = null
+      rejectPending(error)
       // Reconnect after delay
-      setTimeout(() => {
-        connect().catch(error => console.error('[WebTransport] Reconnection failed:', error))
+      if (activeTransport !== transport) return
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined
+        if (!ws && activeTransport === transport) {
+          connect(endpoint, transport).catch(error => console.error('[WebTransport] Reconnection failed:', error))
+        }
       }, 3000)
     }
 
-    ws.onerror = () => {
+    socket.onerror = () => {
+      if (ws !== socket) return
       reject(new Error('WebSocket connection failed'))
     }
   })
 }
 
-function handleMessage(data: { type: string; [key: string]: unknown }): void {
+function rejectPending(error: Error): void {
+  for (const request of pending.values()) request.reject(error)
+  pending.clear()
+  authPromise?.reject(error)
+  authPromise = null
+}
+
+function handleMessage(message: unknown): void {
+  if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+    throw new Error('Invalid WebSocket message')
+  }
+  const data = message as Record<string, unknown>
   switch (data.type) {
     case 'response': {
-      const p = pending.get(data.id as number)
+      if (typeof data.id !== 'number' || !Number.isSafeInteger(data.id) || data.id <= 0 ||
+          (data.error !== undefined && typeof data.error !== 'string')) {
+        throw new Error('Invalid WebSocket response')
+      }
+      const p = pending.get(data.id)
       if (p) {
-        pending.delete(data.id as number)
-        if (data.error) {
-          p.reject(new Error(data.error as string))
+        pending.delete(data.id)
+        if (typeof data.error === 'string') {
+          p.reject(new Error(data.error))
         } else {
           p.resolve(rewriteImageUrls(data.result))
         }
@@ -138,24 +164,38 @@ function handleMessage(data: { type: string; [key: string]: unknown }): void {
     }
 
     case 'event': {
-      const channel = data.channel as string
-      const args = data.args as unknown[]
-      dispatchEvent(channel, args)
+      if (typeof data.channel !== 'string' || !Array.isArray(data.args)) {
+        throw new Error('Invalid WebSocket event')
+      }
+      dispatchEvent(data.channel, data.args)
       break
     }
 
     case 'auth': {
-      if (data.success && data.token) {
-        sessionToken = data.token as string
+      if (typeof data.success !== 'boolean' ||
+          (data.success && (typeof data.token !== 'string' || !data.token)) ||
+          (!data.success && typeof data.error !== 'string')) {
+        throw new Error('Invalid WebSocket authentication response')
+      }
+      if (!authPromise) return
+      if (data.success && typeof data.token === 'string') {
+        sessionToken = data.token
         sessionStorage.setItem('web_session_token', sessionToken)
         authPromise?.resolve(sessionToken)
         authPromise = null
       } else {
-        authPromise?.reject(new Error(data.error as string || 'Authentication failed'))
+        authPromise.reject(new Error(String(data.error)))
         authPromise = null
       }
       break
     }
+    case 'error': {
+      if (typeof data.error !== 'string') throw new Error('Invalid WebSocket error')
+      console.error('[WebTransport] Server error:', data.error)
+      break
+    }
+    default:
+      throw new Error('Unknown WebSocket message type')
   }
 }
 
@@ -217,8 +257,32 @@ export function isWebMode(): boolean {
 /**
  * Initialize web transport: connect WebSocket, install proxy on window.electronAPI
  */
-export async function initWebTransport(): Promise<void> {
-  await connect()
+export async function openWebTransport(endpoint: string): Promise<{
+  api: unknown
+  isConnected: () => boolean
+  close: () => void
+}> {
+  if (activeTransport !== undefined) throw new Error('WebSocket transport is already active')
+  const transport = Symbol('web-transport')
+  activeTransport = transport
+  const close = () => {
+    if (activeTransport !== transport) return
+    activeTransport = undefined
+    clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
+    const socket = ws
+    ws = null
+    rejectPending(new Error('WebSocket transport closed'))
+    eventListeners.clear()
+    socket?.close()
+    sessionToken = null
+  }
+  try {
+    await connect(endpoint, transport)
+  } catch (error) {
+    close()
+    throw error
+  }
 
   // Try authenticating with stored token by making a test RPC
   if (sessionToken) {
@@ -236,13 +300,21 @@ export async function initWebTransport(): Promise<void> {
     }
   }
 
-  // Install the proxy
-  const proxy = createApiProxy()
-  ;(window as { electronAPI?: unknown }).electronAPI = proxy
+  return {
+    api: createApiProxy(transport),
+    isConnected: () => activeTransport === transport && ws?.readyState === WebSocket.OPEN,
+    close,
+  }
+}
+
+export async function initWebTransport(): Promise<void> {
+  const transport = await openWebTransport(getWsUrl())
+  // The browser owns the lifetime of this connection.
+  ;(window as { electronAPI?: unknown }).electronAPI = transport.api
   ;(window as { __webMode?: boolean }).__webMode = true
 }
 
-function createApiProxy(): unknown {
+function createApiProxy(transport: symbol): unknown {
   return new Proxy({}, {
     get(_target, prop: string) {
       // appReady is a no-op in web mode
@@ -254,6 +326,7 @@ function createApiProxy(): unknown {
       if (prop in EVENT_CHANNEL_MAP) {
         const channel = EVENT_CHANNEL_MAP[prop]
         return (callback: EventListener) => {
+          if (activeTransport !== transport) throw new Error('WebSocket transport closed')
           let listeners = eventListeners.get(channel)
           if (!listeners) {
             listeners = new Set<EventListener>()
@@ -278,7 +351,9 @@ function createApiProxy(): unknown {
         const encode = Object.hasOwn(RPC_ARGUMENTS, prop)
           ? RPC_ARGUMENTS[prop as keyof typeof RPC_ARGUMENTS] as (...args: never[]) => readonly unknown[]
           : undefined
-        return (...args: unknown[]) => sendRpc(channel, encode ? encode(...args as never[]) : args)
+        return (...args: unknown[]) => activeTransport === transport
+          ? sendRpc(channel, encode ? encode(...args as never[]) : args)
+          : Promise.reject(new Error('WebSocket transport closed'))
       }
 
       // Unknown method — return a function that rejects

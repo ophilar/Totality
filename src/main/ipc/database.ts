@@ -330,6 +330,11 @@ export function registerDatabaseHandlers() {
   // STATISTICS
   // ============================================================================
 
+  createIpcHandler(IPC_CHANNELS.dbGetDashboardLifecycle, async (sourceId?: unknown) => {
+    const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'db:getDashboardLifecycle')
+    return db.getDashboardLifecycle(validSourceId)
+  })
+
   createIpcHandler(IPC_CHANNELS.dbGetLibraryStats, async (sourceId?: unknown) => {
     try {
       const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'db:getLibraryStats')
@@ -342,7 +347,7 @@ export function registerDatabaseHandlers() {
 
   createIpcHandler(IPC_CHANNELS.dbGetStorageAnalytics, async (sourceId?: unknown) => {
     try {
-      const validSourceId = sourceId && typeof sourceId === 'string' ? sourceId : undefined
+      const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'db:getStorageAnalytics.sourceId')
       return db.getStorageAnalytics(validSourceId)
     } catch (error) {
       console.error('Error getting storage analytics:', error)
@@ -352,7 +357,7 @@ export function registerDatabaseHandlers() {
 
   createIpcHandler(IPC_CHANNELS.dbGetDuplicateMedia, async (sourceId?: unknown) => {
     try {
-      const validSourceId = sourceId && typeof sourceId === 'string' ? sourceId : undefined
+      const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'db:getDuplicateMedia.sourceId')
       return db.getDuplicateMedia(validSourceId)
     } catch (error) {
       console.error('Error getting duplicate media:', error)
@@ -372,7 +377,7 @@ export function registerDatabaseHandlers() {
   createIpcHandler(IPC_CHANNELS.dbGetRecentlyUpgraded, async (days?: unknown, sourceId?: unknown) => {
     try {
       const validDays = days !== undefined ? validateInput(z.number().int().min(1).max(365), days, 'db:getRecentlyUpgraded') : 30
-      const validSourceId = sourceId && typeof sourceId === 'string' ? sourceId : undefined
+      const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'db:getRecentlyUpgraded.sourceId')
       return db.getRecentlyUpgraded(validDays, validSourceId)
     } catch (error) {
       console.error('Error getting recently upgraded items:', error)
@@ -397,8 +402,8 @@ export function registerDatabaseHandlers() {
 
   createIpcHandler(IPC_CHANNELS.personGetCompleteness, async (personType?: unknown, sourceId?: unknown) => {
     try {
-      const validType = personType ? validateInput(z.enum(['director', 'actor']), personType, 'person:getCompleteness') : undefined
-      const validSourceId = sourceId && typeof sourceId === 'string' ? sourceId : undefined
+      const validType = validateInput(z.enum(['director', 'actor']).optional(), personType, 'person:getCompleteness.personType')
+      const validSourceId = validateInput(OptionalSourceIdSchema, sourceId, 'person:getCompleteness.sourceId')
       return db.getPersonCompleteness(validType, validSourceId)
     } catch (error) {
       console.error('Error getting person completeness:', error)

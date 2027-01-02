@@ -93,9 +93,12 @@ export function MobileMediaDetail({ mediaId, onClose }: MobileMediaDetailProps) 
         if (v.length > 0) setSelectedVersionId(v.find(x => x.is_best)?.id ?? v[0].id)
 
         const m = item as MediaDetail | null
-        if (m?.tmdb_id) {
-          const exists = await window.electronAPI.wishlistCheckExists(m.tmdb_id)
-          setOnWishlist(!!exists)
+        if (m) {
+          const exists = await window.electronAPI.wishlistCheckExists({
+            media_type: m.type === 'episode' ? 'episode' : 'movie',
+            reason: 'upgrade', media_item_id: m.id,
+          })
+          setOnWishlist(exists)
         }
       } catch (err) {
         console.error('Failed to load media detail:', err)

@@ -120,6 +120,13 @@ CREATE TABLE IF NOT EXISTS media_items (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Exact provider evidence independent of processing updated_at. Joined to the
+-- current source/library/provider identity via the canonical media parent.
+CREATE TABLE IF NOT EXISTS plex_video_revisions (
+  media_item_id INTEGER PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
+  signature TEXT NOT NULL
+);
+
 -- Multiple versions/editions per media item (e.g., 4K HDR + 1080p theatrical)
 CREATE TABLE IF NOT EXISTS media_item_versions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -882,6 +889,28 @@ CREATE TABLE IF NOT EXISTS media_optimization_jobs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_optimization_jobs_item ON media_optimization_jobs(media_item_id, updated_at DESC);
+
+-- External edits to provider identity or file inventory revoke scan evidence.
+CREATE TRIGGER IF NOT EXISTS invalidate_plex_video_revision_parent
+AFTER UPDATE OF source_id, source_type, library_id, plex_id, file_path, file_size_bytes, duration_ms ON media_items
+BEGIN
+  DELETE FROM plex_video_revisions WHERE media_item_id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS invalidate_plex_video_revision_version_insert
+AFTER INSERT ON media_item_versions
+BEGIN
+  DELETE FROM plex_video_revisions WHERE media_item_id = NEW.media_item_id;
+END;
+CREATE TRIGGER IF NOT EXISTS invalidate_plex_video_revision_version_update
+AFTER UPDATE OF media_item_id, version_source, file_path, file_size_bytes, duration_ms, width, height, video_codec, video_bitrate_kbps, audio_codec, audio_channels ON media_item_versions
+BEGIN
+  DELETE FROM plex_video_revisions WHERE media_item_id IN (OLD.media_item_id, NEW.media_item_id);
+END;
+CREATE TRIGGER IF NOT EXISTS invalidate_plex_video_revision_version_delete
+AFTER DELETE ON media_item_versions
+BEGIN
+  DELETE FROM plex_video_revisions WHERE media_item_id = OLD.media_item_id;
+END;
 
 -- Create triggers for automatic updated_at timestamps
 CREATE TRIGGER IF NOT EXISTS update_media_items_timestamp

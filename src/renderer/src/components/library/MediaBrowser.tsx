@@ -1675,9 +1675,9 @@ export function MediaBrowser({
         <div className={`shrink-0 py-3 ${isMobile ? 'px-2' : 'px-4'}`}>
           <div className="flex flex-col gap-2">
             {/* Row 1: Filters (left) | Separator | View Controls (right) */}
-            <div className={`flex items-center justify-between ${isMobile ? 'flex-wrap gap-2' : ''}`}>
+            <div className={`flex items-center justify-between ${isMobile || isTablet ? 'flex-wrap gap-2' : ''}`}>
               {/* Left side: Filters */}
-              <div className={`flex items-center ${isMobile ? 'gap-2 flex-wrap' : 'gap-4'}`}>
+              <div className={`flex items-center ${isMobile || isTablet ? 'gap-2 flex-wrap' : 'gap-4'}`}>
                 {/* Music View Mode Toggle */}
                 {view === 'music' && (
                   <div className="flex items-center gap-2">
