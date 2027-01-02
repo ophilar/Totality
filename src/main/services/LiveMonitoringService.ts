@@ -1186,7 +1186,7 @@ export class LiveMonitoringService {
 
     // For Plex, query the library section to get total track count
     if (sourceType === 'plex') {
-      const provider = getSourceManager().getProvider(sourceId)
+      const provider = await getSourceManager().getConnectedProvider(sourceId)
       if (!(provider instanceof PlexProvider)) throw new Error(`Plex provider is unavailable for source ${sourceId}`)
 
       const plexTrackCount = await provider.getMusicTrackCount(libraryId)

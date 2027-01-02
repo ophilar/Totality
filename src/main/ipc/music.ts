@@ -40,7 +40,7 @@ export function registerMusicHandlers(): void {
     console.log(`[music:scanLibrary] Starting scan for source=${validSourceId}, library=${validLibraryId}`)
 
     const manager = getSourceManager()
-    const provider = manager.getProvider(validSourceId)
+    const provider = await manager.getConnectedProvider(validSourceId)
 
     console.log(`[music:scanLibrary] Provider found: ${provider ? provider.providerType : 'none'}`)
 

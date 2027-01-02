@@ -38,7 +38,7 @@ async function getSourceInfo(): Promise<SourceInfo[]> {
   return Promise.all(
     sources.map(async (source) => {
       let serverVersion: string | null = null
-      const provider = manager.getProvider(source.source_id)
+      const provider = await manager.getConnectedProvider(source.source_id)
       if (provider) {
         try {
           const test = await Promise.race([

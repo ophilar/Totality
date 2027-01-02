@@ -51,7 +51,7 @@ export function registerMoodHandlers() {
   createIpcHandler(IPC_CHANNELS.moodCheckMediaMonkeyWrite, async (sourceId: string) => {
     try {
       const manager = getSourceManager()
-      const provider = manager.getProvider(sourceId)
+      const provider = await manager.getConnectedProvider(sourceId)
       if (!provider) return { canWrite: false, reason: 'Source not found' }
 
       if (provider.providerType === 'mediamonkey') {

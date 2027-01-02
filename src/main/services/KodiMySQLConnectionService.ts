@@ -13,16 +13,7 @@ import { createHash } from 'node:crypto'
 
 // Dynamic import for optional mysql2 dependency
 let mysql: typeof import('mysql2/promise') | null = null
-let mysqlAvailable = false
-
-// Try to load mysql2 - it's optional
-try {
-   
-  mysql = require('mysql2/promise')
-  mysqlAvailable = true
-} catch {
-  console.log('[KodiMySQLConnectionService] mysql2 not installed - Kodi MySQL features unavailable')
-}
+let mysqlChecked = false
 
 // Type definitions (used even when mysql2 is not available)
 type Pool = import('mysql2/promise').Pool
@@ -66,7 +57,13 @@ class KodiMySQLConnectionService {
    * Check if mysql2 is available
    */
   isAvailable(): boolean {
-    return mysqlAvailable && mysql !== null
+    if (!mysqlChecked) {
+      mysqlChecked = true
+      try { mysql = require('mysql2/promise') } catch {
+        console.log('[KodiMySQLConnectionService] mysql2 not installed - Kodi MySQL features unavailable')
+      }
+    }
+    return mysql !== null
   }
 
   /**

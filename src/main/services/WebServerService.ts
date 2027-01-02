@@ -22,8 +22,7 @@ import path from 'node:path'
 import crypto from 'crypto'
 import os from 'os'
 import { app } from 'electron'
-import selfsigned from 'selfsigned'
-import { WebSocketServer, WebSocket } from 'ws'
+import type { WebSocketServer as WebSocketServerType, WebSocket as WebSocketType } from 'ws'
 import { WEB_DENIED_CHANNELS, WEB_PROTECTED_SETTINGS, WEB_SENSITIVE_SETTINGS } from '../../shared/ipcChannelMap'
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
 import { decodeRpcArguments } from '../../shared/ipcArguments'
@@ -63,7 +62,7 @@ interface RateLimitEntry {
 
 type WebMessage = RpcMessage | AuthMessage
 
-interface AuthenticatedWebSocket extends WebSocket {
+interface AuthenticatedWebSocket extends WebSocketType {
   sessionToken?: string
   operationOwnerId?: number
   clientIp?: string
@@ -112,7 +111,7 @@ function timingSafeCompare(a: string, b: string): boolean {
 export class WebServerService {
   private httpServer: http.Server | https.Server | null = null
   private httpRedirectServer: http.Server | null = null
-  private wss: WebSocketServer | null = null
+  private wss: WebSocketServerType | null = null
   private handlerMap: ReadonlyMap<string, RegisteredIpcHandler>
   private sessions = new Map<string, Session>()
   private sessionPersistence: Promise<void> = Promise.resolve()
@@ -211,6 +210,7 @@ export class WebServerService {
 
   async start(port?: number): Promise<void> {
     if (this.httpServer) return
+    const { WebSocketServer } = await import('ws')
 
     // Security: require PIN to be set before allowing web access
     if (!await this.isPinRequired()) {
@@ -424,7 +424,7 @@ export class WebServerService {
     for (const client of this.wss.clients) {
       const ws = client as AuthenticatedWebSocket
       const session = ws.sessionToken ? this.sessions.get(ws.sessionToken) : undefined
-      if (ws.readyState !== WebSocket.OPEN || !session || session.expiresAt <= Date.now() || session.ip !== ws.clientIp) continue
+      if (ws.readyState !== ws.OPEN || !session || session.expiresAt <= Date.now() || session.ip !== ws.clientIp) continue
       try {
         ws.operationOwnerId ??= nextWebOwnerId--
         ws.send(JSON.stringify({ type: 'event', channel, args: argsForOwner(ws.operationOwnerId) }))
@@ -887,7 +887,7 @@ export class WebServerService {
     // Bind the token to the PIN actually validated, not a later settings value.
     const pinFingerprint = crypto.createHash('sha256').update(storedPin).digest('hex')
     const timeout = await this.getSessionTimeout()
-    if (pinFingerprint !== await this.getPinFingerprint() || !await this.isIpAllowed(ip) || ws.readyState !== WebSocket.OPEN) throw new Error('Web access policy changed during authentication')
+    if (pinFingerprint !== await this.getPinFingerprint() || !await this.isIpAllowed(ip) || ws.readyState !== ws.OPEN) throw new Error('Web access policy changed during authentication')
     const token = crypto.randomUUID()
     this.sessions.set(token, { expiresAt: Date.now() + timeout, ip, pinFingerprint })
     try {
@@ -896,7 +896,7 @@ export class WebServerService {
       this.sessions.delete(token)
       throw error
     }
-    if (!await this.isValidSession(token, ip) || ws.readyState !== WebSocket.OPEN) throw new Error('Web session was revoked during authentication')
+    if (!await this.isValidSession(token, ip) || ws.readyState !== ws.OPEN) throw new Error('Web session was revoked during authentication')
     ws.sessionToken = token
     ws.send(JSON.stringify({ type: 'auth', success: true, token }))
     getLoggingService().verbose('WebServer', `Authenticated client from ${ip}`)
@@ -937,7 +937,7 @@ export class WebServerService {
     try {
       const token = ws.sessionToken
       const result = await handler(this.createRpcEvent(ws), ...args)
-      if (!token || ws.sessionToken !== token || !await this.isValidSession(token, ws.clientIp) || ws.readyState !== WebSocket.OPEN) return
+      if (!token || ws.sessionToken !== token || !await this.isValidSession(token, ws.clientIp) || ws.readyState !== ws.OPEN) return
 
       // Strip connection_config from source responses (contains passwords/tokens)
       let sanitizedResult = result
@@ -972,7 +972,7 @@ export class WebServerService {
     const token = ws.sessionToken
     const canSend = () => {
       const session = token ? this.sessions.get(token) : undefined
-      return ws.readyState === WebSocket.OPEN && ws.sessionToken === token &&
+      return ws.readyState === ws.OPEN && ws.sessionToken === token &&
         !!session && session.expiresAt > Date.now() && session.ip === ws.clientIp
     }
     return createAuthenticatedWebRpcEvent({
@@ -1070,6 +1070,7 @@ export class WebServerService {
     console.log(`[WebServer] Certificate SANs: ${altNames.map(a => 'ip' in a ? a.ip : a.value).join(', ')}`)
 
     const attrs = [{ name: 'commonName', value: 'Muximality' }]
+    const selfsigned = (await import('selfsigned')).default
     const pems = await selfsigned.generate(attrs, {
       algorithm: 'sha256',
       keySize: 2048,

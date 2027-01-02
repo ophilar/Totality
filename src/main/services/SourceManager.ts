@@ -14,6 +14,7 @@ import { getLiveMonitoringService } from './LiveMonitoringService'
 import { getTaskQueueService } from './TaskQueueService'
 import { getLoggingService } from './LoggingService'
 import { emitNotificationCreated } from '../ipc/utils/notificationEmitter'
+import { emitLibraryUpdated } from '../ipc/utils/libraryEvents'
 import { app } from 'electron'
 import * as path from 'node:path'
 import * as fs from 'fs/promises'
@@ -60,6 +61,7 @@ export class SourceManager {
   private scanCancelled: boolean = false
   private isScanning: boolean = false
   private getLibrariesPromises: Map<string, Promise<SourceLibrary[]>> = new Map()
+  private pendingConnections = new Map<string, Promise<void>>()
 
   constructor() {
     // Initialize will be called explicitly
@@ -120,31 +122,29 @@ export class SourceManager {
     const db = getDatabase()
     const sources = await db.getMediaSources()
     const unavailableSources: Array<{ name: string; type: string }> = []
-
-    // Load all providers in parallel with per-source timeout
-    await Promise.allSettled(
-      sources.map((source: MediaSource) => this.loadSingleSource(source, db, unavailableSources))
-    )
+    await Promise.all(sources.map((source: MediaSource) => this.loadSingleSource(source, db, unavailableSources)))
 
     console.log(`[SourceManager] Initialized with ${this.providers.size} providers`)
 
-    // Create notifications for unavailable sources (after startup)
-    if (unavailableSources.length > 0) {
-      const names = unavailableSources.map(s => s.name).join(', ')
-      console.warn(`[SourceManager] Unavailable sources at startup: ${names}`)
-      try {
-        db.createNotification({
-          type: 'error',
-          title: 'Media source unavailable',
-          message: unavailableSources.length === 1
-            ? `"${unavailableSources[0].name}" could not be reached at startup. Please check the connection.`
-            : `${unavailableSources.length} sources could not be reached at startup: ${names}. Please check their connections.`,
-        })
-        emitNotificationCreated()
-      } catch (err) {
-        console.warn('[SourceManager] Could not create notification for unavailable sources:', err)
+    void Promise.allSettled(this.pendingConnections.values()).then(() => {
+      // Create notifications for unavailable sources after all restoration attempts settle.
+      if (unavailableSources.length > 0) {
+        const names = unavailableSources.map(s => s.name).join(', ')
+        console.warn(`[SourceManager] Unavailable sources at startup: ${names}`)
+        try {
+          db.createNotification({
+            type: 'error',
+            title: 'Media source unavailable',
+            message: unavailableSources.length === 1
+              ? `"${unavailableSources[0].name}" could not be reached at startup. Please check the connection.`
+              : `${unavailableSources.length} sources could not be reached at startup: ${names}. Please check their connections.`,
+          })
+          emitNotificationCreated()
+        } catch (err) {
+          console.warn('[SourceManager] Could not create notification for unavailable sources:', err)
+        }
       }
-    }
+    })
   }
 
   private async loadSingleSource(
@@ -168,32 +168,49 @@ export class SourceManager {
       // For Plex providers with saved serverId, restore server selection with timeout
       if (source.source_type === 'plex' && connectionConfig.serverId && connectionConfig.token) {
         const plexProvider = provider as PlexProvider
-        try {
-          // Network timeout aborts selection itself; a timed-out startup cannot
-          // later publish a server or write stale source configuration.
-          const restored = await plexProvider.selectServer(connectionConfig.serverId, AbortSignal.timeout(5000))
-          if (!restored) {
-            unavailableSources.push({ name: source.display_name, type: source.source_type })
-          } else {
-            try {
-              await this.refreshPlexLibraryPaths(plexProvider, source.source_id, db)
-            } catch (error) {
-              const persistedSource = await db.getMediaSourceById(source.source_id)
-              if (persistedSource) {
-                const persistedConfig = JSON.parse(persistedSource.connection_config) as Record<string, unknown>
-                delete persistedConfig.plexLibraryPaths
-                await db.upsertMediaSource({
-                  ...persistedSource,
-                  connection_config: JSON.stringify(persistedConfig),
-                })
+        let pending!: Promise<void>
+        pending = (async () => {
+          try {
+            // Network timeout aborts selection itself; a timed-out startup cannot
+            // later publish a server or write stale source configuration.
+            const restored = await plexProvider.selectServer(connectionConfig.serverId, AbortSignal.timeout(5000))
+            if (this.providers.get(source.source_id) !== provider || this.pendingConnections.get(source.source_id) !== pending) return
+            if (!restored) {
+              if (source.is_enabled) unavailableSources.push({ name: source.display_name, type: source.source_type })
+            } else if (source.is_enabled) {
+              try {
+                await this.refreshPlexLibraryPaths(plexProvider, source.source_id, db, () =>
+                  this.providers.get(source.source_id) === provider && this.pendingConnections.get(source.source_id) === pending)
+              } catch (error) {
+                const persistedSource = await db.getMediaSourceById(source.source_id)
+                if (persistedSource?.is_enabled && this.providers.get(source.source_id) === provider &&
+                    this.pendingConnections.get(source.source_id) === pending &&
+                    JSON.parse(persistedSource.connection_config).serverId === connectionConfig.serverId) {
+                  const persistedConfig = JSON.parse(persistedSource.connection_config) as Record<string, unknown>
+                  delete persistedConfig.plexLibraryPaths
+                  await db.upsertMediaSource({
+                    ...persistedSource,
+                    connection_config: JSON.stringify(persistedConfig),
+                  })
+                }
+                getLoggingService().warn('[SourceManager]', `Could not refresh Plex library paths for ${source.display_name}:`, error)
               }
-              getLoggingService().warn('[SourceManager]', `Could not refresh Plex library paths for ${source.display_name}:`, error)
+            }
+          } catch (error) {
+            console.warn(`[SourceManager] Could not restore server for ${source.display_name}:`, error)
+            if (source.is_enabled && this.providers.get(source.source_id) === provider &&
+                this.pendingConnections.get(source.source_id) === pending) {
+              unavailableSources.push({ name: source.display_name, type: source.source_type })
             }
           }
-        } catch (error) {
-          console.warn(`[SourceManager] Could not restore server for ${source.display_name}:`, error)
-          unavailableSources.push({ name: source.display_name, type: source.source_type })
-        }
+        })()
+        this.pendingConnections.set(source.source_id, pending)
+        void pending.finally(() => {
+          if (this.pendingConnections.get(source.source_id) === pending) this.pendingConnections.delete(source.source_id)
+          if (this.providers.get(source.source_id) === provider) {
+            emitLibraryUpdated({ type: 'libraryToggle', sourceId: source.source_id })
+          }
+        })
       }
 
       console.log(`[SourceManager] Loaded provider: ${source.display_name} (${source.source_type})`)
@@ -422,11 +439,18 @@ export class SourceManager {
     return this.providers.get(sourceId)
   }
 
+  async getConnectedProvider(sourceId: string): Promise<MediaProvider | undefined> {
+    await this.initialize()
+    const pending = this.pendingConnections.get(sourceId)
+    if (pending) await pending
+    return this.providers.get(sourceId)
+  }
+
   /**
    * Get Plex provider (typed version)
    */
-  getPlexProvider(sourceId: string): PlexProvider | undefined {
-    const provider = this.providers.get(sourceId)
+  async getPlexProvider(sourceId: string): Promise<PlexProvider | undefined> {
+    const provider = await this.getConnectedProvider(sourceId)
     if (provider?.providerType === 'plex') {
       return provider as PlexProvider
     }
@@ -438,6 +462,7 @@ export class SourceManager {
    */
   async testConnection(sourceId: string): Promise<ConnectionTestResult> {
     await this.initialize()
+    await this.pendingConnections.get(sourceId)
     const provider = this.providers.get(sourceId)
     if (!provider) return { success: false, error: `Source not found: ${sourceId}` }
 
@@ -685,7 +710,8 @@ export class SourceManager {
   private async refreshPlexLibraryPaths(
     provider: PlexProvider,
     sourceId: string,
-    db: ReturnType<typeof getDatabase>
+    db: ReturnType<typeof getDatabase>,
+    isCurrent: () => boolean = () => true
   ): Promise<void> {
     const { paths, errors } = await provider.getLibrariesWithPaths()
     for (const error of errors) {
@@ -693,6 +719,7 @@ export class SourceManager {
     }
     const source = await db.getMediaSourceById(sourceId)
     if (!source) throw new Error(`Plex source not found: ${sourceId}`)
+    if (!source.is_enabled || !isCurrent()) return
 
     const config = JSON.parse(source.connection_config) as Record<string, unknown>
     const server = provider.getSelectedServer()
@@ -700,6 +727,7 @@ export class SourceManager {
     if (JSON.stringify(config.plexLibraryPaths) === JSON.stringify(paths) && displayName === source.display_name) return
 
     config.plexLibraryPaths = paths
+    if (!isCurrent()) return
     await db.upsertMediaSource({ ...source, display_name: displayName, connection_config: JSON.stringify(config) })
   }
 
@@ -839,7 +867,7 @@ export class SourceManager {
           break
         }
 
-        const provider = this.providers.get(source.source_id)
+        const provider = await this.getConnectedProvider(source.source_id)
         if (!provider) {
           console.warn(`[SourceManager] Provider not found for source: ${source.source_id}`)
           continue
@@ -1118,6 +1146,7 @@ export class SourceManager {
   /** Keep a source stable for the complete lifetime of a provider operation. */
   async withSourceOperation<T>(sourceId: string, operation: (provider: MediaProvider) => Promise<T>): Promise<T> {
     await this.initialize()
+    await this.pendingConnections.get(sourceId)
     if (sourceMutations.has(sourceId)) throw new Error('Media source is being changed')
     const provider = this.providers.get(sourceId)
     if (!provider) throw new Error(`Source not found: ${sourceId}`)
@@ -1155,6 +1184,7 @@ export class SourceManager {
 
   private async withSourceMutation<T>(sourceId: string, operation: () => Promise<T>): Promise<T> {
     await this.initialize()
+    const pendingConnection = this.pendingConnections.get(sourceId)
     if (sourceMutations.has(sourceId) || this.activeSourceOperations.has(sourceId)) {
       throw new Error('Media source is busy; finish or cancel its active operation before changing it')
     }
@@ -1164,6 +1194,10 @@ export class SourceManager {
     }
     sourceMutations.add(sourceId)
     try {
+      if (pendingConnection) {
+        this.pendingConnections.delete(sourceId)
+        await pendingConnection
+      }
       return await operation()
     } finally {
       sourceMutations.delete(sourceId)
@@ -1184,6 +1218,7 @@ export class SourceManager {
   private async installProvider(sourceId: string, provider: MediaProvider): Promise<void> {
     const retired = this.providers.get(sourceId)
     this.getLibrariesPromises.delete(sourceId)
+    this.pendingConnections.delete(sourceId)
     this.providers.set(sourceId, provider)
     if (retired && retired !== provider) await this.retireProvider(retired)
   }

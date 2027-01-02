@@ -164,7 +164,7 @@ export class MovieCollectionService extends CancellableOperation {
     try {
       const manager = getSourceManager()
       await manager.initialize()
-      const provider = manager.getPlexProvider(sourceId)
+      const provider = await manager.getPlexProvider(sourceId)
       if (!provider) throw new Error('Plex provider is not initialized for this source')
       return await provider.getCollectionPosters(libraryId)
     } catch (error) {

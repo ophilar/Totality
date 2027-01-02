@@ -59,6 +59,10 @@ vi.mock('../../src/main/database/getDatabase', () => ({
       return source.source_id
     }),
     deleteMediaItem: vi.fn(),
+    deleteMediaSource: vi.fn((id: string) => {
+      const index = mockMediaSources.findIndex(source => source.source_id === id)
+      if (index >= 0) mockMediaSources.splice(index, 1)
+    }),
     isLibraryEnabled: vi.fn(() => true),
     getEnabledLibraryIds: vi.fn(() => ['library-1']),
     getSourceLibraries: vi.fn(() => [{ libraryId: 'library-1', libraryName: 'Movies', libraryType: 'movie', isEnabled: false, lastScanAt: '2026-11-30T00:00:00Z', itemsScanned: 0, upgradeMinTier: '4K' }]),
@@ -92,6 +96,8 @@ const createMockProvider = (type: string, config: MockProviderConfig) => ({
   sourceType: type,
   providerType: type,
   hasSelectedServer: vi.fn(() => true),
+  selectServer: vi.fn(async () => true),
+  getLibrariesWithPaths: vi.fn(async () => ({ paths: {}, errors: [] })),
   displayName: config.displayName,
   isAuthenticated: vi.fn(() => Promise.resolve(true)),
   testConnection: vi.fn(() => Promise.resolve({ success: true })),
@@ -158,6 +164,68 @@ describe('SourceManager', () => {
       await manager.initialize()
       await manager.initialize()
       // Should not throw or cause issues
+    })
+
+    it('resolves initialization while Plex server restoration is pending and waits for it in source operations', async () => {
+      mockMediaSources.push({
+        source_id: 'plex-pending', source_type: 'plex', display_name: 'Plex', is_enabled: true,
+        connection_config: JSON.stringify({ serverId: 'server-1', token: 'token-1' }),
+      })
+      let resolveConnection!: (connected: boolean) => void
+      const provider = createProvider('plex', { sourceId: 'plex-pending', displayName: 'Plex' })
+      vi.mocked(provider.selectServer!).mockImplementation(() => new Promise(resolve => { resolveConnection = resolve }))
+      vi.mocked(createProvider).mockImplementationOnce(() => provider)
+
+      await manager.initialize()
+      let operationStarted = false
+      const operation = manager.withSourceOperation('plex-pending', async () => { operationStarted = true })
+      await Promise.resolve()
+      expect(operationStarted).toBe(false)
+
+      resolveConnection(true)
+      await operation
+      expect(operationStarted).toBe(true)
+    })
+
+    it('does not refresh or persist Plex state after removal during server restoration', async () => {
+      mockMediaSources.push({
+        source_id: 'plex-removed', source_type: 'plex', display_name: 'Plex', is_enabled: true,
+        connection_config: JSON.stringify({ serverId: 'server-1', token: 'token-1' }),
+      })
+      let resolveConnection!: (connected: boolean) => void
+      const provider = createProvider('plex', { sourceId: 'plex-removed', displayName: 'Plex' })
+      vi.mocked(provider.selectServer!).mockImplementation(() => new Promise(resolve => { resolveConnection = resolve }))
+      vi.mocked(createProvider).mockImplementationOnce(() => provider)
+
+      await manager.initialize()
+      await vi.waitFor(() => expect(resolveConnection).toBeTypeOf('function'))
+      const removal = manager.removeSource('plex-removed')
+      // Let removal take over the pending connection before it resolves.
+      await new Promise(resolve => setTimeout(resolve))
+      resolveConnection(true)
+      await removal
+      expect(provider.getLibrariesWithPaths).not.toHaveBeenCalled()
+      expect(mockMediaSources).toHaveLength(0)
+    })
+
+    it('scanAllSources waits for a pending Plex server restoration', async () => {
+      mockMediaSources.push({
+        source_id: 'plex-scan-pending', source_type: 'plex', display_name: 'Plex', is_enabled: true,
+        connection_config: JSON.stringify({ serverId: 'server-1', token: 'token-1' }),
+      })
+      let resolveConnection!: (connected: boolean) => void
+      const provider = createProvider('plex', { sourceId: 'plex-scan-pending', displayName: 'Plex' })
+      vi.mocked(provider.selectServer!).mockImplementation(() => new Promise(resolve => { resolveConnection = resolve }))
+      vi.mocked(createProvider).mockImplementationOnce(() => provider)
+
+      await manager.initialize()
+      const scan = manager.scanAllSources()
+      await Promise.resolve()
+      expect(provider.getLibraries).not.toHaveBeenCalled()
+
+      resolveConnection(true)
+      await scan
+      expect(provider.getLibraries).toHaveBeenCalledOnce()
     })
   })
 

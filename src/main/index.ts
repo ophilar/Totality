@@ -473,7 +473,7 @@ app.whenReady().then(async () => {
         let endpointOrigin: string | undefined
         let status: number | undefined
         try {
-          const server = getSourceManager().getPlexProvider(item.source_id!)?.getSelectedServer()
+          const server = (await getSourceManager().getPlexProvider(item.source_id!))?.getSelectedServer()
           if (!server) throw new Error('Plex source has no active connection')
           const artworkPath = new URL(stored).pathname
           if (!/^\/library\/metadata\/\d+\/thumb(?:\/\d+)?$/.test(artworkPath)) {
