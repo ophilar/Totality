@@ -5,8 +5,38 @@ import { GRAIN_REMOVAL_FILTER } from '@main/services/transcoding/GrainPolicy'
 import { resolve } from 'node:path'
 import { FfmpegMeasuredSampleEncoder } from '@main/services/transcoding/MeasuredSampleEncoder'
 import { FfmpegFrameMetricScorer } from '@main/services/transcoding/FrameMetricScorer'
+import { SDR_VMAF_V1_MODEL } from '@main/services/OptimizationMetricBasis'
 import { EqualGapTuningWindowPlanner, planMeasuredSampleWindows, planTuningWindows, resolveMeasuredSampleWindows } from '@main/services/transcoding/MeasuredSamplePlan'
 import { ChildProcessMeasurementRunner, createMeasurementReferenceCache, matchesMeasurementSourcePreparation, inspectGrainShowinfo, compareAv1DecodedGrain, FullOutputQualityRegressionError, MeasuredOptimizationService, assertLegacySdrQualityBasis, isSampledSavingsImpossible, buildMeasuredCandidateArgs, findReusableMeasuredSample, measuredSampleStem, poolSourceControlMetrics, runMeasuredSearchRounds, resolveOptimizationMetricBasis, verifyOptimStreamEncoderFrameProduction, verifyQsvQualityMode, verifySampleFrameAlignment, verifyReferenceBoundScoredOutput, type SampleTimingEvidence } from '@main/services/MeasuredOptimizationService'
+
+it('keeps caller-controlled metric log names out of the FFmpeg filter expression', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-safe-metric-log-'))
+  try {
+    const requestedLog = resolve(directory, "user's metric.json")
+    let graph = ''
+    const scorer = new FfmpegFrameMetricScorer({
+      async run(_binary, args, _signal, cwd) {
+        graph = args[args.indexOf('-filter_complex') + 1]
+        await writeFile(resolve(cwd!, 'score.json'), JSON.stringify({
+          pooled_metrics: { vmaf: { mean: 98 }, cambi: { mean: 1 } },
+          frames: [{ metrics: { vmaf: 98, cambi: 1 } }],
+        }))
+        return ''
+      },
+    } as ConstructorParameters<typeof FfmpegFrameMetricScorer>[0])
+    await scorer.score({
+      binary: 'ffmpeg', distortedPath: resolve(directory, 'distorted.mkv'),
+      referencePath: resolve(directory, 'reference.mkv'), logPath: requestedLog,
+      expectedFrames: 1, window: { startSeconds: 0, durationSeconds: 1 },
+      referenceInputArgs: [], distortedInputArgs: [], metric: { model: SDR_VMAF_V1_MODEL },
+    })
+    expect(graph).toContain("log_path='score.json'")
+    expect(graph).not.toContain("user's metric.json")
+    expect(JSON.parse(await readFile(requestedLog, 'utf8')).frames).toHaveLength(1)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 it.skipIf(process.env.TOTALITY_FFMPEG_SMOKE !== '1')('runs real sample encoding and admission through the injectable encoder boundary', async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'optimstream-encoder-adapter-'))

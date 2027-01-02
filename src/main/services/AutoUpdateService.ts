@@ -8,6 +8,7 @@ import { IPC_CHANNELS } from '../../shared/ipcChannels'
  */
 
 import { app, BrowserWindow } from 'electron'
+import { Parser } from 'htmlparser2'
 import { lstatSync } from 'node:fs'
 import path from 'node:path'
 import type { UpdateState } from '../../shared/autoUpdateState'
@@ -243,20 +244,15 @@ export class AutoUpdateService {
       return undefined
     }
 
-    // Strip HTML tags to plain text, decode common entities
-    return html
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/?(p|div|li|h[1-6])[^>]*>/gi, '\n')
-      .replace(/<ul[^>]*>/gi, '').replace(/<\/ul>/gi, '\n')
-      .replace(/<ol[^>]*>/gi, '').replace(/<\/ol>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/\n{3,}/g, '\n\n')
-      .trim() || undefined
+    const lines: string[] = []
+    const breaks = new Set(['br', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ol', 'p', 'ul'])
+    const parser = new Parser({
+      onopentag: name => { if (breaks.has(name)) lines.push('\n') },
+      ontext: text => lines.push(text),
+      onclosetag: name => { if (breaks.has(name)) lines.push('\n') },
+    })
+    parser.end(html)
+    return lines.join('').replace(/\n{3,}/g, '\n\n').trim() || undefined
   }
 
   private setState(partial: Partial<UpdateState>): void {

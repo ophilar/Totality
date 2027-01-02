@@ -9,6 +9,7 @@
  */
 
 import crypto from 'crypto'
+import https from 'node:https'
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import type { RegisteredIpcHandler } from '@main/ipc/utils/createHandler'
@@ -18,6 +19,7 @@ import { OperationRequestRegistry } from '@main/ipc/utils/OperationRequestRegist
 const mockGetSetting = vi.fn<(key: string) => string | null>().mockReturnValue(null)
 const mockSetSetting = vi.fn()
 const mockDeleteSetting = vi.fn()
+const mockGetEnabledMediaSources = vi.fn<() => Promise<Array<{ connection_config: string }>>>().mockResolvedValue([])
 const mockDecryptSetting = vi.fn((_key: string, val: string) => val)
 const mockEncryptSetting = vi.fn((_key: string, val: string) => val)
 const mockDecrypt = vi.fn<(val: string) => string>(() => '')
@@ -27,6 +29,7 @@ vi.mock('@main/database/getDatabase', () => ({
     getSetting: mockGetSetting,
     setSetting: mockSetSetting,
     deleteSetting: mockDeleteSetting,
+    getEnabledMediaSources: mockGetEnabledMediaSources,
   }),
 }))
 
@@ -116,104 +119,64 @@ describe('persisted web sessions', () => {
 // SSRF Whitelist — extracted logic
 // ============================================================================
 
-describe('SSRF proxy whitelist', () => {
-  function isUrlAllowed(imageUrl: string): boolean {
-    const parsedUrl = new URL(imageUrl)
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return false
+describe('artwork proxy trusted origins', () => {
+  beforeEach(() => mockGetEnabledMediaSources.mockResolvedValue([
+    { connection_config: JSON.stringify({ serverUrl: 'http://192.168.1.10:8096' }) },
+    { connection_config: JSON.stringify({ host: '172.31.0.10', port: 8080 }) },
+  ]))
 
-    const hostname = parsedUrl.hostname
-    return hostname === 'localhost' || hostname === '127.0.0.1' ||
-      hostname === '::1' || hostname === '[::1]' ||
-      hostname.startsWith('192.168.') || hostname.startsWith('10.') ||
-      !!hostname.match(/^172\.(1[6-9]|2[0-9]|3[01])\./) ||
-      hostname.startsWith('fc') || hostname.startsWith('fd') || hostname.startsWith('fe80') ||
-      hostname.endsWith('.plex.direct') ||
-      hostname === 'image.tmdb.org' ||
-      hostname === 'coverartarchive.org' ||
-      parsedUrl.searchParams.has('X-Plex-Token')
-  }
-
-  describe('allows private IPv4 ranges', () => {
-    it('allows 192.168.x.x', () => {
-      expect(isUrlAllowed('http://192.168.1.100/photo')).toBe(true)
-      expect(isUrlAllowed('http://192.168.0.1:32400/photo')).toBe(true)
-    })
-
-    it('allows 10.x.x.x', () => {
-      expect(isUrlAllowed('http://10.0.0.1/photo')).toBe(true)
-      expect(isUrlAllowed('http://10.255.255.255/photo')).toBe(true)
-    })
-
-    it('allows 172.16-31.x.x', () => {
-      expect(isUrlAllowed('http://172.16.0.1/photo')).toBe(true)
-      expect(isUrlAllowed('http://172.31.255.255/photo')).toBe(true)
-    })
-
-    it('rejects 172 outside private range', () => {
-      expect(isUrlAllowed('http://172.15.0.1/photo')).toBe(false)
-      expect(isUrlAllowed('http://172.32.0.1/photo')).toBe(false)
-    })
+  it('resolves configured origins and the fixed artwork origins only', async () => {
+    const service = Object.create(WebServerService.prototype) as {
+      getTrustedProxyImageOrigin: (url: URL) => Promise<string | null>
+    }
+    for (const [input, origin] of [
+      ['http://192.168.1.10:8096/poster.jpg', 'http://192.168.1.10:8096'],
+      ['http://172.31.0.10:8080/poster.jpg', 'http://172.31.0.10:8080'],
+      ['https://image.tmdb.org/poster.jpg', 'https://image.tmdb.org'],
+      ['https://coverartarchive.org/release/abc/front', 'https://coverartarchive.org'],
+    ]) {
+      await expect(service.getTrustedProxyImageOrigin(new URL(input))).resolves.toBe(origin)
+    }
+    await expect(service.getTrustedProxyImageOrigin(new URL('http://192.168.1.10:9090/poster.jpg'))).resolves.toBeNull()
+    await expect(service.getTrustedProxyImageOrigin(new URL('http://external.example/poster?X-Plex-Token=anything'))).resolves.toBeNull()
+    await expect(service.getTrustedProxyImageOrigin(new URL('ftp://192.168.1.10/photo'))).resolves.toBeNull()
   })
 
-  describe('allows IPv6 private ranges', () => {
-    it('allows ::1 loopback', () => {
-      expect(isUrlAllowed('http://[::1]/photo')).toBe(true)
-    })
-
-    it('allows fc/fd unique local (hostname check uses startsWith on bracket-stripped hostname)', () => {
-      // Note: URL parser keeps brackets on IPv6 hostnames: [fc00::1]
-      // The whitelist checks hostname.startsWith('fc') which won't match bracketed form.
-      // This is a known gap — IPv6 ULA addresses passed as URLs won't match.
-      // In practice, image URLs use IPv4 or domain names from providers.
-      const url = new URL('http://[fc00::1]/photo')
-      expect(url.hostname).toBe('[fc00::1]') // brackets preserved
-      // The whitelist won't match this — documenting actual behavior
-      expect(isUrlAllowed('http://[fc00::1]/photo')).toBe(false)
-    })
-
-    it('allows fe80 link-local (same bracket issue as fc/fd)', () => {
-      expect(isUrlAllowed('http://[fe80::1]/photo')).toBe(false) // brackets prevent match
-    })
+  it('does not treat a caller supplied Plex token as permission to fetch an arbitrary host', async () => {
+    const service = Object.create(WebServerService.prototype) as {
+      handleProxyImage: (url: URL, res: { writeHead: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }) => Promise<void>
+    }
+    const response = { writeHead: vi.fn(), end: vi.fn() }
+    const route = new URL('http://totality.local/api/proxy-image')
+    route.searchParams.set('url', 'http://192.168.1.11/private?X-Plex-Token=anything')
+    await service.handleProxyImage(route, response)
+    expect(response.writeHead).toHaveBeenCalledWith(403)
+    expect(response.end).toHaveBeenCalledWith('URL not allowed')
   })
 
-  describe('allows known CDN domains', () => {
-    it('allows Plex direct domains', () => {
-      expect(isUrlAllowed('https://my-server.abc123.plex.direct:32400/photo')).toBe(true)
-    })
-
-    it('allows TMDB images', () => {
-      expect(isUrlAllowed('https://image.tmdb.org/t/p/w500/poster.jpg')).toBe(true)
-    })
-
-    it('allows coverartarchive', () => {
-      expect(isUrlAllowed('https://coverartarchive.org/release/abc/front')).toBe(true)
-    })
-  })
-
-  describe('allows Plex token URLs', () => {
-    it('allows any URL with X-Plex-Token param', () => {
-      expect(isUrlAllowed('http://external-server.com/photo?X-Plex-Token=abc123')).toBe(true)
-    })
-  })
-
-  describe('blocks public/untrusted URLs', () => {
-    it('rejects public IPs', () => {
-      expect(isUrlAllowed('http://8.8.8.8/photo')).toBe(false)
-      expect(isUrlAllowed('http://203.0.113.1/photo')).toBe(false)
-    })
-
-    it('rejects public domains', () => {
-      expect(isUrlAllowed('http://evil.com/photo')).toBe(false)
-      expect(isUrlAllowed('http://attacker.example.org/steal')).toBe(false)
-    })
-
-    it('rejects non-HTTP protocols', () => {
-      expect(isUrlAllowed('ftp://192.168.1.1/file')).toBe(false)
-      expect(isUrlAllowed('file:///etc/passwd')).toBe(false)
-    })
+  it('keeps a // path on its configured Plex direct host', async () => {
+    mockGetEnabledMediaSources.mockResolvedValue([
+      { connection_config: JSON.stringify({ serverUrl: 'https://my-server.abc123.plex.direct:32400' }) },
+    ])
+    const request = { on: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn() }
+    const get = vi.spyOn(https, 'get').mockReturnValue(request as never)
+    const service = Object.assign(Object.create(WebServerService.prototype), { imageCacheDir: 'H:/nonexistent-image-cache' }) as {
+      handleProxyImage: (url: URL, res: { writeHead: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }) => Promise<void>
+    }
+    const response = { writeHead: vi.fn(), end: vi.fn() }
+    const route = new URL('http://totality.local/api/proxy-image')
+    route.searchParams.set('url', 'https://my-server.abc123.plex.direct:32400//attacker.example/poster?token=secret')
+    try {
+      await service.handleProxyImage(route, response)
+      expect(get).toHaveBeenCalledWith(
+        'https://my-server.abc123.plex.direct:32400//attacker.example/poster?token=secret&width=300&height=450',
+        expect.any(Function),
+      )
+    } finally {
+      get.mockRestore()
+    }
   })
 })
-
 // ============================================================================
 // IP Allowlist — extracted logic
 // ============================================================================

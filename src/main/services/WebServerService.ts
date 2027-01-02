@@ -467,7 +467,7 @@ export class WebServerService {
 
     // Image proxy — serves Plex/Jellyfin artwork through Totality to avoid mixed content
     if (url.pathname === '/api/proxy-image') {
-      this.handleProxyImage(url, res)
+      await this.handleProxyImage(url, res)
       return
     }
 
@@ -568,7 +568,7 @@ export class WebServerService {
     })
   }
 
-  private handleProxyImage(url: URL, res: http.ServerResponse): void {
+  private async handleProxyImage(url: URL, res: http.ServerResponse): Promise<void> {
     const imageUrl = url.searchParams.get('url')
     if (!imageUrl) {
       res.writeHead(400)
@@ -585,28 +585,26 @@ export class WebServerService {
       return
     }
 
-    const hostname = parsedUrl.hostname
-    const privateHost = hostname === 'localhost' || hostname === '127.0.0.1' ||
-      hostname.startsWith('192.168.') || hostname.startsWith('10.') ||
-      /^172\\.(1[6-9]|2[0-9]|3[01])\\./.test(hostname)
-    const trustedHost = privateHost || hostname.endsWith('.plex.direct') ||
-      hostname === 'image.tmdb.org' || hostname === 'coverartarchive.org'
-    if (!['http:', 'https:'].includes(parsedUrl.protocol) || !trustedHost) {
+    const trustedOrigin = await this.getTrustedProxyImageOrigin(parsedUrl)
+    if (!trustedOrigin) {
       res.writeHead(403)
       res.end('URL not allowed')
       return
     }
 
-    const isPlex = hostname.endsWith('.plex.direct') || (privateHost && parsedUrl.searchParams.has('X-Plex-Token'))
+    const requestUrlObject = new URL(trustedOrigin)
+    requestUrlObject.pathname = parsedUrl.pathname
+    requestUrlObject.search = parsedUrl.search
+    const isPlex = requestUrlObject.hostname.endsWith('.plex.direct') || requestUrlObject.searchParams.has('X-Plex-Token')
     if (isPlex && !parsedUrl.searchParams.has('width')) {
-      parsedUrl.searchParams.set('width', '300')
-      parsedUrl.searchParams.set('height', '450')
+      requestUrlObject.searchParams.set('width', '300')
+      requestUrlObject.searchParams.set('height', '450')
     }
-    if (parsedUrl.pathname.includes('/Items/') && parsedUrl.pathname.includes('/Images/') && !parsedUrl.searchParams.has('maxWidth')) {
-      parsedUrl.searchParams.set('maxWidth', '600')
+    if (requestUrlObject.pathname.includes('/Items/') && requestUrlObject.pathname.includes('/Images/') && !requestUrlObject.searchParams.has('maxWidth')) {
+      requestUrlObject.searchParams.set('maxWidth', '600')
     }
 
-    const requestUrl = parsedUrl.toString()
+    const requestUrl = requestUrlObject.toString()
     const cacheKey = crypto.createHash('sha256').update(requestUrl).digest('hex')
     const cachePath = path.join(this.imageCacheDir, `${cacheKey}.jpg`)
     try {
@@ -625,9 +623,8 @@ export class WebServerService {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
 
-    const fetcher = parsedUrl.protocol === 'https:' ? https : http
-    const options = parsedUrl.protocol === 'https:' ? { rejectUnauthorized: false } : {}
-    const proxyReq = fetcher.get(requestUrl, options, proxyRes => {
+    const fetcher = requestUrlObject.protocol === 'https:' ? https : http
+    const proxyReq = fetcher.get(requestUrl, proxyRes => {
       const contentType = proxyRes.headers['content-type'] || 'application/octet-stream'
       res.writeHead(proxyRes.statusCode || 502, {
         'Content-Type': contentType,
@@ -666,6 +663,25 @@ export class WebServerService {
       } else res.destroy(error)
     })
     proxyReq.setTimeout(30000, () => proxyReq.destroy(new Error('Image request timed out')))
+  }
+
+  private async getTrustedProxyImageOrigin(requestUrl: URL): Promise<string | null> {
+    if (!['http:', 'https:'].includes(requestUrl.protocol)) return null
+    const trustedOrigins = new Set(['https://image.tmdb.org', 'https://coverartarchive.org'])
+    const sources = await getDatabase().getEnabledMediaSources()
+    for (const source of sources) {
+      const config = JSON.parse(source.connection_config) as Record<string, unknown>
+      const configuredUrls = [config.serverUrl, config.host].flatMap((value, index) => {
+        if (typeof value !== 'string' || !value) return []
+        const url = /^[a-z][a-z\d+.-]*:\/\//i.test(value) ? value : `http://${value}`
+        if (!URL.canParse(url)) return []
+        const configuredUrl = new URL(url)
+        if (index === 1 && typeof config.port === 'number' && !configuredUrl.port) configuredUrl.port = String(config.port)
+        return [configuredUrl]
+      })
+      for (const configuredUrl of configuredUrls) trustedOrigins.add(configuredUrl.origin)
+    }
+    return [...trustedOrigins].find(origin => origin === requestUrl.origin) ?? null
   }
 
   private async pruneImageCache(): Promise<void> {
