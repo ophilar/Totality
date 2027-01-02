@@ -11,6 +11,7 @@ import { invalidateNfsMappingsCache } from '../providers/kodi/KodiDatabaseSchema
 import { getErrorMessage, isNodeError } from './utils'
 import { safeSend, getWindowFromEvent } from './utils/safeSend'
 import { emitLibraryUpdated } from './utils/libraryEvents'
+import { lookupMediaOwnership } from './utils/mediaOwnership'
 import fs from 'fs/promises'
 import type { MediaItem } from '../types/database'
 import { validateInput, PositiveIntSchema, NonEmptyStringSchema, SettingKeySchema, SettingValueSchema, MediaItemFiltersSchema, TVShowFiltersSchema, MediaItemSchema, QualityScoreSchema, NfsMappingsSchema, ExportCSVOptionsSchema, AddExclusionSchema, OptionalSourceIdSchema, FilePathSchema, LetterOffsetSchema } from '../validation/schemas'
@@ -897,17 +898,7 @@ export function registerDatabaseHandlers() {
   createIpcHandler(IPC_CHANNELS.mediaCheckOwnership, async (tmdbIds: unknown) => {
     try {
       const ids = validateInput(z.array(z.string()), tmdbIds, 'media:checkOwnership')
-      if (ids.length === 0) return {}
-      const items = db.getMediaItemsByTmdbIds(ids)
-      const result: Record<string, { quality_tier?: string; tier_quality?: string }> = {}
-      for (const [tmdbId, item] of items) {
-        const score = db.getQualityScore(item.id!)
-        result[tmdbId] = {
-          quality_tier: score?.quality_tier || undefined,
-          tier_quality: score?.tier_quality || undefined,
-        }
-      }
-      return result
+      return lookupMediaOwnership(db, ids)
     } catch (error) {
       console.error('Error checking ownership:', error)
       return {}

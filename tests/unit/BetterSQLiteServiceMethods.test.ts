@@ -10,6 +10,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
 import { createEmptyTestDatabase, createTestDatabase, type TestDatabase } from '../helpers/testDatabase'
 import type { QualityScore } from '@main/types/database'
+import { lookupMediaOwnership } from '../../src/main/ipc/utils/mediaOwnership'
 
 // Unmock sql.js — we need the real implementation
 vi.unmock('sql.js')
@@ -340,6 +341,51 @@ describe('BetterSQLiteService — Media Items', () => {
     }
     expect(service.getRecentlyUpgraded(1, 'src-1').map(item => item.id)).toEqual([primary])
     expect(service.getRecentlyUpgraded(1, 'src-2').map(item => item.id)).toEqual([secondary])
+  })
+
+  it('batches ownership scores without changing the canonical TMDB mapping or absent-score semantics', () => {
+    expect(lookupMediaOwnership(service, [])).toEqual({})
+    expect(lookupMediaOwnership(service, ['not-owned'])).toEqual({})
+
+    // More than 500 distinct persisted items must cross the database batch boundary.
+    const ownedTmdbIds = Array.from({ length: 502 }, (_, index) => String(10_000 + index))
+    const unscoredTmdbId = ownedTmdbIds[501]
+    testDb.transaction(() => {
+      for (const [index, tmdbId] of ownedTmdbIds.entries()) {
+        const rowId = service.upsertMediaItem(makeMediaItem({
+          tmdb_id: tmdbId, plex_id: `ownership-${tmdbId}`, file_path: `/movies/ownership-${tmdbId}.mkv`,
+        }))
+        if (tmdbId !== unscoredTmdbId) service.upsertQualityScore({
+          ...makeQualityScore(rowId, 0),
+          quality_tier: index % 2 === 0 ? '1080p' : '4K',
+          tier_quality: index % 2 === 0 ? 'LOW' : 'HIGH',
+        })
+      }
+      // Existing TMDB lookup chooses a single canonical row for colliding identities.
+      // The batch projection must follow that same choice, not choose its own row.
+      const duplicateRow = service.upsertMediaItem(makeMediaItem({
+        tmdb_id: ownedTmdbIds[0], plex_id: 'ownership-duplicate', file_path: '/movies/ownership-duplicate.mkv',
+      }))
+      service.upsertQualityScore({ ...makeQualityScore(duplicateRow, 0), quality_tier: '720p', tier_quality: 'HIGH' })
+    })()
+
+    const requested = [...ownedTmdbIds.slice().reverse(), ownedTmdbIds[0], 'not-owned']
+    const canonical = service.getMediaItemsByTmdbIds(requested)
+    const expected: Record<string, { quality_tier?: string; tier_quality?: string }> = {}
+    // Compare against the existing independent single-score reads, on exactly the same database.
+    for (const [tmdbId, item] of canonical) {
+      if (item.id === undefined) throw new Error('Persisted media item ID missing from fixture')
+      const score = service.getQualityScore(item.id)
+      expected[tmdbId] = { quality_tier: score?.quality_tier || undefined, tier_quality: score?.tier_quality || undefined }
+    }
+
+    const actual = lookupMediaOwnership(service, requested)
+    expect(actual).toEqual(expected)
+    expect(Object.keys(actual)).toEqual(Object.keys(expected))
+    expect(Object.keys(actual)).toHaveLength(ownedTmdbIds.length)
+    expect(actual).not.toHaveProperty('not-owned')
+    expect(actual[unscoredTmdbId]).toEqual({ quality_tier: undefined, tier_quality: undefined })
+    expect(actual[ownedTmdbIds[1]]).toEqual({ quality_tier: '4K', tier_quality: 'HIGH' })
   })
 
   it('upsertMediaItem inserts and returns ID', () => {
