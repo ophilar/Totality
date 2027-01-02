@@ -49,6 +49,6 @@ describe('buildTargetTranscodePlan audio compatibility', () => {
 
     const plan = buildTargetTranscodePlan(analysis, profile, options)
 
-    expect(plan.audio).toEqual([{ sourceIndex: 1, codec: 'dca' }])
+    expect(plan.audio).toEqual([{ sourceIndex: 1, codec: 'dca', channels: 6 }])
   })
 })

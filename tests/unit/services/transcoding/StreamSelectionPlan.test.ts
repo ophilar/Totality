@@ -92,13 +92,15 @@ describe('buildStreamSelectionPlan', () => {
     const args: string[] = []
 
     appendStreamMappingArgs(args, analysis, {
-      audioConversions: [{ sourceIndex: 2, codec: 'aac', bitrateKbps: 192 }],
+      audioConversions: [{ sourceIndex: 2, codec: 'aac', bitrateKbps: 192, channels: 6 }],
     })
 
     expect(args).toContain('-c:a:1')
     expect(args).toContain('aac')
     expect(args).toContain('-b:a:1')
     expect(args).toContain('192k')
+    expect(args).toContain('-ac:a:1')
+    expect(args).toContain('6')
   })
 
   it('sets one selected subtitle as the output default', () => {

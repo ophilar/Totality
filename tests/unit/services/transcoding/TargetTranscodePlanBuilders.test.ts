@@ -81,7 +81,7 @@ const targetConversion: TargetTranscodePlan = {
   videoFilter: 'scale=1920:1080,format=yuv420p10le',
   inputArgs: [],
   maximumVideoBitrate: 8_000_000,
-  audio: [{ sourceIndex: 1, codec: 'aac', bitrateKbps: 640 }],
+  audio: [{ sourceIndex: 1, codec: 'aac', bitrateKbps: 640, channels: 8 }],
   changes: []
 }
 
