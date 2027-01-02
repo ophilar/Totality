@@ -39,7 +39,7 @@ describe('OptimStream selected receipt binding', () => {
     const receipt = {
       version: 1, sourceKey, candidateKey: 'candidate-1',
       qualification: 'audited-staging-recommendation', commandFingerprint: 'b'.repeat(64), streamSelection,
-      audioConversions: [{ sourceIndex: 0, codec: 'aac', bitrateKbps: 192 }],
+      audioConversions: [{ sourceIndex: 0, codec: 'aac', bitrateKbps: 192, channels: 6 }],
     }
     expect(() => (getTranscodingService() as any).assertOptimStreamSelection(reviewedEpisode(receipt)))
       .toThrow('Selected recommendation does not match the saved OptimStream evidence')

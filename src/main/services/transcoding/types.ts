@@ -37,7 +37,7 @@ export interface TranscodeOptions {
   targetContainer?: 'mkv' | 'mp4'
   targetContainerSelection?: 'automatic' | 'user-selected'
   targetAudioCodec?: 'aac' | 'ac3' | 'eac3'
-  audioConversions?: Array<{ sourceIndex: number; codec: string; bitrateKbps: number }>
+  audioConversions?: Array<{ sourceIndex: number; codec: string; bitrateKbps: number; channels: number }>
   /** Internal: the measurement candidate decodes an FFV1 lossless reference. */
   measurementReferenceInput?: boolean
   /** Internal isolated QSV diagnosis only; never an automatic production fallback. */

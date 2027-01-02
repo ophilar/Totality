@@ -26,7 +26,7 @@ export interface TargetTranscodePlan {
   videoFilter: string
   inputArgs: string[]
   maximumVideoBitrate: number
-  audio: Array<{ sourceIndex: number; codec: string; bitrateKbps?: number }>
+  audio: Array<{ sourceIndex: number; codec: string; bitrateKbps?: number; channels: number }>
   changes: string[]
 }
 
@@ -67,15 +67,15 @@ export function buildTargetTranscodePlan(analysis: FileAnalysisResult, profile: 
       if (!definition.audio.codecs.some(codec => normalizeAudioCodec(codec) === normalizeAudioCodec(requestedCodec))) throw new Error(`Audio codec ${requestedCodec} is not supported by ${profile.name}`)
       const bitrateKbps = track.channels >= 6 ? APP_CONFIG.transcoding.audioSurroundTargetBitrateKbps : APP_CONFIG.transcoding.audioStereoTargetBitrateKbps
       changes.push(`Convert audio stream ${track.index} from ${track.codec} to ${requestedCodec}, preserving ${track.channels} channels`)
-      return { sourceIndex: track.index, codec: requestedCodec, bitrateKbps }
+      return { sourceIndex: track.index, codec: requestedCodec, bitrateKbps, channels: track.channels }
     }
-    if (definition.audio.codecs.some(codec => normalizeAudioCodec(codec) === normalizeAudioCodec(track.codec, track.profile))) return { sourceIndex: track.index, codec: track.codec }
+    if (definition.audio.codecs.some(codec => normalizeAudioCodec(codec) === normalizeAudioCodec(track.codec, track.profile))) return { sourceIndex: track.index, codec: track.codec, channels: track.channels }
     if (protectedTrack) throw new Error(`Protected audio stream ${track.index} requires codec preservation`)
     const codec = requestedCodec
     if (!codec || !definition.audio.codecs.some(supportedCodec => normalizeAudioCodec(supportedCodec) === normalizeAudioCodec(codec)) || !['aac', 'ac3', 'eac3'].includes(codec)) throw new Error(`Select a supported audio codec for stream ${track.index}`)
     const bitrateKbps = track.channels >= 6 ? APP_CONFIG.transcoding.audioSurroundTargetBitrateKbps : APP_CONFIG.transcoding.audioStereoTargetBitrateKbps
     changes.push(`Convert audio stream ${track.index} from ${track.codec} to ${codec}, preserving ${track.channels} channels`)
-    return { sourceIndex: track.index, codec, bitrateKbps }
+    return { sourceIndex: track.index, codec, bitrateKbps, channels: track.channels }
   })
   for (const track of analysis.subtitleTracks.filter(track => streams.subtitleStreamIndexes.includes(track.index))) {
     const codec = normalizeSubtitleFormat(track.codec)

@@ -256,7 +256,7 @@ function buildAudioConversions(analysis: FileAnalysisResult, options: TranscodeO
     const protectedTrack = track.hasObjectAudio || track.isCommentary || track.isAudioDescription || track.isAccessibility
     if (!selected.has(track.index) || protectedTrack || normalizeAudioCodec(track.codec, track.profile) === normalizeAudioCodec(codec)) return []
     const bitrateKbps = track.channels >= 6 ? APP_CONFIG.transcoding.audioSurroundTargetBitrateKbps : APP_CONFIG.transcoding.audioStereoTargetBitrateKbps
-    return [{ sourceIndex: track.index, codec, bitrateKbps }]
+    return [{ sourceIndex: track.index, codec, bitrateKbps, channels: track.channels }]
   })
 }
 
@@ -1003,7 +1003,6 @@ export class TranscodingService {
           return { mediaItemId, label, compatible, audioPlan, reason: compatible ? undefined : preserveSameCodec ? 'Same-codec video recompression is prohibited; select another codec or compatible playback target' : 'Retained streams do not satisfy the selected playback profile', hdrFormat: analysis.video.hdrFormat || 'SDR', sourceSize: stat.size, sourceMtimeMs: stat.mtimeMs, operations: [], decisionStatus: compatible ? 'already_optimized' : 'incompatible', targetCompatibility: sourceCompatibility, sourceTier: advice.sourceTier, adviceReason: preserveSameCodec ? 'Existing video is preserved; same-codec recompression is prohibited.' : advice.reason }
         }
         if (shouldEncode) {
-          if (plannedAudioConversions.length > 0 && !useProtocol2) throw new Error('Combined video and audio conversion requires the configured OptimStream protocol 2 engine')
           if (!operation?.calibration) {
             if (!protocol2Eligible) throw new Error('OptimStream protocol 2 does not support this requested video transformation; combined stream, audio, target-profile or custom video transformations require explicit OptimStream support')
             if (!externalOptimizer) requireOptimStreamEntry()
@@ -1084,7 +1083,7 @@ export class TranscodingService {
             targetProfile,
           }
         }
-        const audioConversions = options.targetConversion?.audio.flatMap(track => track.bitrateKbps === undefined ? [] : [{ sourceIndex: track.sourceIndex, codec: track.codec, bitrateKbps: track.bitrateKbps }]) ?? options.audioConversions ?? []
+        const audioConversions = options.targetConversion?.audio.flatMap(track => track.bitrateKbps === undefined ? [] : [{ sourceIndex: track.sourceIndex, codec: track.codec, bitrateKbps: track.bitrateKbps, channels: track.channels }]) ?? options.audioConversions ?? []
         audioPlan = getPlannedAudioStreams(analysis, sourcePlan, audioConversions)
         const audioConversionSavings = estimateAudioConversionSavings(analysis, audioConversions)
         const audioPruningSavings = sumMeasuredStreamBytes(analysis.streamBytes, removedAudioTracks.map(track => track.index))

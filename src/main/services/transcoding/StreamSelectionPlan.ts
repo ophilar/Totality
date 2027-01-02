@@ -22,7 +22,7 @@ export interface PlannedAudioStream {
 export function getPlannedAudioStreams(
   analysis: Pick<FileAnalysisResult, 'audioTracks'>,
   plan: Pick<StreamSelectionPlan, 'audioStreamIndexes'>,
-  conversions: readonly { sourceIndex: number; codec: string }[] = [],
+  conversions: readonly { sourceIndex: number; codec: string; channels?: number }[] = [],
 ): PlannedAudioStream[] {
   const retained = new Set(plan.audioStreamIndexes)
   const converted = new Map(conversions.map(({ sourceIndex, codec }) => [sourceIndex, codec]))
@@ -158,7 +158,7 @@ export function appendStreamMappingArgs(args: string[], analysis: FileAnalysisRe
   if (plan.subtitleStreamIndexes.length > 0) args.push('-c:s', 'copy')
   for (const [outputIndex, sourceIndex] of plan.audioStreamIndexes.entries()) {
     const conversion = options.audioConversions?.find(item => item.sourceIndex === sourceIndex)
-    if (conversion) args.push(`-c:a:${outputIndex}`, conversion.codec, `-b:a:${outputIndex}`, `${conversion.bitrateKbps}k`)
+    if (conversion) args.push(`-c:a:${outputIndex}`, conversion.codec, `-b:a:${outputIndex}`, `${conversion.bitrateKbps}k`, `-ac:a:${outputIndex}`, String(conversion.channels))
   }
   args.push('-map', '0:t?', '-map_chapters', '0', '-map_metadata', '0')
 

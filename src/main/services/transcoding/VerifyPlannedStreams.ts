@@ -34,8 +34,8 @@ export function verifyPlannedStreams(sourceAnalysis: FileAnalysisResult, outputA
       const source = sourceAnalysis.audioTracks.find(track => track.index === sourceIndex)!
       const output = outputAnalysis.audioTracks[index]
       const conversion = options.targetConversion?.audio.find(track => track.sourceIndex === sourceIndex) ?? options.audioConversions?.find(track => track.sourceIndex === sourceIndex)
-      if (output.codec !== (conversion?.codec ?? source.codec) || output.channels !== source.channels || normalizeLanguage(output.language) !== normalizeLanguage(source.language) || output.title !== source.title || output.hasObjectAudio !== source.hasObjectAudio) {
-        throw new Error(`Retained audio stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: { ...source, codec: conversion?.codec ?? source.codec }, actual: output })}`)
+      if (output.codec !== (conversion?.codec ?? source.codec) || output.channels !== (conversion?.channels ?? source.channels) || normalizeLanguage(output.language) !== normalizeLanguage(source.language) || output.title !== source.title || output.hasObjectAudio !== source.hasObjectAudio) {
+        throw new Error(`Retained audio stream ${sourceIndex} changed unexpectedly: ${JSON.stringify({ expected: { ...source, codec: conversion?.codec ?? source.codec, channels: conversion?.channels ?? source.channels }, actual: output })}`)
       }
     }
     for (const [index, sourceIndex] of streamPlan.subtitleStreamIndexes.entries()) {

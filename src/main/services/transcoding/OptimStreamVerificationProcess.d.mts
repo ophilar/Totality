@@ -8,7 +8,7 @@ export type OptimStreamSelectionReceipt = Readonly<Record<string, unknown> & {
   candidateKey: string
   qualification: 'audited-staging-recommendation' | 'calibrated-full-file-recommendation'
   streamSelection?: StreamSelectionPolicy
-  audioConversions?: ReadonlyArray<{ sourceIndex: number; codec: 'aac' | 'ac3' | 'eac3'; bitrateKbps: number }>
+  audioConversions?: ReadonlyArray<{ sourceIndex: number; codec: 'aac' | 'ac3' | 'eac3'; bitrateKbps: number; channels: number }>
 }>
 export type OptimStreamSealedEvidence = Readonly<{
   qualification: 'audited-staging-recommendation'
@@ -29,7 +29,7 @@ export interface OptimStreamDiscoveryRequest {
   sourcePath: string
   expectedSourceKey?: string
   streamSelection?: StreamSelectionPolicy
-  audioConversions?: ReadonlyArray<{ sourceIndex: number; codec: 'aac' | 'ac3' | 'eac3'; bitrateKbps: number }>
+  audioConversions?: ReadonlyArray<{ sourceIndex: number; codec: 'aac' | 'ac3' | 'eac3'; bitrateKbps: number; channels: number }>
   targetCodec?: 'hevc' | 'av1'
   encoderPolicy?: 'automatic' | 'hardware' | 'software'
   gpuId?: string
