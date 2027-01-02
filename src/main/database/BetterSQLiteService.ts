@@ -5382,6 +5382,63 @@ export class BetterSQLiteService {
   // QUALITY SCORES (extended)
   // ============================================================================
 
+  /** Aggregate counts in SQLite instead of materializing every complete score row. */
+  getQualityDistribution(sourceId?: string): {
+    byTier: {
+      [tier: string]: { low: number; medium: number; high: number }
+    }
+    byQuality: {
+      low: number
+      medium: number
+      high: number
+    },
+    coverage: { rated: number; total: number; unknown: number }
+  } {
+    if (!this.db) throw new Error('Database not initialized')
+    const groups = this.db.prepare(`
+      SELECT qs.quality_tier, qs.tier_quality, COUNT(*) AS count
+      FROM quality_scores qs
+      ${sourceId ? 'JOIN media_items m ON qs.media_item_id = m.id WHERE m.source_id = ?' : ''}
+      GROUP BY qs.quality_tier, qs.tier_quality
+    `).all(...(sourceId ? [sourceId] : [])) as Array<{ quality_tier: QualityScore['quality_tier']; tier_quality: string; count: number }>
+    let scoreCount = 0
+    const distribution = {
+      byTier: {
+        'SD': { low: 0, medium: 0, high: 0 },
+        '720p': { low: 0, medium: 0, high: 0 },
+        '1080p': { low: 0, medium: 0, high: 0 },
+        '4K': { low: 0, medium: 0, high: 0 }
+      },
+      byQuality: {
+        low: 0,
+        medium: 0,
+        high: 0
+      },
+      coverage: { rated: 0, total: this.countMediaItems(), unknown: 0 }
+    }
+
+    for (const group of groups) {
+      scoreCount += group.count
+      const tier = group.quality_tier
+      const quality = group.tier_quality.toLowerCase()
+      if (quality === 'unknown') {
+        distribution.coverage.unknown += group.count
+        continue
+      }
+      if (quality !== 'low' && quality !== 'medium' && quality !== 'high') continue
+      distribution.byQuality[quality] += group.count
+      distribution.coverage.rated += group.count
+      if (tier in distribution.byTier) {
+        const knownTier = tier as keyof typeof distribution.byTier
+        distribution.byTier[knownTier][quality] += group.count
+      }
+    }
+
+    distribution.coverage.unknown += Math.max(0, distribution.coverage.total - scoreCount)
+
+    return distribution
+  }
+
   /**
    * Get all quality scores
    */

@@ -275,6 +275,7 @@ export interface DatabaseServiceInterface {
   upsertQualityRatings: BetterSQLiteService['upsertQualityRatings']
   updateQualitySavings: BetterSQLiteService['updateQualitySavings']
   getQualityScoresForSource: BetterSQLiteService['getQualityScoresForSource']
+  getQualityDistribution: BetterSQLiteService['getQualityDistribution']
   getSeriesCompletenessByIdentity: BetterSQLiteService['getSeriesCompletenessByIdentity']
 
   updatePathAndStats: BetterSQLiteService['updatePathAndStats']

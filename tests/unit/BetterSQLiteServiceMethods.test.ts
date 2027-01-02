@@ -344,6 +344,43 @@ describe('BetterSQLiteService — Media Items', () => {
     expect(service.getRecentlyUpgraded(1, 'src-2').map(item => item.id)).toEqual([secondary])
   })
 
+  it('groups distribution counts in SQLite with the same source and missing-score coverage', () => {
+    const emptyCounts = { low: 0, medium: 0, high: 0 }
+    const emptyTiers = { SD: emptyCounts, '720p': emptyCounts, '1080p': emptyCounts, '4K': emptyCounts }
+    expect(service.getQualityDistribution()).toEqual({ byTier: emptyTiers, byQuality: emptyCounts, coverage: { rated: 0, total: 0, unknown: 0 } })
+    insertSource(service, 'src-2')
+    const cases = [
+      ['src-1', '1080p', 'LOW'], ['src-1', '1080p', 'LOW'], ['src-1', '720p', 'mEdIuM'],
+      ['src-1', 'UNKNOWN', 'HIGH'], ['src-1', '', ''],
+      ['src-2', '4K', 'high'], ['src-2', '4K', 'UNKNOWN'], ['src-2', 'SD', 'unrecognized'], ['src-2', '', ''],
+    ] as const
+    for (const [index, [sourceId, tier, quality]] of cases.entries()) {
+      const id = service.upsertMediaItem(makeMediaItem({ source_id: sourceId, plex_id: `distribution-${index}`, file_path: `/movies/distribution-${index}.mkv` }))
+      if (tier) {
+        service.upsertQualityScore(makeQualityScore(id, 0))
+        // Preserve existing read semantics even for noncanonical historical quality values.
+        testDb.prepare('UPDATE quality_scores SET quality_tier = ?, tier_quality = ? WHERE media_item_id = ?').run(tier, quality, id)
+      }
+    }
+    expect(service.getQualityScores()).toHaveLength(7)
+    expect(service.getQualityScoresForSource('src-1')).toHaveLength(4)
+    expect(service.getQualityScoresForSource('src-2')).toHaveLength(3)
+    expect(service.getQualityDistribution()).toEqual({
+      byTier: { ...emptyTiers, '720p': { low: 0, medium: 1, high: 0 }, '1080p': { low: 2, medium: 0, high: 0 }, '4K': { low: 0, medium: 0, high: 1 } },
+      byQuality: { low: 2, medium: 1, high: 2 }, coverage: { rated: 5, total: 9, unknown: 3 },
+    })
+    // Existing source-conditioned read uses global total coverage. This is deliberately unchanged here.
+    expect(service.getQualityDistribution('src-1')).toEqual({
+      byTier: { ...emptyTiers, '720p': { low: 0, medium: 1, high: 0 }, '1080p': { low: 2, medium: 0, high: 0 } },
+      byQuality: { low: 2, medium: 1, high: 1 }, coverage: { rated: 4, total: 9, unknown: 5 },
+    })
+    expect(service.getQualityDistribution('src-2')).toEqual({
+      byTier: { ...emptyTiers, '4K': { low: 0, medium: 0, high: 1 } },
+      byQuality: { low: 0, medium: 0, high: 1 }, coverage: { rated: 1, total: 9, unknown: 7 },
+    })
+    expect(service.getQualityDistribution('absent')).toEqual({ byTier: emptyTiers, byQuality: emptyCounts, coverage: { rated: 0, total: 9, unknown: 9 } })
+  })
+
   it('batches ownership scores without changing the canonical TMDB mapping or absent-score semantics', () => {
     expect(lookupMediaOwnership(service, [])).toEqual({})
     expect(lookupMediaOwnership(service, ['not-owned'])).toEqual({})

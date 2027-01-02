@@ -1003,53 +1003,8 @@ export class QualityAnalyzer {
     return analyzed
   }
 
-  async getQualityDistribution(sourceId?: string): Promise<{
-    byTier: {
-      [tier: string]: { low: number; medium: number; high: number }
-    }
-    byQuality: {
-      low: number
-      medium: number
-      high: number
-    },
-    coverage: { rated: number; total: number; unknown: number }
-  }> {
-    const db = getDatabase()
-    const scores = sourceId ? db.getQualityScoresForSource(sourceId) : db.getQualityScores()
-    const distribution = {
-      byTier: {
-        'SD': { low: 0, medium: 0, high: 0 },
-        '720p': { low: 0, medium: 0, high: 0 },
-        '1080p': { low: 0, medium: 0, high: 0 },
-        '4K': { low: 0, medium: 0, high: 0 }
-      },
-      byQuality: {
-        low: 0,
-        medium: 0,
-        high: 0
-      },
-      coverage: { rated: 0, total: db.countMediaItems(), unknown: 0 }
-    }
-
-    scores.forEach((score: QualityScore) => {
-      const tier = score.quality_tier
-      const quality = score.tier_quality.toLowerCase()
-      if (quality === 'unknown') {
-        distribution.coverage.unknown++
-        return
-      }
-      if (quality !== 'low' && quality !== 'medium' && quality !== 'high') return
-      distribution.byQuality[quality]++
-      distribution.coverage.rated++
-      if (tier in distribution.byTier) {
-        const knownTier = tier as QualityTier
-        distribution.byTier[knownTier][quality]++
-      }
-    })
-
-    distribution.coverage.unknown += Math.max(0, distribution.coverage.total - scores.length)
-
-    return distribution
+  async getQualityDistribution(sourceId?: string) {
+    return getDatabase().getQualityDistribution(sourceId)
   }
 
   getRecommendedFormat(mediaItem: MediaItem): string {
