@@ -176,19 +176,14 @@ Manage long-running operations:
 ### Installation
 
 ```bash
-# Clone the repository
-git clone https://github.com/bbidwell85/totality.git
-cd totality
-
-# Install dependencies with the committed lockfile (Node.js version in .node-version)
+git clone https://github.com/ophilar/Totality.git
+cd Totality
 npm ci
-
-# Start development mode
 npm run electron:dev
-
-# Build for production
 npm run build
 ```
+
+Use the Node.js version in `.node-version`. `npm run electron:dev` starts Vite; the Electron Vite plugin launches the desktop app. `npm run build` runs the Windows icon generator, verification, renderer build, and Electron packaging. It writes packages to `release/`.
 
 ### Adding a Media Source
 
@@ -240,11 +235,8 @@ Required for movie/TV completeness analysis and local folder metadata:
 2. Enter your TMDB API key
 3. Save settings
 
-### Database Location
-The SQLite database is stored at:
-- **Windows**: `%APPDATA%\totality\totality.db`
-- **macOS**: `~/Library/Application Support/totality/totality.db`
-- **Linux**: `~/.config/totality/totality.db`
+### Database and Logs
+The database is `totality-v2.db` in Electron's `userData` directory. File logs are in its `logs/` subdirectory. Both use the real application identifier `totality` in the platform-specific user data path. Optimization runtime data can use a separate existing local directory configured in Settings; `TOTALITY_OPTIMSTREAM_DATA_DIR` is the environment option for standalone tools.
 
 ### FFprobe Location
 Auto-downloaded to (or manually place at):
@@ -260,6 +252,25 @@ Auto-downloaded to (or manually place at):
 | `L` | Toggle list view |
 
 ## Development
+
+### Architecture and Data Flow
+
+The React renderer uses the preload IPC bridge to call Electron main-process services. Main services coordinate media providers, analysis, task queues, monitoring, and the SQLite database. Provider scans and folder scans populate the database; the renderer reads that state for library, quality, and completeness views.
+
+Providers currently include Plex, Jellyfin, Emby, Kodi local/MySQL, local folders, and MediaMonkey. TMDB supplies movie and TV metadata; MusicBrainz supplies music discographies.
+
+Muximality delegates eligible video candidate search and execution to the external OptimStream executable. Configure it in Settings > Services; `OPTIMSTREAM_EXECUTABLE` is read only when no saved runtime binding exists. Muximality still embeds calibration, policy, and objective integration code, using the pinned `@fluxcommon/optimization` source package. A single-engine migration is not complete. See [calibration decisions](docs/optimization-calibration.md), [stopping contract](docs/optimization-stopping.md), and [design audit](docs/design-audit.md).
+
+OptimStream protocol 2 accepts requests with a target codec and recognized source video codec, no calibration operation, no target-profile conversion or custom arguments, and either unchanged streams or an explicit stream selection. Muximality rejects other video transformations.
+
+## Troubleshooting
+
+- **OptimStream is not configured:** configure/install it in Settings > Services, then restart Muximality.
+- **Unsupported transformation:** protocol 2 cannot run the requested video transformation; remove the target-profile conversion or custom arguments, and select streams explicitly when streams change.
+- **Native module ABI error:** run `npx electron-rebuild` to rebuild native modules for Electron's ABI.
+- **FFprobe missing:** install it from Settings or place it in the configured FFprobe location; an OptimStream runtime binding supplies its own FFprobe.
+- **TMDB key missing:** add the key in Settings > Services (TMDB) and save settings.
+- **Need logs:** read the `logs/` directory under Electron's `userData` directory.
 
 ### Project Structure
 
@@ -282,16 +293,23 @@ src/
 
 ```bash
 npm run electron:dev   # Start Vite + Electron together (recommended)
-npm run build          # TypeScript + Vite + Electron Builder
+npm run build          # Verify, build renderer, and package Electron
 npm run lint           # Run Oxlint
-npm run test           # Run Vitest in watch mode
-npm run test:run       # Portable Vitest suite
-npm run test:native    # Production SQLite, upgrade and transaction tests using Electron's ABI
-npm run verify         # Typecheck, lint, portable, native and benchmark-helper suites
-npm run test:coverage  # Run tests with coverage
+npm run typecheck      # TypeScript checks
+npm run test           # Vitest watch mode
+npm run test:run       # Vitest once
+npm run test:native    # Native SQLite tests using Electron's ABI
+npm run test:benchmark # Benchmark and optimization helper tests
+npm run test:packaging # Electron packaging tests
+npm run verify         # Typecheck, lint, portable, native, benchmark, and packaging suites
+npm run test:coverage  # Vitest coverage
 ```
 
 The default Windows package is a local/manual-update build: it ships no update-feed manifest, excludes prior `release/` artifacts from the application archive, and does not schedule, download or install managed updates without the packaged updater configuration. Install a separately verified package to update. A managed release must explicitly configure its own signed publisher and update manifest; signature verification remains enabled.
+
+### Results and Decision Documents
+
+Packaged builds are written to `release/`. Runtime logs are under the `logs/` folder in Electron's `userData` directory. Optimization reviews, reports, and samples use the configured OptimStream data directory; standalone reports and exports are written to the paths supplied to those tools. Decision details are in [optimization calibration](docs/optimization-calibration.md), [optimization stopping](docs/optimization-stopping.md), [design audit](docs/design-audit.md), and [source noise diagnostics](docs/source-noise-diagnostics.md).
 
 ### Tech Stack
 
@@ -316,7 +334,7 @@ MIT License - See LICENSE file for details.
 
 The internal calibration path uses the MIT-licensed `@fluxcommon/optimization` package included as a pinned source snapshot in this repository. Run `npm ci` normally; the vendored package's upstream revision and update procedure are recorded in [vendor/fluxcommon/UPSTREAM.md](vendor/fluxcommon/UPSTREAM.md).
 
-Ordinary video optimization is delegated to the standalone OptimStream protocol-2 engine. Set `OPTIMSTREAM_EXECUTABLE` in the environment of the Muximality application to the absolute installed engine executable or its absolute `scripts/optimization-replay.mjs` entry point (which requires the engine's supported Node runtime and dependencies). Muximality does not silently use its embedded calibration solver for ordinary video. The desktop discovery deadline is configured in `src/main/config/defaults.json` (`transcoding.optimStreamSearchTimeoutSeconds`, currently 300 seconds); budget expiry is incomplete discovery, not convergence. The qualified selection receipt remains the sole authority for selected execution. The review's Quality, Balanced and Space Saver examples are explicit on-demand previews using the same frozen independent audit-window index across qualified candidates. Preview rendering is separate from discovery: one video-only sample is rendered through the standalone `preview-selection` operation, decoded and hash-verified before opening. A repeated opening reuses the matching validated sample in the existing review-owned workspace; deleting the review removes its previews. A preview is not a new measurement or publication receipt. An engine without this operation cannot render the examples, and missing/incompatible evidence is reported rather than substituted.
+The desktop discovery deadline is configured in `src/main/config/defaults.json` (`transcoding.optimStreamSearchTimeoutSeconds`, currently 300 seconds); budget expiry is incomplete discovery, not convergence. The qualified selection receipt remains the sole authority for selected execution. The review's Quality, Balanced and Space Saver examples are explicit on-demand previews using the same frozen independent audit-window index across qualified candidates. Preview rendering is separate from discovery: one video-only sample is rendered through the standalone `preview-selection` operation, decoded and hash-verified before opening. A repeated opening reuses the matching validated sample in the existing review-owned workspace; deleting the review removes its previews. A preview is not a new measurement or publication receipt. An engine without this operation cannot render the examples, and missing/incompatible evidence is reported rather than substituted.
 
 ### Local file identity
 
