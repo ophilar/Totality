@@ -67,6 +67,19 @@ describe('CredentialEncryptionService — encryption available', () => {
     expect(result.startsWith('ENC:')).toBe(true)
   })
 
+  it('rejects sensitive writes on Linux with the basic_text backend', async () => {
+    const originalPlatform = process.platform
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+      vi.mocked(safeStorage.getSelectedStorageBackend).mockReturnValue('basic_text')
+      const svc = new CredentialEncryptionService()
+      await expect(svc.encrypt('my-secret-token')).rejects.toThrow('OS credential encryption unavailable')
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+      vi.mocked(safeStorage.getSelectedStorageBackend).mockReturnValue('gnome_libsecret')
+    }
+  })
+
   it('isEncrypted() returns true for ENC:-prefixed value', async () => {
     const svc = new CredentialEncryptionService()
     const encrypted = await svc.encrypt('my-secret-token')

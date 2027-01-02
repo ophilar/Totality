@@ -33,6 +33,7 @@ vi.mock('electron', () => ({
   })), { getAllWindows: vi.fn(() => []) }),
   safeStorage: {
     isAsyncEncryptionAvailable: vi.fn(async () => false),
+    getSelectedStorageBackend: vi.fn(() => 'gnome_libsecret'),
     encryptStringAsync: vi.fn(async (str: string) => Buffer.from(str)),
     decryptStringAsync: vi.fn(async (buf: Buffer) => ({ result: buf.toString(), shouldReEncrypt: false })),
   },
