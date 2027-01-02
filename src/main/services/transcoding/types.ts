@@ -40,5 +40,5 @@ export interface TranscodeOptions {
 
 
 export interface ITranscodeCommandBuilder {
-  buildFFmpegArgs(input: string, output: string, options: TranscodeOptions, analysis: import('../MediaFileAnalyzer').FileAnalysisResult): string[]
+  buildFFmpegArgs(input: string, output: string, options: TranscodeOptions, analysis: import('../MediaFileAnalyzer').FileAnalysisResult, outputExtension: string): string[]
 }

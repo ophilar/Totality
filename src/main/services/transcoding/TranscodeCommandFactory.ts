@@ -19,7 +19,7 @@ export class TranscodeCommandFactory {
       throw new Error('Local FFmpeg execution supports remux, stream copy, and audio conversion only')
     }
     if (options.customArgs?.trim()) throw new Error('Custom FFmpeg arguments are not supported for local stream-copy operations')
-    return new StreamRemuxCommandBuilder().buildFFmpegArgs('<input>', `<output>${outputExtension}`, options, analysis)
+    return new StreamRemuxCommandBuilder().buildFFmpegArgs('<input>', '<output>', options, analysis, outputExtension)
   }
 
 

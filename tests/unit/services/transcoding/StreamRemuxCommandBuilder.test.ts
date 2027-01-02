@@ -1,8 +1,19 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { StreamRemuxCommandBuilder } from '../../../../src/main/services/transcoding/StreamRemuxCommandBuilder'
 import { TranscodeCommandFactory } from '../../../../src/main/services/transcoding/TranscodeCommandFactory'
+import { FfmpegFullFileEncoder } from '../../../../src/main/services/transcoding/FullFileEncoder'
+import { runOptimStreamMediaProcess } from '../../../../src/main/services/transcoding/OptimStreamMediaProcess'
 import type { FileAnalysisResult } from '../../../../src/main/services/MediaFileAnalyzer'
 import type { TranscodeOptions } from '../../../../src/main/services/TranscodingService'
+
+vi.mock('../../../../src/main/services/transcoding/OptimStreamMediaProcess', () => ({
+  MediaProcessExitError: class extends Error {},
+  runOptimStreamMediaProcess: vi.fn().mockResolvedValue({ stdout: '', stderr: '' })
+}))
+vi.mock('../../../../src/main/services/transcoding/FfmpegCpuBudget', () => ({
+  ensureOptimStreamWindowsAffinity: vi.fn().mockResolvedValue(undefined),
+  withOptimStreamCpuBudget: (args: string[]) => args
+}))
 
 const mockAnalysis: FileAnalysisResult = {
   success: true,
@@ -33,7 +44,7 @@ const mockAnalysis: FileAnalysisResult = {
 describe('StreamRemuxCommandBuilder', () => {
   it('tags a verified Dolby Vision Profile 5 stream during MP4 remux', () => {
     const analysis: FileAnalysisResult = { ...mockAnalysis, video: { ...mockAnalysis.video!, hdrFormat: 'Dolby Vision', dolbyVisionProfile: 5 } }
-    const args = new StreamRemuxCommandBuilder().buildFFmpegArgs('in.mkv', 'out.mp4', { optimizationMode: 'remux_only' }, analysis)
+    const args = new StreamRemuxCommandBuilder().buildFFmpegArgs('in.mkv', 'out.mp4', { optimizationMode: 'remux_only' }, analysis, '.mp4')
     expect(args).toContain('-tag:v')
     expect(args).toContain('dvh1')
     expect(args).toContain('-c:v')
@@ -46,9 +57,24 @@ describe('StreamRemuxCommandBuilder', () => {
     const template = TranscodeCommandFactory.buildCommandTemplate(undefined, options, analysis, '.mp4')
     expect(template).toContain('dvh1')
     expect(template).toContain('+faststart')
-    expect(template.at(-1)).toBe('<output>.mp4')
+    expect(template.at(-1)).toBe('<output>')
     expect(template).toContain('<input>')
     expect(() => TranscodeCommandFactory.buildCommandTemplate(undefined, options, { ...analysis, video: { ...analysis.video!, dolbyVisionProfile: undefined } }, '.mp4')).toThrow(/Profile 5/)
+  })
+
+  it('substitutes the factory output placeholder with the requested path including its extension', async () => {
+    const template = TranscodeCommandFactory.buildCommandTemplate(undefined,
+      { optimizationMode: 'remux_only', targetContainer: 'mp4' }, mockAnalysis, '.mp4')
+
+    await new FfmpegFullFileEncoder().encode({
+      binary: 'ffmpeg', inputPath: 'input.mkv', outputPath: 'output.mp4', template,
+      outputMode: 'reserved'
+    })
+
+    const [, args] = vi.mocked(runOptimStreamMediaProcess).mock.calls.at(-1)!
+    expect(args.at(-1)).toBe('output.mp4')
+    expect(args).not.toContain('<output>')
+    expect(args).toContain('+faststart')
   })
 
   it('rejects local video encoding and custom command arguments', () => {
@@ -73,7 +99,7 @@ describe('StreamRemuxCommandBuilder', () => {
 
   it('refuses a Dolby Vision MP4 remux when profile evidence is absent', () => {
     const analysis: FileAnalysisResult = { ...mockAnalysis, video: { ...mockAnalysis.video!, hdrFormat: 'Dolby Vision' } }
-    expect(() => new StreamRemuxCommandBuilder().buildFFmpegArgs('in.mkv', 'out.mp4', { optimizationMode: 'remux_only' }, analysis)).toThrow(/Profile 5/)
+    expect(() => new StreamRemuxCommandBuilder().buildFFmpegArgs('in.mkv', 'out.mp4', { optimizationMode: 'remux_only' }, analysis, '.mp4')).toThrow(/Profile 5/)
   })
 
   it('builds FFmpeg args with -c:v copy and stream mapping without re-encoding video', () => {
@@ -88,7 +114,7 @@ describe('StreamRemuxCommandBuilder', () => {
       }
     }
 
-    const args = builder.buildFFmpegArgs('/media/movie.mkv', '/media/movie_remux.mkv', options, mockAnalysis)
+    const args = builder.buildFFmpegArgs('/media/movie.mkv', '/media/movie_remux.mkv', options, mockAnalysis, '.mkv')
 
     expect(args[0]).toBe('-y')
     expect(args[1]).toBe('-i')
@@ -123,7 +149,7 @@ describe('StreamRemuxCommandBuilder', () => {
       optimizationMode: 'remux_only'
     }
 
-    const args = builder.buildFFmpegArgs('in.mkv', 'out.mkv', options, mockAnalysis)
+    const args = builder.buildFFmpegArgs('in.mkv', 'out.mkv', options, mockAnalysis, '.mkv')
 
     expect(args.slice(0, 5)).toEqual(['-y', '-i', 'in.mkv', '-c:v', 'copy'])
     expect(args).toContain('0:0')
