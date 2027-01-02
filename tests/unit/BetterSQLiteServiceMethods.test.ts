@@ -11,6 +11,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vites
 import { createEmptyTestDatabase, createTestDatabase, type TestDatabase } from '../helpers/testDatabase'
 import type { QualityScore } from '@main/types/database'
 import { lookupMediaOwnership } from '../../src/main/ipc/utils/mediaOwnership'
+import { dashboardExclusionSets } from '../../src/renderer/src/utils/dashboardExclusions'
 
 // Unmock sql.js — we need the real implementation
 vi.unmock('sql.js')
@@ -1644,6 +1645,38 @@ describe('BetterSQLiteService — Exclusions', () => {
 
     service.removeExclusion(exclusions[0].id)
     expect(service.isExcluded('collection_movie', '456', 'ref', 'parent')).toBe(false)
+  })
+
+  it('one exclusions query preserves all dashboard membership across real SQLite rows', () => {
+    expect(dashboardExclusionSets(service.getExclusions())).toEqual({
+      excludedCollectionMovies: new Set(), excludedSeriesEpisodes: new Set(), excludedArtistAlbums: new Set(),
+      excludedUpgradeIds: new Set(), excludedPersonMovies: new Set(),
+    })
+    service.addExclusion('collection_movie', undefined, 'a', 'parent', 'Movie')
+    service.addExclusion('collection_movie', undefined, 'a', 'parent', 'Duplicate movie key')
+    service.addExclusion('series_episode', undefined, 'a', 'parent', 'Episode')
+    service.addExclusion('artist_album', undefined, 'b', 'artist', 'Album')
+    service.addExclusion('media_upgrade', 42, undefined, undefined, 'Upgrade')
+    service.addExclusion('media_upgrade', undefined, undefined, undefined, 'Null reference')
+    service.addExclusion('person_movie', undefined, 'a', 'person', 'Filmography')
+    expect(() => service.addExclusion('unknown_category')).toThrow()
+    // All rows were inserted in the same session; force timestamp ties explicitly.
+    testDb.prepare("UPDATE exclusions SET created_at = '2027-01-01 12:00:00'").run()
+    const rows = service.getExclusions()
+    expect(rows).toHaveLength(7)
+    const types = ['collection_movie', 'series_episode', 'artist_album', 'media_upgrade', 'person_movie']
+    expect(rows.map(row => row.id).sort()).toEqual(types.flatMap(type => service.getExclusions(type)).map(row => row.id).sort())
+    const expected = {
+      excludedCollectionMovies: new Set(service.getExclusions('collection_movie').map(e => `${e.parent_key}:${e.reference_key}`)),
+      excludedSeriesEpisodes: new Set(service.getExclusions('series_episode').map(e => `${e.parent_key}:${e.reference_key}`)),
+      excludedArtistAlbums: new Set(service.getExclusions('artist_album').map(e => `${e.parent_key}:${e.reference_key}`)),
+      excludedUpgradeIds: new Set(service.getExclusions('media_upgrade').map(e => e.reference_id)),
+      excludedPersonMovies: new Set(service.getExclusions('person_movie').map(e => `${e.parent_key}:${e.reference_key}`)),
+    }
+    expect(dashboardExclusionSets(structuredClone(rows))).toEqual(expected)
+    expect(dashboardExclusionSets(JSON.parse(JSON.stringify(rows)))).toEqual(expected)
+    expect(expected.excludedCollectionMovies).toEqual(new Set(['parent:a']))
+    expect(expected.excludedUpgradeIds).toEqual(new Set([42, null]))
   })
 
   it('getExclusions filters by type and parentKey', () => {

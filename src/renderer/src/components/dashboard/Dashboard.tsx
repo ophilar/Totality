@@ -23,6 +23,7 @@ import { AnimatedNumber } from '../ui/AnimatedNumber'
 import { formatMediaDisplayName } from '@shared/mediaDisplayName'
 import { currentLibrarySnapshot, type DashboardLifecycleSnapshot, type ScopedLibrarySnapshot } from '@shared/libraryStateFlow'
 import { LibraryLifecycleSankey } from './LibraryLifecycleSankey'
+import { dashboardExclusionSets } from '../../utils/dashboardExclusions'
 
 // Music album with quality info from the upgrade query
 interface MusicAlbumUpgrade extends MusicAlbum {
@@ -202,7 +203,7 @@ export function Dashboard({
       const [
         epsSettingResult, singlesSettingResult, upgradeSortResult, collectionSortResult, seriesSortResult, artistSortResult,
         movieUpgradesResult, tvUpgradesResult, musicUpgradesResult, collectionsResult, seriesResult, artistsResult,
-        collectionExclusionsResult, seriesExclusionsResult, artistExclusionsResult, upgradeExclusionsResult, personMovieExclusionsResult,
+        exclusionsResult,
         duplicatesResult, storageResult, peopleResult, autoRulesResult, personSortResult,
         lifecycleResult, musicStatsResult, qualityDistributionResult,
       ] = await Promise.allSettled([
@@ -218,11 +219,7 @@ export function Dashboard({
         window.electronAPI.collectionsListCompleteness('incomplete', sourceId),
         window.electronAPI.seriesListCompleteness('incomplete', sourceId),
         window.electronAPI.musicGetAllArtistCompleteness(sourceId),
-        window.electronAPI.getExclusions('collection_movie'),
-        window.electronAPI.getExclusions('series_episode'),
-        window.electronAPI.getExclusions('artist_album'),
-        window.electronAPI.getExclusions('media_upgrade'),
-        window.electronAPI.getExclusions('person_movie'),
+        window.electronAPI.getExclusions(),
         window.electronAPI.getDuplicateMedia(),
         window.electronAPI.getStorageAnalytics(),
         window.electronAPI.personGetCompleteness(),
@@ -238,7 +235,7 @@ export function Dashboard({
       const results = {
         epsSettingResult, singlesSettingResult, upgradeSortResult, collectionSortResult, seriesSortResult, artistSortResult,
         movieUpgradesResult, tvUpgradesResult, musicUpgradesResult, collectionsResult, seriesResult, artistsResult,
-        collectionExclusionsResult, seriesExclusionsResult, artistExclusionsResult, upgradeExclusionsResult, personMovieExclusionsResult,
+        exclusionsResult,
         duplicatesResult, storageResult, peopleResult, autoRulesResult, personSortResult,
         lifecycleResult, musicStatsResult, qualityDistributionResult,
       }
@@ -277,20 +274,12 @@ export function Dashboard({
       const seriesData = val(seriesResult, []) as SeriesCompletenessData[]
       const artistsData = val(artistsResult, []) as ArtistCompletenessData[]
 
-      const collectionExclusions = val(collectionExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-      const seriesExclusions = val(seriesExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-      const artistExclusions = val(artistExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-      const upgradeExclusions = val(upgradeExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null; reference_id: number | null }>
-
-      // Build exclusion lookup sets
-      const excludedCollectionMovies = new Set(collectionExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
-      const excludedSeriesEpisodes = new Set(seriesExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
-      const excludedArtistAlbums = new Set(artistExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
-      const excludedUpgradeIds = new Set(upgradeExclusions.map(e => e.reference_id))
-
-      // Dashboard features
-      const personMovieExclusions = val(personMovieExclusionsResult, []) as Array<{ parent_key: string | null; reference_key: string | null }>
-      const excludedPersonMovies = new Set(personMovieExclusions.map(e => `${e.parent_key}:${e.reference_key}`))
+      // The exclusions table admits exactly these dashboard categories. Read them
+      // once; membership is independent of the relative order of tied rows.
+      const {
+        excludedCollectionMovies, excludedSeriesEpisodes, excludedArtistAlbums,
+        excludedUpgradeIds, excludedPersonMovies,
+      } = dashboardExclusionSets(val(exclusionsResult, []))
 
       const dupData = val(duplicatesResult, []) as Array<{ copies: unknown[] }>
       const storData = val(storageResult, null) as typeof storageAnalytics
