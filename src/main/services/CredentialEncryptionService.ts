@@ -1,4 +1,4 @@
-
+﻿
 /**
  * CredentialEncryptionService
  *
@@ -43,9 +43,11 @@ export class CredentialEncryptionService {
 
   constructor() {
     this.availability = safeStorage.isAsyncEncryptionAvailable().then(isAvailable => {
-      if (!isAvailable) console.warn('[CredentialEncryption] OS credential encryption unavailable; sensitive writes will be rejected')
+      const secureBackendAvailable = process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'
+      const encryptionAvailable = isAvailable && secureBackendAvailable
+      if (!encryptionAvailable) console.warn('[CredentialEncryption] Secure storage unavailable; sensitive writes will be rejected')
       else console.log('[CredentialEncryption] Encryption available using OS secure storage')
-      return isAvailable
+      return encryptionAvailable
     })
   }
 
