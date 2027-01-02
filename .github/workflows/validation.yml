@@ -3,7 +3,7 @@ name: Validation
 on:
   push:
     branches:
-      - '0.9.0'
+      - 'main'
     paths:
       - 'src/**'
       - 'scripts/**'
@@ -20,7 +20,7 @@ on:
       - '.github/workflows/validation.yml'
   pull_request:
     branches:
-      - '0.9.0'
+      - 'main'
   workflow_dispatch:
     inputs:
       native_ffmpeg_only:
