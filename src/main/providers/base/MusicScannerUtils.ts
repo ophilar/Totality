@@ -156,7 +156,7 @@ export function calculateAlbumStats(tracks: MusicTrack[]): AlbumStats {
  * Inventory membership and counters advance only after the corresponding write succeeds.
  */
 export async function persistScannedMusicAlbum(
-  db: Pick<DatabaseServiceInterface, 'upsertMusicAlbum' | 'upsertMusicTrack'>,
+  db: Pick<DatabaseServiceInterface, 'upsertMusicAlbum' | 'upsertMusicTrack' | 'transaction'>,
   album: MusicAlbum,
   tracks: MusicTrack[],
   scannedAlbumIds: Set<string>,
@@ -176,9 +176,13 @@ export async function persistScannedMusicAlbum(
   })
   const albumId = await db.upsertMusicAlbum(album)
   scannedAlbumIds.add(album.provider_id)
+  db.transaction(() => {
+    for (const track of tracks) {
+      track.album_id = albumId
+      db.upsertMusicTrack(track)
+    }
+  })
   for (const track of tracks) {
-    track.album_id = albumId
-    await db.upsertMusicTrack(track)
     result.itemsScanned++
     if (inventory) {
       inventory.observedTrackIds.add(track.provider_id)

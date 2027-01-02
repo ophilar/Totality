@@ -33,6 +33,7 @@ export interface DatabaseServiceInterface {
   close(): Promise<void> | void
   forceSave(): Promise<void> | void
   startBatch(): void
+  transaction<T>(operation: () => T): T
   endBatch(): Promise<void>
   isInBatchMode(): boolean
   getDbPath(): string
