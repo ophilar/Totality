@@ -1,5 +1,5 @@
-import { beforeAll, describe, expect, it } from 'vitest'
-import { mkdtemp, stat, writeFile } from 'node:fs/promises'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PlaybackCompatibilityService, type ProviderPlaybackDecision } from '@main/services/PlaybackCompatibilityService'
@@ -28,13 +28,17 @@ const analysis: FileAnalysisResult = {
   audioTracks: [{ index: 1, codec: 'dts', channels: 6, language: 'jpn', isDefault: true, hasObjectAudio: false }],
   subtitleTracks: [],
 }
+let directory: string
 let item: { id: number; file_path: string; source_type: string; source_id: string; plex_id: string; deep_analysis: string }
 beforeAll(async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'totality-playback-'))
+  directory = await mkdtemp(join(tmpdir(), 'totality-playback-'))
   const filePath = join(directory, 'movie.mkv')
   await writeFile(filePath, 'test media')
   const fileAnalysis = { ...analysis, filePath, fileAnalysisFingerprint: fileIdentity(await stat(filePath)) }
   item = { id: 1, file_path: filePath, source_type: 'plex', source_id: 'plex', plex_id: '123', deep_analysis: JSON.stringify(fileAnalysis) }
+})
+afterAll(async () => {
+  await rm(directory, { recursive: true, force: true })
 })
 const db = {
   media: { getItemById: async () => item },
