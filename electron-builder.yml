@@ -76,6 +76,7 @@ nsis:
   include: resources/installer.nsh
 
 mac:
+  electronUpdaterCompatibility: ">=6"
   target:
     - dmg
     - zip
@@ -87,6 +88,7 @@ mac:
   notarize: false
 
 linux:
+  electronUpdaterCompatibility: ">=6"
   target:
     - AppImage
   icon: resources/icon.png
