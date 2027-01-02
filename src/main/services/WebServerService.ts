@@ -1053,7 +1053,7 @@ export class WebServerService {
     }
     console.log(`[WebServer] Certificate SANs: ${altNames.map(a => 'ip' in a ? a.ip : a.value).join(', ')}`)
 
-    const attrs = [{ name: 'commonName', value: 'Totality' }]
+    const attrs = [{ name: 'commonName', value: 'Muximality' }]
     const pems = await selfsigned.generate(attrs, {
       algorithm: 'sha256',
       keySize: 2048,

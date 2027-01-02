@@ -162,7 +162,7 @@ export function registerTranscodingHandlers(): void {
     const answer=await dialog.showMessageBox(win,{type:'question',title:'VMAFx backend',message:'Select the qualified scoring backend',buttons:[...backends,'Cancel'],cancelId:backends.length})
     const scorerBackend=backends[answer.response];if(!scorerBackend)return {saved:false}
     const binding=await validateOptimStreamRuntimeBinding({entry,nodeExecutable,ffmpegPath,ffprobePath,scorerExecutable,scorerBackend,dataDirectory})
-    const confirm=await dialog.showMessageBox(win,{type:'warning',title:'Confirm OptimStream runtime',message:'Authorize these local programs for Totality optimization after restart?',detail:Object.entries(binding).map(([key,value])=>`${key}: ${value??'not required'}`).join('\n'),buttons:['Cancel','Authorize'],cancelId:0,defaultId:0})
+    const confirm=await dialog.showMessageBox(win,{type:'warning',title:'Confirm OptimStream runtime',message:'Authorize these local programs for Muximality optimization after restart?',detail:Object.entries(binding).map(([key,value])=>`${key}: ${value??'not required'}`).join('\n'),buttons:['Cancel','Authorize'],cancelId:0,defaultId:0})
     if(confirm.response!==1)return {saved:false}
     await saveConfirmedOptimStreamRuntime(binding)
     return {saved:true,restartRequired:true}

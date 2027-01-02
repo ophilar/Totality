@@ -1,5 +1,5 @@
 appId: com.totality.app
-productName: Totality
+productName: Muximality
 
 # Local/manual-update distribution: no unsigned or upstream update feed metadata.
 # A managed release must explicitly provide its own signed publisher and manifest config.

@@ -40,7 +40,7 @@ export async function initializeOptimStreamRuntime():Promise<void> {
     }
     const binding=await validateOptimStreamRuntimeBinding(saved)
     if(legacyRuntimeConflict(binding,process.env)){
-      state={mode:'conflict',error:'Stored OptimStream configuration conflicts with the legacy launcher; launch Totality directly'}
+      state={mode:'conflict',error:'Stored OptimStream configuration conflicts with the legacy launcher; launch Muximality directly'}
       return
     }
     configureOptimStreamDataDirectory(binding.dataDirectory)

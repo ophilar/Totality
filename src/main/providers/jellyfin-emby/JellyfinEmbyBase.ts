@@ -288,7 +288,7 @@ export abstract class JellyfinEmbyBase implements MediaProvider {
   protected buildAuthHeader(): string {
     const parts = [
       `MediaBrowser Client="${this.clientName}"`,
-      `Device="Totality"`,
+      `Device="Muximality"`,
       `DeviceId="${this.sourceId}"`,
       `Version="${this.clientVersion}"`,
     ]

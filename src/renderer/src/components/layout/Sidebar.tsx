@@ -488,10 +488,10 @@ export function Sidebar({ onOpenAbout, onAddSource, isCollapsed, onToggleCollaps
           ref={aboutButtonRef}
           onClick={onOpenAbout}
           className="w-full flex items-center justify-center gap-2 text-xs text-muted-foreground hover:text-foreground transition-colors py-2 rounded-md focus:outline-hidden focus:ring-2 focus:ring-primary focus:ring-offset-2 focus:ring-offset-background"
-          aria-label="About Totality"
+          aria-label="About Muximality"
         >
           <Info className={isCollapsed ? 'w-5 h-5' : 'w-3.5 h-3.5'} aria-hidden="true" />
-          {!isCollapsed && 'About Totality'}
+          {!isCollapsed && 'About Muximality'}
         </button>
       </div>
 

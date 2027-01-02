@@ -15,7 +15,7 @@ import type { SourceConfig } from '../base/MediaProvider'
 
 export class EmbyProvider extends JellyfinEmbyBase {
   protected authHeaderName = 'X-Emby-Authorization'
-  protected clientName = 'Totality'
+  protected clientName = 'Muximality'
   protected clientVersion = '1.0.0'
 
   constructor(config: SourceConfig) {
@@ -26,7 +26,7 @@ export class EmbyProvider extends JellyfinEmbyBase {
   protected buildAuthHeader(): string {
     const parts = [
       `Emby Client="${this.clientName}"`,
-      `Device="Totality"`,
+      `Device="Muximality"`,
       `DeviceId="${this.sourceId}"`,
       `Version="${this.clientVersion}"`,
     ]

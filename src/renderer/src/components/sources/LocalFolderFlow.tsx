@@ -425,7 +425,7 @@ export function LocalFolderFlow({ onSuccess, onBack }: LocalFolderFlowProps) {
       {!hasLibraries && !singleFilePath && !error && (
         <div className="p-2 rounded bg-muted/50 border border-border/50">
           <p className="text-caption text-muted-foreground">
-            Select a folder containing your media libraries. Totality will auto-detect subfolders named Movies, TV Shows, Music, etc. and let you choose which to include.
+            Select a folder containing your media libraries. Muximality will auto-detect subfolders named Movies, TV Shows, Music, etc. and let you choose which to include.
           </p>
         </div>
       )}

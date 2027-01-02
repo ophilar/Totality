@@ -11,7 +11,7 @@ import type { SourceConfig } from '../base/MediaProvider'
 export class JellyfinProvider extends JellyfinEmbyBase {
   // Jellyfin uses standard Authorization header (X-Emby-Authorization is for Emby)
   protected authHeaderName = 'Authorization'
-  protected clientName = 'Totality'
+  protected clientName = 'Muximality'
   protected clientVersion = '1.0.0'
 
   constructor(config: SourceConfig) {

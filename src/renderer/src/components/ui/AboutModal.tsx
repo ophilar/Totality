@@ -61,7 +61,7 @@ export function AboutModal({ isOpen, onClose }: AboutModalProps) {
       <div ref={modalRef} className="bg-card border border-border rounded-xl w-full max-w-lg shadow-xl max-h-[calc(100vh-2rem)] min-h-0 flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-border/30 bg-sidebar-gradient rounded-t-xl">
-          <h2 id="about-modal-title" className="text-lg font-semibold">About Totality</h2>
+          <h2 id="about-modal-title" className="text-lg font-semibold">About Muximality</h2>
           <button
             onClick={onClose}
             className="p-2 rounded-md hover:bg-muted transition-colors"
@@ -257,7 +257,7 @@ function CreditsTab() {
               <ExtLink href="https://www.gnu.org/licenses/old-licenses/gpl-2.0.html">
                 GPL
               </ExtLink>
-              . FFmpeg is a trademark of Fabrice Bellard. Totality does not bundle FFmpeg; it uses separately installed copies.
+              . FFmpeg is a trademark of Fabrice Bellard. Muximality does not bundle FFmpeg; it uses separately installed copies.
             </p>
           </div>
         </div>
@@ -296,7 +296,7 @@ function CreditsTab() {
           </p>
           <p>
             <strong className="text-foreground">Store Links:</strong> The wishlist provides convenience links to search for physical media on Amazon, eBay, Discogs, Bandcamp, and HDtracks.
-            Totality is not affiliated with these services and does not receive compensation for referrals.
+            Muximality is not affiliated with these services and does not receive compensation for referrals.
           </p>
           <p>
             <strong className="text-foreground">Updates:</strong> Automatic updates delivered via GitHub Releases using electron-updater.
@@ -321,16 +321,16 @@ function LegalTab() {
             <strong className="text-foreground">Local Storage:</strong> All media library data is stored locally on your device in an SQLite database and is never transmitted to external servers.
           </p>
           <p>
-            <strong className="text-foreground">API Communication:</strong> Totality communicates with your configured media servers (Plex, Jellyfin, Emby, Kodi) and metadata APIs (TMDB, MusicBrainz) to retrieve library and metadata information. Watchlist sync connects to Plex and Trakt APIs.
+            <strong className="text-foreground">API Communication:</strong> Muximality communicates with your configured media servers (Plex, Jellyfin, Emby, Kodi) and metadata APIs (TMDB, MusicBrainz) to retrieve library and metadata information. Watchlist sync connects to Plex and Trakt APIs.
           </p>
           <p>
             <strong className="text-foreground">Credential Security:</strong> Server credentials and API keys are encrypted using your operating system's secure storage (Windows DPAPI, macOS Keychain, or Linux Secret Service).
           </p>
           <p>
-            <strong className="text-foreground">Auto-Updates:</strong> Totality periodically checks GitHub Releases for new versions. No personal data is transmitted during update checks.
+            <strong className="text-foreground">Auto-Updates:</strong> Muximality periodically checks GitHub Releases for new versions. No personal data is transmitted during update checks.
           </p>
           <p>
-            <strong className="text-foreground">No Analytics:</strong> Totality does not collect usage analytics, telemetry, or personal information.
+            <strong className="text-foreground">No Analytics:</strong> Muximality does not collect usage analytics, telemetry, or personal information.
           </p>
         </div>
       </section>
@@ -387,7 +387,7 @@ function LegalTab() {
         </h3>
         <div className="p-3 bg-muted/30 rounded-lg">
           <p className="text-center">
-            Totality is open source software licensed under the{' '}
+            Muximality is open source software licensed under the{' '}
             <ExtLink href="https://opensource.org/licenses/MIT">
               MIT License
             </ExtLink>
