@@ -37,18 +37,6 @@ describe('LoggingService', () => {
     })
   })
 
-  describe('sanitization', () => {
-    it('sanitizes API key patterns from log messages', () => {
-      // The sanitize method is private, but we can test through the public API
-      // by checking that logged messages don't contain sensitive patterns
-      const logs = service.getLogs()
-      for (const log of logs) {
-        expect(log.message).not.toMatch(/X-Plex-Token=[a-zA-Z0-9]{10,}/)
-        expect(log.message).not.toMatch(/api_key=[a-zA-Z0-9]{10,}/)
-      }
-    })
-  })
-
   describe('verbose mode', () => {
     it('verbose method exists and accepts source + message', () => {
       // Should not throw

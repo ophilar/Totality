@@ -26,7 +26,7 @@ export async function initializeOptimStreamRuntime():Promise<void> {
   const raw=getDatabase().getRawSetting(SETTING_KEYS.optimstream_runtime_binding)
   if(raw===null){
     const entry=process.env.OPTIMSTREAM_EXECUTABLE
-    state=entry?{mode:'legacy',entry}:managed?{mode:'managed-unconfigured',managed,error:`OptimStream ${managed.version} is installed. ${managed.nodeError??'Node is ready.'} Select a VMAFx scorer and existing data directory to enable optimization.`,releaseError:managedDiscoveryError}:{mode:'unconfigured',error:managedDiscoveryError??'OptimStream is required; install it in Settings > Services'}
+    state=entry?{mode:'legacy',entry}:managed?{mode:'managed-unconfigured',managed,error:`OptimStream ${managed.version} is installed. ${managed.nodeError??'Node is ready.'} Select a VMAFx scorer and existing data directory to enable optimization.`,releaseError:managedDiscoveryError}:{mode:'unconfigured',error:managedDiscoveryError ? 'OptimStream is required; install or repair it in Settings > Services. '+managedDiscoveryError : 'OptimStream is required; install it in Settings > Services'}
     scheduleReleaseCheck()
     return
   }

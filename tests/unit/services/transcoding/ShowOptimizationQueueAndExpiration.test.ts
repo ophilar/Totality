@@ -1,13 +1,27 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, beforeAll, afterAll } from 'vitest'
 import fs from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
+import os from 'node:os'
 import { getOptimizationQualityChoices, getTranscodingService } from '../../../../src/main/services/TranscodingService'
 import { PreflightShowTranscodeSchema } from '../../../../src/main/validation/schemas'
 import { registerTranscodingHandlers, resumeBackgroundPreflights } from '../../../../src/main/ipc/transcoding'
 import { ipcMain } from 'electron'
 import { IPC_CHANNELS } from '../../../../src/shared/ipcChannels'
 import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION } from '../../../../src/main/services/MeasuredOptimizationPolicy'
+
+// The tests use a real isolated managed-runtime directory; never inspect a user's installation.
+let isolatedLocalAppData: string | undefined
+const originalLocalAppData = process.env.LOCALAPPDATA
+beforeAll(async () => {
+  isolatedLocalAppData = await fs.mkdtemp(path.join(os.tmpdir(), 'totality-runtime-route-test-'))
+  process.env.LOCALAPPDATA = isolatedLocalAppData
+})
+afterAll(async () => {
+  if (originalLocalAppData === undefined) delete process.env.LOCALAPPDATA
+  else process.env.LOCALAPPDATA = originalLocalAppData
+  if (isolatedLocalAppData) await fs.rm(isolatedLocalAppData, { recursive: true, force: true })
+})
 
 vi.mock('@main/database/getDatabase')
 vi.mock('@main/services/LoggingService', () => ({
