@@ -43,6 +43,7 @@ vi.mock('../../src/main/database/getDatabase', () => ({
     getMediaItem: mockGetMediaItem,
     upsertQualityScore: mockUpsertQualityScore,
     getMusicTracks: mockGetMusicTracks,
+    getMusicArtists: vi.fn(() => []),
     deleteMusicTrack: mockDeleteMusicTrack,
     updateSourceScanTime: mockUpdateSourceScanTime,
     startBatch: vi.fn(),

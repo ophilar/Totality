@@ -1847,6 +1847,12 @@ export class PlexProvider implements MediaProvider {
       let compilationProcessed = 0
       const totalCompilations = unprocessedAlbums.length
 
+      const artistIdsByName = new Map<string, number | undefined>()
+      for (const artist of db.getMusicArtists({ sourceId: this.sourceId }) as Array<{ id?: number; name: string }>) {
+        const key = artist.name.toLowerCase()
+        if (!artistIdsByName.has(key)) artistIdsByName.set(key, artist.id)
+      }
+
       for (const plexAlbum of unprocessedAlbums) {
         // Check for cancellation
         if (this.musicScanCancelled) {
@@ -1865,13 +1871,9 @@ export class PlexProvider implements MediaProvider {
           let artistId: number | undefined
 
           // Try to find existing artist
-          const existingArtists = db.getMusicArtists({ sourceId: this.sourceId }) as Array<{ id?: number; name: string }>
-          const existingArtist = existingArtists.find((a: typeof existingArtists[0]) =>
-            a.name.toLowerCase() === artistName.toLowerCase()
-          )
-
-          if (existingArtist) {
-            artistId = existingArtist.id
+          const artistKey = artistName.toLowerCase()
+          if (artistIdsByName.has(artistKey)) {
+            artistId = artistIdsByName.get(artistKey)
           } else {
             // Create a new artist entry for compilations/Various Artists
             const newArtistData: MusicArtist = {
@@ -1885,6 +1887,7 @@ export class PlexProvider implements MediaProvider {
               updated_at: new Date().toISOString(),
             }
             artistId = await db.upsertMusicArtist(newArtistData)
+            artistIdsByName.set(artistKey, artistId)
           }
 
           await processAlbum(plexAlbum, artistId, artistName)

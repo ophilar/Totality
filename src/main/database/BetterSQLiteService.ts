@@ -89,6 +89,8 @@ export class BetterSQLiteService {
   })
 
   private db: Database.Database | null = null
+  private upsertMusicTrackStatement?: Database.Statement
+  private getMusicTrackIdStatement?: Database.Statement
   private dbPath: string
   private _isInitialized = false
   private invalidatedSeriesCompletenessScopes = new Set<string>()
@@ -1009,6 +1011,8 @@ export class BetterSQLiteService {
       this.db.pragma('optimize')
       this.db.close()
       this.db = null
+      this.upsertMusicTrackStatement = undefined
+      this.getMusicTrackIdStatement = undefined
       this._isInitialized = false
       console.log('[BetterSQLite] Database closed')
     }
@@ -3447,7 +3451,7 @@ export class BetterSQLiteService {
   upsertMusicTrack(track: MusicTrack): number {
     if (!this.db) throw new Error('Database not initialized')
 
-    const stmt = this.db.prepare(`
+    const stmt = this.upsertMusicTrackStatement ??= this.db.prepare(`
       INSERT INTO music_tracks (
         source_id, source_type, library_id, provider_id, album_id, artist_id,
         album_name, artist_name, title, track_number, disc_number, duration,
@@ -3514,9 +3518,9 @@ export class BetterSQLiteService {
 
     // Always look up by unique key — lastInsertRowid is unreliable after
     // ON CONFLICT DO UPDATE (may return stale rowid from a prior INSERT)
-    const existing = this.db.prepare(
+    const existing = (this.getMusicTrackIdStatement ??= this.db.prepare(
       'SELECT id FROM music_tracks WHERE source_id = ? AND provider_id = ?'
-    ).get(track.source_id, track.provider_id) as { id: number } | undefined
+    )).get(track.source_id, track.provider_id) as { id: number } | undefined
     return existing?.id || 0
   }
 
