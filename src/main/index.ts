@@ -266,7 +266,7 @@ function createTray() {
   const iconPath = path.join(VITE_PUBLIC, 'icon.png')
   const trayIcon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
   tray = new Tray(trayIcon)
-  tray.setToolTip('Totality')
+  tray.setToolTip('Muximality')
 
   updateTrayMenu()
 
@@ -306,7 +306,7 @@ function updateTrayMenu() {
   const isMonitoring = monitoringService.getStatus().isActive
 
   const template: Electron.MenuItemConstructorOptions[] = [
-    { label: 'Show Totality', click: () => { win?.show(); win?.focus() } },
+    { label: 'Show Muximality', click: () => { win?.show(); win?.focus() } },
     { type: 'separator' },
   ]
 
@@ -351,7 +351,7 @@ app.on('child-process-gone', (_event, details) => {
     dialog.showMessageBox(win, {
       type: 'warning',
       title: 'GPU Crash Detected',
-      message: 'The GPU process crashed. Totality will restart with software rendering to prevent future crashes.',
+      message: 'The GPU process crashed. Muximality will restart with software rendering to prevent future crashes.',
       buttons: ['Restart Now', 'Later'],
       defaultId: 0,
     }).then(({ response }) => {
@@ -684,7 +684,7 @@ app.whenReady().then(async () => {
 
   } catch (error) {
     console.error('Failed to initialize app:', error)
-    dialog.showErrorBox('Startup Error', `Totality failed to start:\n\n${error instanceof Error ? error.message : String(error)}`)
+    dialog.showErrorBox('Startup Error', `Muximality failed to start:\n\n${error instanceof Error ? error.message : String(error)}`)
     app.quit()
   }
 })

@@ -253,7 +253,7 @@ export function GeneralTab() {
         <div className="bg-muted/30 rounded-lg border border-border/40 p-4 space-y-3">
           <div className="flex items-center gap-3">
             <div className="flex-1">
-              <p className="text-sm font-medium">Totality v{appVersion}</p>
+              <p className="text-sm font-medium">Muximality v{appVersion}</p>
               {(status === 'idle' || status === 'not-available') && lastChecked && (
                 <p className="text-xs text-muted-foreground">Up to date · Last checked {new Date(lastChecked).toLocaleString()}</p>
               )}
@@ -340,7 +340,7 @@ export function GeneralTab() {
           <div className="flex items-center justify-between px-4 py-3">
             <div>
               <p className="text-sm text-foreground">Enable web access</p>
-              <p className="text-xs text-muted-foreground">Access Totality from a browser on your network</p>
+              <p className="text-xs text-muted-foreground">Access Muximality from a browser on your network</p>
             </div>
             <Toggle
               checked={webEnabled}

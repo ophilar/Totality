@@ -444,8 +444,8 @@ describe('JellyfinEmbyBase (via JellyfinProvider)', () => {
     it('includes client name and device', () => {
       const p = new JellyfinProvider(makeConfig({ accessToken: 'tok' }))
       const header = (p as any).buildAuthHeader()
-      expect(header).toContain('Client="Totality"')
-      expect(header).toContain('Device="Totality"')
+      expect(header).toContain('Client="Muximality"')
+      expect(header).toContain('Device="Muximality"')
     })
 
     it('includes token when accessToken set', () => {

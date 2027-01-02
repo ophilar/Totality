@@ -60,7 +60,7 @@ import type { PlaybackTargetDefinition } from '@main/types/playbackTarget'
 
 const PLEX_API_URL = 'https://plex.tv/api/v2'
 const CLIENT_IDENTIFIER = 'totality'
-const PRODUCT_NAME = 'Totality'
+const PRODUCT_NAME = 'Muximality'
 
 /**
  * Get reliable video bitrate, validating the Plex-reported stream bitrate

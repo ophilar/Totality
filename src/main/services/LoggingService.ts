@@ -492,7 +492,7 @@ class LoggingService {
     }
 
     const header = [
-      `Totality Log Export`,
+      `Muximality Log Export`,
       `Exported: ${new Date().toISOString()}`,
       `Session ID: ${sessionInfo.sessionId}`,
       `App Started: ${sessionInfo.startedAt}`,

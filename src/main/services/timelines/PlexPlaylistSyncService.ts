@@ -120,7 +120,7 @@ export class PlexPlaylistSyncService {
     if (options.playlistRatingKey && (!existingPlaylist || existingPlaylist.playlistType !== 'video')) throw new Error('The selected video playlist no longer exists.')
     if (!existingPlaylist && existing.some(playlist => playlist.title.toLowerCase() === playlistTitle.toLowerCase())) throw new Error('Select the existing playlist by its rating key before replacing it.')
     const key = `timeline_publication:${machineIdentifier}:${randomUUID()}`
-    const state: PublicationState = { phase: 'building', title: playlistTitle, stagedTitle: `${playlistTitle} — Totality staging ${randomUUID()}`, oldKey: existingPlaylist?.ratingKey, expected: matchedItems.map(item => item.matchedMediaItem.plexId) }
+    const state: PublicationState = { phase: 'building', title: playlistTitle, stagedTitle: `${playlistTitle} — Muximality staging ${randomUUID()}`, oldKey: existingPlaylist?.ratingKey, expected: matchedItems.map(item => item.matchedMediaItem.plexId) }
     await getDatabase().setSetting(key, JSON.stringify(state))
     const firstItemUri = this.buildItemUri(machineIdentifier, state.expected[0])
     try {

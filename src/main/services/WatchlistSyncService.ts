@@ -34,7 +34,7 @@ export class WatchlistSyncService {
 
     const headers = {
       'Content-Type': 'application/json',
-      'User-Agent': 'Totality/1.0',
+      'User-Agent': 'Muximality/1.0',
       'trakt-api-version': '2',
       'trakt-api-key': apiKey,
     }
@@ -129,7 +129,7 @@ export class WatchlistSyncService {
     const apiKey = WatchlistSyncService.TRAKT_CLIENT_ID
     const headers = {
       'Content-Type': 'application/json',
-      'User-Agent': 'Totality/1.0',
+      'User-Agent': 'Muximality/1.0',
       'trakt-api-version': '2',
       'trakt-api-key': apiKey,
     }
@@ -200,7 +200,7 @@ export class WatchlistSyncService {
       'Accept': 'application/json',
       'X-Plex-Token': plexToken,
       'X-Plex-Client-Identifier': 'totality-media-analyzer',
-      'X-Plex-Product': 'Totality',
+      'X-Plex-Product': 'Muximality',
     }
     let watchlistItems: PlexWatchlistItem[] = []
     for (const endpoint of [
@@ -283,7 +283,7 @@ export class WatchlistSyncService {
         'Accept': 'application/json',
         'X-Plex-Token': plexToken,
         'X-Plex-Client-Identifier': 'totality-media-analyzer',
-        'X-Plex-Product': 'Totality',
+        'X-Plex-Product': 'Muximality',
       }
       const endpoints = [
         'https://discover.provider.plex.tv/library/sections/watchlist/all',

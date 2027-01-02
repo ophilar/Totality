@@ -46,9 +46,9 @@ export function WebLoginScreen({ onAuthenticated, authenticate, logoSrc }: WebLo
     <div className="fixed inset-0 flex flex-col items-center justify-center overflow-auto bg-background text-foreground px-4">
       {/* Logo */}
       {logoSrc ? (
-        <img src={logoSrc} alt="Totality" className="h-28 mb-10" />
+        <img src={logoSrc} alt="Muximality" className="h-28 mb-10" />
       ) : (
-        <h1 className="text-display font-semibold mb-10">Totality</h1>
+        <h1 className="text-display font-semibold mb-10">Muximality</h1>
       )}
 
       {/* PIN form */}

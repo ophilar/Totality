@@ -108,7 +108,7 @@ export class BarcodeLookupService {
     })
     const response = await fetchJSON<MusicBrainzReleaseSearch>(url, {
       headers: {
-        'User-Agent': 'Totality/0.4.3 (https://github.com/bbidwell85/Totality)',
+        'User-Agent': 'Muximality/0.4.3 (https://github.com/bbidwell85/Totality)',
       },
       timeoutMs: 10000,
     })

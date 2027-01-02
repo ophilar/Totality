@@ -126,7 +126,7 @@ export class MusicBrainzService extends CancellableOperation {
   private readonly RETRY_DELAY_MS = 5000
 
   // User-Agent per MusicBrainz guidelines
-  private readonly USER_AGENT = 'Totality/0.1.0 (https://github.com/totality-app/totality)'
+  private readonly USER_AGENT = 'Muximality/0.1.0 (https://github.com/totality-app/totality)'
 
   private readonly MB_BASE_URL = 'https://musicbrainz.org/ws/2'
 

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Totality is an Electron desktop application that analyzes media library quality from multiple sources (Plex, Jellyfin, Emby, Kodi, MediaMonkey) and recommends higher-quality versions. Includes tag sync (mood/genre) across sources with bidirectional write support. Built with Electron, React, TypeScript, Vite, and Tailwind CSS. The manifest and lockfile are the authoritative dependency versions; verify both before changing dependencies.
+Muximality is an Electron desktop application that analyzes media library quality from multiple sources (Plex, Jellyfin, Emby, Kodi, MediaMonkey) and recommends higher-quality versions. Includes tag sync (mood/genre) across sources with bidirectional write support. Built with Electron, React, TypeScript, Vite, and Tailwind CSS. The manifest and lockfile are the authoritative dependency versions; verify both before changing dependencies.
 
 ## Development Commands
 

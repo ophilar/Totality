@@ -4,7 +4,7 @@
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     ${ifNot} ${Silent}
-      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "Do you want to PERMANENTLY DELETE your Totality data?$\n$\nThis will remove your database, settings, and all scan history.$\nThis action cannot be undone.$\n$\nLocation: $APPDATA\totality" IDYES deleteAppData
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "Do you want to PERMANENTLY DELETE your Muximality data?$\n$\nThis will remove your database, settings, and all scan history.$\nThis action cannot be undone.$\n$\nLocation: $APPDATA\totality" IDYES deleteAppData
       Goto keepAppData
       deleteAppData:
       RMDir /r "$APPDATA\totality"

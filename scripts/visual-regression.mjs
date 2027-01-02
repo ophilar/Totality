@@ -977,9 +977,9 @@ async function report(outputDir, baselineVersion = '0.4.4') {
       '</td><td>' + percent + '<p>' + escapeHtml(statusA) + ' / ' + escapeHtml(statusB) + '</p><p>' +
       escapeHtml(obstructed.join('\n')) + '</p></td></tr>')
   }
-  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Totality UI ' + escapeHtml(baselineVersion) + ' vs candidate</title>' +
+  const html = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Muximality UI ' + escapeHtml(baselineVersion) + ' vs candidate</title>' +
     '<style>body{font:14px system-ui;background:#17181c;color:#f8f9fa;margin:24px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #555;padding:10px;vertical-align:top}img{width:100%;max-width:400px}p{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#90caff}</style>' +
-    '<h1>Totality ' + escapeHtml(baselineVersion) + ' vs candidate — real application visual comparison</h1><p>Identical fixtures and separate profiles. Pixel changes are diagnostic, not automatic regressions; a human must classify intentional redesigns.</p>' +
+    '<h1>Muximality ' + escapeHtml(baselineVersion) + ' vs candidate — real application visual comparison</h1><p>Identical fixtures and separate profiles. Pixel changes are diagnostic, not automatic regressions; a human must classify intentional redesigns.</p>' +
     '<table><thead><tr><th>Scenario</th><th>' + escapeHtml(baselineVersion) + '</th><th>Candidate</th><th>Pixel overlay</th><th>Changed pixels / result</th></tr></thead><tbody>' +
     rows.join('') + '</tbody></table><h2>Errors</h2><pre>' + escapeHtml(JSON.stringify({ baseline: baseline.errors, candidate: candidate.errors }, null, 2)) + '</pre></html>'
   await writeFile(path.join(outputDir, 'index.html'), html)
