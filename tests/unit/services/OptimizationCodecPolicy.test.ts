@@ -5,8 +5,6 @@ import {
   chooseOptimizationVideoCodec,
   getOptimizationVideoCodec,
   playbackProfileSupportsOptimizationCodec,
-  calibrationCodecStages,
-  calibrationStagesForSource,
   assertVideoCodecConversion,
   isSameVideoCodec,
   preservesVideoForSavings,
@@ -31,17 +29,6 @@ describe('optimization codec policy', () => {
     expect(() => assertVideoCodecConversion('av01', 'hevc')).not.toThrow()
   })
 
-  it('calibrates forward conversions without enabling AV1 implicitly', () => {
-    expect(calibrationCodecStages(false).map(stage => stage.stage)).toEqual(['measuring-h264-to-hevc'])
-    expect(calibrationCodecStages(true).map(stage => stage.stage)).toEqual([
-      'measuring-h264-to-hevc', 'measuring-h264-to-av1', 'measuring-hevc-to-av1',
-    ])
-    expect(calibrationStagesForSource('h264', true).map(stage => stage.targetCodec)).toEqual(['hevc', 'av1'])
-    expect(calibrationStagesForSource('h.265', true).map(stage => stage.targetCodec)).toEqual(['av1'])
-    expect(calibrationStagesForSource('hevc', false)).toEqual([])
-    expect(calibrationStagesForSource('av1', true)).toEqual([])
-    expect(calibrationStagesForSource(undefined, true)).toEqual([])
-  })
   it('has unique supported targets with an explicit default', () => {
     const codecs = OPTIMIZATION_VIDEO_CODECS.map(codec => codec.value)
     expect(new Set(codecs).size).toBe(codecs.length)

@@ -27,7 +27,7 @@ export interface EncoderCapabilityProbe {
   probe(gpus: GpuInfo[]): Promise<EncoderProbeResult>
 }
 
-/** One synthetic one-frame capability command; real-input admission uses the measured sample encoder. */
+/** One synthetic one-frame command used only to identify available encoders. */
 export function buildEncoderCapabilityProbeArgs(
   device: EncoderProbeDefinition, initializationArgs: readonly string[] = [], encoderArgs: readonly string[] = [],
 ): string[] {

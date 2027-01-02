@@ -100,16 +100,6 @@ export interface EmbeddedMetadataTags {
 
 export interface FileAnalysisResult {
   metadataProbeVersion?: number
-  optimizationMeasurement?: {
-    preflightId: string
-    cacheKey: string
-    qualityProfile: import('./MeasuredOptimizationPolicy').OptimizationQualityProfile
-    targetCodec?: import('./transcoding/OptimizationCodecPolicy').OptimizationVideoCodec
-    nonVideoBytesPerSecond?: number
-    sourceSize: number
-    sourceMtimeMs: number
-    samplingRole: 'measured' | 'projected'
-  }
   sourceFingerprint?: { size: number; mtimeMs: number; sha256: string }
   success: boolean
   error?: string

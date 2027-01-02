@@ -175,7 +175,7 @@ describe('buildOptimizationDecision', () => {
     const result = buildOptimizationDecision({ originalLanguage: 'en', durationMs: 60_000, videoAvailable: true, videoSavingsBytes: null, audioTracks: [] })
     expect(result.videoTranscode.status).toBe('review-required')
     expect(result.videoTranscode.estimatedSavingsBytes).toBeNull()
-    expect(result.videoTranscode.reason).toContain('measured encode samples')
+    expect(result.videoTranscode.reason).toContain('OptimStream recommendation')
   })
 
   it('keeps a positive storage estimate available for review', () => {

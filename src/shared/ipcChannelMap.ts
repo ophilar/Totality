@@ -134,7 +134,6 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   evaluatePlaybackCompatibility: IPC_CHANNELS.dbPlaybackCompatibilityEvaluate,
   optimizationGetPending: IPC_CHANNELS.optimizationGetPending,
   optimizationGetDecision: IPC_CHANNELS.optimizationGetDecision,
-  cleanupOptimizationArtifacts: IPC_CHANNELS.transcodingCleanupArtifacts,
   seriesGetEpisodesByIdentity: IPC_CHANNELS.seriesGetEpisodes,
   seriesGetAudioLanguagesByIdentity: IPC_CHANNELS.seriesGetAudioLanguagesByIdentity,
   seriesAnalyzeByIdentity: IPC_CHANNELS.seriesAnalyze,
@@ -143,12 +142,10 @@ export const RPC_CHANNEL_MAP: Record<string, string> = {
   startPreflightShow: IPC_CHANNELS.transcodingStartPreflightShow,
   getShowPreflight: IPC_CHANNELS.transcodingGetShowPreflight,
   findShowPreflight: IPC_CHANNELS.transcodingFindShowPreflight,
-  setShowSampleApproval: IPC_CHANNELS.transcodingSetShowSampleApproval,
   queueShow: IPC_CHANNELS.transcodingQueueShow,
   selectRecommendation: IPC_CHANNELS.transcodingSelectRecommendation,
   approveShow: IPC_CHANNELS.transcodingApproveShow,
   discardShow: IPC_CHANNELS.transcodingDiscardShow,
-  openShowSample: IPC_CHANNELS.transcodingOpenShowSample,
   openOptimStreamPreview: IPC_CHANNELS.transcodingOpenOptimStreamPreview,
   listShowQuarantine: IPC_CHANNELS.transcodingListShowQuarantine,
   purgeShowQuarantine: IPC_CHANNELS.transcodingPurgeShowQuarantine,
@@ -407,7 +404,6 @@ export const EVENT_CHANNEL_MAP: Record<string, string> = {
 export const WEB_DENIED_CHANNELS = new Set<string>([
   // File system / shell operations
   IPC_CHANNELS.appOpenExternal,
-  IPC_CHANNELS.transcodingOpenShowSample,
   IPC_CHANNELS.transcodingOpenOptimStreamPreview,
   IPC_CHANNELS.optimStreamRuntimeStatus,
   IPC_CHANNELS.configureOptimStreamRuntime,

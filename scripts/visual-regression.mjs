@@ -11,9 +11,6 @@ import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { randomInt, randomUUID, createHash } from 'node:crypto'
 import sharp from 'sharp'
-import { assertAcceptedBenchmarkSample, classifyBenchmarkArm, compareBenchmarkMeasurements, compareBenchmarkSearch, compareBenchmarkApplicability, evaluateBenchmarkOutput, summarizeBenchmarkArms } from './calibration-output-evaluation.mjs'
-import { startResourceSampler } from './benchmark-resources.mjs'
-import { reclaimBenchmarkInputCopies } from './calibration-benchmark-cleanup.mjs'
 
 const { _electron: electron, chromium } = createRequire(import.meta.url)('playwright')
 const [command, ...args] = process.argv.slice(2)
@@ -443,7 +440,7 @@ async function safeOperation(appRoot, outputDir) {
   const start = () => startDisposableApplication(appRoot, profile, cpuOnly ? root : undefined)
   const call = (method, ...values) => instance.page.evaluate(({ method, values }) => window.electronAPI[method](...values), { method, values })
   const waitTask = taskId => waitForTask(instance.page, taskId, 30 * 60_000)
-  const request = (item, options) => ({ requestId: randomUUID(), mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id, remeasure: true,
+  const request = (item, options) => ({ requestId: randomUUID(), mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id,
     options: { outputMode: 'copy', targetContainer: 'mkv', targetContainerSelection: 'user-selected', targetProfileId: null,
       playbackPolicy: 'allow-transcoding', transcodingEngine: 'ffmpeg', streamSelection: { audio: 'all', subtitle: 'all' },
       ...options } })
@@ -504,25 +501,15 @@ async function safeOperation(appRoot, outputDir) {
       const result = await prepare(matching, { optimizationMode: 'transcode', targetCodec: 'hevc', encoderPolicy: 'software', qualityProfile: 'balanced' })
       const episode = result.episodes[0]
       assert.equal(episode.decisionStatus, 'already_optimized', JSON.stringify(episode))
-      assert.ok(!episode.operations.includes('video_transcode') && !episode.params?.measuredCandidate)
+      assert.ok(!episode.operations.includes('video_transcode'))
       assert.equal(await hash(hevc), originals[hevc])
       return { decisionStatus: episode.decisionStatus, operations: episode.operations }
     })
-    const execute = async (item, result, name, expectedCodec, expectedAudioCount, expectedGpu) => {
+    const executeRemux = async (item, result) => {
       const episode = result.episodes[0]
       assert.ok(episode.compatible, JSON.stringify(episode))
-      const measured = episode.params?.measuredCandidate
-      if (name !== 'remux') {
-        assert.equal(episode.decisionStatus, 'sample_required', JSON.stringify(episode))
-        assert.ok(measured && episode.sampleHashes?.length, 'Missing measured sample evidence')
-        assert.equal(measured.gpuId ?? null, expectedGpu ?? null)
-        await assert.rejects(call('queueShow', result.preflightId), /approve|approval|sufficient evidence/i)
-        await call('setShowSampleApproval', result.preflightId, JSON.stringify([episode.sampleRepresentativeMediaItemId ?? episode.mediaItemId, episode.sampleHashes]), true)
-        await call('approveShow', result.preflightId)
-      } else {
-        assert.equal(episode.decisionStatus, 'actionable', JSON.stringify(episode))
-        assert.equal(episode.params?.encoder, 'copy')
-      }
+      assert.equal(episode.decisionStatus, 'actionable', JSON.stringify(episode))
+      assert.equal(episode.params?.encoder, 'copy')
       const queued = await call('queueShow', result.preflightId)
       assert.equal(queued.queuedTaskIds.length, 1)
       const task = await waitTask(queued.queuedTaskIds[0])
@@ -530,48 +517,18 @@ async function safeOperation(appRoot, outputDir) {
       executionTaskIds.push(task.id)
       const output = path.join(path.dirname(item.file_path), path.basename(item.file_path, path.extname(item.file_path)) + ' - Transcoded.mkv')
       const inspected = probe(output)
-      assert.equal(inspected.streams.find(stream => stream.codec_type === 'video')?.codec_name, expectedCodec)
-      assert.equal(inspected.streams.filter(stream => stream.codec_type === 'audio').length, expectedAudioCount)
+      assert.equal(inspected.streams.find(stream => stream.codec_type === 'video')?.codec_name, 'hevc')
+      assert.equal(inspected.streams.filter(stream => stream.codec_type === 'audio').length, 1)
       assert.equal(await hash(item.file_path), originals[item.file_path])
       const outputBytes = (await stat(output)).size
-      assert.ok(outputBytes < (await stat(item.file_path)).size, 'Expected positive measured savings')
-      const destination = path.join(evidence, name.replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + task.id + '.mkv')
+      assert.ok(outputBytes > 0, 'Expected a nonempty stream-copy output')
+      const destination = path.join(evidence, 'remux-' + task.id + '.mkv')
       await rename(output, destination)
-      return { preflightId: result.preflightId, taskId: task.id, encoder: episode.params?.encoder, measured, taskResult: task.result, outputBytes, outputPath: destination, outputSha256: await hash(destination), inspected }
+      return { preflightId: result.preflightId, taskId: task.id, taskResult: task.result, outputBytes, outputPath: destination, outputSha256: await hash(destination), inspected }
     }
-    await record('remux', async () => execute(matching, await prepare(matching, {
+    await record('remux', async () => executeRemux(matching, await prepare(matching, {
       optimizationMode: 'remux_only', streamSelection: { audio: 'original-and-protected', originalLanguage: 'eng', subtitle: 'all' },
-    }), 'remux', 'hevc', 1))
-    const encode = async (gpuId, name) => {
-      if (gpuId) await call('setSelectedGpu', gpuId)
-      return execute(source, await prepare(source, { optimizationMode: 'transcode', targetCodec: 'hevc',
-        qualityProfile: 'maximum_savings', encoderPolicy: gpuId ? 'hardware' : 'software', ...(gpuId ? { gpuId, useGpu: true } : { useGpu: false }),
-      }), name, 'hevc', 2, gpuId)
-    }
-    await record('software encode', () => encode(undefined, 'software'))
-    for (const gpu of cpuOnly ? [] : capabilities.gpus) {
-      if (!capabilities.deviceEncoders[gpu.id]?.some(encoder => ['nvenc_h265', 'qsv_h265', 'hevc_amf'].includes(encoder))) {
-        report.unavailable.push({ device: gpu.id, reason: 'No verified measured HEVC encoder' })
-        continue
-      }
-      await record('hardware encode ' + gpu.id, () => encode(gpu.id, gpu.id))
-    }
-    if (!capabilities.gpus.length) report.unavailable.push({ reason: 'No GPU detected; hardware acceptance requires another environment' })
-    await record('cancel real preflight', async () => {
-      const started = await call('startPreflightShow', request(source, {
-        optimizationMode: 'transcode', targetCodec: 'hevc', qualityProfile: 'transparent', encoderPolicy: 'software', useGpu: false,
-      }))
-      await waitForQueueState(instance.page, state => {
-        const terminal = state.completedTasks.find(task => task.id === started.taskId)
-        if (terminal) throw new Error('Preflight terminated before cancellation: ' + JSON.stringify(terminal))
-        return state.currentTask?.id === started.taskId
-      }, { timeout: 60_000, polling: 100, description: 'Preflight did not enter running state' })
-      assert.equal((await call('taskQueueCancelCurrent')).success, true)
-      const task = await waitTask(started.taskId)
-      assert.equal(task.status, 'cancelled', JSON.stringify(task))
-      assert.equal(await hash(h264), originals[h264])
-      return { taskId: task.id, status: task.status }
-    })
+    })))
     await record('clean shutdown and persisted queue recovery', async () => {
       await instance.electronApp.close()
       instance = undefined
@@ -602,324 +559,6 @@ async function safeOperation(appRoot, outputDir) {
   if (failure) throw failure
 }
 
-
-/** Paired production preflights on independent evaluation titles. Never imports
- * or alters the user's original library or production calibration profile. */
-async function calibrationBenchmark(appRoot, manifestPath, outputDir) {
-  if (process.platform !== 'linux') throw new Error('Calibration benchmark requires the isolated Linux launcher')
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-  assert.ok(Array.isArray(manifest.training) && manifest.training.length >= 3 && Array.isArray(manifest.evaluation) && manifest.evaluation.length > 0,
-    'Provide at least three distinct training titles and an independent evaluation set')
-  const all = [...manifest.training, ...manifest.evaluation]
-  const names = new Set()
-  const digests = new Set()
-  const files = []
-  for (const entry of all) {
-    assert.ok(typeof entry.file === 'string' && path.isAbsolute(entry.file) && typeof entry.name === 'string' && entry.name === path.basename(entry.name) &&
-      /\.(mkv|mp4|m4v|mov)$/i.test(entry.name) && !names.has(entry.name.toLowerCase()), 'Use distinct movie filenames and absolute input paths')
-    const file = await realpath(entry.file)
-    assert.ok((await stat(file)).isFile(), 'Expected an ordinary input file')
-    const sha256 = await hashFile(file)
-    assert.ok(!digests.has(sha256), 'Training and evaluation content must be distinct')
-    names.add(entry.name.toLowerCase())
-    digests.add(sha256)
-    files.push({ ...entry, file, sha256, bytes: (await stat(file)).size })
-  }
-  const training = files.slice(0, manifest.training.length)
-  const evaluation = files.slice(training.length)
-  await mkdir(outputDir, { recursive: true })
-  const root = await mkdtemp(path.join(outputDir, 'calibration-benchmark-'))
-  const profile = path.join(root, 'profile')
-  const library = path.join(root, 'Movies')
-  const outputs = path.join(root, 'outputs')
-  await mkdir(outputs)
-  await mkdir(path.join(profile, 'home'), { recursive: true })
-  await mkdir(path.join(profile, 'xdg'), { recursive: true })
-  await mkdir(library)
-  let instance
-  let failure
-  const report = { status: 'running', startedAt: new Date().toISOString(), training, evaluation, pairs: [], unavailable: [] }
-  let sampler
-  const beginResources = async () => {
-    assert.ok(!sampler, 'Resource sampling phase already active')
-    sampler = await startResourceSampler(root)
-  }
-  const endResources = async () => {
-    const active = sampler
-    sampler = undefined
-    return active ? active.stop() : null
-  }
-  const writeReport = () => writeFile(path.join(root, 'benchmark.json'), JSON.stringify(report, null, 2))
-  const call = (method, ...values) => instance.page.evaluate(({ method, values }) => window.electronAPI[method](...values), { method, values })
-  const waitTask = taskId => waitForTask(instance.page, taskId, 24 * 60 * 60_000)
-  const copyInputs = async inputs => {
-    for (const entry of inputs) {
-      const destination = path.join(library, entry.name)
-      assert.ok(!existsSync(destination), 'Benchmark fixture already exists')
-      await copyFile(entry.file, destination)
-      assert.equal(await hashFile(destination), entry.sha256, 'Source changed during fixture copy')
-    }
-  }
-  const scan = async (sourceId, libraryId) => {
-    const submitted = await call('taskQueueAddTask', { type: 'library-scan', label: 'Benchmark library scan', sourceId, libraryId })
-    assert.equal(submitted.success, true, JSON.stringify(submitted))
-    const task = await waitTask(submitted.taskId)
-    assert.equal(task.status, 'completed', JSON.stringify(task))
-    return (await call('getMediaItems', { sourceId, libraryId, type: 'movie' }))
-  }
-  try {
-    const revision = spawnSync('git', ['-C', appRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
-    fail('benchmark revision', revision)
-    report.revision = revision.stdout.trim()
-    const config = JSON.parse(await readFile(path.join(appRoot, 'src/main/config/defaults.json'), 'utf8'))
-    report.qualityGates = config.transcoding.qualityGates
-    report.productionSampling = { positions: config.transcoding.samplePositions, durationSeconds: config.transcoding.sampleDurationSeconds }
-    for (const binary of ['ffmpeg', 'ffprobe']) {
-      const version = spawnSync(binary, ['-version'], { encoding: 'utf8' })
-      fail(binary + ' version', version)
-      report[binary] = version.stdout
-    }
-    await copyInputs(training)
-    instance = await startDisposableApplication(appRoot, profile)
-    const source = await call('localAddSourceWithLibraries', { folderPath: library, displayName: 'Calibration benchmark',
-      libraries: [{ name: 'Movies', path: library, mediaType: 'movies', enabled: true }] })
-    const libraries = await call('sourcesGetLibraries', source.source_id)
-    assert.equal(libraries.length, 1)
-    const libraryId = libraries[0].id
-    const suppliedProfiles = manifest.playbackProfiles ?? []
-    assert.ok(Array.isArray(suppliedProfiles), 'playbackProfiles must be an array of profile inputs')
-    const profileNames = new Set((await call('listPlaybackTargetProfiles')).map(profile => profile.name))
-    for (const profile of suppliedProfiles) {
-      assert.ok(typeof profile.name === 'string' && profile.name.trim() && !profileNames.has(profile.name.trim()), 'Playback profile names must be unique')
-      const created = await call('createPlaybackTargetProfile', { name: profile.name, definition: profile.definition })
-      profileNames.add(created.name)
-    }
-    report.playbackProfiles = (await call('listPlaybackTargetProfiles')).sort((a, b) => a.id.localeCompare(b.id))
-    const playbackContexts = [{ targetProfileId: null, playbackPolicy: 'allow-transcoding' },
-      ...report.playbackProfiles.flatMap(profile => ['allow-transcoding', 'avoid-video-transcoding', 'direct-play'].map(playbackPolicy => ({ targetProfileId: profile.id, playbackPolicy })))]
-    report.playbackContexts = playbackContexts
-    if (!report.playbackProfiles.length) report.unavailable.push({ reason: 'No playback profiles supplied; only unbounded context is evaluated' })
-    const titleKey = item => item.tmdb_id ? 'tmdb:' + item.tmdb_id : item.imdb_id ? 'imdb:' + item.imdb_id : JSON.stringify([String(item.title).toLowerCase(), item.year ?? null])
-    const trainingItems = await scan(source.source_id, libraryId)
-    const trainingIds = new Set(trainingItems.map(item => item.id))
-    assert.equal(trainingIds.size, training.length, 'All distinct training titles must be indexed before calibration')
-    assert.equal(new Set(trainingItems.map(titleKey)).size, training.length, 'Training titles must be independent canonical titles')
-    report.capabilities = await call('refreshCapabilities')
-    await beginResources()
-    const calibration = await call('startOptimizationCalibration', randomUUID(), manifest.includeAv1 === true)
-    const calibrationTask = await waitTask(calibration.taskId)
-    report.calibration = calibrationTask
-    report.calibrationResources = await endResources()
-    await writeReport()
-    assert.equal(calibrationTask.status, 'completed', 'Calibration task must complete successfully before evaluation')
-    const profilePath = path.join(instance.userData, 'optimization-profile.json')
-    const learned = JSON.parse(await readFile(profilePath, 'utf8'))
-    assert.ok(Array.isArray(learned.entries) && learned.entries.length > 0, 'Calibration produced no validated prior; benchmark coverage is unavailable')
-    await writeFile(path.join(root, 'learned-profile.json'), JSON.stringify(learned, null, 2))
-    await copyInputs(evaluation)
-    const items = await scan(source.source_id, libraryId)
-    const trainingTitles = new Set(items.filter(item => trainingIds.has(item.id)).map(titleKey))
-    const evaluatedTitles = new Set()
-    for (const entry of evaluation) {
-      const item = items.find(item => item.file_path === path.join(library, entry.name))
-      assert.ok(item?.id && !trainingIds.has(item.id) && !trainingTitles.has(titleKey(item)) && !evaluatedTitles.has(titleKey(item)), 'Evaluation titles must be independent of calibration and one another')
-      evaluatedTitles.add(titleKey(item))
-    }
-    const publish = async withPrior => {
-      const state = await call('taskQueueGetState')
-      assert.ok(!state.currentTask && !state.queue.length, 'Cannot change isolated calibration profile during a task')
-      const staging = profilePath + '.' + randomUUID() + '.tmp'
-      const entries = withPrior ? learned.entries : []
-      await writeFile(staging, JSON.stringify({ ...learned, entries }), { flag: 'wx', flush: true })
-      await rename(staging, profilePath)
-      return createHash('sha256').update(JSON.stringify(entries)).digest('hex')
-    }
-    const targets = manifest.includeAv1 === true ? ['hevc', 'av1'] : ['hevc']
-    const profiles = ['transparent', 'balanced', 'maximum_savings']
-    let pairIndex = 0
-    for (const entry of evaluation) {
-      const item = items.find(item => item.file_path === path.join(library, entry.name))
-      for (const targetCodec of targets) {
-        const sourceCodec = String(item.video_codec).toLowerCase().replace(/[^a-z0-9]/g, '')
-        if ((targetCodec === 'hevc' && ['hevc', 'h265', 'x265'].includes(sourceCodec)) ||
-            (targetCodec === 'av1' && ['av1', 'av01'].includes(sourceCodec))) continue
-        const caps = report.capabilities.deviceEncoders
-        const supported = targetCodec === 'hevc' ? ['nvenc_h265', 'qsv_h265', 'hevc_amf'] : ['nvenc_av1', 'qsv_av1', 'av1_amf']
-        const software = caps.software?.includes(targetCodec === 'hevc' ? 'x265' : 'svt_av1')
-        const hardware = report.capabilities.gpus.filter(gpu => caps[gpu.id]?.some(encoder => supported.includes(encoder)))
-        const policies = [...(software || hardware.length ? [{ encoderPolicy: 'automatic' }] : []),
-          ...(software ? [{ encoderPolicy: 'software' }] : []),
-          ...hardware.flatMap(gpu => [{ encoderPolicy: 'hardware', gpuId: gpu.id }, ...(software ? [{ encoderPolicy: 'compare', gpuId: gpu.id }] : [])])]
-        if (!policies.length) report.unavailable.push({ title: entry.name, targetCodec, reason: 'No verified measured encoder' })
-        for (const context of playbackContexts) for (const policy of policies) for (const qualityProfile of profiles) {
-          // Reset implicit GPU selection between contexts. Explicit policies
-          // retain their requested device, while automatic searches all devices.
-          await call('setSelectedGpu', policy.gpuId ?? null)
-          const pair = { title: entry.name, sourceSha256: entry.sha256, targetCodec, qualityProfile, ...context, ...policy, arms: {} }
-          report.pairs.push(pair)
-          const order = pairIndex++ % 2 === 0 ? [false, true] : [true, false]
-          for (const withPrior of order) {
-            const expectedCalibrationFingerprint = await publish(withPrior)
-            const arm = withPrior ? 'learned' : 'empty'
-            await beginResources()
-            const started = performance.now()
-            const submitted = await call('startPreflightShow', {
-              requestId: randomUUID(), mediaItemId: item.id, sourceId: item.source_id, libraryId: item.library_id, remeasure: true,
-              options: { ...policy, optimizationMode: 'transcode', outputMode: 'copy', targetCodec, qualityProfile,
-                ...context, targetContainerSelection: 'automatic', transcodingEngine: 'ffmpeg' },
-            })
-            const task = await waitTask(submitted.taskId)
-            const saved = task.result?.preflightId ? await call('getShowPreflight', task.result.preflightId) : null
-            const plan = saved?.result?.episodes?.[0]
-            const measurement = plan?.sourceAnalysis?.optimizationMeasurement
-            const raw = measurement?.cacheKey ? await call('getSetting', 'transcoding.measurement.' + measurement.cacheKey) : null
-            const cache = raw ? JSON.parse(raw) : null
-            const candidates = cache?.candidates ?? []
-            const selected = plan?.params?.measuredCandidate
-            if (task.status === 'completed') assertAcceptedBenchmarkSample(plan, cache, entry.sha256, report.qualityGates[qualityProfile])
-            assert.equal(await hashFile(path.join(library, entry.name)), entry.sha256)
-            pair.arms[arm] = { elapsedMs: Math.round(performance.now() - started), taskStatus: task.status, error: task.error,
-              preflightId: saved?.result?.preflightId, capabilityFingerprint: saved?.result?.capabilityFingerprint,
-              expectedCalibrationFingerprint, calibrationFingerprint: saved?.result?.calibrationFingerprint,
-              cacheKey: measurement?.cacheKey, measurementSourceSha256: cache?.sourceSha256, complete: cache?.complete ?? false, decision: plan?.decisionStatus,
-              reason: plan?.reason, estimatedSavingsBytes: plan?.estimatedSavingsBytes, selected, candidates,
-              calibrationApplicability: cache?.calibrationApplicability,
-              playbackTarget: plan?.targetProfile, plannedPlaybackCompatibility: plan?.targetCompatibility,
-              resources: await endResources(),
-              candidateCount: cache ? candidates.length : null, recordedEncodeMs: cache && candidates.every(candidate => Number.isFinite(candidate.encodingDurationMs))
-                ? candidates.reduce((sum, candidate) => sum + candidate.encodingDurationMs, 0) : null }
-            await writeReport()
-            if (task.status === 'completed') {
-              assert.equal(saved?.result?.calibrationFingerprint, expectedCalibrationFingerprint, 'Preflight did not consume the intended calibration snapshot')
-            }
-            if (classifyBenchmarkArm(pair.arms[arm]) === 'accepted') {
-              const armEvidence = pair.arms[arm]
-              await beginResources()
-              const executionStarted = performance.now()
-              await call('setShowSampleApproval', saved.result.preflightId, JSON.stringify([plan.sampleRepresentativeMediaItemId ?? plan.mediaItemId, plan.sampleHashes]), true)
-              await call('approveShow', saved.result.preflightId)
-              const sourcePath = path.join(library, entry.name)
-              const extension = plan.options?.targetConversion?.container === 'mp4' || plan.options?.targetContainer === 'mp4' ? '.mp4' : '.mkv'
-              const sibling = path.join(library, path.basename(entry.name, path.extname(entry.name)) + ' - Transcoded' + extension)
-              assert.ok(!existsSync(sibling), 'Unexpected sibling output before benchmark execution')
-              const queued = await call('queueShow', saved.result.preflightId)
-              assert.equal(queued.queuedTaskIds.length, 1)
-              const execution = await waitTask(queued.queuedTaskIds[0])
-              armEvidence.execution = { task: execution, elapsedMs: Math.round(performance.now() - executionStarted), resources: await endResources() }
-              await writeReport()
-              assert.equal(await hashFile(sourcePath), entry.sha256)
-              if (execution.status === 'completed') {
-                const actualBytes = (await stat(sibling)).size
-                assert.ok(actualBytes < entry.bytes && actualBytes === execution.result?.outputBytes, 'Actual size does not match verified positive savings')
-                assert.ok(execution.result?.qualityVerification, 'Production output quality verification is missing')
-                if (context.targetProfileId !== null) {
-                  assert.equal(execution.result?.playbackVerification?.profileId, context.targetProfileId, 'Production output playback evidence is missing')
-                }
-                const directory = path.join(outputs, String(pairIndex) + '-' + arm)
-                await mkdir(directory)
-                const output = path.join(directory, 'output' + extension)
-                await rename(sibling, output)
-                armEvidence.execution = { ...armEvidence.execution, actualBytes, actualSavingsBytes: entry.bytes - actualBytes,
-                  output, sha256: await hashFile(output) }
-                await writeReport()
-                await beginResources()
-                try {
-                  armEvidence.execution.independent = await evaluateBenchmarkOutput({ source: sourcePath, output, directory,
-                    sampling: { positions: plan.options?.measurementSamplePositions ?? report.productionSampling.positions,
-                      durationSeconds: plan.options?.measurementSampleDurationSeconds ?? report.productionSampling.durationSeconds },
-                    gate: report.qualityGates[qualityProfile], options: plan.options ?? {}, targetCodec })
-                } catch (error) {
-                  armEvidence.execution.independent = { status: 'failed', error: String(error) }
-                } finally {
-                  armEvidence.execution.independentResources = await endResources()
-                }
-                assert.equal(await hashFile(sourcePath), entry.sha256)
-              } else {
-                assert.ok(!existsSync(sibling), 'Failed benchmark execution left an unexpected sibling output')
-              }
-              await writeReport()
-            }
-          }
-          const { empty, learned: prior } = pair.arms
-          assert.ok(!empty.cacheKey || !prior.cacheKey || empty.cacheKey !== prior.cacheKey, 'Paired runs reused the same measurement cache')
-          if (empty.capabilityFingerprint && prior.capabilityFingerprint) {
-            assert.equal(empty.capabilityFingerprint, prior.capabilityFingerprint, 'Device environment changed between paired runs')
-          }
-          pair.searchComparison = compareBenchmarkSearch(empty, prior, pair.sourceSha256)
-          pair.priorApplicability = compareBenchmarkApplicability(empty, prior, pair.sourceSha256)
-          const measurementDelta = compareBenchmarkMeasurements(empty, prior)
-          pair.delta = { ...measurementDelta,
-            actualSavingsBytes: Number.isFinite(prior.execution?.actualSavingsBytes) && Number.isFinite(empty.execution?.actualSavingsBytes)
-              ? prior.execution.actualSavingsBytes - empty.execution.actualSavingsBytes : null,
-            executionMs: Number.isFinite(prior.execution?.elapsedMs) && Number.isFinite(empty.execution?.elapsedMs)
-              ? prior.execution.elapsedMs - empty.execution.elapsedMs : null,
-            projectedSavingsBytes: measurementDelta.comparable && Number.isFinite(prior.estimatedSavingsBytes) && Number.isFinite(empty.estimatedSavingsBytes)
-              ? prior.estimatedSavingsBytes - empty.estimatedSavingsBytes : null }
-          await writeReport()
-        }
-      }
-    }
-    await publish(true)
-    assert.ok(report.pairs.length > 0, 'No applicable evaluation pairs')
-    for (const entry of files) assert.equal(await hashFile(entry.file), entry.sha256, 'Original manifest source changed')
-    const arms = report.pairs.flatMap(pair => Object.values(pair.arms))
-    report.outputCoverage = { ...summarizeBenchmarkArms(arms),
-      executed: arms.filter(arm => arm.execution?.task.status === 'completed').length,
-      independentPassed: arms.filter(arm => arm.execution?.independent?.status === 'passed').length,
-      independentUnavailable: arms.filter(arm => arm.execution?.independent?.status === 'unavailable').length,
-      independentFailed: arms.filter(arm => ['failed', 'quality_failed'].includes(arm.execution?.independent?.status)).length }
-    report.searchCoverage = {
-      changed: report.pairs.filter(pair => pair.searchComparison?.status === 'changed').length,
-      unchanged: report.pairs.filter(pair => pair.searchComparison?.status === 'unchanged').length,
-      unavailable: report.pairs.filter(pair => !pair.searchComparison || pair.searchComparison.status === 'unavailable').length,
-      firstProbeChanged: report.pairs.filter(pair => pair.searchComparison?.firstProbeChanged === true).length,
-    }
-    report.priorApplicabilityCoverage = Object.fromEntries(['applicable', 'no_exact_scope', 'outside_rate_envelope', 'no_eligible_seed', 'unavailable']
-      .map(status => [status, report.pairs.filter(pair => (pair.priorApplicability?.status ?? 'unavailable') === status).length]))
-    report.priorApplicabilityCoverage.observedSeedCount = report.pairs.reduce((sum, pair) => sum + (pair.priorApplicability?.observedSeedCount ?? 0), 0)
-    report.playbackCoverage = playbackContexts.map(context => {
-      const matchingPairs = report.pairs.filter(pair => pair.targetProfileId === context.targetProfileId && pair.playbackPolicy === context.playbackPolicy)
-      const outcomes = matchingPairs.flatMap(pair => Object.values(pair.arms))
-      return { ...context, pairs: matchingPairs.length, ...summarizeBenchmarkArms(outcomes),
-        executed: outcomes.filter(arm => arm.execution?.task.status === 'completed').length,
-        playbackVerified: outcomes.filter(arm => arm.execution?.task.result?.playbackVerification?.profileId === context.targetProfileId).length }
-    })
-    report.status = 'collected'
-  } catch (error) {
-    failure = error
-    report.status = 'failed'
-    report.error = String(error)
-  } finally {
-    if (sampler) report.interruptedPhaseResources = await endResources()
-    if (instance) {
-      try { await instance.electronApp.close() } catch (error) {
-        report.status = 'failed'
-        report.shutdownError = String(error)
-        failure ??= error
-      }
-    }
-    report.finishedAt = new Date().toISOString()
-    const arms = report.pairs.flatMap(pair => Object.values(pair.arms))
-    const canReclaim = report.status === 'collected' && !report.unavailable.length &&
-      arms.some(arm => classifyBenchmarkArm(arm) === 'accepted') &&
-      arms.every(arm => ['rejected', 'preserved'].includes(classifyBenchmarkArm(arm)) ||
-        (classifyBenchmarkArm(arm) === 'accepted' && arm.execution?.task.status === 'completed' &&
-          arm.execution?.independent?.status === 'passed'))
-    report.fixtureCleanup = { status: canReclaim ? 'pending' : 'retained' }
-    await writeReport()
-    if (canReclaim) {
-      try {
-        report.fixtureCleanup = { status: 'completed', ...await reclaimBenchmarkInputCopies(root, files, hashFile) }
-      } catch (error) {
-        report.fixtureCleanup = { status: 'failed', error: String(error) }
-        failure ??= error
-      }
-      await writeReport()
-    }
-    console.info('Calibration benchmark evidence: ' + path.join(root, 'benchmark.json'))
-  }
-  if (failure) throw failure
-}
 
 function escapeHtml(value) {
   return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
@@ -1000,14 +639,11 @@ try {
   } else if (command === 'safe-operation') {
     requireArgs(2)
     await safeOperation(path.resolve(args[0]), path.resolve(args[1]))
-  } else if (command === 'calibration-benchmark') {
-    requireArgs(3)
-    await calibrationBenchmark(path.resolve(args[0]), path.resolve(args[1]), path.resolve(args[2]))
   } else if (command === 'report') {
     requireArgs(1, 2)
     await report(path.resolve(args[0]), args[1])
   } else {
-    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | timeline-acceptance APP_ROOT OUTPUT_DIR | safe-operation APP_ROOT OUTPUT_DIR | calibration-benchmark APP_ROOT MANIFEST OUTPUT_DIR | report OUTPUT_DIR [BASELINE_VERSION]')
+    throw new Error('Usage: visual-regression.mjs fixtures MEDIA_DIR | capture APP_ROOT MEDIA_DIR OUTPUT_DIR VERSION DB_OR_- | timeline-acceptance APP_ROOT OUTPUT_DIR | safe-operation APP_ROOT OUTPUT_DIR | report OUTPUT_DIR [BASELINE_VERSION]')
   }
 } catch (error) {
   console.error(error)

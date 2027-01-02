@@ -404,7 +404,7 @@ export const QualityScoreSchema = z.object({
   estimated_savings_bytes: z.number().nonnegative().nullable().optional(),
   savings_coverage: z.enum(['complete', 'partial', 'insufficient']),
   confidence: z.enum(['high', 'medium', 'low', 'none']).optional(),
-  savings_basis: z.enum(['audio_stream_removal', 'subtitle_stream_removal', 'audio_stream_removal_and_transcode_model', 'audio_transcode_model', 'video_sample_encode', 'video_bitrate_estimate', 'audio_bitrate_estimate', 'mixed_estimates', 'mixed_measured', 'mixed_measured_and_estimated', 'insufficient_data']).optional(),
+  savings_basis: z.enum(['audio_stream_removal', 'subtitle_stream_removal', 'audio_stream_removal_and_transcode_model', 'audio_transcode_model', 'video_bitrate_estimate', 'audio_bitrate_estimate', 'mixed_estimates', 'mixed_measured', 'mixed_measured_and_estimated', 'insufficient_data']).optional(),
   issues: z.string(),
 })
 
@@ -600,7 +600,6 @@ export const PreflightShowTranscodeSchema = z.tuple([
     representativeMediaItemId: z.number().int().positive().optional(),
     representativeMediaItemIds: z.record(z.string().min(1), z.number().int().positive()).optional(),
     selectedMediaItemIds: z.array(z.number().int().positive()).min(1).optional(),
-    remeasure: z.boolean().optional(),
     seriesTitle: z.string().min(1).optional(),
     seriesIdentityKey: z.string().min(1).optional(),
     sourceId: z.string().min(1),

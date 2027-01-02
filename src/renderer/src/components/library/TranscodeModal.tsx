@@ -112,7 +112,7 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
   const candidateDiscoveryRequest = useRef(0)
   const handleQueueError = useCallback((error: unknown) => addToast({ title: 'Could not read optimization queue', message: error instanceof Error ? error.message : String(error), type: 'error' }), [addToast])
   const workflow = useOptimizationWorkflow(handleQueueError)
-  const { queueState, stage, setStage, review: preflight, reviewedSampleGroups, batchId: submittedBatchId, submittedTaskIds, submittedMediaItemIds, queueControlState, batchSummary, reviewMatches, replaceReview, clearReview, submitBatch, toggleQueuePause: toggleWorkflowQueuePause, retryFailedTasks: retryWorkflowFailedTasks, setReviewedSampleGroups } = workflow
+  const { queueState, stage, setStage, review: preflight, batchId: submittedBatchId, submittedTaskIds, submittedMediaItemIds, queueControlState, batchSummary, reviewMatches, replaceReview, clearReview, submitBatch, toggleQueuePause: toggleWorkflowQueuePause, retryFailedTasks: retryWorkflowFailedTasks } = workflow
   const completedOptimizationTasks = queueState.completedTasks.filter(task => task.type === TaskType.Transcode && (task.batchId === submittedBatchId && Boolean(submittedBatchId) || submittedTaskIds.includes(task.id)))
   const activeTab = stage === 'review' ? 'review' : stage === 'results' ? 'monitor' : 'presets'
   const setActiveTab = useCallback((tab: 'presets' | 'advanced' | 'monitor' | 'review') => {
@@ -124,8 +124,6 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
       setStage('options')
     } else setStage(tab === 'review' ? 'review' : 'results')
   }, [setStage])
-  const samplesReviewed = reviewedSampleGroups.includes('item-sample')
-  const setSamplesReviewed = useCallback((reviewed: boolean) => setReviewedSampleGroups(reviewed ? ['item-sample'] : []), [setReviewedSampleGroups])
 
   const [options, setOptions] = useState<TranscodeOptions>(() => ({
     useGpu: false,
@@ -464,9 +462,6 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
     originalAudioLanguageSelected: optimizationAudioLanguageIsKnown(originalAudioLanguage),
   })
 
-  useEffect(() => {
-    if (preflight && !preflightMatchesCurrentSettings && samplesReviewed) setSamplesReviewed(false)
-  }, [preflight, preflightMatchesCurrentSettings, samplesReviewed, setSamplesReviewed])
 
   const selectOutputMode = async (outputMode: NonNullable<TranscodeOptions['outputMode']>) => {
     try {
@@ -511,15 +506,13 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
         }) as typeof preflight
         if (!result) throw new Error('Optimization review could not be created')
         replaceReview(result, preflightOptions)
-        setSamplesReviewed(false)
         setStatus('idle')
         setActiveTab('review')
         return
       }
       const item = preflight.episodes.find(entry => entry.mediaItemId === media.id)
       if (!item || !isOptimizationReviewQueueable(item)) throw new Error(item?.reason || 'This file has no safe optimization plan')
-      if (item.decisionStatus === 'sample_required' && !samplesReviewed) throw new Error('Review the measured samples before queuing this transcode')
-      if (item.decisionStatus === 'sample_required') await window.electronAPI.approveShow(preflight.preflightId)
+      await window.electronAPI.approveShow(preflight.preflightId)
       const queued = await window.electronAPI.queueShow(preflight.preflightId)
       submitBatch(queued.batchId, queued.queuedMediaItemIds, queued.queuedTaskIds)
       completionReportedRef.current = false
@@ -687,9 +680,9 @@ function MediaOptimizationFlow({ scope, initialPreflightId, onClose, onOptimizat
 
           {activeTab === 'review' && preflight && (
             <OptimizationReviewSummary estimatedSavingsBytes={preflight.estimatedSavingsBytes} coverage={preflight.savingsCoverage ?? 'insufficient'}>
-              {preflight.episodes.map(item => <OptimizationReviewItem key={item.mediaItemId} item={item} targetSelected={Boolean(targetProfileId)} onOpenRecommendationPreview={(candidateKey, sampleIndex) => window.electronAPI.openOptimStreamPreview(preflight.preflightId, item.mediaItemId, candidateKey, sampleIndex)} onSelectRecommendation={candidateKey => { void window.electronAPI.selectRecommendation(preflight.preflightId, item.mediaItemId, candidateKey).then(async () => { const saved = await window.electronAPI.getShowPreflight(preflight.preflightId); if (saved) replaceReview(saved.result, saved.request.options) }).catch(error => addToast({ title: 'Could not select recommendation', message: String(error), type: 'error' })) }} onOpenSample={index => { void window.electronAPI.openShowSample(preflight.preflightId, item.mediaItemId, index).catch(error => addToast({ title: 'Could not open measured sample', message: error instanceof Error ? error.message : String(error), type: 'error' })) }} />)}
+              {preflight.episodes.map(item => <OptimizationReviewItem key={item.mediaItemId} item={item} targetSelected={Boolean(targetProfileId)} onOpenRecommendationPreview={(candidateKey, sampleIndex) => window.electronAPI.openOptimStreamPreview(preflight.preflightId, item.mediaItemId, candidateKey, sampleIndex)} onSelectRecommendation={candidateKey => { void window.electronAPI.selectRecommendation(preflight.preflightId, item.mediaItemId, candidateKey).then(async () => { const saved = await window.electronAPI.getShowPreflight(preflight.preflightId); if (saved) replaceReview(saved.result, saved.request.options) }).catch(error => addToast({ title: 'Could not select recommendation', message: String(error), type: 'error' })) }} />)}
               {audioTranscodeEnabled && targetAudioCodec && <p className="text-muted-foreground">Eligible retained audio tracks will be converted to {targetAudioCodec.toUpperCase()}.</p>}
-              {preflight.episodes.some(item => item.decisionStatus === 'sample_required') && <label className="flex gap-2 text-sm"><input type="checkbox" checked={samplesReviewed} onChange={event => setSamplesReviewed(event.target.checked)} /> I reviewed and approve the measured sample</label>}
+
             </OptimizationReviewSummary>
           )}
           {analysisRequired && <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-2 text-sm">

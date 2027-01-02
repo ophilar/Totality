@@ -77,7 +77,6 @@ import { registerMoodHandlers, setMoodMainWindow } from './ipc/mood'
 import { registerTimelinesHandlers } from './ipc/timelines'
 import { registerBarcodeHandlers } from './ipc/barcode'
 import { registerTranscodingHandlers, resumeBackgroundPreflights } from './ipc/transcoding'
-import { getTranscodingService } from './services/TranscodingService'
 import { registerDuplicateHandlers } from './ipc/duplicates'
 import { registerPlaybackTargetProfileHandlers } from './ipc/playbackTargetProfiles'
 import { registerPlaybackCompatibilityHandlers } from './ipc/playbackCompatibility'
@@ -600,7 +599,6 @@ app.whenReady().then(async () => {
     const taskQueueService = getTaskQueueService()
     // Load persisted history and re-enqueue any tasks that were pending at last quit
     await taskQueueService.loadPersistedHistory(async () => {
-      await getTranscodingService().recoverDiscardedPreflights()
       await resumeBackgroundPreflights()
       const database = getDatabase()
       if (await database.getSetting(SETTING_KEYS.optimization_quality_reanalysis_pending) === 'true') {

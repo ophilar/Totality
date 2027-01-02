@@ -10,27 +10,21 @@ import { normalizeLanguage } from '@main/constants/languages'
 import { buildOptimizationSavingsBreakdown, calculateBytesAtBitrateKbps, sumMeasuredStreamBytes, type OptimizationSavingsBreakdown } from '@main/services/OptimizationSavingsService'
 import { getMediaFileAnalyzer } from '@main/services/MediaFileAnalyzer'
 import { stat } from 'node:fs/promises'
-import { PathUtils } from '@main/services/utils/PathUtils'
+import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
+import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
 import { buildOptimizationDecision } from './OptimizationDecisionService'
 import { selectBestAudioTrack } from '@main/providers/utils/ProviderUtils'
 import { reconcileAnalyzedAudioTracks, mapAudioTracksForOptimization } from '@main/services/utils/audioTrackUtils'
-import { buildStreamSelectionPlan, selectSubtitleStreamIndexes } from './transcoding/StreamSelectionPlan'
+import { buildStreamSelectionPlan } from './transcoding/StreamSelectionPlan'
 import { normalizeVideoCodec } from '@main/services/MediaNormalizer'
 import { FFPROBE_METADATA_VERSION } from './utils/ffprobeParser'
-import { isSameVideoCodec, preservesVideoForSavings } from './transcoding/OptimizationCodecPolicy'
+import { preservesVideoForSavings } from './transcoding/OptimizationCodecPolicy'
 import { getVideoResolutionTier } from './VideoResolutionTier'
 import { AudioCodecRanker } from './AudioCodecRanker'
-import { MEASUREMENT_VERSION, OPTIMIZATION_SEARCH_VERSION, MEASUREMENT_SETTING_PREFIX, SHOW_PREFLIGHT_SETTING_PREFIX, MeasuredQualityError, selectMeasuredCandidate, matchesCurrentMeasurementCacheScope, type CachedMeasurement } from './MeasuredOptimizationPolicy'
-import { isOptimizationReviewDiscardPending } from '../../shared/optimizationReviewEligibility'
-import { projectMeasuredSavingsBytes } from './OptimizationSavingsService'
-import { fileIdentity, matchesFileIdentity } from './utils/FileIdentity'
-import { validatePersistedFileAnalysis } from './utils/PersistedFileAnalysis'
-import type { ShowTranscodeRequest, ShowTranscodePreflight } from './TranscodingService'
-import { getEncoderCapabilityService } from './transcoding/AppEncoderCapabilityService'
 
 export interface OptimizationAdvice {
   action: 'video_transcode' | 'stream_pruning' | 'already_optimized'
-  decisionStatus: 'actionable' | 'sample_required' | 'already_optimized' | 'insufficient_evidence'
+  decisionStatus: 'actionable' | 'already_optimized' | 'insufficient_evidence'
   sourceTier: MediaSourceTier
   reason: string
   estimatedSavingsBytes: number | null
@@ -392,105 +386,31 @@ export class QualityAnalyzer {
     }
   }
 
-  /** A cache record alone cannot establish which source and playback plan its statistics describe. */
-  private async getReviewedMeasurementSource(mediaItem: MediaItem, measurement: NonNullable<FileAnalysisResult['optimizationMeasurement']>): Promise<string | undefined> {
-    const db = getDatabase()
-    if (!measurement.preflightId || mediaItem.id === undefined) return undefined
-    const raw = await db.getSetting(`${SHOW_PREFLIGHT_SETTING_PREFIX}${measurement.preflightId}`)
-    if (!raw) return undefined
-    const review = parsePersistedJson<{ request: ShowTranscodeRequest; result: ShowTranscodePreflight; discardPending?: true }>(raw, `optimization review ${measurement.preflightId}`)
-    if (isOptimizationReviewDiscardPending(review)) return undefined
-    const { request, result } = review
-    if (result.preflightId !== measurement.preflightId || result.measurementVersion !== MEASUREMENT_VERSION || result.searchVersion !== OPTIMIZATION_SEARCH_VERSION ||
-        request.sourceId !== mediaItem.source_id || request.libraryId !== undefined && request.libraryId !== mediaItem.library_id) return undefined
-    const episode = result.episodes.find(plan => plan.mediaItemId === mediaItem.id)
-    if (!episode?.sourceAnalysis || !episode.sourceSha256 || !PathUtils.arePathsEqual(episode.sourceAnalysis.filePath, mediaItem.file_path) ||
-        JSON.stringify(episode.sourceAnalysis.optimizationMeasurement) !== JSON.stringify(measurement)) return undefined
-    if (episode.targetProfile && JSON.stringify(await db.playbackTargetProfiles.get(episode.targetProfile.id)) !== JSON.stringify(episode.targetProfile)) return undefined
-    if (request.options.targetProfileId === undefined && (await db.getSetting(SETTING_KEYS.optimization_default_target_profile_id) || null) !== (episode.targetProfile?.id ?? null)) return undefined
-    if (!result.capabilityFingerprint || result.capabilityFingerprint !== await getEncoderCapabilityService().getCurrentCapabilityFingerprint()) return undefined
-    const reviewedSelection = episode.options?.streamSelection
-    const subtitleTracks = episode.sourceAnalysis.subtitleTracks
-    const currentWhitelist = await this.getSubtitleLanguageWhitelist()
-    const selectedSubtitles = (whitelist: readonly string[]) => whitelist.length ? selectSubtitleStreamIndexes(subtitleTracks, whitelist) : subtitleTracks.map(track => track.index)
-    if (JSON.stringify(selectedSubtitles(currentWhitelist)) !== JSON.stringify(selectedSubtitles(reviewedSelection?.subtitleLanguageWhitelist ?? []))) return undefined
-    if (reviewedSelection?.audio === 'original-and-protected' && normalizeLanguage(reviewedSelection.originalLanguage) !== normalizeLanguage(mediaItem.original_language)) return undefined
-    if (measurement.samplingRole === 'measured') {
-      if (episode.sampleRepresentativeMediaItemId !== undefined && episode.sampleRepresentativeMediaItemId !== mediaItem.id) return undefined
-      return episode.sourceSha256
-    }
-    const representative = result.episodes.find(plan => plan.mediaItemId === episode.sampleRepresentativeMediaItemId)
-    if (!representative?.sourceSha256 || representative.mediaItemId === mediaItem.id || !representative.sourceAnalysis?.fileAnalysisFingerprint ||
-        representative.sourceAnalysis.optimizationMeasurement?.cacheKey !== measurement.cacheKey || representative.sourceAnalysis.optimizationMeasurement?.samplingRole !== 'measured') return undefined
-    const representativeItem = db.getMediaItem(representative.mediaItemId)
-    if (!representativeItem?.file_path || representativeItem.source_id !== mediaItem.source_id || representativeItem.library_id !== mediaItem.library_id ||
-        !PathUtils.arePathsEqual(representativeItem.file_path, representative.sourceAnalysis.filePath)) return undefined
-    try {
-      if (!matchesFileIdentity(representative.sourceAnalysis.fileAnalysisFingerprint, await stat(representativeItem.file_path))) return undefined
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      return undefined
-    }
-    return representative.sourceSha256
-  }
-
-  private async analyzeSavings(mediaItem: MediaItem, analysis?: FileAnalysisResult, measurementAnalysis?: FileAnalysisResult): Promise<{
+  private async analyzeSavings(mediaItem: MediaItem, analysis?: FileAnalysisResult): Promise<{
     savings: Omit<QualitySavings, 'media_item_id'>
     optimizationDecision: ReturnType<typeof buildOptimizationDecision>
   }> {
     const scoringItem = analysis ? mergeAnalysisIntoMediaItem(mediaItem, analysis) : mediaItem
-    let measuredPlanSavingsBytes: number | undefined
-    let measuredPlanBasis: SavingsBasis | undefined
-    let hasApplicableMeasurements = false
-    const measurement = measurementAnalysis?.optimizationMeasurement
-    if (measurement && measurement.targetCodec && !isSameVideoCodec(measurementAnalysis?.video?.codec ?? scoringItem.video_codec, measurement.targetCodec) && measurement.nonVideoBytesPerSecond !== undefined && Number.isFinite(measurement.nonVideoBytesPerSecond) && measurement.nonVideoBytesPerSecond >= 0 && mediaItem.file_path && measurementAnalysis?.fileAnalysisFingerprint) {
-      const reviewedSourceSha256 = await this.getReviewedMeasurementSource(mediaItem, measurement)
-      const raw = reviewedSourceSha256 ? await getDatabase().getSetting(`${MEASUREMENT_SETTING_PREFIX}${measurement.cacheKey}`) : undefined
-      if (!reviewedSourceSha256) getLoggingService().debug('[QualityAnalyzer]', `Measurement review no longer applies: mediaItem=${mediaItem.id}, cacheKey=${measurement.cacheKey}`)
-      if (raw) {
-        const cached = parsePersistedJson<CachedMeasurement>(raw, `optimization measurement ${measurement.cacheKey}`)
-        if (matchesCurrentMeasurementCacheScope(cached, measurement.cacheKey, reviewedSourceSha256) && cached.complete && cached.candidates.length > 0) {
-          const source = await stat(mediaItem.file_path)
-          if (measurement.sourceSize === source.size && measurement.sourceMtimeMs === source.mtimeMs &&
-              matchesFileIdentity(measurementAnalysis.fileAnalysisFingerprint, source)) {
-            hasApplicableMeasurements = true
-            try {
-              const durationSeconds = (measurementAnalysis?.durationMs ?? mediaItem.duration_ms!) / 1000
-              const candidate = selectMeasuredCandidate(measurement.qualityProfile, cached.candidates, source.size / durationSeconds - measurement.nonVideoBytesPerSecond)
-              measuredPlanSavingsBytes = projectMeasuredSavingsBytes(source.size, durationSeconds, candidate.outputBytes + measurement.nonVideoBytesPerSecond * candidate.sampledDurationSeconds, candidate.sampledDurationSeconds)
-              measuredPlanBasis = measurement.samplingRole === 'projected' ? 'representative_video_sample_projection' : 'video_sample_encode'
-            } catch (error) {
-              if (!(error instanceof MeasuredQualityError)) throw error
-              if (error.decisionStatus === 'no_positive_savings') {
-                measuredPlanSavingsBytes = 0
-                measuredPlanBasis = measurement.samplingRole === 'projected' ? 'representative_video_sample_projection' : 'video_sample_encode'
-              }
-              getLoggingService().debug('[QualityAnalyzer]', `Cached measurements do not satisfy the selected requirements: mediaItem=${mediaItem.id}, cacheKey=${measurement.cacheKey}, outcome=${error.decisionStatus}`)
-            }
-          }
-        }
-      }
-    }
-    const { breakdown, audioPruningEvidence, optimizationDecision } = await this.calculateOptimizationSavings(scoringItem, analysis, { measuredPlanSavingsBytes, hasApplicableMeasurements, targetCodec: hasApplicableMeasurements ? measurement?.targetCodec : undefined })
+    const { breakdown, audioPruningEvidence, optimizationDecision } = await this.calculateOptimizationSavings(scoringItem, analysis)
     const savingSources = [
       breakdown.videoSavingsBytes === null ? null : { status: 'estimated' as const, basis: 'video_bitrate_estimate' as const },
       audioPruningEvidence.estimatedSavingsBytes === null ? null : { status: audioPruningEvidence.status, basis: audioPruningEvidence.status === 'measured' ? 'audio_stream_removal' as const : 'audio_bitrate_estimate' as const },
       breakdown.subtitlePruningBytes === null ? null : { status: 'measured' as const, basis: 'subtitle_stream_removal' as const },
     ].filter((value): value is NonNullable<typeof value> => value !== null)
-    const evidenceStatus = measuredPlanSavingsBytes !== undefined || savingSources.some(source => source.status === 'estimated')
+    const evidenceStatus = savingSources.some(source => source.status === 'estimated')
       ? 'estimated' : savingSources.length > 0 ? 'measured' : 'insufficient'
     return {
       savings: {
         video_savings_bytes: breakdown.videoSavingsBytes,
         estimated_savings_bytes: breakdown.totalEstimatedSavingsBytes,
-        savings_coverage: measuredPlanBasis === 'representative_video_sample_projection' ? 'partial' : breakdown.coverage,
+        savings_coverage: breakdown.coverage,
         evidence_status: evidenceStatus,
-        confidence: measuredPlanSavingsBytes !== undefined ? 'medium' : evidenceStatus === 'measured' ? 'high' : evidenceStatus === 'estimated' ? 'low' : 'none',
-        savings_basis: measuredPlanBasis ?? (savingSources.length === 0
+        confidence: evidenceStatus === 'measured' ? 'high' : evidenceStatus === 'estimated' ? 'low' : 'none',
+        savings_basis: savingSources.length === 0
           ? 'insufficient_data'
           : savingSources.length > 1
             ? savingSources.some(source => source.status === 'estimated') ? 'mixed_measured_and_estimated' : 'mixed_measured'
-            : savingSources[0].basis),
+            : savingSources[0].basis,
       },
       optimizationDecision,
     }
@@ -522,7 +442,7 @@ export class QualityAnalyzer {
     const { qualityTier, tierQuality, tierScore, bitrateTierScore, audioTierScore, bestAudio } =
       this.scoreQuality(scoringItem)
 
-    const { savings, optimizationDecision } = await this.analyzeSavings(mediaItem, analysis, savedAnalysis)
+    const { savings, optimizationDecision } = await this.analyzeSavings(mediaItem, analysis)
 
     const issues: string[] = []
     const languageDecision = optimizationDecision.trackRemoval
@@ -634,7 +554,6 @@ export class QualityAnalyzer {
       }
       analysis = {
         ...analysis,
-        ...(identityMatches && !metadataNeedsRefresh ? { optimizationMeasurement: cachedAnalysis?.optimizationMeasurement } : {}),
         fileAnalysisFingerprint: fileIdentity(source),
         analysisOptions: requestedAnalysisOptions,
       }
@@ -672,7 +591,7 @@ export class QualityAnalyzer {
     return buildOptimizationDecision({ originalLanguage, audioTracks: this.getOptimizationAudioTracks(item) }).trackRemoval.removableTrackIndexes
   }
 
-  private async calculateOptimizationSavings(item: MediaItem, analysis: FileAnalysisResult | undefined, options?: { measuredPlanSavingsBytes?: number; hasApplicableMeasurements?: boolean; targetCodec?: 'hevc' | 'av1'; originalLanguage?: string | null; subtitleLanguageWhitelist?: readonly string[] }) {
+  private async calculateOptimizationSavings(item: MediaItem, analysis: FileAnalysisResult | undefined, options?: { targetCodec?: 'hevc' | 'av1'; originalLanguage?: string | null; subtitleLanguageWhitelist?: readonly string[] }) {
     const audioTracks = this.getOptimizationAudioTracks(item, analysis)
     const durationMs = metadataNumber(analysis?.durationMs ?? item.duration_ms, 'duration_ms')
     const optimizationDecision = buildOptimizationDecision({
@@ -706,12 +625,11 @@ export class QualityAnalyzer {
     // Preserve already encoded same/newer-codec video rather than inferring
     // recompression savings from the quality-rating bitrate thresholds.
     const videoSavingsBytes = preservesVideo ? 0
-      : options?.hasApplicableMeasurements || videoBytes === undefined || sourceEfficiency === undefined || targetEfficiency === undefined
+      : videoBytes === undefined || sourceEfficiency === undefined || targetEfficiency === undefined
       ? null
       : ['Dolby Vision', 'HDR10+'].includes(analysis?.video?.hdrFormat ?? item.hdr_format ?? '') ? 0
         : Math.round(videoBytes * Math.max(0, 1 - sourceEfficiency / targetEfficiency))
     const breakdown = buildOptimizationSavingsBreakdown({
-      measuredPlanSavingsBytes: options?.measuredPlanSavingsBytes,
       totalBytes: analysis?.fileSizeBytes ?? item.file_size_bytes,
       videoSavingsBytes,
       audioPruningBytes: audioPruningEvidence.estimatedSavingsBytes,
@@ -1059,7 +977,6 @@ export class QualityAnalyzer {
 
   async getOptimizationAdvice(item: MediaItem, analysis?: FileAnalysisResult, targetCodec?: 'hevc' | 'av1'): Promise<OptimizationAdvice> {
     const video = analysis?.video
-    const hasFreshAnalysis = analysis !== undefined
     const codec = metadataString(video?.codec ?? item.video_codec, 'video codec')
     const filePath = metadataString(item.file_path, 'file_path')
     const sourceTier = TrashSourceClassifier.classify(filePath)
@@ -1074,9 +991,9 @@ export class QualityAnalyzer {
     if (sourceCodec === 'H.264' || codecMigrationCandidate || (savings.videoSavingsBytes != null && savings.videoSavingsBytes > 0)) {
       return {
         action: 'video_transcode',
-        decisionStatus: hasFreshAnalysis ? 'sample_required' : 'insufficient_evidence',
+        decisionStatus: 'insufficient_evidence',
         sourceTier,
-        reason: `Savings are estimated from source video bytes using relative codec efficiency, assuming ${modeledTargetCodec ?? 'the selected video target'}. This is a low-confidence estimate; samples must confirm quality, playback compatibility, and achievable savings.`,
+        reason: `Savings are estimated from source video bytes using relative codec efficiency, assuming ${modeledTargetCodec ?? 'the selected video target'}. This is a low-confidence estimate; OptimStream must qualify quality, playback compatibility, and achievable savings.`,
         estimatedSavingsBytes: savings.totalEstimatedSavingsBytes,
         evidence_status: savings.videoSavingsBytes == null ? 'insufficient' : 'estimated',
         confidence: savings.videoSavingsBytes == null ? 'none' : 'low',
@@ -1101,7 +1018,7 @@ export class QualityAnalyzer {
       action: 'already_optimized',
       decisionStatus: 'insufficient_evidence',
       sourceTier,
-      reason: 'No measured video savings or actionable stream removals are available.',
+      reason: 'No actionable stream removals are available; video quality must be reviewed through OptimStream.',
       estimatedSavingsBytes: null,
       evidence_status: 'insufficient',
       confidence: 'none',

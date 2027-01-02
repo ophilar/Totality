@@ -149,11 +149,11 @@ export function buildOptimizationDecision(input: OptimizationDecisionInput): Opt
     status: estimatedVideoSavings != null && estimatedVideoSavings > 0 || input.videoAvailable ? 'review-required' : 'unavailable',
     estimatedSavingsBytes: estimatedVideoSavings,
     reason: videoSavings === 0
-      ? `The codec model predicts no size reduction for ${input.videoTargetCodec?.toUpperCase() ?? 'the selected video target'}; sample encodes are needed to determine actual savings.`
+      ? `The codec model predicts no size reduction for ${input.videoTargetCodec?.toUpperCase() ?? 'the selected video target'}; review OptimStream discovery before deciding.`
       : estimatedVideoSavings != null
-      ? 'Configured video target estimate only; visual quality is not assessed. Review measured samples before encoding'
+      ? 'Configured video target estimate only; visual quality is not assessed. Review OptimStream recommendations before encoding'
       : input.videoAvailable
-        ? 'Video savings require measured encode samples that satisfy the selected quality and playback requirements.'
+        ? 'Video savings require an OptimStream recommendation that satisfies the selected quality and playback requirements.'
       : videoSavings === 0
         ? 'Configured video target and bitrate threshold estimate no size reduction; visual quality is not assessed'
         : 'Video bitrate or duration evidence is unavailable, so file-size savings cannot be estimated',

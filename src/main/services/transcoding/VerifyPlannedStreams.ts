@@ -1,12 +1,15 @@
 import type { FileAnalysisResult } from '../MediaFileAnalyzer'
 import type { TranscodingParams } from '../TranscodingService'
-import type { MeasurementProcessRunner } from '../MeasuredOptimizationService'
 import type { TranscodeOptions } from './types'
 import { normalizeLanguage } from '../../constants/languages'
 import { normalizeVideoCodec } from '../MediaNormalizer'
 import { isSameVideoCodec } from './OptimizationCodecPolicy'
 import { buildStreamSelectionPlan, type StreamSelectionPlan } from './StreamSelectionPlan'
 import { validateTargetTranscodeBitrate } from './TargetTranscodePlan'
+
+export interface MeasurementProcessRunner {
+  run(binary: string, args: string[], signal?: AbortSignal, cwd?: string): Promise<string>
+}
 
 export function verifyPlannedVideo(outputAnalysis: FileAnalysisResult, options: TranscodeOptions): void {
     if (!outputAnalysis.success || !outputAnalysis.video) throw new Error(outputAnalysis.error || 'Verified output has no video stream')

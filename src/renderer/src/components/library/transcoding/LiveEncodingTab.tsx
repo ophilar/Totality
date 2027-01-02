@@ -94,8 +94,8 @@ export function LiveEncodingTab({
             status={cancelling ? 'Cancelling…' : 'Running'}
             percent={progress?.percent ?? null}
             phase={progress?.phase ?? progress?.status}
-            encoder={params?.measuredCandidate?.encoder ?? params?.encoder}
-            sample={params?.measuredCandidate?.sampledDurationSeconds !== undefined ? `${params.measuredCandidate.sampledDurationSeconds.toFixed(0)}s measured` : null}
+            encoder={params?.encoder}
+            sample={null}
             fps={progress?.fps ? `${progress.fps} FPS` : null}
             speed={progress?.speed}
             eta={progress?.eta}

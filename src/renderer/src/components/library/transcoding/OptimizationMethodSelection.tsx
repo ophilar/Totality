@@ -5,7 +5,7 @@ import { OPTIMIZATION_CHOICE_ACCENTS } from './optimizationChoiceAccents'
 export type OptimizationMethod = NonNullable<TranscodeOptions['optimizationMode']>
 
 export const OPTIMIZATION_METHODS: ReadonlyArray<{ value: OptimizationMethod; label: string; description: string; accent: keyof typeof OPTIMIZATION_CHOICE_ACCENTS }> = [
-  { value: 'smart', label: 'Smart', description: 'Reduce file size when measured results meet your quality setting.', accent: 'recommended' },
+  { value: 'smart', label: 'Smart', description: 'Use OptimStream recommendations when video needs re-encoding; preserve video for stream cleanup.', accent: 'recommended' },
   { value: 'remux_only', label: 'Keep video', description: 'Clean up audio and subtitles without re-encoding video.', accent: 'preserve' },
   { value: 'transcode', label: 'Re-encode video', description: 'Compress video using your selected quality.', accent: 'compress' },
 ]

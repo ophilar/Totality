@@ -249,8 +249,7 @@ describe('optimization UI contract', () => {
 
   it('maps backend decision states to concise user labels', () => {
     expect(optimizationDecisionLabel('already_optimized')).toBe('Up to date')
-    expect(optimizationDecisionLabel('sample_required')).toBe('Review sample')
-    expect(optimizationDecisionLabel('quality_threshold_unmet')).toBe('Quality threshold not met')
+    expect(optimizationDecisionLabel('actionable')).toBe('Ready')
     expect(optimizationDecisionLabel('unexpected_backend_state')).toBe('Needs review')
     expect(optimizationCoverageLabel('complete')).toBe('Complete')
     expect(optimizationCoverageLabel('partial')).toBe('Partial')
@@ -260,14 +259,13 @@ describe('optimization UI contract', () => {
 
   it('renders a shared review row with a friendly status and unknown savings', () => {
     const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
-      item: { mediaItemId: 12, label: 'Example · S01E02', compatible: true, decisionStatus: 'sample_required', hdrFormat: 'SDR', sourceSize: 1000, sourceMtimeMs: 0, operations: [], estimatedSavingsBytes: null },
+      item: { mediaItemId: 12, label: 'Example · S01E02', compatible: true, decisionStatus: 'actionable', hdrFormat: 'SDR', sourceSize: 1000, sourceMtimeMs: 0, operations: [], estimatedSavingsBytes: null },
       targetSelected: true,
     }))
     expect(markup).toContain('Example · S01E02')
-    expect(markup).toContain('Review sample')
+    expect(markup).toContain('Ready')
     expect(markup).toContain('Estimated savings:')
     expect(markup).toContain('Not measured')
-    expect(markup).not.toContain('sample_required')
   })
 
   it('maps a real SEARCH142 report to its declared roles rather than recommendation array order', () => {
@@ -306,7 +304,7 @@ describe('optimization UI contract', () => {
   it('keeps an exact saved SEARCH142 selection and approval on repeat and invalidates only a changed receipt', async () => {
     const discovery = search142Review as unknown as NonNullable<OptimizationReviewItemModel['optimStreamDiscovery']>
     const selected = discovery.recommendations[1].selectionReceipt!, other = discovery.recommendations[0].selectionReceipt!
-    const item = { mediaItemId: 12, label: 'Recorded search', compatible: true, decisionStatus: 'sample_required',
+    const item = { mediaItemId: 12, label: 'Recorded search', compatible: true, decisionStatus: 'actionable',
       optimStreamDiscovery: discovery, optimStreamSelection: selected }
     const review = { result: { episodes: [item], userApproved: true, approvedAt: '2026-12-30T22:56:00Z',
       approvalFingerprint: 'existing-review-approval' } }
@@ -347,7 +345,7 @@ describe('optimization UI contract', () => {
       expect(changed.approvalFingerprint).toBeUndefined()
       persist(changed)
       expect(JSON.parse(read()).result).toMatchObject({ userApproved: false,
-        episodes: [{ optimStreamSelection: other, compatible: true, decisionStatus: 'sample_required' }] })
+        episodes: [{ optimStreamSelection: other, compatible: true, decisionStatus: 'actionable' }] })
       // Same candidate key alone is not enough to preserve approvals.
       expect(applyOptimStreamReviewSelection({ ...saved.result,
         episodes: [{ ...item, optimStreamSelection: stale }] }, 12, selected).userApproved).toBe(false)
@@ -381,37 +379,22 @@ describe('optimization UI contract', () => {
     expect(markup).not.toContain('Open Quality example')
   })
 
-  it('does not label unresolved search measurements as completed or converged', () => {
-    const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
-      item: { label: 'Example', compatible: true, decisionStatus: 'sample_required', estimatedSavingsBytes: null,
-        params: { measuredCandidate: { searchSummary: { measuredCount: 2, maximumCandidates: 5, catalogueSize: 5,
-          resolvedCount: 4, budgetReached: false,
-          stopping: { reason: 'unresolved-measurements', optimalityCertified: false } } } } },
-      targetSelected: true,
-    }))
-    expect(markup).toContain('Search incomplete: some settings remain unresolved; this recommendation is provisional.')
-    expect(markup).toContain('4/5 catalogue settings resolved; 2 candidate settings measured.')
-    expect(markup).not.toContain('Search completed')
-    expect(markup).not.toContain('converged')
-  })
-
-  it('does not offer queue admission for a compatible review rejected by measurement', () => {
-    const item = { label: 'Test clip', compatible: true, decisionStatus: 'quality_threshold_unmet', reason: 'No measured candidate meets the selected quality requirement' }
+  it('does not offer queue admission for a compatible review without OptimStream evidence', () => {
+    const item = { label: 'Test clip', compatible: true, decisionStatus: 'insufficient_evidence', reason: 'OptimStream discovery did not produce a selectable recommendation' }
     const disabled = !isOptimizationReviewQueueable(item)
     const row = renderToStaticMarkup(React.createElement(OptimizationReviewItem, { item, targetSelected: true }))
     const footer = renderToStaticMarkup(React.createElement(OptimizationDialogFooter, { primaryAction: {
       label: 'Start optimization', onClick: () => undefined, disabled,
     } }))
     expect(row).toContain(item.reason)
-    expect(row).toContain('Quality threshold not met')
+    expect(row).toContain('Needs analysis')
     expect(row).not.toContain('Not compatible')
     expect(footer).toMatch(/<button[^>]+disabled[^>]*>Start optimization/)
-    expect(isOptimizationReviewQueueable({ compatible: true, decisionStatus: 'no_positive_savings' })).toBe(false)
-    expect(isOptimizationReviewQueueable({ compatible: true, decisionStatus: 'sample_required' })).toBe(true)
+    expect(isOptimizationReviewQueueable({ compatible: true, decisionStatus: 'actionable' })).toBe(true)
   })
 
 
-  it('shows the actual planned audio stream choices even for a blocked video measurement', () => {
+  it('shows the planned audio stream choices when video discovery is blocked', () => {
     const markup = renderToStaticMarkup(React.createElement(OptimizationReviewItem, {
       item: {
         label: 'BLUE LOCK S01E01', compatible: false,

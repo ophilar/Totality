@@ -121,7 +121,6 @@ export class TaskQueueService {
    */
   addTask(definition: TaskDefinition): string {
     assertOptimizationTaskAdmission(definition.type)
-    if (definition.type === 'optimization-calibration') throw new Error('Legacy local optimization calibration is retired')
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
     if (definition.sourceId && blocksSourceTask(definition.sourceId)) throw new Error('Media source is being changed')
     if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
@@ -204,7 +203,6 @@ export class TaskQueueService {
    */
   addTasks(definitions: TaskDefinition[], review?: Omit<QueueReviewUpdate, 'value'> & { buildValue: (taskIds: string[]) => string }): string[] {
     for (const definition of definitions) assertOptimizationTaskAdmission(definition.type)
-    if (definitions.some(definition => definition.type === 'optimization-calibration')) throw new Error('Legacy local optimization calibration is retired')
     if (this.shuttingDown) throw new Error('Task queue is shutting down')
     if (definitions.some(definition => definition.sourceId && blocksSourceTask(definition.sourceId))) throw new Error('Media source is being changed')
     if (this.pendingTerminalTask || this.pendingRequeue) throw new Error('Task queue has an uncommitted transition; resume the queue to retry persistence')
@@ -382,8 +380,6 @@ export class TaskQueueService {
         getTranscodingService().cancel()
         break
       case 'optimization-preflight':
-        break
-      case 'optimization-calibration':
         break
     }
   }
@@ -616,7 +612,6 @@ export class TaskQueueService {
         try {
           const savedTask = row.payloadJson ? JSON.parse(row.payloadJson) as QueuedTask : undefined
           if (savedTask && (savedTask.id !== row.taskId || savedTask.type !== row.type)) throw new Error('Persisted task identity does not match its queue record')
-          if (row.type === 'optimization-calibration') throw new Error('Legacy local optimization calibration is retired; the historical task will not be executed')
           if ((row.type === 'transcode' || row.type === 'optimization-preflight') && !savedTask?.options) throw new Error('Persisted optimization plan is unavailable')
           restoredTasks.push({
             ...(savedTask ?? {
@@ -702,7 +697,6 @@ export class TaskQueueService {
     // Maintenance must run after durable recovery/completion has released all queue owners.
     if (!this.executionDeferred && !this.recoveryInProgress && !this.recoveryFailed && !this.shuttingDown &&
         !this.isProcessing && !this.pendingTerminalTask && !this.pendingRequeue && !this.queue.length && !this.currentTask) {
-      void getTranscodingService().pruneMeasuredSamples()
     }
     // Don't start if paused, already processing, or queue is empty
     if (this.executionDeferred || this.recoveryInProgress || this.recoveryFailed || this.shuttingDown || this.isPaused || this.isProcessing || this.pendingTerminalTask || this.pendingRequeue || this.queue.length === 0) {
@@ -1039,9 +1033,6 @@ export class TaskQueueService {
       case 'optimization-preflight':
         await this.executeOptimizationPreflight(task, progressCallback)
         break
-
-      case 'optimization-calibration':
-        throw new Error('Legacy local optimization calibration is retired; no local calibration worker is available')
 
       default:
         throw new Error(`Unknown task type: ${task.type}`)

@@ -23,10 +23,6 @@ export interface TranscodingParams {
   encoder?: string
   crf?: number
   preset?: string
-  measuredCandidate?: {
-    encoder?: string
-    sampledDurationSeconds?: number
-  }
   audioTracks?: Array<{ index: number; codec: string; language?: string; title?: string; channels: number; isDefault: boolean; hasObjectAudio: boolean }>
   subtitleTracks?: Array<{ index: number; codec: string; language?: string; title?: string; isDefault: boolean; isForced: boolean }>
 }

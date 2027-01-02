@@ -16,16 +16,6 @@ describe('OptimStream disposable scratch', () => {
     }
     expect(await readdir(os.tmpdir())).not.toContain(path.basename(directory))
   })
-  it('automatically selects a usable scratch root and removes its own files', async () => {
-    const directory = await createOptimStreamScratch()
-    try {
-      await writeFile(path.join(directory, 'measurement'), 'data')
-      expect(await readdir(directory)).toEqual(['measurement'])
-    } finally {
-      await cleanOptimStreamScratch(directory)
-    }
-    expect(await readdir(path.dirname(directory))).not.toContain(path.basename(directory))
-  }, 30000)
   it('uses the dedicated data root for normal scratch and refuses to scatter if it is unavailable', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'optimstream-configured-test-'))
     try {

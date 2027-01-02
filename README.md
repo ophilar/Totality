@@ -67,17 +67,13 @@ Items are scored within tiers (SD/720p/1080p/4K) as LOW, MEDIUM, or HIGH based o
 - Configurable codec efficiency multipliers and video/audio bitrate thresholds
 - A configurable video/audio contribution weight
 
-This is a metadata-based media quality rating. It does not compare the encoded picture with the source, so an approved transcode still requires a measured sample and quality review.
+This is a metadata-based media quality rating. It does not compare the encoded picture with the source, so video optimization runs through an OptimStream recommendation and receipt-based review.
 
 Video bitrate depends on resolution, frame rate, color depth, codec, encoding parameters, and scene complexity ([IETF RFC 9317](https://datatracker.ietf.org/doc/html/rfc9317)). FFmpeg exposes both target-bitrate and constant-quality controls for x265 ([FFmpeg documentation](https://www.ffmpeg.org/ffmpeg-all.html#libx265)). Perceptual comparison tools such as Netflix VMAF compare a reference and encoded output ([VMAF](https://github.com/Netflix/vmaf)).
 
 ### Estimated Storage Savings
 
-Library views show estimated savings before encode sampling, combining video codec migration with removable audio and subtitles. Candidate discovery uses scanned metadata: every H.264 file is a video candidate, HEVC files are AV1 candidates when a local hardware AV1 encoder is available (independent of the playback profile), and preferred-language pruning identifies removable audio and subtitle streams while retaining protected tracks. Dolby Vision Profile 5 files outside MP4 are remux candidates. These savings are provisional until review sampling; playback compatibility is checked separately before execution. Lossy audio conversion is included only when selected in a reviewed plan. Keeping the same codec or moving to a less efficient codec receives no automatic video savings. Dynamic HDR is preserved under the automatic policy.
-
-The video model applies the configured relative codec efficiencies to video stream bytes, using packet byte counts when available or video bitrate and duration from metadata. It applies neither an H.264 reduction twice to HEVC nor quality-rating bitrate thresholds as recompression targets. These predictions have low confidence: encoder, preset, grain, motion, resolution, and frame rate affect actual savings. The factors are configurable priors, not guaranteed savings for a file. [RFC 9317](https://datatracker.ietf.org/doc/html/rfc9317#section-3.1.1) explains bitrate dependencies; [AOMedia](https://aomedia.org/av1-features/) describes AV1 efficiency gains, while [SVT-AV1 guidance](https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/master/Docs/CommonQuestions.md) explains preset and content tradeoffs. Both codecs are compared at equivalent quality in such benchmarks; re-encoding an already compressed file still needs validation.
-
-Valid cached samples replace the entire modeled plan total, including measured zero savings. If the measured candidates do not meet the selected quality or playback requirements, the model does not replace that outcome with another optimistic prediction. Threshold changes reevaluate cached candidate metrics; changes to the source or target profile invalidate the applicable measurement evidence.
+Video optimization uses OptimStream discovery to produce source-bound recommendations and receipts. Users review the report, preview comparable examples, select a recommendation, and approve its receipt before encoding. The local FFmpeg path handles remux, stream copy, and audio conversion. File analysis supplies quality scores and estimates for stream removal or audio conversion; it does not predict video recompression savings.
 
 Copy and quarantine modes retain the original file, so they do not reclaim disk space until the original is removed. Encoding reads the original and writes a temporary output for verification before replacement, which requires free space for that temporary output. Stream-copy pruning also writes a replacement output in the current workflow.
 
@@ -330,9 +326,9 @@ Packaged builds are written to `release/`. Runtime logs are under the `logs/` fo
 
 MIT License - See LICENSE file for details.
 
-### Shared optimization dependency
+### Video optimization
 
-The internal calibration path uses the MIT-licensed `@fluxcommon/optimization` package included as a pinned source snapshot in this repository. Run `npm ci` normally; the vendored package's upstream revision and update procedure are recorded in [vendor/fluxcommon/UPSTREAM.md](vendor/fluxcommon/UPSTREAM.md).
+Muximality delegates video measurement, search, preview, and selected encoding to the standalone OptimStream protocol-2 engine. Set `OPTIMSTREAM_EXECUTABLE` to the absolute installed engine executable. A qualified selection receipt is required for optimized video execution. Remux, audio conversion, and stream copy remain local operations.
 
 The desktop discovery deadline is configured in `src/main/config/defaults.json` (`transcoding.optimStreamSearchTimeoutSeconds`, currently 300 seconds); budget expiry is incomplete discovery, not convergence. The qualified selection receipt remains the sole authority for selected execution. The review's Quality, Balanced and Space Saver examples are explicit on-demand previews using the same frozen independent audit-window index across qualified candidates. Preview rendering is separate from discovery: one video-only sample is rendered through the standalone `preview-selection` operation, decoded and hash-verified before opening. A repeated opening reuses the matching validated sample in the existing review-owned workspace; deleting the review removes its previews. A preview is not a new measurement or publication receipt. An engine without this operation cannot render the examples, and missing/incompatible evidence is reported rather than substituted.
 

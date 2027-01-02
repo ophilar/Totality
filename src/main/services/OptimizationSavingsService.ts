@@ -11,7 +11,6 @@ export interface OptimizationSavingsInput {
   audioTranscodeBytes: number | null | undefined
   subtitlePruningBytes?: number | null
   plannedOperations: readonly OptimizationSavingsOperation[]
-  measuredPlanSavingsBytes?: number | null
   videoTargetCodec?: 'hevc' | 'av1' | null
 }
 
@@ -50,19 +49,6 @@ export function sumMeasuredStreamBytes(streamBytes: Readonly<Record<number, numb
   return total
 }
 
-export function projectMeasuredOutputBytes(durationSeconds: number, sampleOutputBytes: number, sampleDurationSeconds: number): number {
-  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || !Number.isFinite(sampleOutputBytes) || sampleOutputBytes < 0 || !Number.isFinite(sampleDurationSeconds) || sampleDurationSeconds <= 0) throw new Error('Measured output projection requires valid bytes and durations')
-  return Math.round(sampleOutputBytes / sampleDurationSeconds * durationSeconds)
-}
-
-export function projectMeasuredSavingsBytes(sourceBytes: number, durationSeconds: number, sampleOutputBytes: number, sampleDurationSeconds: number): number {
-  return Math.min(sourceBytes, Math.max(0, sourceBytes - projectMeasuredOutputBytes(durationSeconds, sampleOutputBytes, sampleDurationSeconds)))
-}
-
-export function projectSavingsRate(calibratedSourceBytes: number, calibratedSavingsBytes: number, targetSourceBytes: number): number {
-  return Math.round(targetSourceBytes * calibratedSavingsBytes / calibratedSourceBytes)
-}
-
 export function buildOptimizationSavingsBreakdown(input: OptimizationSavingsInput): OptimizationSavingsBreakdown {
   const totalBytes = normalizeKnownBytes(input.totalBytes)
   const capComponent = (value: number | null | undefined) => {
@@ -73,7 +59,6 @@ export function buildOptimizationSavingsBreakdown(input: OptimizationSavingsInpu
   const audioPruningBytes = capComponent(input.audioPruningBytes)
   const audioTranscodeBytes = capComponent(input.audioTranscodeBytes)
   const subtitlePruningBytes = capComponent(input.subtitlePruningBytes)
-  const measuredPlanSavingsBytes = capComponent(input.measuredPlanSavingsBytes)
   const componentBytes: Record<OptimizationSavingsOperation, number | null> = {
     video_transcode: videoSavingsBytes,
     audio_pruning: audioPruningBytes,
@@ -82,14 +67,12 @@ export function buildOptimizationSavingsBreakdown(input: OptimizationSavingsInpu
   }
   const components = input.plannedOperations.map(operation => componentBytes[operation])
   const knownCount = components.filter(component => component !== null).length
-  const totalEstimatedSavingsBytes = measuredPlanSavingsBytes ?? (knownCount === 0
+  const totalEstimatedSavingsBytes = knownCount === 0
     ? null
     : totalBytes === null
       ? components.reduce<number>((sum, component) => sum + (component ?? 0), 0)
-      : Math.min(totalBytes, components.reduce<number>((sum, component) => sum + (component ?? 0), 0)))
-  const coverage = measuredPlanSavingsBytes !== null
-    ? 'complete'
-    : knownCount === 0 ? 'insufficient' : knownCount === components.length && totalBytes !== null ? 'complete' : 'partial'
+      : Math.min(totalBytes, components.reduce<number>((sum, component) => sum + (component ?? 0), 0))
+  const coverage = knownCount === 0 ? 'insufficient' : knownCount === components.length && totalBytes !== null ? 'complete' : 'partial'
 
   return {
     videoSavingsBytes,

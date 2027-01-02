@@ -25,7 +25,6 @@ export function useOptimizationWorkflow(onQueueError: (error: unknown) => void) 
   const [stage, setStage] = useState<OptimizationWorkflowStage>('options')
   const [review, setReview] = useState<ShowTranscodePreflight | null>(null)
   const [reviewedOptions, setReviewedOptions] = useState<string | null>(null)
-  const [reviewedSampleGroups, setReviewedSampleGroups] = useState<string[]>([])
   const [batchId, setBatchId] = useState<string>()
   const [submittedMediaItemIds, setSubmittedMediaItemIds] = useState<number[]>([])
   const [submittedTaskIds, setSubmittedTaskIds] = useState<string[]>([])
@@ -112,13 +111,11 @@ export function useOptimizationWorkflow(onQueueError: (error: unknown) => void) 
   const replaceReview = useCallback((nextReview: ShowTranscodePreflight, effectiveOptions: unknown) => {
     setReview(nextReview)
     setReviewedOptions(JSON.stringify(effectiveOptions))
-    setReviewedSampleGroups(nextReview.approvedSampleGroupIds ?? [])
   }, [])
 
   const clearReview = useCallback(() => {
     setReview(null)
     setReviewedOptions(null)
-    setReviewedSampleGroups([])
   }, [])
 
   const submitBatch = useCallback((nextBatchId: string, mediaItemIds: number[], taskIds: string[]) => {
@@ -165,8 +162,6 @@ export function useOptimizationWorkflow(onQueueError: (error: unknown) => void) 
     review,
     setReview,
     reviewedOptions,
-    reviewedSampleGroups,
-    setReviewedSampleGroups,
     batchId,
     submittedMediaItemIds,
     submittedTaskIds,
@@ -191,5 +186,5 @@ export function useOptimizationWorkflow(onQueueError: (error: unknown) => void) 
     toggleQueuePause,
     retryFailedTasks,
     reconcilePreparationQueue,
-  }), [stage, setStage, queueState, review, setReview, reviewedOptions, reviewedSampleGroups, batchId, submittedMediaItemIds, submittedTaskIds, queueControlState, preparationTermination, preparationProgress, preparationState, batchSummary, reviewMatches, replaceReview, clearReview, submitBatch, appendSubmittedTasks, toggleQueuePause, retryFailedTasks, reconcilePreparationQueue])
+  }), [stage, setStage, queueState, review, setReview, reviewedOptions, batchId, submittedMediaItemIds, submittedTaskIds, queueControlState, preparationTermination, preparationProgress, preparationState, batchSummary, reviewMatches, replaceReview, clearReview, submitBatch, appendSubmittedTasks, toggleQueuePause, retryFailedTasks, reconcilePreparationQueue])
 }
