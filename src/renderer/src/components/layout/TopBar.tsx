@@ -247,7 +247,7 @@ export function TopBar({
         {/* Left Section: Logo + Search */}
         <div className="flex items-center gap-4 flex-1 min-w-0">
           {/* Logo */}
-          <img src={logoImage} alt="Totality" className="h-8 shrink-0" />
+          <img src={logoImage} alt="Muximality" className="h-8 shrink-0" />
 
           {/* Search */}
           <div ref={searchContainerRef} className="relative shrink min-w-24 max-w-80 w-56 focus-within:w-80 transition-all duration-300 ease-out">
