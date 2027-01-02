@@ -71,15 +71,15 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
         absoluteLogPaths.some(file => path.dirname(file) !== path.dirname(absoluteLogPaths[0]))) {
       throw new Error('Shared frame scoring requires identical input scope, lifetime and distinct logs in one directory')
     }
-    // Preserve the Windows short-path rule for every receipt.
-    const metricDirectory = process.platform === 'win32' && absoluteLogPaths.some(file => file.length >= 260)
-      ? await fs.mkdtemp(path.join(tmpdir(), 'ttl-vmaf-')) : undefined
-    const metricLogPaths = absoluteLogPaths.map((file, i) => metricDirectory ? path.join(metricDirectory, requests.length === 1 ? 'score.json' : 'score-' + i + '.json') : file)
+    // Keep caller-controlled paths out of FFmpeg's filter grammar. Native logs
+    // use generated basenames in a unique directory, then copy to caller paths.
+    const metricDirectory = await fs.mkdtemp(path.join(tmpdir(), 'ttl-vmaf-'))
+    const metricLogPaths = requests.map((_, i) => path.join(metricDirectory, requests.length === 1 ? 'score.json' : `score-${i}.json`))
     const shared = requests.length > 1
     const labels = (prefix: string) => requests.map((_, i) => '[' + prefix + i + ']').join('')
     const splits = shared ? ['[0:v]split=' + requests.length + labels('di'), '[1:v]split=' + requests.length + labels('ri')] : []
     const graphs = requests.map(({ frameLimit, referenceFilter, distortedFilter, metric }, i) => {
-      const escapedPath = path.basename(metricLogPaths[i]).replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "'\\\\''")
+      const metricLogName = path.basename(metricLogPaths[i])
       const prefix = 'trim=duration=' + window.durationSeconds + ',setpts=PTS-STARTPTS,'
       const limit = frameLimit === undefined ? '' : 'trim=end_frame=' + frameLimit + ','
       const normalize = metric.preprocessing ? metric.preprocessing + ',' : ''
@@ -92,7 +92,7 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
       return [branch(shared ? '[di' + i + ']' : '[0:v]', distortedFilter, d),
         branch(shared ? '[ri' + i + ']' : '[1:v]', referenceFilter, r),
         '[' + d + '][' + r + ']libvmaf=model=version=' + metric.model + threads + ':shortest=1:repeatlast=0' +
-          cambiFeature + ":log_fmt=json:log_path='" + escapedPath + "'" + (shared ? '[score' + i + ']' : '')].join(';')
+          cambiFeature + ":log_fmt=json:log_path='" + metricLogName + "'" + (shared ? '[score' + i + ']' : '')].join(';')
     })
     const graph = [...splits, ...graphs].join(';')
     const maps = shared ? requests.flatMap((_, i) => ['-map', '[score' + i + ']']) : []
@@ -107,7 +107,7 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
         '-ss', String(window.startSeconds), '-i', PathUtils.sanitizeAbsolutePath(referencePath),
         '-filter_complex', graph, ...maps, '-fps_mode', 'passthrough', '-an', '-sn', '-f', 'null', '-',
       ], signal, path.dirname(metricLogPaths[0]))
-      if (metricDirectory) for (const [i, file] of metricLogPaths.entries()) await fs.copyFile(file, absoluteLogPaths[i])
+      for (const [i, file] of metricLogPaths.entries()) await fs.copyFile(file, absoluteLogPaths[i])
     } catch (error) {
       terminationUnconfirmed = error instanceof OptimStreamTerminationError
       if (terminationUnconfirmed) throw error
@@ -117,7 +117,7 @@ export class FfmpegFrameMetricScorer implements FrameMetricScorer {
       }
       throw error
     } finally {
-      if (metricDirectory && !terminationUnconfirmed) {
+      if (!terminationUnconfirmed) {
         for (const file of metricLogPaths) await fs.rm(file, { force: true })
         await fs.rmdir(metricDirectory)
       }

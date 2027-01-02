@@ -23,10 +23,10 @@ describe('native HDR VMAF diagnostic contract', () => {
         if (args.includes('-vf')) return showinfo()
         filter = args[args.indexOf('-filter_complex') + 1]
         const cambi = 'cambi_ceot_pq_hrs_1080_cmxv_17_vlt_0.06'
-        expect(cwd).toBe(directory)
-        expect(filter).toContain('log_path=' + "'" + path.basename(log) + "'")
+        expect(cwd).not.toBe(directory)
+        expect(filter).toContain("log_path='score.json'")
         expect(args.filter((_, index) => args[index - 1] === '-i').every(file => path.isAbsolute(file))).toBe(true)
-        await writeFile(path.join(cwd!, path.basename(log)), JSON.stringify({
+        await writeFile(path.join(cwd!, 'score.json'), JSON.stringify({
           pooled_metrics: { vmaf: { mean: 98 }, [cambi]: { mean: 1.25 } },
           frames: [{ metrics: { vmaf: 97, [cambi]: 1 } }, { metrics: { vmaf: 99, [cambi]: 1.5 } }],
         }))
@@ -56,7 +56,7 @@ describe('native HDR VMAF diagnostic contract', () => {
           return showinfo()
         }
         graphs.push(args[args.indexOf('-filter_complex') + 1])
-        await writeFile(path.join(cwd!, HDR_VMAF_MODEL_VERSION + '.json'), JSON.stringify({
+        await writeFile(path.join(cwd!, 'score.json'), JSON.stringify({
           pooled_metrics: { vmaf: { mean: 98 }, cambi_hdr: { mean: 1 } },
           frames: [{ metrics: { vmaf: 97, cambi_hdr: 1 } }, { metrics: { vmaf: 99, cambi_hdr: 1 } }],
         }))

@@ -117,6 +117,12 @@ describe('AutoUpdateService', () => {
     })
   })
 
+  it('extracts release notes with complete HTML entity decoding while preserving escaped markup as text', () => {
+    const extract = (service as unknown as { extractReleaseNotes(notes: unknown): string | undefined }).extractReleaseNotes
+    expect(extract.call(service, '<p>It&apos;s &copy; &amp; &amp;lt;img src=x onerror=run()&amp;gt;</p><li>Next</li>'))
+      .toBe("It's © & &lt;img src=x onerror=run()&gt;\n\nNext")
+  })
+
   it('manual package has no updater schedules or externally callable update operations', async () => {
     rmSync(path.join(resources, 'app-update.yml'))
     service.initialize()

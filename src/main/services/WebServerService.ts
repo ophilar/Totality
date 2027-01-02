@@ -467,7 +467,7 @@ export class WebServerService {
 
     // Image proxy — serves Plex/Jellyfin artwork through Totality to avoid mixed content
     if (url.pathname === '/api/proxy-image') {
-      this.handleProxyImage(url, res)
+      await this.handleProxyImage(url, res)
       return
     }
 
@@ -568,7 +568,7 @@ export class WebServerService {
     })
   }
 
-  private handleProxyImage(url: URL, res: http.ServerResponse): void {
+  private async handleProxyImage(url: URL, res: http.ServerResponse): Promise<void> {
     const imageUrl = url.searchParams.get('url')
     if (!imageUrl) {
       res.writeHead(400)
@@ -585,19 +585,13 @@ export class WebServerService {
       return
     }
 
-    const hostname = parsedUrl.hostname
-    const privateHost = hostname === 'localhost' || hostname === '127.0.0.1' ||
-      hostname.startsWith('192.168.') || hostname.startsWith('10.') ||
-      /^172\\.(1[6-9]|2[0-9]|3[01])\\./.test(hostname)
-    const trustedHost = privateHost || hostname.endsWith('.plex.direct') ||
-      hostname === 'image.tmdb.org' || hostname === 'coverartarchive.org'
-    if (!['http:', 'https:'].includes(parsedUrl.protocol) || !trustedHost) {
+    if (!await this.isAllowedProxyImageUrl(parsedUrl)) {
       res.writeHead(403)
       res.end('URL not allowed')
       return
     }
 
-    const isPlex = hostname.endsWith('.plex.direct') || (privateHost && parsedUrl.searchParams.has('X-Plex-Token'))
+    const isPlex = parsedUrl.hostname.endsWith('.plex.direct') || parsedUrl.searchParams.has('X-Plex-Token')
     if (isPlex && !parsedUrl.searchParams.has('width')) {
       parsedUrl.searchParams.set('width', '300')
       parsedUrl.searchParams.set('height', '450')
@@ -626,8 +620,7 @@ export class WebServerService {
     }
 
     const fetcher = parsedUrl.protocol === 'https:' ? https : http
-    const options = parsedUrl.protocol === 'https:' ? { rejectUnauthorized: false } : {}
-    const proxyReq = fetcher.get(requestUrl, options, proxyRes => {
+    const proxyReq = fetcher.get(requestUrl, proxyRes => {
       const contentType = proxyRes.headers['content-type'] || 'application/octet-stream'
       res.writeHead(proxyRes.statusCode || 502, {
         'Content-Type': contentType,
@@ -666,6 +659,32 @@ export class WebServerService {
       } else res.destroy(error)
     })
     proxyReq.setTimeout(30000, () => proxyReq.destroy(new Error('Image request timed out')))
+  }
+
+  private async isAllowedProxyImageUrl(url: URL): Promise<boolean> {
+    if (!['http:', 'https:'].includes(url.protocol)) return false
+    const hostname = url.hostname.toLowerCase()
+    const privateHost = hostname === 'localhost' || hostname === '127.0.0.1' ||
+      hostname.startsWith('192.168.') || hostname.startsWith('10.') ||
+      /^172\.(1[6-9]|2[0-9]|3[01])\./.test(hostname)
+    return (privateHost && await this.isConfiguredMediaServer(url)) ||
+      hostname.endsWith('.plex.direct') || hostname === 'image.tmdb.org' || hostname === 'coverartarchive.org'
+  }
+
+  private async isConfiguredMediaServer(requestUrl: URL): Promise<boolean> {
+    const sources = await getDatabase().getEnabledMediaSources()
+    return sources.some(source => {
+      const config = JSON.parse(source.connection_config) as Record<string, unknown>
+      const configuredUrls = [config.serverUrl, config.host].flatMap((value, index) => {
+        if (typeof value !== 'string' || !value) return []
+        const url = /^[a-z][a-z\d+.-]*:\/\//i.test(value) ? value : `http://${value}`
+        if (!URL.canParse(url)) return []
+        const configuredUrl = new URL(url)
+        if (index === 1 && typeof config.port === 'number' && !configuredUrl.port) configuredUrl.port = String(config.port)
+        return [configuredUrl]
+      })
+      return configuredUrls.some(configuredUrl => configuredUrl.origin === requestUrl.origin)
+    })
   }
 
   private async pruneImageCache(): Promise<void> {
