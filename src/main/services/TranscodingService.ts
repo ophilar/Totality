@@ -1445,8 +1445,6 @@ export class TranscodingService {
       const playbackVerification = queuePayload?.targetProfile ? evaluatePlaybackTarget(queuePayload.targetProfile, outputAnalysis) : undefined
       if (playbackVerification && !isCompatibleWithPlaybackPolicy(options.playbackPolicy ?? 'direct-play', playbackVerification)) throw new Error('Verified output is incompatible with the approved playback policy')
       controller.signal.throwIfAborted()
-      if (await sha256File(inputPath) !== sourceSha256) throw new Error('Source file changed during transcoding')
-
       const outputStreamPolicy = { sourceAnalysis, timingAnalysis, outputAnalysis, options, params }
       if (selection) {
         // The validated engine receipt already covers strict decoding of this staged output.
@@ -1493,6 +1491,7 @@ export class TranscodingService {
         if (existsSync(copyPath)) throw new Error('Sibling-copy destination already exists')
         await this.publication.verifyActivationOutput(tempPath, outputAnalysis)
         controller.signal.throwIfAborted()
+        if (await sha256File(inputPath) !== sourceSha256) throw new Error('Source file changed before activation')
         commit()
         const prepared: SiblingCopyJournal = { mediaItemId, jobId: optimizationJobId!, phase: 'prepared', inputPath, tempPath,
           stagingPath: path.join(path.dirname(inputPath), `.totality_copy_${randomUUID()}`),
