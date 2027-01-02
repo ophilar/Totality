@@ -119,38 +119,27 @@ describe('persisted web sessions', () => {
 // SSRF Whitelist — extracted logic
 // ============================================================================
 
-describe('artwork proxy request validation', () => {
+describe('artwork proxy trusted origins', () => {
   beforeEach(() => mockGetEnabledMediaSources.mockResolvedValue([
     { connection_config: JSON.stringify({ serverUrl: 'http://192.168.1.10:8096' }) },
     { connection_config: JSON.stringify({ host: '172.31.0.10', port: 8080 }) },
   ]))
 
-  it('allows configured private media servers and blocks other private services', async () => {
+  it('resolves configured origins and the fixed artwork origins only', async () => {
     const service = Object.create(WebServerService.prototype) as {
-      isAllowedProxyImageUrl: (url: URL) => Promise<boolean>
-      isConfiguredMediaServer: (url: URL) => Promise<boolean>
+      getTrustedProxyImageOrigin: (url: URL) => Promise<string | null>
     }
-    await expect(service.isConfiguredMediaServer(new URL('http://192.168.1.10:8096'))).resolves.toBe(true)
-    await expect(service.isConfiguredMediaServer(new URL('http://172.31.0.10:8080'))).resolves.toBe(true)
-    await expect(service.isConfiguredMediaServer(new URL('http://192.168.1.10:9090'))).resolves.toBe(false)
-    await expect(service.isConfiguredMediaServer(new URL('http://192.168.1.11:8096'))).resolves.toBe(false)
-    await expect(service.isAllowedProxyImageUrl(new URL('http://172.31.0.10:8080/poster.jpg'))).resolves.toBe(true)
-    await expect(service.isAllowedProxyImageUrl(new URL('http://192.168.1.10:9090/poster.jpg'))).resolves.toBe(false)
-  })
-
-  it('allows the existing public image hosts and Plex direct domain', async () => {
-    const service = Object.create(WebServerService.prototype) as {
-      isAllowedProxyImageUrl: (url: URL) => Promise<boolean>
-    }
-    for (const imageUrl of [
-      'https://image.tmdb.org/poster.jpg',
-      'https://coverartarchive.org/release/abc/front',
-      'https://my-server.abc123.plex.direct:32400/photo',
+    for (const [input, origin] of [
+      ['http://192.168.1.10:8096/poster.jpg', 'http://192.168.1.10:8096'],
+      ['http://172.31.0.10:8080/poster.jpg', 'http://172.31.0.10:8080'],
+      ['https://image.tmdb.org/poster.jpg', 'https://image.tmdb.org'],
+      ['https://coverartarchive.org/release/abc/front', 'https://coverartarchive.org'],
     ]) {
-      await expect(service.isAllowedProxyImageUrl(new URL(imageUrl))).resolves.toBe(true)
+      await expect(service.getTrustedProxyImageOrigin(new URL(input))).resolves.toBe(origin)
     }
-    await expect(service.isAllowedProxyImageUrl(new URL('http://external.example/poster?X-Plex-Token=anything'))).resolves.toBe(false)
-    await expect(service.isAllowedProxyImageUrl(new URL('ftp://192.168.1.10/photo'))).resolves.toBe(false)
+    await expect(service.getTrustedProxyImageOrigin(new URL('http://192.168.1.10:9090/poster.jpg'))).resolves.toBeNull()
+    await expect(service.getTrustedProxyImageOrigin(new URL('http://external.example/poster?X-Plex-Token=anything'))).resolves.toBeNull()
+    await expect(service.getTrustedProxyImageOrigin(new URL('ftp://192.168.1.10/photo'))).resolves.toBeNull()
   })
 
   it('does not treat a caller supplied Plex token as permission to fetch an arbitrary host', async () => {
@@ -165,7 +154,10 @@ describe('artwork proxy request validation', () => {
     expect(response.end).toHaveBeenCalledWith('URL not allowed')
   })
 
-  it('uses normal TLS certificate verification for HTTPS artwork', async () => {
+  it('keeps a // path on its configured Plex direct host', async () => {
+    mockGetEnabledMediaSources.mockResolvedValue([
+      { connection_config: JSON.stringify({ serverUrl: 'https://my-server.abc123.plex.direct:32400' }) },
+    ])
     const request = { on: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn() }
     const get = vi.spyOn(https, 'get').mockReturnValue(request as never)
     const service = Object.assign(Object.create(WebServerService.prototype), { imageCacheDir: 'H:/nonexistent-image-cache' }) as {
@@ -173,10 +165,13 @@ describe('artwork proxy request validation', () => {
     }
     const response = { writeHead: vi.fn(), end: vi.fn() }
     const route = new URL('http://totality.local/api/proxy-image')
-    route.searchParams.set('url', 'https://image.tmdb.org/poster.jpg')
+    route.searchParams.set('url', 'https://my-server.abc123.plex.direct:32400//attacker.example/poster?token=secret')
     try {
       await service.handleProxyImage(route, response)
-      expect(get).toHaveBeenCalledWith('https://image.tmdb.org/poster.jpg', expect.any(Function))
+      expect(get).toHaveBeenCalledWith(
+        'https://my-server.abc123.plex.direct:32400//attacker.example/poster?token=secret&width=300&height=450',
+        expect.any(Function),
+      )
     } finally {
       get.mockRestore()
     }

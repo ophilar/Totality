@@ -585,22 +585,26 @@ export class WebServerService {
       return
     }
 
-    if (!await this.isAllowedProxyImageUrl(parsedUrl)) {
+    const trustedOrigin = await this.getTrustedProxyImageOrigin(parsedUrl)
+    if (!trustedOrigin) {
       res.writeHead(403)
       res.end('URL not allowed')
       return
     }
 
-    const isPlex = parsedUrl.hostname.endsWith('.plex.direct') || parsedUrl.searchParams.has('X-Plex-Token')
+    const requestUrlObject = new URL(trustedOrigin)
+    requestUrlObject.pathname = parsedUrl.pathname
+    requestUrlObject.search = parsedUrl.search
+    const isPlex = requestUrlObject.hostname.endsWith('.plex.direct') || requestUrlObject.searchParams.has('X-Plex-Token')
     if (isPlex && !parsedUrl.searchParams.has('width')) {
-      parsedUrl.searchParams.set('width', '300')
-      parsedUrl.searchParams.set('height', '450')
+      requestUrlObject.searchParams.set('width', '300')
+      requestUrlObject.searchParams.set('height', '450')
     }
-    if (parsedUrl.pathname.includes('/Items/') && parsedUrl.pathname.includes('/Images/') && !parsedUrl.searchParams.has('maxWidth')) {
-      parsedUrl.searchParams.set('maxWidth', '600')
+    if (requestUrlObject.pathname.includes('/Items/') && requestUrlObject.pathname.includes('/Images/') && !requestUrlObject.searchParams.has('maxWidth')) {
+      requestUrlObject.searchParams.set('maxWidth', '600')
     }
 
-    const requestUrl = parsedUrl.toString()
+    const requestUrl = requestUrlObject.toString()
     const cacheKey = crypto.createHash('sha256').update(requestUrl).digest('hex')
     const cachePath = path.join(this.imageCacheDir, `${cacheKey}.jpg`)
     try {
@@ -619,7 +623,7 @@ export class WebServerService {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
 
-    const fetcher = parsedUrl.protocol === 'https:' ? https : http
+    const fetcher = requestUrlObject.protocol === 'https:' ? https : http
     const proxyReq = fetcher.get(requestUrl, proxyRes => {
       const contentType = proxyRes.headers['content-type'] || 'application/octet-stream'
       res.writeHead(proxyRes.statusCode || 502, {
@@ -661,19 +665,11 @@ export class WebServerService {
     proxyReq.setTimeout(30000, () => proxyReq.destroy(new Error('Image request timed out')))
   }
 
-  private async isAllowedProxyImageUrl(url: URL): Promise<boolean> {
-    if (!['http:', 'https:'].includes(url.protocol)) return false
-    const hostname = url.hostname.toLowerCase()
-    const privateHost = hostname === 'localhost' || hostname === '127.0.0.1' ||
-      hostname.startsWith('192.168.') || hostname.startsWith('10.') ||
-      /^172\.(1[6-9]|2[0-9]|3[01])\./.test(hostname)
-    return (privateHost && await this.isConfiguredMediaServer(url)) ||
-      hostname.endsWith('.plex.direct') || hostname === 'image.tmdb.org' || hostname === 'coverartarchive.org'
-  }
-
-  private async isConfiguredMediaServer(requestUrl: URL): Promise<boolean> {
+  private async getTrustedProxyImageOrigin(requestUrl: URL): Promise<string | null> {
+    if (!['http:', 'https:'].includes(requestUrl.protocol)) return null
+    const trustedOrigins = new Set(['https://image.tmdb.org', 'https://coverartarchive.org'])
     const sources = await getDatabase().getEnabledMediaSources()
-    return sources.some(source => {
+    for (const source of sources) {
       const config = JSON.parse(source.connection_config) as Record<string, unknown>
       const configuredUrls = [config.serverUrl, config.host].flatMap((value, index) => {
         if (typeof value !== 'string' || !value) return []
@@ -683,8 +679,9 @@ export class WebServerService {
         if (index === 1 && typeof config.port === 'number' && !configuredUrl.port) configuredUrl.port = String(config.port)
         return [configuredUrl]
       })
-      return configuredUrls.some(configuredUrl => configuredUrl.origin === requestUrl.origin)
-    })
+      for (const configuredUrl of configuredUrls) trustedOrigins.add(configuredUrl.origin)
+    }
+    return [...trustedOrigins].find(origin => origin === requestUrl.origin) ?? null
   }
 
   private async pruneImageCache(): Promise<void> {
